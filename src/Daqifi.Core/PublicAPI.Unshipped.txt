@@ -1,1 +1,10 @@
 #nullable enable
+Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.get -> string?
+Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.init -> void
+Daqifi.Core.Device.Discovery.DeviceInfo.HostName.get -> string?
+Daqifi.Core.Device.Discovery.DeviceInfo.HostName.init -> void
+Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
+Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
+Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
+Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?

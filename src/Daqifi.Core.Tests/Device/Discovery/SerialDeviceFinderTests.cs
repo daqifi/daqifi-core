@@ -148,6 +148,47 @@ public class SerialDeviceFinderTests
     }
 
     [Fact]
+    public void BuildDeviceInfo_WithFriendlyName_ReportsFriendlyNamePartNumberAndHostName()
+    {
+        // Issue #1092: the status reply carries friendly_device_name; discovery must not drop it.
+        // Name stays the part number for compatibility.
+        var statusMessage = new DaqifiOutMessage
+        {
+            DevicePn = "Nq1",
+            DeviceSn = 1,
+            DeviceFwRev = "3.8.0",
+            HostName = "DAQiFi-95AC",
+            FriendlyDeviceName = "Bench rig"
+        };
+
+        var deviceInfo = SerialDeviceFinder.BuildDeviceInfo(statusMessage, "COM3", null);
+
+        Assert.Equal("Bench rig", deviceInfo.FriendlyName);
+        Assert.Equal("Nq1", deviceInfo.PartNumber);
+        Assert.Equal("DAQiFi-95AC", deviceInfo.HostName);
+        Assert.Equal("Nq1", deviceInfo.Name);
+    }
+
+    [Fact]
+    public void BuildDeviceInfo_WithoutFriendlyName_LeavesNewFieldsNull()
+    {
+        // proto3 reads an absent string as "", and a blank name is no name. Both become null.
+        var statusMessage = new DaqifiOutMessage
+        {
+            DevicePn = "",
+            DeviceSn = 1,
+            DeviceFwRev = "3.8.0",
+            FriendlyDeviceName = "   "
+        };
+
+        var deviceInfo = SerialDeviceFinder.BuildDeviceInfo(statusMessage, "COM3", null);
+
+        Assert.Null(deviceInfo.FriendlyName);
+        Assert.Null(deviceInfo.PartNumber);
+        Assert.Null(deviceInfo.HostName);
+    }
+
+    [Fact]
     public void BuildDeviceInfo_WithNullLocationKey_LeavesLocationKeyNull()
     {
         // Covers the "location provider returned null / threw and the caller passed null"
