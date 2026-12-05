@@ -3,6 +3,7 @@ using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Internal;
 using Google.Protobuf;
+using Microsoft.Extensions.Time.Testing;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -400,6 +401,45 @@ public class StreamFrameDecoderTests
 
         Assert.NotNull(host.LastGap);
         Assert.Equal(16_000u, host.LastGap!.DeviceTimestamp);
+    }
+
+    [Theory]
+    [InlineData(15.0)]
+    [InlineData(70.0)]
+    public void GapDetected_IsRaised_ForARealGapAcrossTheCounterWrap_At42MHz(double gapSeconds)
+    {
+        // Issue #1090: at 42 MHz the counter wraps every 102.26 s. A real stall across the wrap
+        // used to read as a step back of a period minus the stall, so no gap was raised and every
+        // later sample was stamped a full period early. 70 s is more than half a period, so that
+        // case also proves that the decoder gives the processor the host clock.
+        const uint ticksPerMillisecond = 42_000;
+        var host = new FakeHost { IsStreaming = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var clock = new FakeTimeProvider();
+        var decoder = new StreamFrameDecoder(host, clock);
+        decoder.BeginSession(42_000_000, streamingFrequencyHz: 1000);
+
+        var ts = uint.MaxValue - 20 * ticksPerMillisecond;
+        for (var i = 0; i < 10; i++)
+        {
+            ts += ticksPerMillisecond;
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+            decoder.ProcessFrame(AnalogFrame(ts, 1f));
+        }
+        Assert.Null(host.LastGap);
+        var beforeGap = ai0.ActiveSample!.Timestamp;
+
+        ts = unchecked(ts + (uint)(gapSeconds * 1000) * ticksPerMillisecond);
+        clock.Advance(TimeSpan.FromSeconds(gapSeconds));
+        decoder.ProcessFrame(AnalogFrame(ts, 1f));
+
+        Assert.True(ts < 20 * ticksPerMillisecond + (uint)(gapSeconds * 1000) * ticksPerMillisecond,
+            "The gap must cross the counter wrap.");
+        Assert.NotNull(host.LastGap);
+        Assert.Equal(ts, host.LastGap!.DeviceTimestamp);
+        Assert.InRange(host.LastGap.SecondsSincePreviousMessage, gapSeconds - 0.001, gapSeconds + 0.001);
+        Assert.InRange(
+            (ai0.ActiveSample!.Timestamp - beforeGap).TotalSeconds, gapSeconds - 0.001, gapSeconds + 0.001);
     }
 
     [Fact]

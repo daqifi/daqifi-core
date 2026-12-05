@@ -89,7 +89,7 @@ internal sealed class StreamFrameDecoder
     /// Reconstructs host timestamps from the device's rolling 32-bit tick counter during a
     /// streaming session. Scoped to this device instance, so a single fixed key suffices.
     /// </summary>
-    private readonly ITimestampProcessor _timestampProcessor = new TimestampProcessor();
+    private readonly ITimestampProcessor _timestampProcessor;
 
     /// <summary>
     /// Detects dropped samples from the device-clock delta between frames. Reset at the start of
@@ -164,9 +164,17 @@ internal sealed class StreamFrameDecoder
     /// </remarks>
     private AnalogChannel[] _cachedActiveAnalogChannels = Array.Empty<AnalogChannel>();
 
-    internal StreamFrameDecoder(IDeviceOperationHost host)
+    /// <param name="host">The device that frames are decoded for.</param>
+    /// <param name="timeProvider">
+    /// The monotonic host clock that <see cref="_timestampProcessor"/> uses to tell a stream gap
+    /// across a counter wrap from an out-of-order frame (issue #1090).
+    /// <see cref="TimeProvider.System"/> when <see langword="null"/>; tests supply a fake one.
+    /// </param>
+    internal StreamFrameDecoder(IDeviceOperationHost host, TimeProvider? timeProvider = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
+        _timestampProcessor = new TimestampProcessor(
+            TimestampProcessor.DefaultTickPeriod, timeProvider ?? TimeProvider.System);
     }
 
     /// <inheritdoc cref="DaqifiStreamingDevice.DiscardedStreamFrameCount"/>
