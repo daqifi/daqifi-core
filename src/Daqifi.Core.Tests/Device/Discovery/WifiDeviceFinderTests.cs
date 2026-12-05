@@ -426,14 +426,45 @@ public class WifiDeviceFinderTests
                 IPAddress.Loopback, discoveryPort, TimeSpan.FromSeconds(5), cts.Token));
     }
 
-    private static byte[] BuildDiscoveryReply(int devicePort, string hostName)
+    [Fact]
+    public void ParseDeviceInfo_WithFriendlyName_ReportsFriendlyNamePartNumberAndHostName()
+    {
+        // Issue #1092: the discovery reply carries friendly_device_name; discovery must not drop
+        // it. Name stays the host name for compatibility.
+        var reply = BuildDiscoveryReply(9760, "DAQiFi-95AC", friendlyName: "Bench rig");
+
+        var device = WifiDeviceFinder.ParseDeviceInfo(reply, new IPEndPoint(IPAddress.Loopback, 30303), null);
+
+        Assert.NotNull(device);
+        Assert.Equal("Bench rig", device.FriendlyName);
+        Assert.Equal("nq1", device.PartNumber);
+        Assert.Equal("DAQiFi-95AC", device.HostName);
+        Assert.Equal("DAQiFi-95AC", device.Name);
+    }
+
+    [Fact]
+    public void ParseDeviceInfo_WithoutFriendlyName_LeavesFriendlyNameNull()
+    {
+        var reply = BuildDiscoveryReply(9760, "", devicePn: "");
+
+        var device = WifiDeviceFinder.ParseDeviceInfo(reply, new IPEndPoint(IPAddress.Loopback, 30303), null);
+
+        Assert.NotNull(device);
+        Assert.Null(device.FriendlyName);
+        Assert.Null(device.PartNumber);
+        Assert.Null(device.HostName);
+    }
+
+    private static byte[] BuildDiscoveryReply(
+        int devicePort, string hostName, string friendlyName = "", string devicePn = "nq1")
     {
         var message = new DaqifiOutMessage
         {
             HostName = hostName,
             DevicePort = (uint)devicePort,
             DeviceSn = 1,
-            DevicePn = "nq1"
+            DevicePn = devicePn,
+            FriendlyDeviceName = friendlyName
         };
 
         using var stream = new MemoryStream();
