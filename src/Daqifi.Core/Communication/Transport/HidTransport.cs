@@ -106,9 +106,10 @@ public sealed class HidTransport : IHidTransport
     }
 
     /// <summary>
-    /// Gets or sets whether <see cref="ConnectAsync"/> opens the device exclusively (Windows
-    /// <c>dwShareMode=0</c>; macOS IOKit seize) so no other user-mode opener can open or write to it
-    /// while this transport holds the handle. Defaults to <c>false</c> (shared). Set to <c>true</c>
+    /// Gets or sets whether <see cref="ConnectAsync"/> asks for an exclusive open so other openers
+    /// cannot open or write to the device while this transport holds the handle. On macOS this is an
+    /// IOKit seize; on Windows and Linux it is HidSharp's interprocess lock, which keeps out other
+    /// HidSharp-based openers (a second app instance, the discovery loop) but not every program. Defaults to <c>false</c> (shared). Set to <c>true</c>
     /// for a PIC32 bootloader flash: the bootloader's CRC check is disabled, so an exclusive handle
     /// guards against a stray frame from another opener being mis-parsed as an ERASE and locks the
     /// discovery loop out of the device for the flash. Best-effort — a refused exclusive open falls
@@ -119,7 +120,9 @@ public sealed class HidTransport : IHidTransport
 
     /// <summary>
     /// Gets or sets whether the connect fails instead of falling back to a shared open when the
-    /// exclusive open is refused. Takes precedence over <see cref="ExclusiveAccess"/>. For a caller
+    /// exclusive open is refused. Takes precedence over <see cref="ExclusiveAccess"/>. On Windows it
+    /// opens the device natively with <c>dwShareMode=0</c>, so the OS refuses every other open while
+    /// the handle is held, rather than through HidSharp's shared stream. For a caller
     /// whose guarantee depends on the exclusive handle, such as
     /// <see cref="Firmware.Pic32BootloaderHold"/>.
     /// </summary>

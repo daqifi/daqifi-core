@@ -18,10 +18,11 @@ internal interface IHidTransportDevice
     string? ProductName { get; }
     bool IsConnected { get; }
 
-    // PreferExclusive and RequireExclusive request an exclusive open (Windows dwShareMode=0; macOS
-    // IOKit seize) so no other user-mode opener can open or write to the device while this handle is
-    // held. PreferExclusive falls back to a shared open when the exclusive open is refused;
-    // RequireExclusive throws an IOException instead.
+    // PreferExclusive asks for a best-effort exclusive open and falls back to a shared open when it is
+    // refused (HidSharp: its interprocess lock, which only other HidSharp openers honour; macOS: an
+    // IOKit seize). RequireExclusive must keep every other user-mode opener out (Windows: a native
+    // open with dwShareMode=0; macOS: an IOKit seize) and throws an IOException when it cannot,
+    // including on Linux, where no open can.
     void Open(HidOpenMode mode);
     void Close();
     bool Write(byte[] data, int timeoutMs);
@@ -96,6 +97,11 @@ internal sealed class HidSharpTransportDevice : IHidTransportDevice
     private readonly HidDevice _device;
     private HidStream? _stream;
 
+    // The Windows RequireExclusive handle. HidSharp's own Windows stream always opens with
+    // FILE_SHARE_READ | FILE_SHARE_WRITE (its OpenOption.Exclusive is only an interprocess lock among
+    // HidSharp processes), so a strict open bypasses it.
+    private FileStream? _exclusiveStream;
+
     public HidSharpTransportDevice(HidDevice device)
     {
         _device = device ?? throw new ArgumentNullException(nameof(device));
@@ -115,7 +121,8 @@ internal sealed class HidSharpTransportDevice : IHidTransportDevice
     {
         get
         {
-            var stream = _stream;
+            Stream? stream = _exclusiveStream;
+            stream ??= _stream;
             if (stream == null)
             {
                 return false;
@@ -136,8 +143,22 @@ internal sealed class HidSharpTransportDevice : IHidTransportDevice
 
     public void Open(HidOpenMode mode)
     {
-        if (_stream != null)
+        if (_stream != null || _exclusiveStream != null)
         {
+            return;
+        }
+
+        if (mode == HidOpenMode.RequireExclusive)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                // HidSharp's exclusive option is only an interprocess lock among HidSharp processes,
+                // and hidraw has no share modes, so no open here can keep every other program out.
+                throw new IOException(
+                    "An exclusive HID open is not available on this platform; other programs could still open the device.");
+            }
+
+            _exclusiveStream = ExclusiveDeviceStream.Open(DevicePath);
             return;
         }
 
@@ -146,11 +167,12 @@ internal sealed class HidSharpTransportDevice : IHidTransportDevice
 
         if (mode != HidOpenMode.Shared)
         {
-            // A2 (stray-write guard): open the bootloader's vendor collection exclusively
-            // (Windows dwShareMode=0) so no other user-mode opener — the desktop's own HID discovery
-            // loop, a second app instance, anything — can open or write to the device while this
-            // handle is held. The PIC32 bootloader's CRC check is disabled, so a stray SOH…EOT frame
-            // from another opener could be mis-parsed as an ERASE; the exclusive handle guards
+            // A2 (stray-write guard): open the bootloader's vendor collection with HidSharp's
+            // exclusive option so no other HidSharp opener — the desktop's own HID discovery loop, a
+            // second app instance — can open or write to the device while this handle is held. On
+            // Windows this is HidSharp's interprocess lock, not dwShareMode=0: its stream still opens
+            // with read/write sharing (RequireExclusive takes the native path above instead). The
+            // PIC32 bootloader's CRC check is disabled, so a stray SOH…EOT frame from another opener could be mis-parsed as an ERASE; the exclusive handle guards
             // against that. A vendor-defined top-level collection (Usage Page 0xFF00) permits
             // exclusive access, unlike the system keyboard/mouse collections hidclass keeps shared.
             var exclusiveConfig = new OpenConfiguration();
@@ -177,15 +199,6 @@ internal sealed class HidSharpTransportDevice : IHidTransportDevice
                 // Exclusive open threw; remember why and leave opened == null so the shared open below
                 // is attempted. The cause is chained into the final throw if the shared open also fails.
                 exclusiveOpenError = ex;
-            }
-
-            if (opened == null && mode == HidOpenMode.RequireExclusive)
-            {
-                // The caller relies on no other opener reaching the device, so a shared handle
-                // would be a false guarantee.
-                throw new IOException(
-                    "The HID device could not be opened exclusively. Another program may have it open.",
-                    exclusiveOpenError);
             }
         }
 
@@ -227,6 +240,10 @@ internal sealed class HidSharpTransportDevice : IHidTransportDevice
 
     public void Close()
     {
+        var exclusiveStream = _exclusiveStream;
+        _exclusiveStream = null;
+        exclusiveStream?.Dispose();
+
         var stream = _stream;
         _stream = null;
         stream?.Dispose();
@@ -235,6 +252,11 @@ internal sealed class HidSharpTransportDevice : IHidTransportDevice
     public bool Write(byte[] data, int timeoutMs)
     {
         ArgumentNullException.ThrowIfNull(data);
+        if (_exclusiveStream is { } exclusiveStream)
+        {
+            return ExclusiveDeviceStream.Write(exclusiveStream, FormatOutputReport(data), timeoutMs);
+        }
+
         var stream = GetOpenStream();
         stream.WriteTimeout = timeoutMs;
         var payload = FormatOutputReport(data);
@@ -261,6 +283,20 @@ internal sealed class HidSharpTransportDevice : IHidTransportDevice
 
     public HidTransportReadResult Read(int timeoutMs)
     {
+        if (_exclusiveStream is { } exclusiveStream)
+        {
+            var reportLength = _device.GetMaxInputReportLength();
+            if (reportLength <= 0)
+            {
+                return HidTransportReadResult.Error(Array.Empty<byte>(), "Can't read from this device.");
+            }
+
+            var result = ExclusiveDeviceStream.Read(exclusiveStream, reportLength, timeoutMs);
+            return result.Status == HidTransportReadStatus.Success
+                ? HidTransportReadResult.Success(ExtractInputPayload(result.Data))
+                : result;
+        }
+
         var stream = GetOpenStream();
         stream.ReadTimeout = timeoutMs;
 
