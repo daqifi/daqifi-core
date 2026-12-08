@@ -14,6 +14,12 @@ namespace Daqifi.Core.Device;
 /// </summary>
 internal sealed class WifiChipInfoOperations : IWifiChipInfoProvider
 {
+    /// <summary>
+    /// How long one <c>GETChipInfo?</c> waits for its answer. Read by the test that checks
+    /// <see cref="WifiChipInfoRetryOptions.TotalTimeout"/>'s default covers the default attempts.
+    /// </summary>
+    internal static readonly TimeSpan QueryResponseTimeout = TimeSpan.FromSeconds(2);
+
     private readonly IDeviceOperationHost _host;
 
     internal WifiChipInfoOperations(IDeviceOperationHost host)
@@ -28,7 +34,7 @@ internal sealed class WifiChipInfoOperations : IWifiChipInfoProvider
 
         var lines = await _host.ExecuteTextCommandAsync(
             () => _host.Send(ScpiMessageProducer.GetLanChipInfo),
-            responseTimeout: TimeSpan.FromSeconds(2),
+            responseTimeout: QueryResponseTimeout,
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
         if (WifiChipInfoParser.TryParseLines(lines, out var info))
