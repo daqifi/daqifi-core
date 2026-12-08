@@ -2341,7 +2341,7 @@ internal sealed class SdCardOperations
             {
                 // Nothing is formatting (or the link is gone): hand the bus back, then, in a
                 // finally so it also follows a failure, resume a stream the stop above silenced.
-                ReleaseBusAfterFormat(wasStreaming);
+                ReleaseBusAfterFormat(wasStreaming, connection);
             }
             else
             {
@@ -2418,10 +2418,11 @@ internal sealed class SdCardOperations
             if (formatOver || !_host.IsConnected)
             {
                 var pausedOn = Interlocked.Exchange(ref _unfinishedFormatPausedStreamOn, 0);
+                var current = Volatile.Read(ref _connectionGeneration);
                 var resume = pausedOn != 0
-                    && pausedOn == Volatile.Read(ref _connectionGeneration)
+                    && pausedOn == current
                     && !_host.IsStreaming;
-                ReleaseBusAfterFormat(resume);
+                ReleaseBusAfterFormat(resume, current);
             }
             else
             {
@@ -2567,23 +2568,43 @@ internal sealed class SdCardOperations
     /// format silenced. Best effort: it runs from a <c>finally</c>, where a send that fails on a
     /// dropped link must not replace the format's own outcome.
     /// </summary>
-    private void ReleaseBusAfterFormat(bool resumeStream)
+    /// <param name="resumeStream">Whether to resume a stream the format silenced.</param>
+    /// <param name="connection">
+    /// The connection generation the hand-back belongs to. Each send checks it is still the one
+    /// up, right before sending: a reconnect part-way through the hand-back leaves the rest of
+    /// it, the stream restart included, off the replacement board, and only the record is
+    /// released (owner review on #1138).
+    /// </param>
+    private void ReleaseBusAfterFormat(bool resumeStream, int connection)
     {
-        if (_host.IsConnected)
+        try
         {
-            try
+            if (_host.IsConnected && IsCurrentConnection(connection))
             {
-                PrepareWifiInterface();
+                _host.Send(ScpiMessageProducer.DisableStorageSd);
+
+                if (_host.IsUsbConnection && IsCurrentConnection(connection))
+                {
+                    _host.Send(ScpiMessageProducer.EnableNetworkLan);
+                }
             }
-            catch
-            {
-                // The link went between the check and the send: nothing left to hand back to.
-            }
+        }
+        catch
+        {
+            // The link went between the check and the send: nothing left to hand back to.
         }
 
         MoveBusMode(SdBusMode.Formatting, SdBusMode.LanActive);
-        RestoreStreamingIfNeeded(resumeStream);
+
+        if (IsCurrentConnection(connection))
+        {
+            RestoreStreamingIfNeeded(resumeStream);
+        }
     }
+
+    /// <summary>True while <paramref name="connection"/> is still the connection that is up.</summary>
+    private bool IsCurrentConnection(int connection) =>
+        Volatile.Read(ref _connectionGeneration) == connection;
 
     /// <summary>
     /// Downloads a file from the device's SD card, over USB or over WiFi/TCP.

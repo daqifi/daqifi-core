@@ -2194,6 +2194,74 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
+    public async Task FormatSdCardAsync_ConnectionReplacedAfterTheFirstHandBackWrite_SendsTheReplacementNothingMoreAndLeavesItIdle()
+    {
+        // Owner review on #1138: a format that had paused a live stream finished, and the
+        // connection was replaced straight after the hand-back's SD:ENAble 0. The replacement got
+        // LAN:ENAbled 1 and StartStreamData, and started streaming nobody asked for.
+        var host = FormatHost();
+        host.IsStreaming = true;
+        host.EnqueueResponse("2,100");
+        var ops = new SdCardOperations(host);
+        host.AfterSend = command =>
+        {
+            if (command == DisableSd)
+            {
+                host.AfterSend = null;
+                ops.OnConnectionEnded();
+            }
+        };
+
+        await ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget);
+
+        Assert.Equal("send:" + DisableSd, host.Calls[^1]);
+        Assert.Equal(0, host.StartStreamingCallCount);
+        Assert.False(host.IsStreaming);
+
+        // The record is released: the card is free for the next operation.
+        host.EnqueueResponse("2,100");
+        await ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget);
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_UnfinishedFormatSeenOver_ConnectionReplacedAfterTheFirstHandBackWrite_SendsNothingMore()
+    {
+        // The same hand-back, run by the later SD operation that finds a cancelled format over.
+        using var cts = new CancellationTokenSource();
+        var host = FormatHost();
+        host.IsStreaming = true;
+        host.TimeProvider = new FakeTimeProvider();
+        host.EnqueueResponse("1,0");
+        host.AfterExchangeSetup = _ => cts.Cancel();
+        var ops = new SdCardOperations(host);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ops.FormatSdCardAsync(cts.Token).WaitAsync(ParkedTestBudget));
+
+        host.AfterExchangeSetup = null;
+        host.TimeProvider = new SkippingTimeProvider();
+        host.EnqueueResponse("2,100");
+        host.EnqueueResponse("Daqifi/a.bin 10", NoErrorTerminator);
+        host.AfterSend = command =>
+        {
+            if (command == DisableSd)
+            {
+                host.AfterSend = null;
+                ops.OnConnectionEnded();
+            }
+        };
+        var before = host.Calls.Count;
+
+        await ops.GetSdCardFilesAsync().WaitAsync(ParkedTestBudget);
+
+        var handBack = host.Calls.Skip(before).TakeWhile(c => c != "send:" + StopStreaming).ToList();
+        Assert.Contains("send:" + DisableSd, handBack);
+        Assert.DoesNotContain("send:" + EnableLan, handBack);
+        Assert.Equal(0, host.StartStreamingCallCount);
+        Assert.False(host.IsStreaming);
+    }
+
+    [Fact]
     public async Task FormatSdCardAsync_RefusalAndIdleStatusInSeparateReplies_ThrowsWithTheRefusal()
     {
         // Owner review on #1138: the status that proves the format never started can arrive a
