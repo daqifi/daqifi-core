@@ -1284,6 +1284,99 @@ public class StreamFrameDecoderTests
         Assert.Empty(host.Decoded);
     }
 
+    [Fact]
+    public void SingleFrame_RestartFromASampleHandler_RestOfTheFrameIsNotDelivered()
+    {
+        // Fixed firmware, so no first-frame hold: one frame, and the session ends inside it.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var ai1 = host.AddAnalog(1, enabled: true);
+        var dio0 = host.AddDigital(0, enabled: true);
+        var ai1Samples = Collect(ai1);
+        var dio0Samples = Collect(dio0);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+        ai0.SampleReceived += (_, _) => decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+
+        var frame = FullAnalogFrame(1000, 1f, 2f);
+        frame.DigitalData = Google.Protobuf.ByteString.CopyFrom(0x01);
+        decoder.ProcessFrame(frame);
+
+        Assert.Equal(new[] { "raw" }, host.Calls);
+        Assert.Empty(ai1Samples);
+        Assert.Empty(dio0Samples);
+    }
+
+    [Fact]
+    public void SingleFrame_StopFromADigitalSampleHandler_NoDecodedEvent()
+    {
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        var dio0 = host.AddDigital(0, enabled: true);
+        var dio1 = host.AddDigital(1, enabled: true);
+        var dio1Samples = Collect(dio1);
+        dio0.SampleReceived += (_, _) => host.IsStreaming = false;
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+
+        decoder.ProcessFrame(new DaqifiOutMessage
+        {
+            MsgTimeStamp = 1000,
+            DigitalData = Google.Protobuf.ByteString.CopyFrom(0x03),
+        });
+
+        Assert.Equal(new[] { "raw" }, host.Calls);
+        Assert.Empty(dio1Samples);
+    }
+
+    [Fact]
+    public void SingleFrame_RestartFromARawFrameHandler_FrameIsNotDecodedIntoTheNewSession()
+    {
+        // A raw-frame subscriber runs before the decode. A restart there must not let the old
+        // frame anchor the new session's clock or reach its sample subscribers.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var samples = Collect(ai0);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+        host.OnRaw = () =>
+        {
+            host.OnRaw = null;
+            decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+        };
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+        Assert.Equal(new[] { "raw" }, host.Calls);
+        Assert.Empty(samples);
+
+        // The new session's first frame anchors its clock, not the old one: no gap is reported
+        // for the jump from 1000 to 50_000 ticks.
+        decoder.ProcessFrame(AnalogFrame(50_000, 2f));
+        Assert.Equal(new[] { "raw", "raw", "decoded" }, host.Calls);
+        Assert.Equal(new[] { 50_000u }, samples.ConvertAll(sample => sample.DeviceTimestamp!.Value));
+    }
+
+    [Fact]
+    public void SingleFrame_RestartFromAGapHandler_NoSamplesAndNoDecodedEvent()
+    {
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var samples = Collect(ai0);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        for (uint ts = 1000; ts <= 11_000; ts += 1000)
+        {
+            decoder.ProcessFrame(AnalogFrame(ts, 1f));
+        }
+        host.OnGap = () => decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        host.Calls.Clear();
+        samples.Clear();
+
+        decoder.ProcessFrame(AnalogFrame(16_000, 2f)); // a gap: four periods missing
+
+        Assert.Equal(new[] { "raw", "gap" }, host.Calls);
+        Assert.Empty(samples);
+    }
+
     #endregion
 
     #region Helpers
@@ -1450,9 +1543,18 @@ public class StreamFrameDecoderTests
         {
             Calls.Add("gap");
             LastGap = e;
+            OnGap?.Invoke();
         }
 
-        public void RaiseRawStreamFrame(DaqifiOutMessage message) => Calls.Add("raw");
+        public Action? OnRaw { get; set; }
+
+        public Action? OnGap { get; set; }
+
+        public void RaiseRawStreamFrame(DaqifiOutMessage message)
+        {
+            Calls.Add("raw");
+            OnRaw?.Invoke();
+        }
 
         public bool HasStreamFrameDecodedSubscribers { get; set; }
 

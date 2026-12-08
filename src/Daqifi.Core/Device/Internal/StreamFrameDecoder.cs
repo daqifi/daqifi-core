@@ -270,6 +270,10 @@ internal sealed class StreamFrameDecoder
     /// <param name="message">The streaming message from the device.</param>
     internal void ProcessFrame(DaqifiOutMessage message)
     {
+        // Read before anything else: a frame belongs to the session that was running when it
+        // arrived, and a subscriber can end that session partway through delivering it.
+        var generation = Interlocked.Read(ref _sessionGeneration);
+
         if (_host.IsStreaming && _frameGate.IsValidating && _frameGate.IsLeftoverFromPreviousSession(message))
         {
             RaiseStreamFrameDiscarded(
@@ -282,7 +286,7 @@ internal sealed class StreamFrameDecoder
 
         if (_host.IsStreaming && _frameGate.IsAwaitingFirstFramePair)
         {
-            AdmitFirstFrameOfSession(message);
+            AdmitFirstFrameOfSession(message, generation);
             return;
         }
 
@@ -296,7 +300,7 @@ internal sealed class StreamFrameDecoder
             return;
         }
 
-        EmitStreamFrame(message);
+        EmitStreamFrame(message, generation);
     }
 
     /// <summary>
@@ -311,7 +315,8 @@ internal sealed class StreamFrameDecoder
     /// it.
     /// </remarks>
     /// <param name="message">The frame that just arrived.</param>
-    private void AdmitFirstFrameOfSession(DaqifiOutMessage message)
+    /// <param name="generation">The session generation the frame arrived under.</param>
+    private void AdmitFirstFrameOfSession(DaqifiOutMessage message, long generation)
     {
         switch (_frameGate.AdmitFirstFrameOfSession(message, out var heldFrame))
         {
@@ -327,8 +332,7 @@ internal sealed class StreamFrameDecoder
                 return;
 
             default: // StreamFrameAdmission.ReleaseHeldFrameThenThisOne
-                var generation = Interlocked.Read(ref _sessionGeneration);
-                EmitStreamFrame(heldFrame!);
+                EmitStreamFrame(heldFrame!, generation);
                 DeliverSecondOfReleasedPair(message, generation);
                 return;
         }
@@ -369,8 +373,22 @@ internal sealed class StreamFrameDecoder
             return;
         }
 
-        EmitStreamFrame(message);
+        EmitStreamFrame(message, generation);
     }
+
+    /// <summary>
+    /// Whether the session a frame arrived under is still the one running: no stop since, and no
+    /// new session begun.
+    /// </summary>
+    /// <remarks>
+    /// Checked after every subscriber call made while delivering a frame. A handler on the
+    /// consumer thread can stop streaming, or stop and start again, from inside the very frame
+    /// being delivered; what is left of that frame then belongs to an ended session, and nothing
+    /// more of it is delivered.
+    /// </remarks>
+    /// <param name="generation">The session generation the frame arrived under.</param>
+    private bool IsSessionStillRunning(long generation)
+        => _host.IsStreaming && Interlocked.Read(ref _sessionGeneration) == generation;
 
     /// <summary>
     /// Whether this device's firmware is in the range that latches the last frame of a stopped
@@ -402,7 +420,8 @@ internal sealed class StreamFrameDecoder
     /// still anchors the session clock and still feeds gap detection.
     /// </remarks>
     /// <param name="message">The frame to deliver.</param>
-    private void EmitStreamFrame(DaqifiOutMessage message)
+    /// <param name="generation">The session generation the frame arrived under.</param>
+    private void EmitStreamFrame(DaqifiOutMessage message, long generation)
     {
         Interlocked.Increment(ref _admittedStreamFrameCount);
 
@@ -435,10 +454,17 @@ internal sealed class StreamFrameDecoder
             _host.RaiseRawStreamFrame(message);
         }
 
+        // A raw-frame or discard subscriber can end the session from its handler. Decoded now,
+        // the frame would anchor the new session's clock and reach its sample subscribers.
+        if (!IsSessionStillRunning(generation))
+        {
+            return;
+        }
+
         StreamFrameDecodedEventArgs? decoded = null;
         try
         {
-            decoded = DecodeStreamFrame(message, suppressAnalog);
+            decoded = DecodeStreamFrame(message, suppressAnalog, generation);
         }
         catch (Exception ex)
         {
@@ -456,7 +482,10 @@ internal sealed class StreamFrameDecoder
         // Outside the try: the frame is done, and what a subscriber does with it is not a decode
         // failure. The device isolates subscriber exceptions, so nothing here can reach the
         // consumer loop. A frame whose decode threw raises nothing: not all of it was published.
-        if (decoded != null)
+        // Nor does one whose session a subscriber ended while it was being delivered: it is not
+        // the running session's frame, and a handler that replaced its subscriber from the
+        // callback would otherwise be handed the previous session's data.
+        if (decoded != null && IsSessionStillRunning(generation))
         {
             _host.RaiseStreamFrameDecoded(decoded);
         }
@@ -570,7 +599,12 @@ internal sealed class StreamFrameDecoder
     /// <c>null</c> when there is none to report: no subscriber, a warmup frame, or a frame with no
     /// analog or digital payload.
     /// </returns>
-    private StreamFrameDecodedEventArgs? DecodeStreamFrame(DaqifiOutMessage message, bool isWarmupFrame)
+    /// <param name="generation">
+    /// The session generation the frame arrived under. A subscriber that ends that session stops
+    /// the frame's remaining samples.
+    /// </param>
+    private StreamFrameDecodedEventArgs? DecodeStreamFrame(
+        DaqifiOutMessage message, bool isWarmupFrame, long generation)
     {
         var hasFloat = message.AnalogInDataFloat.Count > 0;
         var hasRawAnalog = message.AnalogInData.Count > 0;
@@ -618,12 +652,12 @@ internal sealed class StreamFrameDecoder
 
         if (hasFloat || hasRawAnalog)
         {
-            DecodeAnalog(message, activeAnalog, hostTimestamp, deviceTimestamp, hasFloat, published);
+            DecodeAnalog(message, activeAnalog, hostTimestamp, deviceTimestamp, hasFloat, published, generation);
         }
 
         if (hasDigital)
         {
-            DecodeDigital(message, channels, hostTimestamp, deviceTimestamp, published);
+            DecodeDigital(message, channels, hostTimestamp, deviceTimestamp, published, generation);
         }
 
         return published == null
@@ -736,19 +770,27 @@ internal sealed class StreamFrameDecoder
     /// supported firmware sends; kept because the protocol still defines the float payload.
     /// </param>
     /// <param name="published">Collects each sample once it is published; <c>null</c> for none.</param>
-    private static void DecodeAnalog(
+    /// <param name="generation">The session generation the frame arrived under.</param>
+    private void DecodeAnalog(
         DaqifiOutMessage message,
         AnalogChannel[] activeAnalog,
         DateTime hostTimestamp,
         uint deviceTimestamp,
         bool hasFloat,
-        List<LiveSample>? published)
+        List<LiveSample>? published,
+        long generation)
     {
         var dataCount = hasFloat ? message.AnalogInDataFloat.Count : message.AnalogInData.Count;
         var count = Math.Min(dataCount, activeAnalog.Length);
 
         for (var i = 0; i < count; i++)
         {
+            // A GapDetected or SampleReceived subscriber may have ended the session.
+            if (!IsSessionStillRunning(generation))
+            {
+                return;
+            }
+
             var channel = activeAnalog[i];
             double scaled;
             int? raw;
@@ -791,12 +833,13 @@ internal sealed class StreamFrameDecoder
     /// Channels whose number lies beyond the payload get no sample rather than a bogus "low"
     /// reading.
     /// </summary>
-    private static void DecodeDigital(
+    private void DecodeDigital(
         DaqifiOutMessage message,
         IReadOnlyList<IChannel> channels,
         DateTime hostTimestamp,
         uint deviceTimestamp,
-        List<LiveSample>? published)
+        List<LiveSample>? published,
+        long generation)
     {
         var digitalData = message.DigitalData;
         var bitCount = digitalData.Length * 8;
@@ -812,6 +855,12 @@ internal sealed class StreamFrameDecoder
             if (bitIndex >= bitCount)
             {
                 continue;
+            }
+
+            // A GapDetected or SampleReceived subscriber may have ended the session.
+            if (!IsSessionStillRunning(generation))
+            {
+                return;
             }
 
             var bit = (digitalData[bitIndex / 8] & (1 << (bitIndex % 8))) != 0;
