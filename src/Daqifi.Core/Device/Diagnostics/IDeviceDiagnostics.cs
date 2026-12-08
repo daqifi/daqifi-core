@@ -40,7 +40,8 @@ public interface IDeviceDiagnostics
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>A task that represents the asynchronous operation.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
-    /// <exception cref="DeviceDiagnosticsException">Thrown when the device's error queue reports that it refused the command.</exception>
+    /// <exception cref="DeviceDiagnosticsException">Thrown when the device's error queue reports that it refused the command, or when no error-queue verdict arrived, so whether it was applied is unknown (the command is not resent).</exception>
+    /// <exception cref="DeviceDiagnosticsCorruptedResponseException">Thrown when no verdict could be read because the reply arrived corrupted by an active stream's frames; stop streaming and check the device's state.</exception>
     Task ClearSystemLogAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -53,7 +54,7 @@ public interface IDeviceDiagnostics
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="System.ArgumentException">Thrown when <paramref name="module"/> is null, empty, or contains invalid characters.</exception>
     /// <exception cref="System.ArgumentOutOfRangeException">Thrown when <paramref name="level"/> is not a defined <see cref="DeviceLogLevel"/>.</exception>
-    /// <exception cref="DeviceDiagnosticsException">Thrown when the device rejected the request or returned an unparseable response.</exception>
+    /// <exception cref="DeviceDiagnosticsException">Thrown when the device rejected the request, returned an unparseable response, or sent no error-queue verdict, so whether the level was applied is unknown (the command is not resent).</exception>
     /// <exception cref="DeviceDiagnosticsCorruptedResponseException">Thrown when the reply arrived corrupted by an active stream's frames; stop streaming and query again.</exception>
     Task<LogLevelSetting> SetLogLevelAsync(string module, DeviceLogLevel level, CancellationToken cancellationToken = default);
 
@@ -77,6 +78,8 @@ public interface IDeviceDiagnostics
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>A task that represents the asynchronous operation.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="DeviceDiagnosticsException">Thrown when the device's error queue reports that it refused the command, or when no error-queue verdict arrived, so whether it was applied is unknown (the command is not resent).</exception>
+    /// <exception cref="DeviceDiagnosticsCorruptedResponseException">Thrown when no verdict could be read because the reply arrived corrupted by an active stream's frames; stop streaming and check the device's state.</exception>
     Task TestSystemLogAsync(CancellationToken cancellationToken = default);
 
     /// <summary>

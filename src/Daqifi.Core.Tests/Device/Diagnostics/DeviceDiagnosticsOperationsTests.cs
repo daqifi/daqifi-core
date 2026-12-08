@@ -139,7 +139,7 @@ public partial class DeviceDiagnosticsOperationsTests
     public async Task ClearSystemLogAsync_Ack_Succeeds()
     {
         var host = new FakeHost();
-        host.EnqueueResponse("Log cleared");
+        host.EnqueueResponse("Log cleared", "0,\"No error\"");
         var ops = new DeviceDiagnosticsOperations(host);
 
         await ops.ClearSystemLogAsync();
@@ -163,7 +163,7 @@ public partial class DeviceDiagnosticsOperationsTests
     public async Task TestSystemLogAsync_Ack_Succeeds()
     {
         var host = new FakeHost();
-        host.EnqueueResponse("Added test log messages");
+        host.EnqueueResponse("Added test log messages", "0,\"No error\"");
         var ops = new DeviceDiagnosticsOperations(host);
 
         await ops.TestSystemLogAsync();
@@ -191,7 +191,7 @@ public partial class DeviceDiagnosticsOperationsTests
     public async Task SetLogLevelAsync_ValidEcho_ReturnsParsedSetting()
     {
         var host = new FakeHost();
-        host.EnqueueResponse("STREAM: 2 (ceiling 3)");
+        host.EnqueueResponse("STREAM: 2 (ceiling 3)", "0,\"No error\"");
         var ops = new DeviceDiagnosticsOperations(host);
 
         var setting = await ops.SetLogLevelAsync("STREAM", DeviceLogLevel.Info);
@@ -228,7 +228,7 @@ public partial class DeviceDiagnosticsOperationsTests
     public async Task SetLogLevelAsync_UnparseableEcho_Throws()
     {
         var host = new FakeHost();
-        host.EnqueueResponse("not a level echo");
+        host.EnqueueResponse("not a level echo", "0,\"No error\"");
         var ops = new DeviceDiagnosticsOperations(host);
 
         await Assert.ThrowsAsync<DeviceDiagnosticsException>(() => ops.SetLogLevelAsync("STREAM", DeviceLogLevel.Info));
@@ -240,7 +240,7 @@ public partial class DeviceDiagnosticsOperationsTests
         // Checked after the rejection check but before the parse -- a mangled echo would otherwise
         // fail the parse with a less useful message.
         var host = new FakeHost();
-        host.EnqueueResponse("STR\u0001EAM: 2 (ceiling 3)");
+        host.EnqueueResponse("STR\u0001EAM: 2 (ceiling 3)", "0,\"No error\"");
         var ops = new DeviceDiagnosticsOperations(host);
 
         await Assert.ThrowsAsync<DeviceDiagnosticsCorruptedResponseException>(

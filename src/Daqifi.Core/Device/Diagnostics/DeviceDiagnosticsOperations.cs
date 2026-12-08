@@ -276,11 +276,10 @@ internal sealed class DeviceDiagnosticsOperations : IDeviceDiagnostics
     /// query sent between them cannot fail on its own.
     /// </para>
     /// <para>
-    /// When no verdict arrives at all — a reply mangled by stream frames (#537), or a device that
-    /// said nothing — the outcome is unknown, and the method falls back to the rule it used before
-    /// the queue was read: a response made only of error/status text is a failure, anything else
-    /// is not. That keeps a mangled reply from being reported as a failure that did not happen,
-    /// and makes this no stricter than it was on a device that answers nothing.
+    /// When no usable verdict arrives at all — a reply mangled by stream frames (#537), or a device
+    /// that said nothing — the outcome is unknown, and that is reported rather than treated as a
+    /// success: see <see cref="ThrowOutcomeUnknown"/>. The command is not sent again, because it
+    /// may already have taken effect.
     /// </para>
     /// </remarks>
     private async Task<IReadOnlyList<string>> ExecuteConfirmedAsync(
@@ -323,7 +322,7 @@ internal sealed class DeviceDiagnosticsOperations : IDeviceDiagnostics
 
         if (!verdict.Answered)
         {
-            ThrowIfErrorOnlyResponse(0, lines, operation);
+            ThrowOutcomeUnknown(lines, operation);
         }
 
         return lines;
@@ -343,6 +342,32 @@ internal sealed class DeviceDiagnosticsOperations : IDeviceDiagnostics
     /// timeout — has to cover the gap between it and the queue reply.
     /// </summary>
     private static readonly TimeSpan ConfirmationCompletionTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Throws because a confirmed setting got no usable verdict from the error queue, so whether the
+    /// device applied it is unknown. A reply with stream frames welded into it (#537) throws
+    /// <see cref="DeviceDiagnosticsCorruptedResponseException"/>, since stopping the stream is what
+    /// lets a retry succeed; any other reply (including none at all) throws
+    /// <see cref="DeviceDiagnosticsException"/>. Either way the raw reply is preserved, and the
+    /// command is not replayed: it may already have taken effect.
+    /// </summary>
+    private static void ThrowOutcomeUnknown(IReadOnlyList<string> lines, string operation)
+    {
+        const string unknown = "the device did not confirm whether the command was applied, so it may or may not have "
+            + "taken effect. Check the device's state before sending it again.";
+
+        if (ScpiResponseClassifier.ContainsBinaryCorruptedLine(lines))
+        {
+            throw new DeviceDiagnosticsCorruptedResponseException(
+                $"The reply to the attempt to {operation} arrived with binary streaming data welded into it, "
+                + $"and {unknown} Stop streaming first.",
+                lines);
+        }
+
+        throw new DeviceDiagnosticsException(
+            $"No error-queue verdict arrived for the attempt to {operation}: {unknown}",
+            lines);
+    }
 
     /// <summary>
     /// Throws a <see cref="DeviceDiagnosticsCorruptedResponseException"/> when the device's reply
@@ -370,8 +395,9 @@ internal sealed class DeviceDiagnosticsOperations : IDeviceDiagnostics
     /// </para>
     /// <para>
     /// <see cref="ClearSystemLogAsync"/> and <see cref="TestSystemLogAsync"/> answer with a short
-    /// ack, not a result. The command still ran; failing them over a mangled ack would report a
-    /// failure that did not happen.
+    /// ack, not a result, so a mangled ack alone does not fail them: their outcome is the error
+    /// queue's verdict, and only a missing or mangled verdict fails them (see
+    /// <see cref="ThrowOutcomeUnknown"/>).
     /// </para>
     /// <para>
     /// Not retried either: the interference lasts as long as the stream does, so a second
