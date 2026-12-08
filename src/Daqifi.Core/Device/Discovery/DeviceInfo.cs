@@ -15,9 +15,28 @@ namespace Daqifi.Core.Device.Discovery;
 public sealed record DeviceInfo : IDeviceInfo
 {
     /// <summary>
-    /// Gets the device name/hostname.
+    /// Gets display text for the device. Its source depends on the finder; see
+    /// <see cref="IDeviceInfo.Name"/>.
     /// </summary>
     public string Name { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Gets the name the device owner gave the device, or null when the device reported none.
+    /// See <see cref="IDeviceInfo.FriendlyName"/>.
+    /// </summary>
+    public string? FriendlyName { get; init; }
+
+    /// <summary>
+    /// Gets the part number the device reported during discovery, or null when it reported none.
+    /// See <see cref="IDeviceInfo.PartNumber"/>.
+    /// </summary>
+    public string? PartNumber { get; init; }
+
+    /// <summary>
+    /// Gets the network host name the device reported during discovery, or null when it reported
+    /// none. See <see cref="IDeviceInfo.HostName"/>.
+    /// </summary>
+    public string? HostName { get; init; }
 
     /// <summary>
     /// Gets the device serial number.
@@ -80,6 +99,12 @@ public sealed record DeviceInfo : IDeviceInfo
     /// if it could not be resolved. See <see cref="IDeviceInfo.LocationKey"/>.
     /// </summary>
     public string? LocationKey { get; init; }
+
+    /// <summary>
+    /// Returns <paramref name="value"/>, or null when it is null, empty or only white space. A
+    /// protobuf string field that the device did not send reads as empty, not null.
+    /// </summary>
+    internal static string? Reported(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
     /// <summary>
     /// Returns a string representation of the device info.

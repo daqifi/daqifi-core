@@ -62,10 +62,12 @@ public class StreamFrameDecoderTests
     }
 
     [Fact]
-    public void SuppressedWarmupFrame_IsNotReRaised_ButItsDigitalPayloadStillDecodes()
+    public void SuppressedWarmupFrame_IsNotReRaised_AndYieldsNoSamples_DigitalIncluded()
     {
         // A short-analog leading frame is unusable to raw consumers (they read AnalogInData straight
-        // off it), so it is withheld — but withholding the whole frame would lose digital edges.
+        // off it), so it is withheld. Its digital payload is withheld too (#1093): decoding it alone
+        // would start the session with a digital-only time point, and the same digital state
+        // arrives one sample period later in the first full frame.
         var host = new FakeHost { IsStreaming = true };
         var ai0 = host.AddAnalog(0, enabled: true);
         var ai1 = host.AddAnalog(1, enabled: true);
@@ -80,7 +82,7 @@ public class StreamFrameDecoderTests
         Assert.Equal(new[] { "discard" }, host.Calls); // no "raw"
         Assert.Null(ai0.ActiveSample);
         Assert.Null(ai1.ActiveSample);
-        Assert.Equal(1.0, di0.ActiveSample!.Value);
+        Assert.Null(di0.ActiveSample);
     }
 
     [Fact]
