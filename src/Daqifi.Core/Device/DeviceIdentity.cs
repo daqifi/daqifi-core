@@ -194,6 +194,12 @@ public sealed class DeviceIdentity
     /// and no leading zero. A 16-digit text with leading zeros is usually a hex serial already, and
     /// reading it as decimal would give the serial of a different device.
     /// </para>
+    /// <para>
+    /// The result is for display. Do not give it to <see cref="Create"/> or compare it with
+    /// <see cref="Matches"/>: those read an all-digit text as decimal first, so
+    /// <c>"0000000000000400"</c> (board 1024) would match board 400. Read hex text back with
+    /// <see cref="TryParseSerialHex"/> first.
+    /// </para>
     /// </remarks>
     /// <param name="decimalSerial">The decimal serial number, for example from <see cref="SerialNumber"/>.</param>
     /// <returns>

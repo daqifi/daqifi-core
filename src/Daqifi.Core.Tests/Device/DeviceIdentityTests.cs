@@ -322,12 +322,20 @@ public class DeviceIdentityTests
     }
 
     [Fact]
-    public void FormatSerialHex_TheHexForm_MatchesTheDecimalIdentity()
+    public void TryParseSerialHex_OfTheDisplayText_IsTheIdentityToMatchWith()
     {
-        // The formatted text is the capability-document form that Matches already reads as hex.
-        var hex = DeviceIdentity.FormatSerialHex("12345678901234567890");
+        // The hex text is for display. Matches reads an all-digit text as decimal first, so the
+        // display text of board 1024 ("0000000000000400") would match board 400. Parsing it back
+        // first gives the identity of the right board.
+        var board1024 = DeviceIdentity.Create("1024");
+        var board400 = DeviceIdentity.Create("400");
+        var displayText = DeviceIdentity.FormatSerialHex("1024");
 
-        Assert.True(DeviceIdentity.Create(hex).Matches(DeviceIdentity.Create("12345678901234567890")));
+        Assert.True(DeviceIdentity.TryParseSerialHex(displayText, out var decimalSerial));
+        var parsed = DeviceIdentity.Create(decimalSerial);
+
+        Assert.True(parsed.Matches(board1024));
+        Assert.False(parsed.Matches(board400));
     }
 
     #endregion
