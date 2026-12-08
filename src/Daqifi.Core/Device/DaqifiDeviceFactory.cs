@@ -282,6 +282,7 @@ public static class DaqifiDeviceFactory
             InitializeDevice = effectiveOptions.InitializeDevice,
             ChannelPopulationTimeout = effectiveOptions.ChannelPopulationTimeout,
             PreserveActiveStream = effectiveOptions.PreserveActiveStream,
+            ConsoleKeepAliveInterval = effectiveOptions.ConsoleKeepAliveInterval,
             Logger = effectiveOptions.Logger
         };
     }
@@ -399,6 +400,12 @@ public static class DaqifiDeviceFactory
             // Read by InitializeAsync below; set before Connect so it is never observed
             // half-applied.
             device.PreserveActiveStream = options.PreserveActiveStream;
+
+            // Also before Connect: the session's keep-alive starts with the interval it finds.
+            if (options.ConsoleKeepAliveInterval is { } keepAliveInterval)
+            {
+                device.ConsoleKeepAliveInterval = keepAliveInterval;
+            }
 
             // Step 3: Connect the device (starts message producers/consumers)
             await device.ConnectAsync(cancellationToken).ConfigureAwait(false);

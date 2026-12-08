@@ -22,3 +22,7 @@ Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.get -> bool
 Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.init -> void
 Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
 Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.DaqifiStreamingDevice.ConsoleKeepAliveInterval.get -> System.TimeSpan
+Daqifi.Core.Device.DaqifiStreamingDevice.ConsoleKeepAliveInterval.set -> void
+Daqifi.Core.Device.DeviceConnectionOptions.ConsoleKeepAliveInterval.get -> System.TimeSpan?
+Daqifi.Core.Device.DeviceConnectionOptions.ConsoleKeepAliveInterval.set -> void
