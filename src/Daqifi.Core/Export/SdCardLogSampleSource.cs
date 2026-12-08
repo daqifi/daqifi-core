@@ -247,8 +247,9 @@ public sealed class SdCardLogSampleSource : ISampleSource
         {
             SampleCount++;
 
-            var ticks = entry.Timestamp.Ticks;
-            var kind = entry.Timestamp.Kind;
+            // Converted once per entry, so every column of the entry carries the same stamp.
+            var stamp = SampleRow.At(entry.Timestamp, _digitalKey, entry.DigitalData);
+            var ticks = stamp.TimestampTicks;
 
             // Mirrors the exporter's own flush rule — a new line whenever the timestamp changes —
             // so the count matches the file line for line.
@@ -274,10 +275,10 @@ public sealed class SdCardLogSampleSource : ISampleSource
             var mapped = Math.Min(values.Count, _analogKeys.Length);
             for (var i = 0; i < mapped; i++)
             {
-                yield return new SampleRow(ticks, _analogKeys[i], values[i]) { TimestampKind = kind };
+                yield return stamp with { ChannelKey = _analogKeys[i], Value = values[i] };
             }
 
-            yield return new SampleRow(ticks, _digitalKey, entry.DigitalData) { TimestampKind = kind };
+            yield return stamp;
         }
     }
 }

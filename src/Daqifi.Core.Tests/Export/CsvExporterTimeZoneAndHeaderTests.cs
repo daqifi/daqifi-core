@@ -196,18 +196,56 @@ public class CsvExporterTimeZoneAndHeaderTests
     }
 
     [Fact]
-    public async Task LiveStreamSampleSource_CarriesTheKindOfTheSampleTimestamp()
+    public async Task LiveStreamSampleSource_HandsOverALocalTimestampAsUtc_AndKeepsAUtcOne()
     {
+        var local = DateTime.SpecifyKind(Clock, DateTimeKind.Local);
+        var utc = DateTime.SpecifyKind(Clock.AddSeconds(1), DateTimeKind.Utc);
         var channel = new AnalogChannel(0) { Name = "AI0" };
         var source = new LiveStreamSampleSource(
             Stream(
-                new LiveSample(channel, new DataSample { Timestamp = DateTime.SpecifyKind(Clock, DateTimeKind.Local) }),
-                new LiveSample(channel, new DataSample { Timestamp = DateTime.SpecifyKind(Clock.AddSeconds(1), DateTimeKind.Utc) })),
+                new LiveSample(channel, new DataSample { Timestamp = local }),
+                new LiveSample(channel, new DataSample { Timestamp = utc })),
             [channel], "Nq1", "SN1");
 
         var rows = await ToListAsync(source.StreamSamplesAsync());
 
-        Assert.Equal([DateTimeKind.Local, DateTimeKind.Utc], rows.Select(r => r.TimestampKind));
+        Assert.Equal([DateTimeKind.Utc, DateTimeKind.Utc], rows.Select(r => r.TimestampKind));
+        Assert.Equal([local.ToUniversalTime().Ticks, utc.Ticks], rows.Select(r => r.TimestampTicks));
+    }
+
+    // 2026-11-01 07:30Z and 08:30Z are both 01:30 on a US Mountain clock: the hour that repeats
+    // when daylight-saving time ends. On a host in such a zone (the bench Mac is), a local
+    // DateTime remembers which 01:30 it is, but its ticks do not, so a source that hands over
+    // local ticks moves the first one an hour late. On a host without DST these pass trivially.
+    public static TheoryData<int> FallBackMinutesPastMidnightUtc => new() { 7 * 60 + 30, 8 * 60 + 30 };
+
+    [Theory]
+    [MemberData(nameof(FallBackMinutesPastMidnightUtc))]
+    public async Task LiveStreamSampleSource_LocalTimeInTheRepeatedHour_KeepsItsInstant(int minutesUtc)
+    {
+        var instant = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc).AddMinutes(minutesUtc);
+        var channel = new AnalogChannel(0) { Name = "AI0" };
+        var source = new LiveStreamSampleSource(
+            Stream(new LiveSample(channel, new DataSample { Timestamp = instant.ToLocalTime(), Value = 1 })),
+            [channel], "Nq1", "SN1");
+
+        var lines = await ExportLinesAsync(source, new CsvExportOptions { TimeZone = TimeZoneInfo.Utc });
+
+        Assert.StartsWith(instant.ToString("yyyy-MM-ddTHH:mm:ss.fffffff", CultureInfo.InvariantCulture) + "+00:00,", lines[1]);
+    }
+
+    [Theory]
+    [MemberData(nameof(FallBackMinutesPastMidnightUtc))]
+    public async Task SdCardLogSampleSource_LocalTimeInTheRepeatedHour_KeepsItsInstant(int minutesUtc)
+    {
+        var instant = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc).AddMinutes(minutesUtc);
+        var source = new SdCardLogSampleSource(
+            Stream(new SdCardLogEntry { Timestamp = instant.ToLocalTime(), AnalogValues = [1.0], DigitalData = 0, AnalogTimestamps = null }),
+            analogChannelCount: 1, "Nq1", "SN1");
+
+        var lines = await ExportLinesAsync(source, new CsvExportOptions { TimeZone = TimeZoneInfo.Utc });
+
+        Assert.StartsWith(instant.ToString("yyyy-MM-ddTHH:mm:ss.fffffff", CultureInfo.InvariantCulture) + "+00:00,", lines[1]);
     }
 
     [Fact]
