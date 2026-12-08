@@ -462,6 +462,68 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         Assert.Equal([TransparentOff, RebootCommand], sent.TakeLast(2));
     }
 
+    [Fact]
+    public async Task Entry_WhenTheDeadlineCutsACheckAfterAnAcceptedApply_LeavesTheBridgeInsteadOfRebooting()
+    {
+        // Three applies refused, the fourth accepted and answered once, then the bridge comes up.
+        // The deadline lands while the first silent check is still waiting out its response
+        // window, so the entry never learned whether the console kept answering (#879 review).
+        // A reboot sent straight after the transparent-mode exit would reach a console that is
+        // not back yet, and the board would stay bridged.
+        var device = new BridgeConsoleDevice
+        {
+            EntryRefusals = 3,
+            AnsweredReadsBeforeBridge = 1,
+            QuietReadsWaitForTheirTimeout = true,
+            ConsoleRestoreDelay = TimeSpan.FromMilliseconds(30),
+        };
+        var logger = new ListLogger();
+        var runner = SucceedingRunner();
+        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(200));
+        options.WifiConsoleProbeTimeout = TimeSpan.FromMilliseconds(400);
+        options.PostUsbTransparentModeExitDelay = TimeSpan.FromMilliseconds(60);
+
+        var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(CreateUpdater(options, runner, logger), device));
+
+        Assert.Equal(FirmwareUpdateState.PreparingDevice, ex.FailedState);
+        Assert.Equal(0, runner.RunCount);
+        Assert.Equal(1, device.EntriesAccepted);
+
+        // Recovery saw the bridge with a check of its own and left it, confirmed.
+        Assert.DoesNotContain(RebootCommand, device.SentCommands);
+        Assert.Equal(1, device.ExitsAccepted);
+        Assert.False(device.IsBridged);
+        Assert.Contains(
+            logger.Entries,
+            entry => entry.Message.Contains("WiFi bridge exit confirmed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Cancel_BeforeTheBridgeIsConfirmed_WhenTheWatchIsCutOff_ReportsTheStateUnconfirmed()
+    {
+        // A check that outruns its own response window cannot say whether the bridge came up, so
+        // recovery must not claim it rebooted the board: it reports the state as unconfirmed.
+        using var cancel = new CancellationTokenSource();
+        var device = new HangingReadDevice(cancel);
+        var logger = new ListLogger();
+        var runner = SucceedingRunner();
+        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(100));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => RunUpdateAsync(CreateUpdater(options, runner, logger), device, cancel.Token));
+
+        Assert.Equal(0, runner.RunCount);
+        Assert.Contains(
+            logger.Entries,
+            entry => entry.Level == LogLevel.Warning
+                     && entry.Message.Contains("could not tell whether the WiFi bridge came up", StringComparison.Ordinal)
+                     && entry.Message.Contains("power cycle", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            logger.Entries,
+            entry => entry.Message.Contains("Rebooted it", StringComparison.Ordinal));
+    }
+
     // ---------------------------------------------------------------------------------------
     // The device's query path
     // ---------------------------------------------------------------------------------------
@@ -566,6 +628,7 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         private bool _bridged;
         private bool _consoleQuiet;
         private int _readsBeforeBridge;
+        private long _consoleQuietUntil;
 
         public BridgeConsoleDevice()
             : base("COM7")
@@ -588,6 +651,22 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         /// <summary>Whether the transparent-mode exit hands the console back.</summary>
         public bool TransparentExitRestoresConsole { get; set; } = true;
 
+        /// <summary>
+        /// How long the console stays quiet after the transparent-mode exit before it answers
+        /// again. Commands sent in that window still go to the WINC and the firmware never sees
+        /// them, a reboot included.
+        /// </summary>
+        public TimeSpan ConsoleRestoreDelay { get; set; }
+
+        /// <summary>
+        /// Whether a read the console does not answer waits out its whole response window, as a
+        /// real read does, instead of reporting silence at once.
+        /// </summary>
+        public bool QuietReadsWaitForTheirTimeout { get; set; }
+
+        /// <summary>Whether the device is still in the bridge.</summary>
+        public bool IsBridged => _bridged;
+
         /// <summary>Called with the running count of error-queue reads, before each is answered.</summary>
         public Action<int>? OnErrorQuery { get; set; }
 
@@ -601,21 +680,35 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         /// <summary>A console that is quiet from the start, as if the device were already bridged.</summary>
         public void StartQuiet() => _consoleQuiet = true;
 
-        public Task<int?> ReadErrorCodeAsync(TimeSpan responseTimeout, CancellationToken cancellationToken)
+        public async Task<int?> ReadErrorCodeAsync(TimeSpan responseTimeout, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!IsConnected)
             {
-                return Task.FromException<int?>(new IOException("Simulated read on a disconnected device."));
+                throw new IOException("Simulated read on a disconnected device.");
             }
 
             SentCommands.Add(ErrorQuery);
             ErrorQueries++;
             OnErrorQuery?.Invoke(ErrorQueries);
 
-            if (_consoleQuiet)
+            var code = Answer();
+            if (code is null && QuietReadsWaitForTheirTimeout)
             {
-                return Task.FromResult<int?>(null);
+                await Task.Delay(responseTimeout, cancellationToken).ConfigureAwait(false);
+            }
+
+            return code;
+        }
+
+        /// <summary>Quiet in transparent mode, and for the restore window after leaving it.</summary>
+        private bool ConsoleIsQuiet => _consoleQuiet || Stopwatch.GetTimestamp() < _consoleQuietUntil;
+
+        private int? Answer()
+        {
+            if (ConsoleIsQuiet)
+            {
+                return null;
             }
 
             if (_entryPending && _readsBeforeBridge >= 0)
@@ -625,13 +718,13 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
                     _entryPending = false;
                     _bridged = true;
                     _consoleQuiet = true;
-                    return Task.FromResult<int?>(null);
+                    return null;
                 }
 
                 _readsBeforeBridge--;
             }
 
-            return Task.FromResult<int?>(_errorQueue.Count > 0 ? _errorQueue.Dequeue() : 0);
+            return _errorQueue.Count > 0 ? _errorQueue.Dequeue() : 0;
         }
 
         private void Observe(string command)
@@ -642,13 +735,21 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
             }
             else if (command == TransparentOff)
             {
-                if (TransparentExitRestoresConsole)
+                if (TransparentExitRestoresConsole && _consoleQuiet)
                 {
                     _consoleQuiet = false;
+                    _consoleQuietUntil = Stopwatch.GetTimestamp()
+                                         + (long)(ConsoleRestoreDelay.TotalSeconds * Stopwatch.Frequency);
                 }
             }
             else if (command == RebootCommand)
             {
+                if (ConsoleIsQuiet)
+                {
+                    // Transparent mode: the reboot goes to the WINC, and the firmware never sees it.
+                    return;
+                }
+
                 Reboots++;
                 _errorQueue.Clear();
                 _requested = _entryPending = _bridged = _consoleQuiet = false;
@@ -661,7 +762,7 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
 
         private void OnApply()
         {
-            if (_consoleQuiet)
+            if (ConsoleIsQuiet)
             {
                 // Transparent mode: the bytes go to the WINC, and the firmware never sees them.
                 return;
@@ -698,6 +799,36 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
                 _readsBeforeBridge = AnsweredReadsBeforeBridge ?? -1;
                 EntriesAccepted++;
             }
+        }
+    }
+
+    /// <summary>
+    /// A device whose console answers the drain and the entry apply, is canceled right after, and
+    /// then hangs every later read past its response window until the read is canceled.
+    /// </summary>
+    private sealed class HangingReadDevice(CancellationTokenSource cancel)
+        : FakeStreamingDevice("COM7"), IErrorQueueReader
+    {
+        private int _reads;
+
+        public async Task<int?> ReadErrorCodeAsync(TimeSpan responseTimeout, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            SentCommands.Add(ErrorQuery);
+            _reads++;
+            if (_reads <= 2)
+            {
+                // 1 = the drain before the apply, 2 = the apply's answer (accepted).
+                if (_reads == 2)
+                {
+                    cancel.Cancel();
+                }
+
+                return 0;
+            }
+
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return null;
         }
     }
 

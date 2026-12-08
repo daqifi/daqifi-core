@@ -1048,11 +1048,13 @@ internal sealed class WifiModuleUpdater
     /// instead (#879). From <see cref="LanUpdateModeProgress.BridgeEntryPending"/> the console is
     /// watched for up to <see cref="FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout"/>:
     /// if it goes quiet, a bridge came up and is left as below; if it answers throughout, no bridge
-    /// came, and the device gets the <see cref="LanUpdateModeProgress.UpdateRequested"/> reboot. A
+    /// came, and the device gets the <see cref="LanUpdateModeProgress.UpdateRequested"/> reboot. If
+    /// a check outruns its own response window so the watch cannot tell, the transparent-mode exit
+    /// and the reboot both go out and the warning says neither is confirmed. A
     /// bridge is left by sending the exit until the firmware accepts it and the console still
     /// answers afterwards (<c>LeaveBridgeConfirmedAsync</c>); when the budget runs out first, the
     /// warning says the device needs a power cycle. Each of the two steps can spend the budget
-    /// once, on top of the reconnect budget.
+    /// once (the watch plus one last pause and check), on top of the reconnect budget.
     /// </para>
     /// The fallback's waits for any other device are not cancelled and do not read the device state
     /// back: the caller's token is already cancelled on the path that needs
@@ -1124,27 +1126,41 @@ internal sealed class WifiModuleUpdater
             // apply leaves it, so it gets that state's reboot below.
             if (progress == LanUpdateModeProgress.BridgeEntryPending && console != null)
             {
-                // Bounded by a deadline as well as checked against the budget, so a slow read or a
-                // long pace cannot carry the watch past it. A watch cut off by the deadline saw no
-                // quiet console, which the reboot below covers either way.
-                bool quiet;
-                using (var watchDeadline = new CancellationTokenSource(Options.WifiBridgeConfirmationTimeout))
+                // Checked against the budget, and bounded by a deadline that leaves room for the
+                // last pause and check to finish, so the watch ends on a check's own answer. The
+                // deadline only cuts a read that outruns its own response window, and then nothing
+                // says whether the bridge came up (#879 review).
+                bool? quiet;
+                var watchBudget = Options.WifiBridgeConfirmationTimeout;
+                using (var watchDeadline = new CancellationTokenSource(
+                           watchBudget + Options.PostWifiBridgeEntryDelay + Options.WifiConsoleProbeTimeout))
                 {
                     try
                     {
-                        quiet = await WaitForQuietConsoleAsync(
-                                console,
-                                Options.WifiBridgeConfirmationTimeout,
-                                watchDeadline.Token)
+                        quiet = await WaitForQuietConsoleAsync(console, watchBudget, watchDeadline.Token)
                             .ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) when (watchDeadline.IsCancellationRequested)
                     {
-                        quiet = false;
+                        quiet = null;
                     }
                 }
 
-                if (quiet)
+                if (quiet is null)
+                {
+                    // Best effort for both possible states: the transparent-mode exit hands a
+                    // bridged console back, and the reboot clears a request that is still held.
+                    // Neither can be confirmed, so the warning says so.
+                    device.Send(ScpiMessageProducer.SetUsbTransparencyMode(false));
+                    device.Send(ScpiMessageProducer.RebootDevice);
+                    Logger.LogWarning(
+                        "After a failed WiFi module update Core could not tell whether the WiFi bridge came up: a " +
+                        "console check outran its response window. Sent the transparent-mode exit and a reboot, " +
+                        "neither confirmed. The device may still be in USB-transparent bridge mode and need a power cycle.");
+                    return;
+                }
+
+                if (quiet.Value)
                 {
                     Logger.LogInformation(
                         "The WiFi bridge came up after the WiFi module update failed; leaving it again.");
@@ -1155,7 +1171,7 @@ internal sealed class WifiModuleUpdater
                     Logger.LogInformation(
                         "The WiFi bridge never came up after the WiFi module update failed: the console kept " +
                         "answering for {Budget}.",
-                        Options.WifiBridgeConfirmationTimeout);
+                        watchBudget);
                     progress = LanUpdateModeProgress.UpdateRequested;
                 }
             }
@@ -1331,10 +1347,14 @@ internal sealed class WifiModuleUpdater
     /// <para>
     /// Throws <see cref="TimeoutException"/> when
     /// <see cref="FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout"/> runs out first, so
-    /// the flash tool never starts against a device that is not bridged. The progress then reads
-    /// <see cref="LanUpdateModeProgress.UpdateRequested"/>: the console answered for the whole
-    /// budget, so no bridge exists, and recovery reboots the device to clear the request flag
-    /// (a transition still queued by a host-shortened budget is cleared by the same reboot).
+    /// the flash tool never starts against a device that is not bridged. When the console answered
+    /// every check for the whole budget the progress reads
+    /// <see cref="LanUpdateModeProgress.UpdateRequested"/>: no bridge exists, and recovery reboots
+    /// the device to clear the request flag (a transition still queued by a host-shortened budget
+    /// is cleared by the same reboot). When the deadline cut off a check or a pause after an
+    /// accepted apply, nothing says whether the bridge came up, so the progress stays
+    /// <see cref="LanUpdateModeProgress.BridgeEntryPending"/> and recovery watches the console
+    /// itself before it chooses between the exit and the reboot.
     /// </para>
     /// </remarks>
     private async Task EnterBridgeConfirmedAsync(
@@ -1357,7 +1377,11 @@ internal sealed class WifiModuleUpdater
         // What the device had last shown, for the failure message and for the progress recovery
         // is left with when the deadline cuts a step off.
         var reason = "its console never reported an empty error queue before LAN:APPLY, so the apply was not sent";
-        var watching = false;
+
+        // Set only when the console answered every check after an accepted apply until the budget
+        // ran out. A check or pause the deadline cut off proves nothing about the bridge, so the
+        // progress then stays BridgeEntryPending and recovery checks for itself (#879 review).
+        var answeredThroughout = false;
 
         try
         {
@@ -1403,12 +1427,16 @@ internal sealed class WifiModuleUpdater
                 {
                     // Accepted. The firmware may defer the transition by its station retry
                     // backoff, so wait for the console to go quiet rather than for a fixed time.
-                    watching = true;
                     reason = "it accepted LAN:APPLY but its console kept answering";
                     await PaceAsync(token).ConfigureAwait(false);
                     var remaining = budget - clock.Elapsed;
-                    if (remaining > TimeSpan.Zero
-                        && await WaitForQuietConsoleAsync(console, remaining, token).ConfigureAwait(false))
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        // No check fit after the pause: only the apply's own answer was seen.
+                        break;
+                    }
+
+                    if (await WaitForQuietConsoleAsync(console, remaining, token).ConfigureAwait(false))
                     {
                         reportProgress(LanUpdateModeProgress.BridgeEntered);
                         Logger.LogInformation(
@@ -1417,6 +1445,7 @@ internal sealed class WifiModuleUpdater
                         return;
                     }
 
+                    answeredThroughout = true;
                     break;
                 }
 
@@ -1432,13 +1461,15 @@ internal sealed class WifiModuleUpdater
         }
         catch (OperationCanceledException) when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            // The budget ran out mid-step. A read after the apply that was cut off leaves the
-            // progress at BridgeEntryPending, and recovery then watches for a late bridge.
+            // The budget ran out mid-step. A read or pause after an accepted apply that was cut
+            // off leaves the progress at BridgeEntryPending, and recovery then watches the console
+            // itself for a late bridge.
         }
 
-        // The console answered for the whole budget, which is longer than the firmware's longest
-        // deferral: no bridge exists. See the remarks for why this is the progress recovery needs.
-        if (watching)
+        // The console answered every check for the whole budget, which is longer than the
+        // firmware's longest deferral: no bridge exists. See the remarks for why this is the
+        // progress recovery needs.
+        if (answeredThroughout)
         {
             reportProgress(LanUpdateModeProgress.UpdateRequested);
         }
