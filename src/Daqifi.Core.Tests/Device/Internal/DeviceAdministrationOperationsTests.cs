@@ -174,7 +174,104 @@ public class DeviceAdministrationOperationsTests
         var identifying = await new DeviceAdministrationOperations(host).GetIdentifyAsync();
 
         Assert.Equal(expected, identifying);
-        Assert.Equal(new[] { "ensure:Identify", "exchange", "send:SYSTem:IDENtify?" }, host.Calls);
+        Assert.Equal(
+            new[]
+            {
+                "ensure:Identify", "exclusive:enter", "drain:16", "exchange",
+                "send:SYSTem:IDENtify?", "send:SYSTem:ERRor?", "exclusive:exit",
+            },
+            host.Calls);
+    }
+
+    public static TheoryData<string[], bool> IdentifyAnswersWithAVerdict => new()
+    {
+        { new[] { "1", "0,\"No error\"" }, true },
+        { new[] { "0", "0,\"No error\"" }, false },
+        { new[] { "SYSTem:IDENtify?", "1", "SYSTem:ERRor?", "0,\"No error\"" }, true },
+    };
+
+    [Theory]
+    [MemberData(nameof(IdentifyAnswersWithAVerdict))]
+    public async Task GetIdentifyAsync_WhenTheQueueReportsNoError_ReadsTheAnswer(string[] response, bool expected)
+    {
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            SupportedFeatures = { DeviceFeature.Identify },
+            ExchangeResponse = response,
+        };
+
+        Assert.Equal(expected, await new DeviceAdministrationOperations(host).GetIdentifyAsync());
+        Assert.Equal(TimeSpan.FromSeconds(1), host.LastCompletionTimeout);
+    }
+
+    public static TheoryData<string[]> IdentifyUndefinedHeader => new()
+    {
+        // Today's firmware: the volunteered line, then the queue's reply.
+        { new[] { "**ERROR: -113, \"Undefined header\"", "-113,\"Undefined header\"" } },
+        // Strict SCPI firmware (daqifi-nyquist-firmware#1274): the queue only.
+        { new[] { "-113,\"Undefined header\"" } },
+    };
+
+    [Theory]
+    [MemberData(nameof(IdentifyUndefinedHeader))]
+    public async Task GetIdentifyAsync_WhenTheQueueSaysUndefinedHeader_ThrowsFeatureNotSupported(string[] response)
+    {
+        // Issue #1146: the -113 backstop reads the queue, so it still fires once the firmware stops
+        // volunteering the **ERROR line.
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            SupportedFeatures = { DeviceFeature.Identify },
+            ExchangeResponse = response,
+        };
+
+        var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(
+            () => new DeviceAdministrationOperations(host).GetIdentifyAsync());
+
+        Assert.Equal(DeviceFeature.Identify, ex.Feature);
+    }
+
+    public static TheoryData<string[]> IdentifyExecutionError => new()
+    {
+        { new[] { "**ERROR: -200, \"Execution error\"", "-200,\"Execution error\"" } },
+        { new[] { "-200,\"Execution error\"" } },
+        // A refusal wins over a 1/0 in the same reply: a value printed alongside a queued error is
+        // not one the device stands behind.
+        { new[] { "1", "-200,\"Execution error\"" } },
+    };
+
+    [Theory]
+    [MemberData(nameof(IdentifyExecutionError))]
+    public async Task GetIdentifyAsync_WhenTheQueueReportsAnotherError_ThrowsRejected(string[] response)
+    {
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            SupportedFeatures = { DeviceFeature.Identify },
+            ExchangeResponse = response,
+        };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => new DeviceAdministrationOperations(host).GetIdentifyAsync());
+
+        Assert.Contains("rejected", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("-200", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetIdentifyAsync_WhenAStaleErrorLineArrivesWithACleanVerdict_ReadsTheAnswer()
+    {
+        // The queue was drained first, so its "no error" answers for this query; a volunteered
+        // line arriving late from an earlier command does not make the query a refusal.
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            SupportedFeatures = { DeviceFeature.Identify },
+            ExchangeResponse = new[] { "**ERROR: -200, \"Execution error\"", "1", "0,\"No error\"" },
+        };
+
+        Assert.True(await new DeviceAdministrationOperations(host).GetIdentifyAsync());
     }
 
     [Fact]
@@ -234,7 +331,12 @@ public class DeviceAdministrationOperationsTests
 
         Assert.Equal(DeviceFeature.Identify, ex.Feature);
         Assert.Equal(
-            new[] { "ensure:Identify", "exchange", "send:SYSTem:IDENtify?", "create-unsupported:Identify" },
+            new[]
+            {
+                "ensure:Identify", "exclusive:enter", "drain:16", "exchange",
+                "send:SYSTem:IDENtify?", "send:SYSTem:ERRor?", "exclusive:exit",
+                "create-unsupported:Identify",
+            },
             host.Calls);
     }
 
@@ -385,16 +487,16 @@ public class DeviceAdministrationOperationsTests
     }
 
     /// <summary>
-    /// A device that volunteers <c>**ERROR: ...</c> alongside the command is complaining about that
-    /// command directly, so it is classified from the line itself rather than from the queue reply.
+    /// With no queue reply in the exchange, a volunteered <c>**ERROR: ...</c> line is the only
+    /// verdict there is, so it is classified from the line itself.
     /// </summary>
     [Fact]
-    public async Task ConfirmingOperation_WhenTheDeviceVolunteersAnErrorLine_ThrowsWithThatCode()
+    public async Task ConfirmingOperation_WhenOnlyAVolunteeredErrorLineArrives_ThrowsWithThatCode()
     {
         var host = new FakeHost
         {
             IsConnected = true,
-            ExchangeResponse = new[] { "**ERROR: -113,\"Undefined header\"", NoError },
+            ExchangeResponse = new[] { "**ERROR: -113,\"Undefined header\"" },
         };
 
         var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(
@@ -402,6 +504,45 @@ public class DeviceAdministrationOperationsTests
 
         Assert.Equal(-113, ex.ErrorCode);
         Assert.Equal(new[] { "**ERROR: -113,\"Undefined header\"" }, ex.RawDeviceResponse);
+    }
+
+    /// <summary>
+    /// The queue reply is authoritative (#991, #1146): the drain left the queue empty, so a
+    /// <c>0,"No error"</c> answers for this command, and a volunteered line beside it can only be a
+    /// late one from an earlier command. The same rule every other confirming operation applies
+    /// through <see cref="ErrorQueueVerdict"/>.
+    /// </summary>
+    [Fact]
+    public async Task ConfirmingOperation_WhenAStaleErrorLineArrivesWithACleanVerdict_Succeeds()
+    {
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            ExchangeResponse = new[] { "**ERROR: -113,\"Undefined header\"", NoError },
+        };
+
+        await new DeviceAdministrationOperations(host).SaveVoltagePrecisionAsync();
+    }
+
+    public static TheoryData<string[]> ConfirmingRefusals => new()
+    {
+        // Today's firmware: the volunteered line, then the queue's reply.
+        { new[] { "**ERROR: -200, \"Execution error\"", ExecutionError } },
+        // Strict SCPI firmware (daqifi-nyquist-firmware#1274): the queue only.
+        { new[] { ExecutionError } },
+    };
+
+    [Theory]
+    [MemberData(nameof(ConfirmingRefusals))]
+    public async Task ConfirmingOperation_BothFirmwareBehaviours_ReportTheQueuesRefusal(string[] response)
+    {
+        var host = new FakeHost { IsConnected = true, ExchangeResponse = response };
+
+        var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => new DeviceAdministrationOperations(host).LoadAdcCalibrationAsync());
+
+        Assert.Equal(-200, ex.ErrorCode);
+        Assert.Equal(new[] { ExecutionError }, ex.RawDeviceResponse);
     }
 
     /// <summary>
@@ -445,33 +586,19 @@ public class DeviceAdministrationOperationsTests
     }
 
     /// <summary>
-    /// Code 0 never reaches <see cref="DeviceCommandFailedException.ErrorCode"/> from any path, which
-    /// is what lets callers branch on it: a non-null code always means a real refusal.
+    /// An <c>ERROR</c>-shaped line that says code <c>0</c> is the queue's "no error" in the shape
+    /// some devices answer <c>SYSTem:ERRor?</c> in, so on its own it confirms the command
+    /// (<see cref="ErrorQueueVerdict"/>, #1146), and code 0 never becomes a reported refusal.
     /// </summary>
-    /// <remarks>
-    /// The line itself must survive. Dropping it would leave the failure reporting silence from a
-    /// device that plainly answered — the diagnostic a reader needs most when a device is speaking a
-    /// dialect this classifier does not expect. And the message must not call that code unreadable:
-    /// it is right there, it just says "no error", which cannot describe a refusal.
-    /// </remarks>
     [Theory]
     [InlineData("**ERROR: 0,\"No error\"")]
     [InlineData("ERROR: 0,\"No error\"")]
-    public async Task ConfirmingOperation_NeverReportsErrorCodeZero_ButKeepsTheLineAndDescribesItHonestly(
+    public async Task ConfirmingOperation_WhenOnlyAnErrorShapedCodeZeroLineArrives_TreatsItAsNoError(
         string errorLine)
     {
         var host = new FakeHost { IsConnected = true, ExchangeResponse = new[] { errorLine } };
 
-        // No bare verdict accompanies it, so this is unconfirmed rather than refused — but either
-        // way the one thing it must not be is a reported error code of 0.
-        var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(
-            () => new DeviceAdministrationOperations(host).LoadAdcCalibrationAsync());
-
-        Assert.NotEqual(0, ex.ErrorCode ?? -1);
-        Assert.Equal(new[] { errorLine }, ex.RawDeviceResponse);
-        Assert.Contains(errorLine, ex.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("not readable", ex.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("no readable", ex.Message, StringComparison.Ordinal);
+        await new DeviceAdministrationOperations(host).LoadAdcCalibrationAsync();
     }
 
     /// <summary>

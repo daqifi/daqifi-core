@@ -20,7 +20,8 @@ namespace Daqifi.Core.Device.Internal;
 /// session, or any device state — the two exceptions being <see cref="Reboot"/>'s local teardown
 /// and <see cref="SetFriendlyNameAsync"/>'s optimistic metadata write, both of which go back
 /// through the host rather than being done here. <see cref="GetIdentifyAsync"/> is the one query:
-/// it reads a single <c>1</c>/<c>0</c> back in a text exchange.
+/// it reads a single <c>1</c>/<c>0</c> back in a text exchange, and the device's verdict on it from
+/// the error queue.
 /// </para>
 /// <para>
 /// The calibration and voltage-precision commands are confirming: each sends its primitive and then
@@ -82,28 +83,46 @@ internal sealed class DeviceAdministrationOperations
         _host.EnsureConnected(cancellationToken);
         _host.EnsureSupported(DeviceFeature.Identify);
 
-        var lines = await _host.ExecuteTextCommandAsync(
-            () => _host.Send(ScpiMessageProducer.GetIdentify),
-            responseTimeout: IdentifyQueryResponseTimeout,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+        // Whether the device refused the query is read from its error queue, not from the
+        // **ERROR line it volunteers today and is dropping (#991, #1146,
+        // daqifi-nyquist-firmware#1274). The queue is drained first and the drain and the exchange
+        // run as one exclusive section, so the entry SYSTem:ERRor? pops is this query's own.
+        IReadOnlyList<string> lines = Array.Empty<string>();
+        await _host.RunExclusiveAsync(
+            async ct =>
+            {
+                await _host.DrainErrorQueueAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
 
-        if (ScpiResponseClassifier.ContainsScpiError(lines))
+                lines = await _host.ExecuteTextCommandAsync(
+                    () =>
+                    {
+                        _host.Send(ScpiMessageProducer.GetIdentify);
+                        _host.Send(ScpiMessageProducer.GetSystemError);
+                    },
+                    responseTimeout: IdentifyQueryResponseTimeout,
+                    completionTimeout: ConfirmationCompletionTimeout,
+                    cancellationToken: ct).ConfigureAwait(false);
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        var verdict = ErrorQueueVerdict.Read(lines);
+        if (verdict.IsRefusal)
         {
             // -113 "Undefined header" means the firmware does not know the command at all, whatever
             // version it reported. The device's answer is authoritative (ADR 0001), so this is the
             // typed feature-gating exception rather than a generic rejection — the same backstop
             // SdCardOperations applies to the storage query.
-            var lastScpiError = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
-            if (lastScpiError != null
-                && ScpiResponseClassifier.TryExtractErrorCode(lastScpiError, out var scpiErrorCode)
-                && scpiErrorCode == ScpiErrorCodeUndefinedHeader)
+            if (verdict.ErrorCode == ScpiErrorCodeUndefinedHeader)
             {
                 throw _host.CreateFeatureNotSupportedException(DeviceFeature.Identify, lines);
             }
 
             throw new InvalidOperationException(
-                $"The device rejected the identify query. It answered: {DescribeLines(lines)}");
+                $"The device rejected the identify query: {verdict.ErrorLine}. It answered: {DescribeLines(lines)}");
         }
+
+        // No verdict at all leaves the 1/0 below as the only evidence, and a reply that is not
+        // exactly 1 or 0 is still refused below, so an unanswered queue read is not an error here.
 
         // The firmware answers exactly 1 or 0 (SCPI_GetIdentify). Anything else — a number out of
         // that range included — is not an answer to this query, so it is not read as one.
@@ -274,70 +293,32 @@ internal sealed class DeviceAdministrationOperations
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Three outcomes, and only one of them returns. A volunteered <c>**ERROR: ...</c> line is the
-    /// device complaining about the command as it processed it; the <c>SYSTem:ERRor?</c> reply is
-    /// the queue's verdict, authoritative because the drain left the queue empty; and no readable
-    /// reply at all means the command's outcome is simply unknown, which is not a success and must
-    /// not be reported as one.
+    /// The reading itself is <see cref="ErrorQueueVerdict"/>'s, shared with every other operation
+    /// that confirms a command through the error queue (#991, #1146). Three outcomes, and only one
+    /// of them returns: a refusal, an accepted command, and no verdict at all, which means the
+    /// command's outcome is simply unknown — not a success, and not reported as one.
     /// </para>
     /// <para>
     /// A code is only ever reported when one was actually parsed <i>and</i> is non-zero, which is
-    /// what makes <see cref="DeviceCommandFailedException.ErrorCode"/> safe to branch on. Two cases
-    /// keep it that way: <c>ERROR</c> lines carrying no readable code — a bare <c>ERROR</c>, or
-    /// <c>ERROR: something non-numeric</c>, both of which
-    /// <see cref="ScpiResponseClassifier.IsScpiErrorLine"/> matches — are a refusal whose code is
-    /// unknown, so they take the null-code path rather than being reported under the one value SCPI
-    /// reserves for "no error"; and an <c>ERROR</c>-shaped line that does say <c>0</c> is not
-    /// treated as a refusal at all.
+    /// what makes <see cref="DeviceCommandFailedException.ErrorCode"/> safe to branch on: an
+    /// <c>ERROR</c> line carrying no readable code is a refusal whose code is unknown, so it takes
+    /// the null-code path rather than being reported under the one value SCPI reserves for
+    /// "no error".
     /// </para>
     /// </remarks>
     private static void ThrowIfNotAccepted(string command, IReadOnlyList<string> lines)
     {
-        // An error-shaped line that reports code 0 is not a refusal, but it is still something the
-        // device said. Held onto so that if no bare verdict turns up either, the failure can carry
-        // it rather than claim the device was silent.
-        string? codeZeroLine = null;
-
-        var volunteeredError = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
-        if (volunteeredError != null)
+        var verdict = ErrorQueueVerdict.Read(lines);
+        if (!verdict.Answered)
         {
-            if (!ScpiResponseClassifier.TryExtractErrorCode(volunteeredError, out var volunteeredCode))
-            {
-                // A refusal whose code cannot be read is still a refusal.
-                throw new DeviceCommandFailedException(command, volunteeredError);
-            }
-
-            if (volunteeredCode != 0)
-            {
-                throw new DeviceCommandFailedException(command, volunteeredCode, volunteeredError);
-            }
-
-            // Code 0 is "no error" — a line that says so is not evidence of a refusal, whatever
-            // shape it arrived in. A device that answers the queue read as `**ERROR: 0,"No error"`
-            // rather than the bare form would otherwise be reported as having rejected a command
-            // it accepted. Fall through and let the queue verdict decide.
-            codeZeroLine = volunteeredError;
+            throw new DeviceCommandFailedException(command);
         }
 
-        var reply = lines.LastOrDefault(ScpiResponseClassifier.IsSystemErrorReplyLine)?.Trim();
-        if (reply == null)
+        if (verdict.IsRefusal)
         {
-            // Nothing in the bare verdict shape. Report what the device did say, if anything: the
-            // code-0 constructor normalises the code away but keeps the line, which is the whole
-            // point of carrying it this far.
-            throw codeZeroLine != null
-                ? new DeviceCommandFailedException(command, 0, codeZeroLine)
-                : new DeviceCommandFailedException(command);
-        }
-
-        if (!ScpiResponseClassifier.TryParseSystemErrorReplyCode(reply, out var code))
-        {
-            throw new DeviceCommandFailedException(command, reply);
-        }
-
-        if (code != 0)
-        {
-            throw new DeviceCommandFailedException(command, code, reply);
+            throw verdict.ErrorCode is { } code
+                ? new DeviceCommandFailedException(command, code, verdict.ErrorLine!)
+                : new DeviceCommandFailedException(command, verdict.ErrorLine!);
         }
     }
 
