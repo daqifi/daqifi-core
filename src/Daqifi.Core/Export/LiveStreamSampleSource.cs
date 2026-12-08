@@ -314,7 +314,10 @@ public sealed class LiveStreamSampleSource : ISampleSource
 
             previousTicks = ticks;
 
-            yield return new SampleRow(ticks, key, live.Sample.ScaledValue);
+            yield return new SampleRow(ticks, key, live.Sample.ScaledValue)
+            {
+                TimestampKind = live.Sample.Timestamp.Kind
+            };
         }
     }
 }
