@@ -590,7 +590,7 @@ internal sealed class SdCardCsvFileParser
                 HasDeviceTimestamp = hasDeviceTimestamp,
                 SourceAnalogValueUnit = valueUnit,
                 HasDigitalData = hasDigitalData,
-                AnalogChannelNumbers = entryChannelNumbers
+                AnalogChannelNumbers = SdCardAnalogScaling.EffectiveChannelNumbers(entryChannelNumbers, analogValues.Count)
             };
 
             // Report progress every 100 lines for efficiency

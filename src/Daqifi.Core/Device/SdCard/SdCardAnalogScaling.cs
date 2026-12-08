@@ -55,6 +55,41 @@ internal static class SdCardAnalogScaling
     }
 
     /// <summary>
+    /// The channel number <see cref="ScaleRawAnalogValues(IReadOnlyList{double}, SdCardDeviceConfiguration?, IReadOnlyList{int}?)"/>
+    /// uses for each of <paramref name="valueCount"/> values, exactly one per value, so an
+    /// entry reports the same channels its values were scaled with.
+    /// </summary>
+    /// <param name="channelNumbers">The channel list the parse has, or <c>null</c> when it has none.</param>
+    /// <param name="valueCount">How many analog values the entry holds.</param>
+    /// <returns>
+    /// <c>null</c> when <paramref name="channelNumbers"/> is <c>null</c> (every value taken by
+    /// position); <paramref name="channelNumbers"/> itself when it has one number per value;
+    /// otherwise a list of <paramref name="valueCount"/> numbers, taken from
+    /// <paramref name="channelNumbers"/> where it reaches and from the position past its end —
+    /// the same fallback the scaling applies.
+    /// </returns>
+    internal static IReadOnlyList<int>? EffectiveChannelNumbers(IReadOnlyList<int>? channelNumbers, int valueCount)
+    {
+        if (channelNumbers == null || channelNumbers.Count == valueCount)
+        {
+            return channelNumbers;
+        }
+
+        if (valueCount == 0)
+        {
+            return System.Array.Empty<int>();
+        }
+
+        var result = new int[valueCount];
+        for (var i = 0; i < valueCount; i++)
+        {
+            result[i] = i < channelNumbers.Count ? channelNumbers[i] : i;
+        }
+
+        return result;
+    }
+
+    /// <summary>
     /// Scales raw ADC integer counts (the protobuf log format) to real voltage. Behaves
     /// identically to the <see cref="IReadOnlyList{Double}"/> overload, but reads each raw
     /// count directly instead of requiring the caller to pre-convert to <c>double</c>,

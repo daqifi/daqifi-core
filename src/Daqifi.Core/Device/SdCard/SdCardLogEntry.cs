@@ -24,7 +24,10 @@ public sealed record SdCardLogEntry
     /// </summary>
     /// <remarks>
     /// Each raw ADC code was scaled with the coefficients of the channel this list names for its
-    /// position. A JSON log names the channels reading by reading (its <c>"ch"</c> field), so two
+    /// position. When not <c>null</c> it holds exactly one number per value: where the channel
+    /// list the parse had (for example <see cref="SdCardParseOptions.AnalogChannelNumbers"/>)
+    /// is shorter than the entry, the values past its end were taken by position and are
+    /// reported by position, so <c>[5]</c> for a two-value entry reports <c>[5, 1]</c>. A JSON log names the channels reading by reading (its <c>"ch"</c> field), so two
     /// entries of one JSON log can carry different lists, and only this list says which channel a
     /// value belongs to; <see cref="SdCardLogSession.AnalogChannelNumbers"/> describes the first
     /// reading only. A <c>.bin</c> or CSV log states one layout for the whole file, and every entry

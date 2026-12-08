@@ -325,7 +325,7 @@ internal sealed class SdCardJsonFileParser
                     AnalogTimestamps = null,
                     HasDeviceTimestamp = hasDeviceTimestamp,
                     HasDigitalData = sample.DigitalData.HasValue,
-                    AnalogChannelNumbers = channelNumbers
+                    AnalogChannelNumbers = SdCardAnalogScaling.EffectiveChannelNumbers(channelNumbers, analogValues.Count)
                 };
 
                 samplesProduced++;

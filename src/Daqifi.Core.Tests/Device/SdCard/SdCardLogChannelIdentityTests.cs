@@ -162,6 +162,75 @@ public sealed class SdCardLogChannelIdentityTests
     }
 
     [Fact]
+    public async Task Bin_ShortChannelList_EntryReportsTheChannelEveryValueWasScaledWith()
+    {
+        // Two values, one channel named: the second value falls back to its position (AI1) for
+        // scaling, and the entry must report that too, one number per value.
+        using var stream = BinLog([[400, 500]]);
+
+        var session = await new SdCardFileParser().ParseAsync(stream, "log.bin", new SdCardParseOptions
+        {
+            ConfigurationOverride = EightChannelConfig(),
+            AnalogChannelNumbers = [5]
+        });
+        var entry = Assert.Single(await ReadAllAsync(session));
+
+        Assert.Equal([5, 1], entry.AnalogChannelNumbers);
+        Assert.Equal(VoltsFor(5, 400), entry.AnalogValues[0], 9);
+        Assert.Equal(VoltsFor(1, 500), entry.AnalogValues[1], 9);
+    }
+
+    [Fact]
+    public async Task Bin_LongChannelList_EntryReportsOneChannelPerValue()
+    {
+        using var stream = BinLog([[400]]);
+
+        var session = await new SdCardFileParser().ParseAsync(stream, "log.bin", new SdCardParseOptions
+        {
+            ConfigurationOverride = EightChannelConfig(),
+            AnalogChannelNumbers = [5, 7]
+        });
+        var entry = Assert.Single(await ReadAllAsync(session));
+
+        Assert.Equal([5], entry.AnalogChannelNumbers);
+        Assert.Equal(VoltsFor(5, 400), entry.AnalogValues[0], 9);
+    }
+
+    [Fact]
+    public async Task Csv_ShortChannelList_EntryReportsTheChannelEveryValueWasScaledWith()
+    {
+        using var stream = TextStream("1000,400,1000,500");
+
+        var session = await new SdCardCsvFileParser().ParseAsync(stream, "log.csv", new SdCardParseOptions
+        {
+            ConfigurationOverride = EightChannelConfig(),
+            AnalogChannelNumbers = [5]
+        });
+        var entry = Assert.Single(await ReadAllAsync(session));
+
+        Assert.Equal([5, 1], entry.AnalogChannelNumbers);
+        Assert.Equal(VoltsFor(5, 400), entry.AnalogValues[0], 9);
+        Assert.Equal(VoltsFor(1, 500), entry.AnalogValues[1], 9);
+    }
+
+    [Fact]
+    public async Task Json_ShortChannelList_EntryReportsTheChannelEveryValueWasScaledWith()
+    {
+        using var stream = TextStream("{\"ts\":1000,\"analog\":[400,500]}");
+
+        var session = await new SdCardJsonFileParser().ParseAsync(stream, "log.json", new SdCardParseOptions
+        {
+            ConfigurationOverride = EightChannelConfig(),
+            AnalogChannelNumbers = [5]
+        });
+        var entry = Assert.Single(await ReadAllAsync(session));
+
+        Assert.Equal([5, 1], entry.AnalogChannelNumbers);
+        Assert.Equal(VoltsFor(5, 400), entry.AnalogValues[0], 9);
+        Assert.Equal(VoltsFor(1, 500), entry.AnalogValues[1], 9);
+    }
+
+    [Fact]
     public async Task Bin_NoChannelNumbers_FallsBackToPositionAndReportsNone()
     {
         using var stream = BinLog([[400, 500]]);
