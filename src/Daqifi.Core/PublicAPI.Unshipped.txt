@@ -2,6 +2,7 @@
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
 Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
 Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
+Daqifi.Core.Device.DaqifiStreamingDevice.StreamFrameDecoded -> System.EventHandler<Daqifi.Core.Device.StreamFrameDecodedEventArgs!>?
 Daqifi.Core.Device.DeviceIdentityMismatchException
 Daqifi.Core.Device.DeviceIdentityMismatchException.ActualIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
 Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceIdentityMismatchException(string! deviceName, Daqifi.Core.Device.DeviceIdentity! expectedIdentity, Daqifi.Core.Device.DeviceIdentity! actualIdentity) -> void
@@ -86,6 +87,12 @@ Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.get -> System.Col
 Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.init -> void
 Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
 Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.init -> void
+Daqifi.Core.Device.StreamFrameDecodedEventArgs
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.DeviceTimestamp.get -> uint
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.Health.get -> Daqifi.Core.Device.DeviceHealth!
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.Samples.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.LiveSample!>!
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.StreamFrameDecodedEventArgs(System.DateTime timestamp, uint deviceTimestamp, System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.LiveSample!>! samples, Daqifi.Core.Device.DeviceHealth! health) -> void
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.Timestamp.get -> System.DateTime
 Daqifi.Core.Export.CsvExportOptions.ColumnHeader.get -> System.Func<Daqifi.Core.Export.ChannelDescriptor!, string?, string?>?
 Daqifi.Core.Export.CsvExportOptions.ColumnHeader.init -> void
 Daqifi.Core.Export.CsvExportOptions.TimeHeader.get -> string?
