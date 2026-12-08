@@ -1882,8 +1882,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     Task<ErrorQueueDrainResult> ISdCardOperationHost.DrainErrorQueueUntilEmptyAsync(
         int maximumIterations,
-        CancellationToken cancellationToken)
-        => DrainErrorQueueUntilEmptyAsync(maximumIterations, cancellationToken);
+        CancellationToken cancellationToken,
+        Action? beforeEachQuery)
+        => DrainErrorQueueUntilEmptyAsync(maximumIterations, cancellationToken, beforeEachQuery);
 
     Task ISdCardOperationHost.RunAbandonableExclusiveAsync(
         Func<CancellationToken, Task> operation,

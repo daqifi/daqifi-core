@@ -296,6 +296,72 @@ public partial class SdCardOperationsTests
         Assert.Empty(device.SentToReplacementSnapshot());
     }
 
+    [Theory]
+    [InlineData(1)] // after StopStreamData
+    [InlineData(2)] // after LAN:ENAbled 0, inside the bus switch
+    [InlineData(3)] // after SD:ENAble 1
+    [InlineData(4)] // after the GET
+    [InlineData(5)] // after SD:ENAble 0, inside the restore
+    [InlineData(6)] // after LAN:ENAbled 1, before the stream restart
+    [InlineData(7)] // after StartStreamData
+    public async Task DownloadSdCardFileAsync_WhenTheBoardReconnectsAfterAnyOfItsCommands_SendsNothingMoreToTheReplacement(int reconnectAfterSend)
+    {
+        // Owner review on #1135, second round: a reconnect one command later than the defensive
+        // stop still reached the replacement. After LAN disable it got SD:ENAble 1, and after SD
+        // disable it got LAN:ENAbled 1 and StartStreamData. So the reconnect is swept across
+        // every command a streaming USB download sends.
+        var transport = new DiscardingTransport();
+        var device = new ReconnectingDownloadDevice(transport, "OTHER BOARD__END_OF_FILE__");
+        device.Connect();
+        device.StartStreaming();
+        Assert.True(device.IsStreaming);
+        device.ReconnectAfterSends = reconnectAfterSend;
+        using var destination = new MemoryStream();
+
+        Exception? failure = null;
+        try
+        {
+            await device.DownloadSdCardFileAsync("data.bin", destination).WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+
+        Assert.True(device.WasReplaced, $"the download sent fewer than {reconnectAfterSend} commands, so the test proves nothing.");
+        Assert.Empty(device.SentToReplacementSnapshot());
+        Assert.Equal(0, device.CapturesOnReplacement);
+        Assert.False(device.IsStreaming);
+
+        var written = Encoding.ASCII.GetString(destination.ToArray());
+        if (reconnectAfterSend < 4)
+        {
+            // Lost before the GET: nothing of the file, and the lost-connection error.
+            var lost = Assert.IsType<SdCardTransferStalledException>(failure);
+            Assert.Equal(SdCardTransferStallReason.TransportClosed, lost.Reason);
+            Assert.Equal(0, lost.BytesReceived);
+            Assert.Equal(string.Empty, written);
+        }
+        else if (reconnectAfterSend > 4)
+        {
+            // Lost after the whole file arrived: the caller keeps it.
+            Assert.Null(failure);
+            Assert.Equal("ORIGINAL", written);
+        }
+        else
+        {
+            // Lost right after the GET: the original board's file or the lost-connection error,
+            // never the other board's file.
+            if (failure != null)
+            {
+                var lost = Assert.IsType<SdCardTransferStalledException>(failure);
+                Assert.Equal(SdCardTransferStallReason.TransportClosed, lost.Reason);
+            }
+
+            Assert.DoesNotContain("OTHER", written, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task DownloadSdCardFileAsync_WithAnIdleTimeoutOption_FailsAfterThatWindow()
     {
@@ -532,7 +598,17 @@ public partial class SdCardOperationsTests
             var onSend = OnNextSend;
             OnNextSend = null;
             onSend?.Invoke();
+
+            if (!WasReplaced && ReconnectAfterSends > 0 && ++_sendsSinceArmed == ReconnectAfterSends)
+            {
+                Reconnect();
+            }
         }
+
+        private int _sendsSinceArmed;
+
+        /// <summary>When positive, reconnects inside the send that is this many after it was set.</summary>
+        public int ReconnectAfterSends { get; set; }
 
         protected override async Task ExecuteRawCaptureAsync(
             Func<Stream, CancellationToken, Task> rawAction,

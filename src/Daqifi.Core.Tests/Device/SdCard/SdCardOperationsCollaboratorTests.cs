@@ -3321,8 +3321,10 @@ public partial class SdCardOperationsCollaboratorTests
 
         public Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(
             int maxIterations,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            Action? beforeEachQuery = null)
         {
+            beforeEachQuery?.Invoke();
             Record("drain");
             DrainCaps.Add(maxIterations);
 
