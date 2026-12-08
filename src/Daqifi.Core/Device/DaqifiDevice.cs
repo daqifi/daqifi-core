@@ -745,6 +745,41 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private const int InitScpiSettleDelayMs = 100;
 
     /// <summary>
+    /// How long the input has to stay free of protobuf frames after <see cref="InitializeAsync"/>
+    /// stops the stream before it reads the error queue (issue #1096).
+    /// </summary>
+    /// <remarks>
+    /// A board that kept streaming after its last session ended sends frames until the stop takes
+    /// effect and the frames already in flight have arrived. A text exchange that opens before then
+    /// sees the frames as one long reply: they keep restarting its inactivity window, so it runs
+    /// to its 5 s ceiling, and the error-queue reply it asked for is lost among them. On the bench
+    /// Nq1 that was 5.1 s of a 6.6 s connect, every time. At 100 Hz a frame arrives every 10 ms,
+    /// so 100 ms without one means the stream has stopped. On an idle board this is the whole
+    /// cost, and it replaces the settle delay the stop had inside the setup block, so an idle
+    /// connect takes no longer than before.
+    /// </remarks>
+    private static readonly TimeSpan StreamStopQuietWindow = TimeSpan.FromMilliseconds(InitScpiSettleDelayMs);
+
+    /// <summary>
+    /// Upper bound on the wait for <see cref="StreamStopQuietWindow"/>. A device that keeps
+    /// sending frames after the stop costs the connect this much and no more, and the connect
+    /// then carries on as it did before issue #1096.
+    /// </summary>
+    private static readonly TimeSpan StreamStopQuietMaximumWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Timestamp on <see cref="_timeProvider"/> of the last protobuf frame that arrived while no
+    /// protocol handler was installed. <see cref="WaitForStreamToStopAsync"/> reads it to tell
+    /// whether the board is still sending.
+    /// </summary>
+    /// <remarks>
+    /// Written only while there is no handler, which is the window between a connect and its
+    /// <see cref="InitializeAsync"/>. A stream this session runs has a handler, so its frames
+    /// never pay for the timestamp.
+    /// </remarks>
+    private long _lastUnhandledFrameTimestamp;
+
+    /// <summary>
     /// Inactivity window in milliseconds the <see cref="InitializeAsync"/> SCPI setup exchange
     /// allows after a line arrives, before it treats the device as having finished.
     /// </summary>
@@ -3968,6 +4003,24 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
             }
 
+            // Snapshot into a local, once. The setup block and the derived-class hook further
+            // down are then handed the same decision explicitly, so it cannot be
+            // changed out from under an initialization already in flight — neither by a caller
+            // mutating the property nor by a second concurrent InitializeAsync on this same
+            // instance. The decision belongs to this operation, so it lives on the stack rather
+            // than in a field.
+            var preserveActiveStream = PreserveActiveStream;
+
+            // Stop a stream the board may still be running from an earlier session, and wait for
+            // its frames to end, before anything below reads a reply (issue #1096). Without a
+            // handler, so those frames are dropped rather than taken for this session's data.
+            // An observing session leaves the stream alone (#385).
+            if (!preserveActiveStream)
+            {
+                _protocolHandler = null;
+                await WaitForStreamToStopAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             // Set up protocol handler for status messages
             _protocolHandler = new ProtobufProtocolHandler(
                 statusMessageHandler: OnStatusMessageReceived,
@@ -3976,14 +4029,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
             // The reader has routed inbound messages here since CompleteConnect, so creating
             // the handler is all it takes for frames to reach it from this point on.
-
-            // Snapshot into a local, once. The setup block and the derived-class hook further
-            // down are then handed the same decision explicitly, so it cannot be
-            // changed out from under an initialization already in flight — neither by a caller
-            // mutating the property nor by a second concurrent InitializeAsync on this same
-            // instance. The decision belongs to this operation, so it lives on the stack rather
-            // than in a field.
-            var preserveActiveStream = PreserveActiveStream;
 
             // Empty the device's error queue before the setup block runs.
             //
@@ -4033,10 +4078,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                     Send(ScpiMessageProducer.DisableDeviceEcho);
 
                     // Everything below writes global stream state. A secondary "observe"
-                    // session must not touch it — StopStreamData ends another session's
-                    // acquisition outright (#385), the power-state and stream-format commands
-                    // reconfigure the same single acquisition it is running, and the derived
-                    // hook re-routes where that acquisition is sent.
+                    // session must not touch it — the power-state and stream-format commands
+                    // reconfigure the same single acquisition another session is running, and
+                    // the derived hook re-routes where that acquisition is sent. (StopStreamData,
+                    // which would end it outright (#385), went out before the error-queue drain,
+                    // and only for a session that takes control: see WaitForStreamToStopAsync.)
                     //
                     // The terminator below is skipped with them, deliberately. Reading the
                     // error queue pops the entry it returns, so an observe session that asked
@@ -4049,10 +4095,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                         return;
                     }
 
-                    await Task.Delay(TimeSpan.FromMilliseconds(InitScpiSettleDelayMs), _timeProvider, token).ConfigureAwait(false);
-                    token.ThrowIfCancellationRequested();
-
-                    Send(ScpiMessageProducer.StopStreaming);
                     await Task.Delay(TimeSpan.FromMilliseconds(InitScpiSettleDelayMs), _timeProvider, token).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
 
@@ -4402,6 +4444,67 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // has to be contained, or a teardown racing an in-flight refresh throws over the
             // top of a status that already arrived and was already applied to Metadata.
             _statusRefreshGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Sends <c>StopStreamData</c> and waits until no protobuf frame has arrived for
+    /// <see cref="StreamStopQuietWindow"/>, or for <see cref="StreamStopQuietMaximumWait"/> at most.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A board keeps streaming when its session ends without a stop: the app crashed or was
+    /// killed, or the USB host let go of a board that kept its power. The next connect used to
+    /// read the error queue while the frames were still arriving, and that exchange ran to its
+    /// 5 s ceiling (issue #1096). Stopping first and letting the frames end puts every exchange
+    /// after it on a quiet line, as on an idle board.
+    /// </para>
+    /// <para>
+    /// The stop goes out before the error-queue drain rather than inside the setup block, so it is
+    /// outside the block's <c>SYSTem:ERRor?</c> verdict: a complaint about it is popped by the
+    /// drain instead. That costs nothing that was ever seen. The stop is valid whether the board
+    /// streams or not, and the verdict has answered "no error" for it on every connect so far.
+    /// </para>
+    /// <para>
+    /// Must run while <see cref="_protocolHandler"/> is <c>null</c>: only frames that arrive with
+    /// no handler are timed.
+    /// </para>
+    /// </remarks>
+    private async Task WaitForStreamToStopAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var clock = _timeProvider;
+        var stopSentAt = clock.GetTimestamp();
+        Send(ScpiMessageProducer.StopStreaming);
+
+        while (true)
+        {
+            // A frame from before the stop is not news: the window starts at the stop at the
+            // earliest.
+            var lastFrameAt = Math.Max(stopSentAt, Volatile.Read(ref _lastUnhandledFrameTimestamp));
+            var quietFor = clock.GetElapsedTime(lastFrameAt);
+            if (quietFor >= StreamStopQuietWindow)
+            {
+                if (lastFrameAt > stopSentAt)
+                {
+                    SafeLog(() => _logger.LogDebug(
+                        "[InitializeAsync] The device was still streaming; its frames stopped {ElapsedMs:F0}ms after the stop.",
+                        clock.GetElapsedTime(stopSentAt, lastFrameAt).TotalMilliseconds));
+                }
+
+                return;
+            }
+
+            if (clock.GetElapsedTime(stopSentAt) >= StreamStopQuietMaximumWait)
+            {
+                SafeLog(() => _logger.LogWarning(
+                    "[InitializeAsync] The device was still sending frames {WaitMs:F0}ms after the stop; continuing.",
+                    StreamStopQuietMaximumWait.TotalMilliseconds));
+                return;
+            }
+
+            await Task.Delay(StreamStopQuietWindow - quietFor, clock, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -5312,7 +5415,17 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         var wire = message.Data;
         if (wire.Frame is { } frame)
         {
-            _protocolHandler?.Handle(frame);
+            var handler = _protocolHandler;
+            if (handler == null)
+            {
+                // Dropped, as before, but noted: a board that is still streaming from an earlier
+                // session is what InitializeAsync has to wait out before it reads the error queue
+                // (issue #1096).
+                Volatile.Write(ref _lastUnhandledFrameTimestamp, _timeProvider.GetTimestamp());
+                return;
+            }
+
+            handler.Handle(frame);
             return;
         }
 
