@@ -23,3 +23,17 @@ override Daqifi.Core.Device.SdCard.SdCardDownloadOptions.GetHashCode() -> int
 override Daqifi.Core.Device.SdCard.SdCardDownloadOptions.ToString() -> string!
 static Daqifi.Core.Device.SdCard.SdCardDownloadOptions.operator !=(Daqifi.Core.Device.SdCard.SdCardDownloadOptions? left, Daqifi.Core.Device.SdCard.SdCardDownloadOptions? right) -> bool
 static Daqifi.Core.Device.SdCard.SdCardDownloadOptions.operator ==(Daqifi.Core.Device.SdCard.SdCardDownloadOptions? left, Daqifi.Core.Device.SdCard.SdCardDownloadOptions? right) -> bool
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.FileSerialNumber.get -> string!
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.OverrideSerialNumber.get -> string!
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.SdCardConfigurationMismatchException(string! fileSerialNumber, string! overrideSerialNumber) -> void
+Daqifi.Core.Device.SdCard.SdCardLogEntry.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.SdCard.SdCardLogEntry.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogEntry.HasDigitalData.get -> bool
+Daqifi.Core.Device.SdCard.SdCardLogEntry.HasDigitalData.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogSession.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.SdCard.SdCardLogSession.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.get -> bool
+Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.init -> void
+Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.init -> void
