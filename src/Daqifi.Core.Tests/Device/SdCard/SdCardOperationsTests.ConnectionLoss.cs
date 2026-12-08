@@ -416,7 +416,7 @@ public partial class SdCardOperationsTests
         // #1102: the idle timeout is the caller's to set. The device's own window is far longer
         // than the bound, so only the option can end the transfer in time.
         var device = new SilentWifiDownloadDevice("TestDevice") { IdleTimeoutOverride = TimeSpan.FromSeconds(60) };
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
         device.Connect();
         using var destination = new MemoryStream();
         var window = TimeSpan.FromMilliseconds(300);
@@ -440,7 +440,7 @@ public partial class SdCardOperationsTests
     public async Task DownloadSdCardFileAsync_ToATemporaryFile_WithAnIdleTimeoutOption_FailsAfterThatWindow()
     {
         var device = new SilentWifiDownloadDevice("TestDevice") { IdleTimeoutOverride = TimeSpan.FromSeconds(60) };
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
         device.Connect();
         var window = TimeSpan.FromMilliseconds(300);
 
@@ -457,7 +457,7 @@ public partial class SdCardOperationsTests
     public async Task DownloadSdCardFileAsync_WithOptionsThatLeaveTheIdleTimeoutUnset_UsesTheDevicesWindow()
     {
         var device = new SilentWifiDownloadDevice("TestDevice") { IdleTimeoutOverride = TimeSpan.FromMilliseconds(200) };
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
         device.Connect();
         using var destination = new MemoryStream();
 
@@ -472,7 +472,7 @@ public partial class SdCardOperationsTests
     public async Task DownloadSdCardFileAsync_WithNullOptions_Throws()
     {
         var device = new SilentWifiDownloadDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
         device.Connect();
         using var destination = new MemoryStream();
 
