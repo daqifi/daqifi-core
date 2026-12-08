@@ -40,7 +40,7 @@ namespace Daqifi.Core.Device;
 /// it restarts it on a fresh thread afterwards.
 /// </para>
 /// </remarks>
-public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ISerialPortNamed
+public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ISerialPortNamed, IErrorQueueReader
 {
     /// <summary>
     /// Gets the name of the device.
@@ -2700,6 +2700,25 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <see cref="System.IO.Stream"/> answers <c>null</c>.
     /// </remarks>
     string? ISerialPortNamed.SerialPortName => (_transport as SerialStreamTransport)?.PortName;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Reads the reply the way <see cref="DrainErrorQueueUntilEmptyAsync"/> does: the last line of
+    /// the <c>&lt;code&gt;,"&lt;message&gt;"</c> shape, so an echo or a stray line before the reply
+    /// is not taken for it.
+    /// </remarks>
+    async Task<int?> IErrorQueueReader.ReadErrorCodeAsync(TimeSpan responseTimeout, CancellationToken cancellationToken)
+    {
+        var lines = await ExecuteTextCommandAsync(
+            () => Send(ScpiMessageProducer.GetSystemError),
+            responseTimeout: responseTimeout,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        var reply = lines.LastOrDefault(ScpiResponseClassifier.IsSystemErrorReplyLine)?.Trim();
+        return reply != null && ScpiResponseClassifier.TryParseSystemErrorReplyCode(reply, out var code)
+            ? code
+            : null;
+    }
 
     /// <inheritdoc />
     IMessageConsumer<WireMessage>? ITextExchangeHost.MessageConsumer => _messageConsumer;

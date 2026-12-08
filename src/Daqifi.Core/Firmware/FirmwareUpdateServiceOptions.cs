@@ -24,9 +24,12 @@ public sealed class FirmwareUpdateServiceOptions
     public TimeSpan PollInterval { get; set; } = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
-    /// Timeout for the <see cref="FirmwareUpdateState.PreparingDevice"/> state.
+    /// Timeout for the <see cref="FirmwareUpdateState.PreparingDevice"/> state. The WiFi module
+    /// update confirms the USB-to-WINC bridge inside this state, so it has to cover
+    /// <see cref="WifiBridgeConfirmationTimeout"/> plus the waits before the apply; the default
+    /// leaves room for both.
     /// </summary>
-    public TimeSpan PreparingDeviceTimeout { get; set; } = TimeSpan.FromSeconds(20);
+    public TimeSpan PreparingDeviceTimeout { get; set; } = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// Timeout for the <see cref="FirmwareUpdateState.WaitingForBootloader"/> state.
@@ -80,26 +83,53 @@ public sealed class FirmwareUpdateServiceOptions
     public TimeSpan PostWifiFirmwareModeDelay { get; set; } = TimeSpan.FromSeconds(2);
 
     /// <summary>
-    /// Delay after the <c>SYSTem:COMMunicate:LAN:APPLY</c> that enters the USB-to-WINC bridge and
-    /// before the managed serial connection is disconnected. Entering the bridge is a device-side
-    /// mode transition, not an instantaneous one: the firmware has to enqueue the apply, run its
-    /// WiFi-manager REINIT and bring the bridge up before the external WINC flash tool can find
-    /// it. A board that cannot reach its access point defers that transition by up to its station
-    /// retry backoff (about 30 seconds), so a host on such a board can lengthen this wait to stop
-    /// the flash tool starting before the bridge exists. The wait is spent inside the
-    /// <see cref="FirmwareUpdateState.PreparingDevice"/> step, so a host that lengthens it past
-    /// what is left of <see cref="PreparingDeviceTimeout"/> must raise that budget too. Set to
-    /// <see cref="TimeSpan.Zero"/> to skip the wait (e.g. unit tests).
+    /// The pace of the WiFi bridge confirmation: how long the update waits between one
+    /// <c>SYSTem:COMMunicate:LAN:APPLY</c> the device refused and the next, and between two checks
+    /// of whether the device's console still answers. Entering the USB-to-WINC bridge is a
+    /// device-side mode transition, not an instantaneous one, and a board that cannot reach its
+    /// access point defers it by up to its station retry backoff (about 30 seconds). The update
+    /// therefore reads the device back instead of guessing: it reads <c>SYSTem:ERRor?</c> after
+    /// each apply, sends the apply again while the answer is <c>-200</c>, and then waits for the
+    /// console to go quiet, which is the only sign the bridge is up. See
+    /// <see cref="WifiBridgeConfirmationTimeout"/> for the budget. Set to
+    /// <see cref="TimeSpan.Zero"/> to check without pausing (e.g. unit tests).
     /// <para>
-    /// Failure recovery spends the same wait once more when an update fails or is canceled while
-    /// this window is still open: the queued transition has to land before the recovery
-    /// <c>LAN:APPLY</c> goes out, or the firmware's apply gate rejects that command (-200) and the
-    /// bridge exit silently does nothing. So a host that lengthens this option also lengthens the
-    /// worst-case recovery by the same amount. A failure before the apply went out does not pay it
-    /// — there is no queued transition to wait for, and that state is recovered with a reboot.
+    /// A device that cannot answer that query (a custom <see cref="Device.IStreamingDevice"/>
+    /// rather than a <see cref="Device.DaqifiStreamingDevice"/>) cannot be read back. For it this
+    /// stays what it was before the confirmation existed: a fixed wait after the apply and before
+    /// the disconnect, spent inside the <see cref="FirmwareUpdateState.PreparingDevice"/> step, and
+    /// spent once more by failure recovery when an update fails or is canceled inside that window,
+    /// so the queued transition lands before the recovery <c>LAN:APPLY</c> goes out.
     /// </para>
     /// </summary>
     public TimeSpan PostWifiBridgeEntryDelay { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// How long the WiFi module update keeps trying to confirm the USB-to-WINC bridge before it
+    /// gives up. Covers both directions: entering the bridge before the flash (the device must
+    /// accept a <c>LAN:APPLY</c> and then stop answering its console), and leaving it again after
+    /// a failed or canceled update (the device must accept the exit and answer again). The default
+    /// is longer than the longest deferral the firmware applies to the entry, its 30-second station
+    /// retry backoff.
+    /// <para>
+    /// When the entry is not confirmed in time the update fails in
+    /// <see cref="FirmwareUpdateState.PreparingDevice"/> without starting the flash tool, and the
+    /// device is rebooted to clear its pending update request. The entry is spent inside
+    /// <see cref="PreparingDeviceTimeout"/>, so a host that lengthens this must raise that budget
+    /// too. A failed update can spend this budget twice in recovery (once to see whether a late
+    /// bridge came up, once to leave it); when the exit cannot be confirmed in time, recovery logs
+    /// that the device needs a power cycle. Unused for a device that cannot answer
+    /// <c>SYSTem:ERRor?</c>; see <see cref="PostWifiBridgeEntryDelay"/>.
+    /// </para>
+    /// </summary>
+    public TimeSpan WifiBridgeConfirmationTimeout { get; set; } = TimeSpan.FromSeconds(40);
+
+    /// <summary>
+    /// How long one console check of the WiFi bridge confirmation waits for the reply to its
+    /// <c>SYSTem:ERRor?</c>. A device that is not bridged answers in milliseconds, so a check that
+    /// gets nothing in this time counts as a quiet console. Internal so unit tests can shorten it.
+    /// </summary>
+    internal TimeSpan WifiConsoleProbeTimeout { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// Delay after the managed serial connection is disconnected (entering WiFi update mode)
@@ -468,6 +498,7 @@ public sealed class FirmwareUpdateServiceOptions
         ValidatePositive(FlashWriteRetryDelay, nameof(FlashWriteRetryDelay));
         ValidatePositive(WifiProcessTimeout, nameof(WifiProcessTimeout));
         ValidatePositive(WifiFlashRetryDelay, nameof(WifiFlashRetryDelay));
+        ValidatePositive(WifiBridgeConfirmationTimeout, nameof(WifiBridgeConfirmationTimeout));
 
         // These four permit Zero (= "skip the wait"); only reject negatives.
         ValidateNonNegative(PostWifiDisconnectPortReleaseDelay, nameof(PostWifiDisconnectPortReleaseDelay));

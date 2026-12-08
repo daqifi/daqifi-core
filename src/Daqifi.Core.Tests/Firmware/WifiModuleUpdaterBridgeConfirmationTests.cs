@@ -1,0 +1,596 @@
+using System.Diagnostics;
+using Daqifi.Core.Communication.Producers;
+using Daqifi.Core.Device;
+using Daqifi.Core.Device.Internal;
+using Daqifi.Core.Firmware;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace Daqifi.Core.Tests.Firmware;
+
+/// <summary>
+/// The WiFi update confirms the USB-to-WINC bridge with the device instead of waiting a fixed time
+/// (issue #879): it reads <c>SYSTem:ERRor?</c> after each <c>LAN:APPLY</c>, sends the apply again
+/// while the firmware refuses it with <c>-200</c>, waits for the console to go quiet before it
+/// starts the flash tool, and confirms the exit the same way after a failure.
+/// </summary>
+public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
+{
+    private const string SuccessMarker = "Operation completed successfully";
+    private const string TestFirmwareVersion = "19.7.7";
+
+    private static readonly string FwUpdate = ScpiMessageProducer.SetLanFirmwareUpdateMode.Data;
+    private static readonly string Apply = ScpiMessageProducer.ApplyNetworkLan.Data;
+    private static readonly string ErrorQuery = ScpiMessageProducer.GetSystemError.Data;
+    private static readonly string TransparentOff = ScpiMessageProducer.SetUsbTransparencyMode(false).Data;
+    private static readonly string RebootCommand = ScpiMessageProducer.RebootDevice.Data;
+
+    private readonly string _firmwareDirectory;
+
+    public WifiModuleUpdaterBridgeConfirmationTests()
+    {
+        _firmwareDirectory = Path.Combine(Path.GetTempPath(), $"daqifi-core-tests-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_firmwareDirectory);
+        File.WriteAllText(Path.Combine(_firmwareDirectory, "winc_flash_tool.cmd"), "@echo off");
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_firmwareDirectory, recursive: true);
+        }
+        catch (IOException)
+        {
+        }
+
+        GC.SuppressFinalize(this);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Entering the bridge
+    // ---------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Entry_StartsTheFlashToolOnlyOnceTheConsoleHasGoneQuiet()
+    {
+        // The firmware accepts the apply but takes a while to bring the bridge up (station retry
+        // backoff). The tool must not start until the console stops answering.
+        var device = new BridgeConsoleDevice { AnsweredReadsBeforeBridge = 2 };
+        List<string>? sentWhenTheToolStarted = null;
+        var disconnectsWhenTheToolStarted = -1;
+        var runner = SucceedingRunner(() =>
+        {
+            sentWhenTheToolStarted = [.. device.SentCommands];
+            disconnectsWhenTheToolStarted = device.DisconnectCalls;
+        });
+
+        await RunUpdateAsync(CreateUpdater(CreateOptions(), runner), device);
+
+        Assert.Equal(1, runner.RunCount);
+        Assert.Equal(1, disconnectsWhenTheToolStarted);
+        Assert.Equal(
+            // Drain, apply, the apply's answer (accepted), one more answered check, then silence.
+            [FwUpdate, ErrorQuery, Apply, ErrorQuery, ErrorQuery, ErrorQuery],
+            FromFwUpdate(sentWhenTheToolStarted!));
+    }
+
+    [Fact]
+    public async Task Entry_WhenTheFirmwareRefusesTheApply_EmptiesTheQueueAndSendsItAgain()
+    {
+        // A stale entry from an earlier command sits in the queue, and the firmware refuses the
+        // first two applies with -200 (an apply in progress, or a driver not ready yet).
+        var device = new BridgeConsoleDevice { EntryRefusals = 2, AnsweredReadsBeforeBridge = 0 };
+        device.QueueError(-113);
+        List<string>? sentWhenTheToolStarted = null;
+        var runner = SucceedingRunner(() => sentWhenTheToolStarted = [.. device.SentCommands]);
+
+        await RunUpdateAsync(CreateUpdater(CreateOptions(), runner), device);
+
+        Assert.Equal(1, runner.RunCount);
+        Assert.Equal(
+            [
+                FwUpdate,
+                ErrorQuery, ErrorQuery, Apply, ErrorQuery,   // -113 cleared, empty, apply, -200
+                ErrorQuery, Apply, ErrorQuery,               // empty, apply, -200
+                ErrorQuery, Apply, ErrorQuery,               // empty, apply, silence: bridged
+            ],
+            FromFwUpdate(sentWhenTheToolStarted!));
+    }
+
+    [Fact]
+    public async Task Entry_WhenTheConsoleNeverGoesQuiet_FailsWithoutFlashingAndRebootsTheDevice()
+    {
+        // The apply is accepted but the bridge never comes up within the budget.
+        var device = new BridgeConsoleDevice { AnsweredReadsBeforeBridge = null };
+        var runner = SucceedingRunner();
+        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(150));
+
+        var clock = Stopwatch.StartNew();
+        var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(CreateUpdater(options, runner), device));
+        clock.Stop();
+
+        Assert.Equal(FirmwareUpdateState.PreparingDevice, ex.FailedState);
+        var timeout = Assert.IsType<TimeoutException>(ex.InnerException);
+        Assert.Contains("console kept answering", timeout.Message);
+        Assert.Contains(nameof(FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout), timeout.Message);
+
+        Assert.Equal(0, runner.RunCount);
+        Assert.Equal(0, device.DisconnectCalls);
+        Assert.Equal(1, device.EntriesAccepted);
+
+        // No bridge exists, but the update request may still be held, so the device is rebooted.
+        Assert.Equal([TransparentOff, RebootCommand], device.SentCommands.TakeLast(2));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"Took {clock.Elapsed}.");
+    }
+
+    [Fact]
+    public async Task Entry_WhenEveryApplyIsRefused_FailsSayingSoAndRebootsTheDevice()
+    {
+        var device = new BridgeConsoleDevice { EntryRefusals = int.MaxValue };
+        var runner = SucceedingRunner();
+        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(150));
+
+        var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(CreateUpdater(options, runner), device));
+
+        var timeout = Assert.IsType<TimeoutException>(ex.InnerException);
+        Assert.Contains("-200", timeout.Message);
+        Assert.Equal(0, runner.RunCount);
+        Assert.Equal(0, device.EntriesAccepted);
+        Assert.True(device.SentCommands.Count(c => c == Apply) > 1, "The refused apply was never sent again.");
+        Assert.Equal([TransparentOff, RebootCommand], device.SentCommands.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task Entry_OnADeviceThatCannotBeReadBack_KeepsTheFixedWait()
+    {
+        // A custom IStreamingDevice has no query path, so nothing reads the error queue.
+        var device = new FakeStreamingDevice("COM7");
+        var runner = SucceedingRunner();
+
+        await RunUpdateAsync(CreateUpdater(CreateOptions(), runner), device);
+
+        Assert.Equal(1, runner.RunCount);
+        Assert.DoesNotContain(ErrorQuery, device.SentCommands);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Leaving the bridge after a failure
+    // ---------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Exit_AfterAFailedFlash_LeavesTheBridgeAndConfirmsTheConsoleAnswers()
+    {
+        var device = new BridgeConsoleDevice { AnsweredReadsBeforeBridge = 0 };
+        var sentBeforeTheTool = -1;
+        var runner = FailingRunner(() => sentBeforeTheTool = device.SentCommands.Count);
+
+        await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(CreateUpdater(CreateOptions(), runner), device));
+
+        Assert.Equal(
+            // Console back, drain, exit apply, its answer (accepted), then still answering.
+            [TransparentOff, ErrorQuery, Apply, ErrorQuery, ErrorQuery],
+            device.SentCommands.Skip(sentBeforeTheTool));
+        Assert.Equal(1, device.ExitsAccepted);
+        Assert.Equal(0, device.Reboots);
+    }
+
+    [Fact]
+    public async Task Exit_WhenTheFirmwareRefusesTheExit_SendsTheWholeExitAgain()
+    {
+        var device = new BridgeConsoleDevice { AnsweredReadsBeforeBridge = 0, ExitRefusals = 1 };
+        var sentBeforeTheTool = -1;
+        var runner = FailingRunner(() => sentBeforeTheTool = device.SentCommands.Count);
+
+        await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(CreateUpdater(CreateOptions(), runner), device));
+
+        Assert.Equal(
+            [
+                TransparentOff, ErrorQuery, Apply, ErrorQuery,                // refused with -200
+                TransparentOff, ErrorQuery, Apply, ErrorQuery, ErrorQuery,    // accepted, confirmed
+            ],
+            device.SentCommands.Skip(sentBeforeTheTool));
+        Assert.Equal(1, device.ExitsAccepted);
+    }
+
+    [Fact]
+    public async Task Exit_WhenTheConsoleNeverComesBack_GivesUpAtTheBudgetAndAsksForAPowerCycle()
+    {
+        var device = new BridgeConsoleDevice
+        {
+            AnsweredReadsBeforeBridge = 0,
+            TransparentExitRestoresConsole = false,
+        };
+        var logger = new ListLogger();
+        var runner = FailingRunner();
+        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(150));
+
+        var clock = Stopwatch.StartNew();
+        var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(CreateUpdater(options, runner, logger), device));
+        clock.Stop();
+
+        // The flash failure is what the caller sees, not the recovery.
+        Assert.Equal(FirmwareUpdateState.Programming, ex.FailedState);
+        Assert.Contains(
+            logger.Entries,
+            entry => entry.Level == LogLevel.Warning
+                     && entry.Message.Contains("Could not confirm the WiFi bridge exit", StringComparison.Ordinal)
+                     && entry.Message.Contains("power cycle", StringComparison.Ordinal));
+        Assert.True(device.SentCommands.Count(c => c == TransparentOff) > 1, "The exit was never sent again.");
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"Took {clock.Elapsed}.");
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // A failure while the entry is still unconfirmed
+    // ---------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Cancel_BeforeTheBridgeIsConfirmed_WaitsForTheLateBridgeAndLeavesIt()
+    {
+        // Canceled right after the firmware accepted the apply. The bridge comes up afterwards,
+        // so recovery must see it come up and then leave it, not apply into the pending request.
+        using var cancel = new CancellationTokenSource();
+        var device = new BridgeConsoleDevice
+        {
+            AnsweredReadsBeforeBridge = 3,
+            OnErrorQuery = count =>
+            {
+                // 1 = the drain before the apply, 2 = the apply's answer.
+                if (count == 2)
+                {
+                    cancel.Cancel();
+                }
+            },
+        };
+        var runner = SucceedingRunner();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => RunUpdateAsync(CreateUpdater(CreateOptions(), runner), device, cancel.Token));
+
+        Assert.Equal(0, runner.RunCount);
+        Assert.Equal(1, device.EntriesAccepted);
+        Assert.Equal(1, device.ExitsAccepted);
+        Assert.Equal(0, device.Reboots);
+
+        var sent = FromFwUpdate(device.SentCommands);
+        Assert.Equal(
+            [
+                FwUpdate, ErrorQuery, Apply, ErrorQuery,                     // accepted, then canceled
+                ErrorQuery, ErrorQuery, ErrorQuery,                          // watched until quiet
+                TransparentOff, ErrorQuery, Apply, ErrorQuery, ErrorQuery,   // left, confirmed
+            ],
+            sent);
+    }
+
+    [Fact]
+    public async Task Cancel_BeforeTheBridgeIsConfirmed_WhenNoBridgeComes_RebootsAfterTheWatch()
+    {
+        using var cancel = new CancellationTokenSource();
+        var device = new BridgeConsoleDevice
+        {
+            AnsweredReadsBeforeBridge = null,
+            OnErrorQuery = count =>
+            {
+                if (count == 2)
+                {
+                    cancel.Cancel();
+                }
+            },
+        };
+        var runner = SucceedingRunner();
+        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(150));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => RunUpdateAsync(CreateUpdater(options, runner), device, cancel.Token));
+
+        Assert.Equal(0, runner.RunCount);
+        Assert.Equal(0, device.ExitsAccepted);
+        Assert.Equal(1, device.Reboots);
+
+        // No apply after the entry apply: one sent into the pending request would enter the bridge.
+        var sent = FromFwUpdate(device.SentCommands);
+        Assert.Equal(1, sent.Count(c => c == Apply));
+        Assert.Equal([TransparentOff, RebootCommand], sent.TakeLast(2));
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // The device's query path
+    // ---------------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(new[] { "0,\"No error\"" }, 0)]
+    [InlineData(new[] { "SYSTem:ERRor?", "-200,\"Execution error\"" }, -200)]
+    [InlineData(new string[0], null)]
+    [InlineData(new[] { "\u0001\u0002 garbage from a bridged WINC" }, null)]
+    public async Task Device_ReadsTheErrorQueueReplyOrReportsSilence(string[] replyLines, int? expected)
+    {
+        var device = new ScriptedTextDevice(replyLines);
+
+        var code = await ((IErrorQueueReader)device).ReadErrorCodeAsync(
+            TimeSpan.FromMilliseconds(50),
+            CancellationToken.None);
+
+        Assert.Equal(expected, code);
+        Assert.Equal([ErrorQuery], device.Sent);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Helpers
+    // ---------------------------------------------------------------------------------------
+
+    private static List<string> FromFwUpdate(IReadOnlyList<string> sent)
+    {
+        var start = sent.ToList().IndexOf(FwUpdate);
+        Assert.True(start >= 0, "LAN:FWUpdate was never sent.");
+        return sent.Skip(start).ToList();
+    }
+
+    private Task RunUpdateAsync(
+        WifiModuleUpdater updater,
+        IStreamingDevice device,
+        CancellationToken cancellationToken = default) =>
+        updater.RunUpdateAsync(
+            device,
+            _firmwareDirectory,
+            progress: null,
+            skipVersionCheck: true,
+            TestFirmwareVersion,
+            cancellationToken);
+
+    private static WifiModuleUpdater CreateUpdater(
+        FirmwareUpdateServiceOptions options,
+        IExternalProcessRunner runner,
+        ILogger? logger = null)
+    {
+        var context = new FirmwareUpdateContext(new object(), logger ?? NullLogger.Instance, options);
+        return new WifiModuleUpdater(context, runner, new FakeFirmwareDownloadService());
+    }
+
+    private static FirmwareUpdateServiceOptions CreateOptions(TimeSpan? budget = null) => new()
+    {
+        PollInterval = TimeSpan.FromMilliseconds(5),
+        PreparingDeviceTimeout = TimeSpan.FromSeconds(10),
+        ProgrammingTimeout = TimeSpan.FromSeconds(10),
+        VerifyingTimeout = TimeSpan.FromSeconds(10),
+        WifiProcessTimeout = TimeSpan.FromSeconds(10),
+        PostWifiFirmwareModeDelay = TimeSpan.Zero,
+
+        // The confirmation's pace: short, but not zero, so a test whose console never goes quiet
+        // waits out its budget instead of spinning.
+        PostWifiBridgeEntryDelay = TimeSpan.FromMilliseconds(1),
+        WifiBridgeConfirmationTimeout = budget ?? TimeSpan.FromSeconds(5),
+        WifiConsoleProbeTimeout = TimeSpan.FromMilliseconds(10),
+
+        PostWifiDisconnectPortReleaseDelay = TimeSpan.Zero,
+        PostWifiReconnectDelay = TimeSpan.Zero,
+        PostUsbTransparentModeExitDelay = TimeSpan.Zero,
+        PostReconnectStaleHandleDelay = TimeSpan.Zero,
+        WifiBootPromptResponseDelay = TimeSpan.Zero,
+        PowerOnWifiModuleSettleDelay = TimeSpan.Zero,
+        WifiFlashRetryDelay = TimeSpan.FromMilliseconds(1),
+        WifiFlashAttempts = 1,
+        RawWifiBridgeExit = (_, _) => Task.CompletedTask,
+    };
+
+    private static FakeExternalProcessRunner SucceedingRunner(Action? onRun = null) => new()
+    {
+        NextResult = new ExternalProcessResult(0, false, TimeSpan.FromMilliseconds(10), [SuccessMarker], []),
+        OnRun = onRun,
+    };
+
+    private static FakeExternalProcessRunner FailingRunner(Action? onRun = null) => new()
+    {
+        NextResult = new ExternalProcessResult(1, false, TimeSpan.FromMilliseconds(10), ["Programming device failed"], []),
+        OnRun = onRun,
+    };
+
+    /// <summary>
+    /// A device that models the firmware's side of the bridge: the request flag, the apply that is
+    /// refused with -200 or queues the entry, the entry that takes a few console reads to land,
+    /// the console that goes quiet in transparent mode, and the exit.
+    /// </summary>
+    private sealed class BridgeConsoleDevice : FakeStreamingDevice, IErrorQueueReader
+    {
+        private readonly Queue<int> _errorQueue = new();
+        private bool _requested;
+        private bool _entryPending;
+        private bool _bridged;
+        private bool _consoleQuiet;
+        private int _readsBeforeBridge;
+
+        public BridgeConsoleDevice()
+            : base("COM7")
+        {
+            OnCommandSent = Observe;
+        }
+
+        /// <summary>How many entry applies the firmware refuses with -200 before it takes one.</summary>
+        public int EntryRefusals { get; set; }
+
+        /// <summary>How many exit applies the firmware refuses with -200 before it takes one.</summary>
+        public int ExitRefusals { get; set; }
+
+        /// <summary>
+        /// How many error-queue reads an accepted entry apply still answers before the bridge
+        /// comes up and the console goes quiet; <c>null</c> for a bridge that never comes up.
+        /// </summary>
+        public int? AnsweredReadsBeforeBridge { get; set; } = 0;
+
+        /// <summary>Whether the transparent-mode exit hands the console back.</summary>
+        public bool TransparentExitRestoresConsole { get; set; } = true;
+
+        /// <summary>Called with the running count of error-queue reads, before each is answered.</summary>
+        public Action<int>? OnErrorQuery { get; init; }
+
+        public int ErrorQueries { get; private set; }
+        public int EntriesAccepted { get; private set; }
+        public int ExitsAccepted { get; private set; }
+        public int Reboots { get; private set; }
+
+        public void QueueError(int code) => _errorQueue.Enqueue(code);
+
+        public Task<int?> ReadErrorCodeAsync(TimeSpan responseTimeout, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            SentCommands.Add(ErrorQuery);
+            ErrorQueries++;
+            OnErrorQuery?.Invoke(ErrorQueries);
+
+            if (_consoleQuiet)
+            {
+                return Task.FromResult<int?>(null);
+            }
+
+            if (_entryPending && _readsBeforeBridge >= 0)
+            {
+                if (_readsBeforeBridge == 0)
+                {
+                    _entryPending = false;
+                    _bridged = true;
+                    _consoleQuiet = true;
+                    return Task.FromResult<int?>(null);
+                }
+
+                _readsBeforeBridge--;
+            }
+
+            return Task.FromResult<int?>(_errorQueue.Count > 0 ? _errorQueue.Dequeue() : 0);
+        }
+
+        private void Observe(string command)
+        {
+            if (command == FwUpdate)
+            {
+                _requested = true;
+            }
+            else if (command == TransparentOff)
+            {
+                if (TransparentExitRestoresConsole)
+                {
+                    _consoleQuiet = false;
+                }
+            }
+            else if (command == RebootCommand)
+            {
+                Reboots++;
+                _errorQueue.Clear();
+                _requested = _entryPending = _bridged = _consoleQuiet = false;
+            }
+            else if (command == Apply)
+            {
+                OnApply();
+            }
+        }
+
+        private void OnApply()
+        {
+            if (_consoleQuiet)
+            {
+                // Transparent mode: the bytes go to the WINC, and the firmware never sees them.
+                return;
+            }
+
+            if (_bridged)
+            {
+                if (ExitRefusals > 0)
+                {
+                    ExitRefusals--;
+                    _errorQueue.Enqueue(-200);
+                    return;
+                }
+
+                _bridged = false;
+                _requested = false;
+                ExitsAccepted++;
+            }
+            else if (_entryPending)
+            {
+                // The apply gate is held until the bridge is up.
+                _errorQueue.Enqueue(-200);
+            }
+            else if (_requested)
+            {
+                if (EntryRefusals > 0)
+                {
+                    EntryRefusals--;
+                    _errorQueue.Enqueue(-200);
+                    return;
+                }
+
+                _entryPending = true;
+                _readsBeforeBridge = AnsweredReadsBeforeBridge ?? -1;
+                EntriesAccepted++;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A real <see cref="DaqifiStreamingDevice"/> whose text exchange answers with fixed lines, so
+    /// its <see cref="IErrorQueueReader"/> implementation can be read without a transport.
+    /// </summary>
+    private sealed class ScriptedTextDevice(string[] replyLines) : DaqifiStreamingDevice("TestDevice")
+    {
+        public List<string> Sent { get; } = [];
+
+        public override void Send<T>(Daqifi.Core.Communication.Messages.IOutboundMessage<T> message)
+        {
+            if (message is Daqifi.Core.Communication.Messages.IOutboundMessage<string> text)
+            {
+                Sent.Add(text.Data);
+            }
+        }
+
+        protected override Task<IReadOnlyList<string>> ExecuteTextCommandAsync(
+            Action setupAction,
+            TimeSpan? responseTimeout = null,
+            TimeSpan? completionTimeout = null,
+            Func<CancellationToken, Task>? prepareAsync = null,
+            Func<Task>? finalizeAsync = null,
+            bool keepBlankLines = false,
+            CancellationToken cancellationToken = default)
+        {
+            setupAction();
+            return Task.FromResult<IReadOnlyList<string>>(replyLines);
+        }
+    }
+
+    private sealed class ListLogger : ILogger
+    {
+        private readonly object _gate = new();
+        private readonly List<(LogLevel Level, string Message)> _entries = [];
+
+        public IReadOnlyList<(LogLevel Level, string Message)> Entries
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _entries.ToList();
+                }
+            }
+        }
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            lock (_gate)
+            {
+                _entries.Add((logLevel, formatter(state, exception)));
+            }
+        }
+    }
+}
