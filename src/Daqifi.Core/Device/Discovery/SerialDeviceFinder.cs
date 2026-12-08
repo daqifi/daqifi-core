@@ -130,6 +130,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     private readonly IUsbLocationProvider _usbLocationProvider;
     private readonly Func<string[]>? _portNameProvider;
     private readonly Func<string, CancellationToken, Task<IDeviceInfo?>>? _probeOverride;
+    private readonly ISerialPortHolderProvider _portHolderProvider;
     // Process-wide per-port probe claims. A port is CLAIMED (atomically, via
     // GetOrAdd) before its probe starts and released when the probe completes,
     // so at most one probe can ever be in flight or abandoned per port across
@@ -228,7 +229,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     /// <summary>
     /// Initializes a new instance of the SerialDeviceFinder class with default baud rate.
     /// </summary>
-    public SerialDeviceFinder() : this(DefaultBaudRate, usbPortDescriptorProvider: null)
+    public SerialDeviceFinder() : this(DefaultBaudRate)
     {
     }
 
@@ -236,7 +237,11 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     /// Initializes a new instance of the SerialDeviceFinder class.
     /// </summary>
     /// <param name="baudRate">The baud rate to use for serial connections.</param>
-    public SerialDeviceFinder(int baudRate) : this(baudRate, usbPortDescriptorProvider: null)
+    public SerialDeviceFinder(int baudRate)
+        : this(
+            baudRate,
+            usbPortDescriptorProvider: null,
+            portHolderProvider: SerialPortHolderProviderFactory.CreateForCurrentPlatform())
     {
     }
 
@@ -270,12 +275,19 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     /// as the per-port probe. Lets unit tests simulate hung, slow, failing,
     /// or succeeding ports without real serial hardware (#294).
     /// </param>
+    /// <param name="portHolderProvider">
+    /// Finds the processes that have a port open, so a port another program uses is reported busy
+    /// and never opened (issue #1098). When null, no holder check runs: the public constructors
+    /// pass the platform provider, and tests that do not exercise the check stay free of an
+    /// <c>lsof</c> run per probe.
+    /// </param>
     internal SerialDeviceFinder(
         int baudRate,
         IUsbPortDescriptorProvider? usbPortDescriptorProvider,
         Func<string[]>? portNameProvider = null,
         IUsbLocationProvider? usbLocationProvider = null,
-        Func<string, CancellationToken, Task<IDeviceInfo?>>? probeOverride = null)
+        Func<string, CancellationToken, Task<IDeviceInfo?>>? probeOverride = null,
+        ISerialPortHolderProvider? portHolderProvider = null)
     {
         _baudRate = baudRate;
         _usbPortDescriptorProvider = usbPortDescriptorProvider
@@ -284,6 +296,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
         _usbLocationProvider = usbLocationProvider
             ?? UsbLocationProviderFactory.CreateForCurrentPlatform();
         _probeOverride = probeOverride;
+        _portHolderProvider = portHolderProvider ?? NullSerialPortHolderProvider.Instance;
     }
 
     #endregion
@@ -573,7 +586,13 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
                 // CancellationToken.None to Task.Run itself: the inner token still
                 // cancels the probe's delays; we never want "cancelled before start"
                 // to look like a probe fault.
-                var probeTask = Task.Run(() => probe(portName, cancellationToken), CancellationToken.None);
+                //
+                // The holder check runs inside the same Task.Run, for the same reason: lsof takes
+                // 0.1-0.25 s, and that must not run on the caller's thread either. It also sits
+                // under the hard per-port timeout below.
+                var probeTask = Task.Run(
+                    () => ProbeUnlessHeldAsync(portName, probe, cancellationToken),
+                    CancellationToken.None);
                 claim.Probe = probeTask;
 
                 // Hard per-port ceiling: a wedged CDC device hangs Open() inside native
@@ -653,6 +672,65 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             {
                 ReleaseClaimIfOwned(portName, claim);
             }
+        }
+    }
+
+    /// <summary>
+    /// Runs <paramref name="probe"/> on <paramref name="portName"/>, unless another process has
+    /// the port open. Such a port is recorded as busy, with its holders, and is never opened.
+    /// </summary>
+    /// <remarks>
+    /// On macOS and Linux the open does not fail when a program such as <c>cat</c> or
+    /// <c>screen</c> holds the port without exclusive use, so the failed-open path in
+    /// <see cref="TryGetDeviceInfoAsync"/> never ran. The probe then shared the port with that
+    /// program: each got part of the reply, the device was found only some of the time, and the
+    /// other program received the probe's DTR change and SCPI traffic every pass (issue #1098).
+    /// </remarks>
+    private Task<IDeviceInfo?> ProbeUnlessHeldAsync(
+        string portName,
+        Func<string, CancellationToken, Task<IDeviceInfo?>> probe,
+        CancellationToken cancellationToken)
+    {
+        // Captured before the lookup, as TryGetDeviceInfoAsync does, so a probe abandoned on the
+        // hard timeout cannot record its answer against a later pass.
+        var probePass = _busyPorts.CurrentPass;
+
+        IReadOnlyList<SerialPortHolder>? holders;
+        try
+        {
+            holders = _portHolderProvider.GetHolders(portName);
+        }
+        catch
+        {
+            // Unknown holders: probe as before this check existed.
+            holders = null;
+        }
+
+        if (holders is { Count: > 0 })
+        {
+            // A process holds an open file on the port, so the port is present; the presence check
+            // that the failed-open path needs does not apply here.
+            _busyPorts.Record(probePass, new BusyPort(portName, TryGetLocationKey(portName), holders));
+            return Task.FromResult<IDeviceInfo?>(null);
+        }
+
+        return probe(portName, cancellationToken);
+    }
+
+    /// <summary>
+    /// The USB physical-location key of <paramref name="portName"/>, or null when the provider has
+    /// none or throws. Location is enrichment metadata: a misbehaving custom provider must never
+    /// discard a device or a busy report.
+    /// </summary>
+    private string? TryGetLocationKey(string portName)
+    {
+        try
+        {
+            return _usbLocationProvider.GetLocationKey(portName);
+        }
+        catch
+        {
+            return null;
         }
     }
 

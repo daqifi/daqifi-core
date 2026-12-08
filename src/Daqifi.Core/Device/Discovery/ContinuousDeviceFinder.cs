@@ -777,6 +777,7 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
             var outcome = DiscoveryPassOutcome.Completed;
             var answeredNothing = false;
             var changes = default(DiscoveryPassChanges);
+            IReadOnlyCollection<BusyPort>? busyPorts = null;
 
             try
             {
@@ -834,9 +835,12 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
             {
                 try
                 {
+                    // Taken once, and handed to both the reconciliation and the report: the
+                    // observation is single-use (BusyPortLedger.TakePortsFromLastPass).
+                    busyPorts = (_finder as IBusyPortReporter)?.TakeBusyPortsFromLastPass();
                     changes = Reconcile(
                         results,
-                        (_finder as IBusyPortReporter)?.TakeBusyPortsFromLastPass(),
+                        busyPorts,
                         // A truncated pass answered with whatever it had collected when its time
                         // ran out, which is not the whole system. Its list is evidence about the
                         // devices in it and about nothing else.
@@ -862,7 +866,7 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
             // pass which skipped reconciliation still reports how many devices are live. A
             // timed-out pass that said "0 devices" while three were on screen would be worse than
             // saying nothing.
-            ReportPass(outcome, changes);
+            ReportPass(outcome, changes, busyPorts);
 
             if (!await DelayBetweenPassesAsync(cancellationToken).ConfigureAwait(false))
             {
@@ -897,7 +901,10 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
     /// So a consumer drawing a status line can neither stop discovery nor lose the devices the
     /// pass found; the events for them were raised before this runs.
     /// </remarks>
-    private void ReportPass(DiscoveryPassOutcome outcome, DiscoveryPassChanges changes)
+    private void ReportPass(
+        DiscoveryPassOutcome outcome,
+        DiscoveryPassChanges changes,
+        IReadOnlyCollection<BusyPort>? busyPorts)
     {
         var progress = _progress;
         if (progress == null)
@@ -915,7 +922,8 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
             MetadataUpdates = changes.MetadataUpdates,
             LostDevices = changes.LostDevices,
             LiveDeviceCount = CurrentDeviceCount,
-            NextPassDelay = _interval
+            NextPassDelay = _interval,
+            BusyPorts = ToPublicBusyPorts(busyPorts)
         };
 
         try
@@ -926,6 +934,36 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
         {
             SafeScanError(ex);
         }
+    }
+
+    /// <summary>
+    /// Turns the finder's busy-port observation into the report's public list: one entry per port
+    /// name, holders merged by process ID, sorted by port name.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="AllTransportsDeviceFinder"/> aggregates every transport's report, so one port can
+    /// appear more than once; the report lists it once.
+    /// </remarks>
+    internal static IReadOnlyList<BusySerialPort> ToPublicBusyPorts(IReadOnlyCollection<BusyPort>? busyPorts)
+    {
+        if (busyPorts == null || busyPorts.Count == 0)
+        {
+            return Array.Empty<BusySerialPort>();
+        }
+
+        return busyPorts
+            .GroupBy(p => p.PortName, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => g.Key, StringComparer.Ordinal)
+            .Select(g => new BusySerialPort
+            {
+                PortName = g.First().PortName,
+                Holders = g
+                    .SelectMany(p => p.Holders ?? Array.Empty<SerialPortHolder>())
+                    .GroupBy(h => h.ProcessId)
+                    .Select(h => h.First())
+                    .ToArray()
+            })
+            .ToArray();
     }
 
     /// <summary>
