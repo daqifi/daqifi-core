@@ -100,4 +100,33 @@ public class DeviceInfoTests
         Assert.NotEqual(original, moved);
         Assert.Equal(original, moved with { PortName = "COM3" });
     }
+
+    [Fact]
+    public void IDeviceInfo_ImplementationWrittenBeforeFriendlyName_ReportsNull()
+    {
+        // Issue #1092 added FriendlyName, PartNumber and HostName with default implementations,
+        // so an IDeviceInfo written before them still compiles and reports "no value".
+        IDeviceInfo legacy = new LegacyDeviceInfo();
+
+        Assert.Null(legacy.FriendlyName);
+        Assert.Null(legacy.PartNumber);
+        Assert.Null(legacy.HostName);
+    }
+
+    private sealed class LegacyDeviceInfo : IDeviceInfo
+    {
+        public string Name => "legacy";
+        public string SerialNumber => "SN";
+        public string FirmwareVersion => string.Empty;
+        public IPAddress? IpAddress => null;
+        public string? MacAddress => null;
+        public int? Port => null;
+        public IPAddress? LocalInterfaceAddress => null;
+        public DeviceType Type => DeviceType.Unknown;
+        public bool IsPowerOn => true;
+        public ConnectionType ConnectionType => ConnectionType.Serial;
+        public string? PortName => "COM3";
+        public string? DevicePath => null;
+        public string? LocationKey => null;
+    }
 }

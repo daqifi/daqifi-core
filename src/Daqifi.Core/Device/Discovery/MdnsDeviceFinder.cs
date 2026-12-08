@@ -515,6 +515,11 @@ public sealed class MdnsDeviceFinder : DeviceFinderBase
             devices.Add(new DeviceInfo
             {
                 Name = string.IsNullOrWhiteSpace(friendlyName) ? instance[0] : friendlyName!,
+                FriendlyName = DeviceInfo.Reported(friendlyName),
+                PartNumber = DeviceInfo.Reported(partNumber),
+                // The SRV target is the device's own host name (e.g. daqifi-95a7.local). Its first
+                // label is the host name; the case can differ from the broadcast reply's.
+                HostName = DeviceInfo.Reported(srv.Target.Count > 0 ? srv.Target[0] : null),
                 SerialNumber = NormalizeSerialNumber(serialNumber),
                 FirmwareVersion = firmwareVersion ?? string.Empty,
                 IpAddress = address,
