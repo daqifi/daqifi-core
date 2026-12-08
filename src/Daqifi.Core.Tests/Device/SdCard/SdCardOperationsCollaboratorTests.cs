@@ -1919,27 +1919,55 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.Equal(FormatHandBack, host.Calls.TakeLast(2));
     }
 
+    /// <summary>The single status query a later SD operation sends for a format left unfinished.</summary>
+    private static readonly string[] FormatStatusCheck = { "exchange:begin", "send:" + FormatStatusQuery, "exchange:end" };
+
     [Fact]
-    public async Task FormatSdCardAsync_StillRunningAtTheTimeLimit_HandsTheBusBackAndReturns()
+    public async Task FormatSdCardAsync_StillRunningAtTheTimeLimit_ThrowsAndKeepsTheCardUntilTheFormatIsOver()
     {
+        // Owner review on #1138: at the limit the format is not known to be done. Reporting
+        // success, handing the bus back (refused while formatting) and restarting the stream
+        // would let acquisition start on a card that is still formatting.
         var host = FormatHost();
+        host.IsStreaming = true;
         host.Responder = () => new[] { "1,50" };
         var ops = new SdCardOperations(host);
 
-        await ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget);
+        await Assert.ThrowsAsync<TimeoutException>(() => ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget));
 
         // A poll every 500 ms for two minutes, after the exchange that sent the format.
         Assert.Equal(1 + 240, host.ExchangeCount);
-        Assert.Equal(FormatHandBack, host.Calls.TakeLast(2));
+        Assert.DoesNotContain("send:" + DisableSd, host.Calls);
+        Assert.False(host.IsStreaming);
+        Assert.Equal(0, host.StartStreamingCallCount);
+
+        // Still formatting: a list asks once and is refused without touching the bus.
+        var before = host.Calls.Count;
+        await Assert.ThrowsAsync<SdCardBusyException>(() => ops.GetSdCardFilesAsync());
+        Assert.Equal(FormatStatusCheck, host.Calls.Skip(before));
+        Assert.False(host.IsStreaming);
+
+        // Over: the next list hands the bus back, then resumes the stream, then lists.
+        host.Responder = null;
+        host.EnqueueResponse("2,100");
+        host.EnqueueResponse(NoErrorTerminator);
+        before = host.Calls.Count;
+        await ops.GetSdCardFilesAsync();
+        Assert.Equal(
+            FormatStatusCheck.Concat(new[] { "send:" + DisableSd, "send:" + EnableLan, "send:SYSTem:StartStreamData 100" }),
+            host.Calls.Skip(before).Take(6));
+        Assert.True(host.IsStreaming);
     }
 
     [Fact]
-    public async Task FormatSdCardAsync_CancelledWhileTheFormatRuns_SkipsTheHandBack()
+    public async Task FormatSdCardAsync_CancelledWhileTheFormatRuns_KeepsTheCardAndTheStreamStoppedUntilTheFormatIsOver()
     {
         // The format goes on without the caller, and the device would refuse SD:ENAble 0 until
-        // it is done; the next SD file operation hands the bus back.
+        // it is done. A stream restarted now would run while the card formats (owner review on
+        // #1138), so the card stays claimed until a later SD operation sees the format over.
         using var cts = new CancellationTokenSource();
         var host = FormatHost();
+        host.IsStreaming = true;
         host.TimeProvider = new FakeTimeProvider();
         host.EnqueueResponse("1,0");
         host.AfterExchangeSetup = _ => cts.Cancel();
@@ -1950,6 +1978,96 @@ public partial class SdCardOperationsCollaboratorTests
 
         Assert.Equal("exchange:end", host.Calls[^1]);
         Assert.DoesNotContain("send:" + DisableSd, host.Calls);
+        Assert.False(host.IsStreaming);
+        Assert.Equal(0, host.StartStreamingCallCount);
+
+        host.AfterExchangeSetup = null;
+        var before = host.Calls.Count;
+        host.EnqueueResponse("1,70");
+        await Assert.ThrowsAsync<SdCardBusyException>(() => ops.DeleteSdCardFileAsync("a.bin"));
+        Assert.Equal(FormatStatusCheck, host.Calls.Skip(before));
+        Assert.False(host.IsStreaming);
+
+        host.TimeProvider = new SkippingTimeProvider();
+        host.EnqueueResponse("2,100");
+        before = host.Calls.Count;
+        await ops.StartSdCardLoggingAsync("after-format.bin").WaitAsync(ParkedTestBudget);
+        Assert.Equal(
+            FormatStatusCheck.Concat(new[] { "send:" + DisableSd, "send:" + EnableLan, "send:SYSTem:StartStreamData 100" }),
+            host.Calls.Skip(before).Take(6));
+        Assert.True(host.IsLoggingToSdCard);
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_HoldsTheCardBetweenPolls_OtherSdOperationsAreRefusedWithoutBusCommands()
+    {
+        // Owner review on #1138: the text-exchange lock is free during the poll delay, and a list
+        // that got in there sent SD:ENAble 0 and LAN 1 under the running format.
+        var clock = new FakeTimeProvider();
+        var host = FormatHost();
+        host.TimeProvider = clock;
+        host.EnqueueResponse("1,0");
+        host.EnqueueResponse("2,100");
+        var ops = new SdCardOperations(host);
+
+        var format = ops.FormatSdCardAsync();
+        Assert.False(format.IsCompleted);
+        var before = host.Calls.Count;
+
+        await Assert.ThrowsAsync<SdCardBusyException>(() => ops.GetSdCardFilesAsync());
+        await Assert.ThrowsAsync<SdCardBusyException>(() => ops.DeleteSdCardFileAsync("a.bin"));
+        await Assert.ThrowsAsync<SdCardBusyException>(() => ops.GetSdCardStorageAsync());
+        await Assert.ThrowsAsync<SdCardBusyException>(() => ops.StartSdCardLoggingAsync("a.bin"));
+        await Assert.ThrowsAsync<SdCardBusyException>(() => ops.FormatSdCardAsync());
+        await Assert.ThrowsAsync<SdCardBusyException>(() => ops.StopSdCardLoggingAsync());
+        Assert.Equal(before, host.Calls.Count);
+
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        await format.WaitAsync(ParkedTestBudget);
+
+        Assert.Equal(2, host.ExchangeCount);
+        Assert.Equal(FormatHandBack, host.Calls.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_RefusalAndIdleStatusInSeparateReplies_ThrowsWithTheRefusal()
+    {
+        // Owner review on #1138: the status that proves the format never started can arrive a
+        // reply after the -200, and the format used to be reported as done.
+        var host = FormatHost();
+        host.EnqueueResponse("**ERROR: -200, \"Execution error\"");
+        host.EnqueueResponse("0,0");
+        var ops = new SdCardOperations(host);
+
+        var ex = await Assert.ThrowsAsync<SdCardOperationException>(() => ops.FormatSdCardAsync());
+
+        Assert.IsNotType<SdCardNotPresentException>(ex);
+        Assert.Equal("**ERROR: -200, \"Execution error\"", ex.LastScpiError);
+        Assert.Equal(2, host.ExchangeCount);
+        Assert.Equal(FormatHandBack, host.Calls.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_PollFailsWhileConnected_KeepsTheCardUntilTheFormatIsOver()
+    {
+        // A poll that throws is no more a "format over" than a timeout is.
+        var clock = new FakeTimeProvider();
+        var host = FormatHost();
+        host.TimeProvider = clock;
+        host.EnqueueResponse("1,0");
+        var ops = new SdCardOperations(host);
+
+        var format = ops.FormatSdCardAsync();
+        host.Responder = () => throw new IOException("read failed");
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+        await Assert.ThrowsAsync<IOException>(() => format.WaitAsync(ParkedTestBudget));
+
+        Assert.DoesNotContain("send:" + DisableSd, host.Calls);
+        host.Responder = null;
+        host.EnqueueResponse("0,0");
+        host.EnqueueResponse(NoErrorTerminator);
+        await ops.GetSdCardFilesAsync();
+        Assert.Contains("send:" + DisableSd, host.Calls);
     }
 
     [Fact]

@@ -305,14 +305,19 @@ public interface ISdCardOperations
     /// <remarks>
     /// The task completes once the device reports the format finished (it formats in the
     /// background, typically for a few seconds) and SD storage is switched off again, with the
-    /// LAN back on over USB, as after any other SD file operation. The wait is capped at two
-    /// minutes. Cancelling stops the wait but not the format already running on the device; SD
-    /// storage then stays on until the next SD file operation.
+    /// LAN back on over USB, as after any other SD file operation; a stream the format paused is
+    /// resumed after that. Other SD operations are refused with
+    /// <see cref="SdCardBusyException"/> while the format runs. The wait is capped at two
+    /// minutes. Cancelling, or the cap, stops the wait but not the format already running on the
+    /// device: the card stays claimed and a paused stream stays stopped until a later SD operation
+    /// finds the format over, hands the bus back and resumes the stream (until then SD operations
+    /// are refused).
     /// </remarks>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>A task that represents the asynchronous operation.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
-    /// <exception cref="SdCardBusyException">Thrown when the device is currently logging to SD card.</exception>
+    /// <exception cref="SdCardBusyException">Thrown when the device is currently logging to SD card, or a format still holds the card.</exception>
+    /// <exception cref="TimeoutException">Thrown when the device still reports the format running after two minutes.</exception>
     /// <exception cref="SdCardNotPresentException">Thrown when the device refused the format because no SD card is installed.</exception>
     /// <exception cref="SdCardOperationException">Thrown when the device refused the format, or reported that it failed.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>

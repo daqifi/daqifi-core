@@ -220,7 +220,7 @@ internal sealed class SdCardOperations
         /// <summary>The default: LAN on, SD storage off, stream routed to USB.</summary>
         LanActive,
 
-        /// <summary>A file operation (list, delete, download, format, space query) has the card.</summary>
+        /// <summary>A file operation (list, delete, download, space query) has the card.</summary>
         SdBorrowed,
 
         /// <summary>The start sequence of an SD log is going out; the device is part-way onto the card.</summary>
@@ -231,6 +231,19 @@ internal sealed class SdCardOperations
 
         /// <summary>The stop sequence of an SD log is going out.</summary>
         LogEnding,
+
+        /// <summary>
+        /// A format call has the card, from its claim until the device reports the format over,
+        /// including the gaps between its status polls. Every other SD operation refuses.
+        /// </summary>
+        Formatting,
+
+        /// <summary>
+        /// A format call ended (cancelled, timed out, or a failed poll) while the device may still
+        /// be formatting. The card stays claimed: the next SD operation asks the device and hands
+        /// the bus back only once the format is over, otherwise it refuses.
+        /// </summary>
+        FormatUnfinished,
     }
 
     /// <summary>
@@ -241,16 +254,17 @@ internal sealed class SdCardOperations
     /// </summary>
     /// <remarks>
     /// Written only by the transition methods: <see cref="PrepareSdInterface"/>,
-    /// <see cref="PrepareWifiInterface"/>, <see cref="ClaimBusForLogStart"/>,
-    /// <see cref="StartSdCardLoggingAsync"/>, <see cref="TryEndLoggingSessionFrom"/> and
-    /// <see cref="IsBusHeldByLog"/>.
+    /// <see cref="PrepareWifiInterface"/>, <see cref="ClaimBus"/>,
+    /// <see cref="StartSdCardLoggingAsync"/>, <see cref="TryEndLoggingSessionFrom"/>,
+    /// <see cref="IsBusHeldByLog"/>, and for a format <see cref="FormatSdCardAsync"/>,
+    /// <see cref="ResolveUnfinishedFormatAsync"/> and <see cref="ReleaseBusAfterFormat"/>.
     /// <para>
     /// Remaining limit: the file operations check this at their guard and only record
     /// <see cref="SdBusMode.SdBorrowed"/> when their bus switch goes out, so a log start that
     /// arrives between the two is still admitted. And <see cref="SdBusMode.SdBorrowed"/> is
     /// not something a start can be refused on: a borrow is not always handed back (a device
     /// that drops mid-operation, an abandoned download, a caller's own
-    /// <see cref="PrepareSdInterface"/>, a cancelled format), so refusing on it could refuse logging for
+    /// <see cref="PrepareSdInterface"/>), so refusing on it could refuse logging for
     /// the rest of the connection.
     /// </para>
     /// </remarks>
@@ -273,11 +287,18 @@ internal sealed class SdCardOperations
     /// cleanup sent the stop sequence and ended the first caller's recording (issue #941).
     /// </summary>
     /// <exception cref="SdCardBusyException">A log is starting, recording or stopping.</exception>
-    private void ClaimBusForLogStart()
+    private void ClaimBusForLogStart() => ClaimBus(SdBusMode.LogStarting);
+
+    /// <summary>
+    /// Moves the bus from <see cref="SdBusMode.LanActive"/> or <see cref="SdBusMode.SdBorrowed"/>
+    /// to <paramref name="claim"/>, or refuses when a log or a format already has it.
+    /// </summary>
+    /// <exception cref="SdCardBusyException">A log or a format has the bus.</exception>
+    private void ClaimBus(SdBusMode claim)
     {
         while (true)
         {
-            if (IsBusHeldByLog())
+            if (IsBusHeld())
             {
                 throw new SdCardBusyException(Array.Empty<string>());
             }
@@ -286,12 +307,19 @@ internal sealed class SdCardOperations
             // win: the loser re-reads, finds LogStarting and is refused.
             var current = BusMode;
             if (current is SdBusMode.LanActive or SdBusMode.SdBorrowed
-                && MoveBusMode(current, SdBusMode.LogStarting))
+                && MoveBusMode(current, claim))
             {
                 return;
             }
         }
     }
+
+    /// <summary>
+    /// True while a log (see <see cref="IsBusHeldByLog"/>) or a format owns the bus. The guard
+    /// every SD operation refuses on.
+    /// </summary>
+    private bool IsBusHeld() =>
+        IsBusHeldByLog() || BusMode is SdBusMode.Formatting or SdBusMode.FormatUnfinished;
 
     /// <summary>
     /// True while an SD log owns the bus: starting, recording or stopping. Every other SD
@@ -518,7 +546,11 @@ internal sealed class SdCardOperations
         // mode to NONE, which tears down a write session, and SD:LIST? is answered with -200
         // while the manager is busy. So there is no command order that lists during a session
         // without ending it.
-        if (IsBusHeldByLog())
+        //
+        // A format that is still running holds the card the same way (#941).
+        await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
+
+        if (IsBusHeld())
         {
             throw new SdCardBusyException(Array.Empty<string>());
         }
@@ -1038,7 +1070,9 @@ internal sealed class SdCardOperations
     {
         _host.EnsureConnected();
 
-        if (IsBusHeldByLog())
+        await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
+
+        if (IsBusHeld())
         {
             throw new SdCardBusyException(Array.Empty<string>());
         }
@@ -1299,7 +1333,10 @@ internal sealed class SdCardOperations
         // The device takes this only with SD storage off and idle. A log this object is running
         // has SD storage on, and turning it off to make room would end the recording, so refuse
         // without sending anything — the answer every other SD operation gives during a log.
-        if (IsBusHeldByLog())
+        // A running format has SD storage on as well.
+        await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
+
+        if (IsBusHeld())
         {
             throw new SdCardBusyException(Array.Empty<string>());
         }
@@ -1311,7 +1348,7 @@ internal sealed class SdCardOperations
             // Again, now the gate is held: a log may have started while this call waited behind
             // another, and the defensive stop below would end it. Log starts claim the bus only
             // while holding this gate, so the answer holds until the gate is released.
-            if (IsBusHeldByLog())
+            if (IsBusHeld())
             {
                 throw new SdCardBusyException(Array.Empty<string>());
             }
@@ -1669,6 +1706,7 @@ internal sealed class SdCardOperations
         // Under the CRC protection gate: a change that is running has already checked for a log
         // and is about to send, or has sent, its defensive stream stop, which would end this one.
         // Waiting here lets it finish and confirm the card first.
+        await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
         await _sdProtectGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         bool wasLiveStreaming;
         try
@@ -1792,8 +1830,11 @@ internal sealed class SdCardOperations
             // LogEnding too: a second stop that ran alongside the first released the bus when it
             // finished, admitting a new start while the first was still sending the commands
             // that disable storage and route the stream back to USB.
+            // And a format: its stop sequence would switch SD storage off under the format and
+            // take over the format's claim on the bus. No log can be running then.
             var current = BusMode;
-            if (current is SdBusMode.LogStarting or SdBusMode.LogEnding)
+            if (current is SdBusMode.LogStarting or SdBusMode.LogEnding
+                or SdBusMode.Formatting or SdBusMode.FormatUnfinished)
             {
                 throw new SdCardBusyException(Array.Empty<string>());
             }
@@ -1902,7 +1943,9 @@ internal sealed class SdCardOperations
     {
         _host.EnsureConnected();
 
-        if (IsBusHeldByLog())
+        await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
+
+        if (IsBusHeld())
         {
             throw new SdCardBusyException(Array.Empty<string>());
         }
@@ -2146,35 +2189,43 @@ internal sealed class SdCardOperations
     /// <see cref="PrepareWifiInterface"/>.
     /// </para>
     /// <para>
-    /// The wait is bounded by <see cref="SdFormatCompletionTimeout"/>. A device that does not know
-    /// the query (<c>-113</c>), or is still not done by then, gets the bus hand-back anyway, best
-    /// effort, and the call returns. A cancellation after the format command has gone out stops
-    /// the wait but not the format, and the hand-back is skipped, since the device would refuse
-    /// it; the next SD file operation hands the bus back.
+    /// The format holds the bus (<see cref="SdBusMode.Formatting"/>) from its claim to the
+    /// hand-back, so other SD operations refuse in between. The wait is bounded by
+    /// <see cref="SdFormatCompletionTimeout"/>. A device that does not know the query
+    /// (<c>-113</c>) gets the hand-back at once, best effort. A cancellation or a timeout after the
+    /// format command has gone out stops the wait but not the format: the card stays claimed
+    /// (<see cref="SdBusMode.FormatUnfinished"/>) and a silenced stream stays stopped until a later
+    /// SD operation sees the format over (<see cref="ResolveUnfinishedFormatAsync"/>), hands the
+    /// bus back and resumes the stream.
     /// </para>
     /// </remarks>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
-    /// <exception cref="SdCardBusyException">Thrown when the device is currently logging to SD card.</exception>
+    /// <exception cref="SdCardBusyException">Thrown when the device is logging to SD card, or another format holds the card.</exception>
     /// <exception cref="SdCardNotPresentException">Thrown when the device refused the format because no card is fitted.</exception>
     /// <exception cref="SdCardOperationException">Thrown when the device refused the format, or reported that it failed.</exception>
+    /// <exception cref="TimeoutException">Thrown when the device still reports the format running at the time limit.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
     internal async Task FormatSdCardAsync(CancellationToken cancellationToken = default)
     {
         _host.EnsureConnected();
 
-        if (IsBusHeldByLog())
-        {
-            throw new SdCardBusyException(Array.Empty<string>());
-        }
+        await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        var wasStreaming = PauseStreamingForSdOperation();
+        // Claimed for the whole format, the gaps between status polls included: the text-exchange
+        // lock is free during a poll delay, and a list or delete that got in there would switch
+        // SD storage off and the LAN on under the running format.
+        ClaimBus(SdBusMode.Formatting);
+
+        var wasStreaming = false;
         var formatSent = false;
-        var handBack = true;
+        var formatOver = false;
 
         try
         {
+            wasStreaming = PauseStreamingForSdOperation();
+
             // The bus switch and its settle wait are the exchange's prepare phase, as for a
             // listing: the card is not ready for a command straight after the switch. The first
             // status query goes in the same exchange, so a refusal of the format comes back with
@@ -2189,55 +2240,119 @@ internal sealed class SdCardOperations
                 cancellationToken: cancellationToken,
                 prepareAsync: PrepareSdInterfaceAndSettleAsync).ConfigureAwait(false);
 
-            ThrowIfFormatRefused(reply);
+            var (outcome, lastReply, refusal) = await WaitForFormatToFinishAsync(reply, cancellationToken).ConfigureAwait(false);
 
-            var (status, lastReply) = await WaitForFormatToFinishAsync(reply, cancellationToken).ConfigureAwait(false);
+            formatOver = outcome != SdFormatOutcome.StillRunning;
 
-            if (status == SdFormatStatusFailed)
+            switch (outcome)
             {
-                throw new SdCardOperationException("The device reported that the SD card format failed.", lastReply);
+                case SdFormatOutcome.NoCard:
+                    throw new SdCardNotPresentException(lastReply, refusal);
+                case SdFormatOutcome.Refused:
+                    throw new SdCardOperationException("The device refused the SD card format: " + refusal, lastReply, refusal);
+                case SdFormatOutcome.Failed:
+                    throw new SdCardOperationException("The device reported that the SD card format failed.", lastReply);
+                case SdFormatOutcome.StillRunning:
+                    throw new TimeoutException(
+                        $"The device was still formatting the SD card after {SdFormatCompletionTimeout.TotalSeconds:0} s. " +
+                        "The card stays claimed until the device reports the format over; the next SD operation checks.");
             }
-        }
-        catch (OperationCanceledException) when (formatSent)
-        {
-            // The format runs on without us, and the device refuses SD:ENAble 0 until it is done.
-            handBack = false;
-            throw;
         }
         finally
         {
-            if (handBack)
+            if (!formatSent || formatOver || !_host.IsConnected)
             {
-                HandBackBusAfterFormat();
+                // Nothing is formatting (or the link is gone): hand the bus back, then, in a
+                // finally so it also follows a failure, resume a stream the stop above silenced.
+                ReleaseBusAfterFormat(wasStreaming);
             }
-
-            // In a finally, not only on the path where the format succeeds: a stream that was
-            // silenced by the stop above must come back even if the format itself throws (e.g.
-            // the device dropped mid-command), the same as every other SD operation in this file.
-            RestoreStreamingIfNeeded(wasStreaming);
+            else
+            {
+                // Cancelled, timed out, or a poll failed while the device may still be formatting.
+                // It refuses SD:ENAble 0 until it is done, and a stream restarted now would run
+                // while the card formats, so the card stays claimed and the stream stays stopped
+                // until a later SD operation sees the format over (ResolveUnfinishedFormatAsync).
+                Volatile.Write(ref _unfinishedFormatPausedStream, wasStreaming);
+                MoveBusMode(SdBusMode.Formatting, SdBusMode.FormatUnfinished);
+            }
         }
+    }
+
+    /// <summary>What a <see cref="FormatSdCardAsync"/> wait ended on.</summary>
+    private enum SdFormatOutcome
+    {
+        /// <summary>The device reports the format over: done, or idle after running.</summary>
+        Finished,
+
+        /// <summary>The device does not know the status query (<c>-113</c>); there is nothing to wait on.</summary>
+        StatusUnknown,
+
+        /// <summary>The device reported the format failed.</summary>
+        Failed,
+
+        /// <summary>The device refused the format: an error, then idle with no run in between.</summary>
+        Refused,
+
+        /// <summary>The device refused the format because no card is fitted.</summary>
+        NoCard,
+
+        /// <summary>The time limit ran out with the format not reported over.</summary>
+        StillRunning,
     }
 
     /// <summary>
-    /// Throws when the first reply of <see cref="FormatSdCardAsync"/> shows the device refused the
-    /// format: no card, or an error with the status query answering that nothing is running.
+    /// Whether the format a cancelled or timed-out <see cref="FormatSdCardAsync"/> left
+    /// <see cref="SdBusMode.FormatUnfinished"/> had silenced a live stream, so the stream comes
+    /// back once the format is seen over.
     /// </summary>
-    private static void ThrowIfFormatRefused(IReadOnlyList<string> reply)
-    {
-        var refusal = ScpiResponseClassifier.GetLastScpiErrorLine(reply);
+    private bool _unfinishedFormatPausedStream;
 
-        if (ContainsNoSdCardMarker(reply))
+    /// <summary>
+    /// When a format call ended with the device possibly still formatting
+    /// (<see cref="SdBusMode.FormatUnfinished"/>), asks <c>SYSTem:STORage:SD:FORmat?</c> once. If
+    /// the format is over, hands the bus back and resumes the stream that format had silenced;
+    /// otherwise the card stays claimed, and the caller's <see cref="IsBusHeld"/> guard refuses.
+    /// </summary>
+    private async Task ResolveUnfinishedFormatAsync(CancellationToken cancellationToken)
+    {
+        // Taken back to Formatting while asking, so a second caller arriving meanwhile is refused
+        // rather than asking too.
+        if (!MoveBusMode(SdBusMode.FormatUnfinished, SdBusMode.Formatting))
         {
-            throw new SdCardNotPresentException(reply, refusal);
+            return;
         }
 
-        if (refusal != null
-            && TryReadFormatStatus(reply, out var status)
-            && status == SdFormatStatusIdle)
+        var formatOver = false;
+        try
         {
-            throw new SdCardOperationException("The device refused the SD card format: " + refusal, reply, refusal);
+            var reply = await _host.ExecuteTextCommandAsync(
+                () => _host.Send(ScpiMessageProducer.GetSdFormatStatus),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            formatOver = TryReadFormatStatus(reply, out var status)
+                ? status != SdFormatStatusRunning
+                : IsUndefinedHeaderReply(reply);
+        }
+        finally
+        {
+            if (formatOver || !_host.IsConnected)
+            {
+                var resume = Volatile.Read(ref _unfinishedFormatPausedStream) && !_host.IsStreaming;
+                Volatile.Write(ref _unfinishedFormatPausedStream, false);
+                ReleaseBusAfterFormat(resume);
+            }
+            else
+            {
+                MoveBusMode(SdBusMode.Formatting, SdBusMode.FormatUnfinished);
+            }
         }
     }
+
+    /// <summary>True when the reply's last error is <c>-113</c>: the device does not know the query.</summary>
+    private static bool IsUndefinedHeaderReply(IReadOnlyList<string> reply) =>
+        ScpiResponseClassifier.GetLastScpiErrorLine(reply) is { } error
+        && ScpiResponseClassifier.TryExtractErrorCode(error, out var code)
+        && code == ScpiErrorCodeUndefinedHeader;
 
     /// <summary>
     /// Asks <c>SYSTem:STORage:SD:FORmat?</c> until the device no longer reports the format as
@@ -2245,38 +2360,66 @@ internal sealed class SdCardOperations
     /// <see cref="SdFormatCompletionTimeout"/> runs out.
     /// </summary>
     /// <returns>
-    /// The last status read, or <c>null</c> when none ended the wait, with the reply it came from.
+    /// What the wait ended on, the reply that ended it, and the device's refusal of the format
+    /// when it refused.
     /// </returns>
     /// <remarks>
     /// A reply with no status in it is not taken as an answer: the device can be slow to answer
     /// while it formats, so only the time limit ends the wait on silence. Idle after running is
-    /// a format that finished and whose result something else already read off the device.
+    /// a format that finished and whose result something else already read off the device. An
+    /// error before any "running" is held on to: the status that shows the format never started
+    /// can arrive in a later reply than the refusal.
     /// </remarks>
-    private async Task<(int? Status, IReadOnlyList<string> Reply)> WaitForFormatToFinishAsync(
+    private async Task<(SdFormatOutcome Outcome, IReadOnlyList<string> Reply, string? Refusal)> WaitForFormatToFinishAsync(
         IReadOnlyList<string> firstReply, CancellationToken cancellationToken)
     {
         var start = Clock.GetTimestamp();
         var reply = firstReply;
+        string? refusal = null;
+        var sawRunning = false;
 
         while (true)
         {
-            if (TryReadFormatStatus(reply, out var status))
+            if (!sawRunning)
             {
-                if (status != SdFormatStatusRunning)
+                if (ContainsNoSdCardMarker(reply))
                 {
-                    return (status, reply);
+                    return (SdFormatOutcome.NoCard, reply, ScpiResponseClassifier.GetLastScpiErrorLine(reply) ?? refusal);
+                }
+
+                if (!IsUndefinedHeaderReply(reply))
+                {
+                    refusal = ScpiResponseClassifier.GetLastScpiErrorLine(reply) ?? refusal;
                 }
             }
-            else if (ScpiResponseClassifier.GetLastScpiErrorLine(reply) is { } error
-                && ScpiResponseClassifier.TryExtractErrorCode(error, out var code)
-                && code == ScpiErrorCodeUndefinedHeader)
+
+            if (TryReadFormatStatus(reply, out var status))
             {
-                return (null, reply);
+                if (status == SdFormatStatusRunning)
+                {
+                    sawRunning = true;
+                }
+                else if (status == SdFormatStatusFailed)
+                {
+                    return (SdFormatOutcome.Failed, reply, null);
+                }
+                else if (status == SdFormatStatusIdle && !sawRunning && refusal != null)
+                {
+                    return (SdFormatOutcome.Refused, reply, refusal);
+                }
+                else
+                {
+                    return (SdFormatOutcome.Finished, reply, null);
+                }
+            }
+            else if (IsUndefinedHeaderReply(reply))
+            {
+                return (SdFormatOutcome.StatusUnknown, reply, null);
             }
 
             if (Clock.GetElapsedTime(start) >= SdFormatCompletionTimeout)
             {
-                return (null, reply);
+                return (SdFormatOutcome.StillRunning, reply, null);
             }
 
             await Task.Delay(SdFormatPollInterval, Clock, cancellationToken).ConfigureAwait(false);
@@ -2309,25 +2452,27 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// Switches SD storage off and, over USB, the LAN back on after a format. Best effort: it runs
-    /// from a <c>finally</c>, where a send that fails on a dropped link must not replace the
-    /// format's own outcome.
+    /// Ends a format's claim on the bus: switches SD storage off and, over USB, the LAN back on,
+    /// releases the <see cref="SdBusMode.Formatting"/> record, and only then resumes a stream the
+    /// format silenced. Best effort: it runs from a <c>finally</c>, where a send that fails on a
+    /// dropped link must not replace the format's own outcome.
     /// </summary>
-    private void HandBackBusAfterFormat()
+    private void ReleaseBusAfterFormat(bool resumeStream)
     {
-        if (!_host.IsConnected)
+        if (_host.IsConnected)
         {
-            return;
+            try
+            {
+                PrepareWifiInterface();
+            }
+            catch
+            {
+                // The link went between the check and the send: nothing left to hand back to.
+            }
         }
 
-        try
-        {
-            PrepareWifiInterface();
-        }
-        catch
-        {
-            // The link went between the check and the send: nothing left to hand back to.
-        }
+        MoveBusMode(SdBusMode.Formatting, SdBusMode.LanActive);
+        RestoreStreamingIfNeeded(resumeStream);
     }
 
     /// <summary>
@@ -2450,7 +2595,9 @@ internal sealed class SdCardOperations
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (IsBusHeldByLog())
+        await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
+
+        if (IsBusHeld())
         {
             throw new SdCardBusyException(Array.Empty<string>());
         }
