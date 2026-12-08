@@ -26,8 +26,37 @@ public class Pic32BootloaderHoldTests
         Assert.Equal("path-b", hold.DevicePath);
         Assert.True(hold.IsHolding);
         Assert.Equal(1, target.OpenCount);
-        Assert.True(target.LastOpenExclusive);
+        Assert.Equal(HidOpenMode.RequireExclusive, target.LastOpenMode);
         Assert.Equal(0, other.OpenCount);
+    }
+
+    [Fact]
+    public async Task StartAsync_WhenExclusiveAccessIsRefused_ThrowsInsteadOfHoldingAShareableHandle()
+    {
+        // The platform refuses the exclusive open but would allow a shared one. A hold on a shared
+        // handle would report IsHolding while another program can still write to the bootloader.
+        var device = new FakeBootloaderDevice("path-a") { RefuseExclusive = true };
+        var transport = HidTransport.ForPic32Bootloader(new FakeHidPlatform([device]));
+
+        await Assert.ThrowsAsync<IOException>(() =>
+            Pic32BootloaderHold.StartAsync(transport, "path-a", ShortRead, CancellationToken.None));
+
+        Assert.Equal(0, device.OpenCount);
+        Assert.False(device.IsConnected);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => transport.ConnectByPathAsync("path-a"));
+    }
+
+    [Fact]
+    public void FakeDevice_WhenExclusiveAccessIsRefused_StillAllowsTheBestEffortSharedOpen()
+    {
+        // Pins the fake to the platforms' behaviour, so the test above proves the hold asked for no
+        // shared fallback rather than that the fake refuses every open.
+        var device = new FakeBootloaderDevice("path-a") { RefuseExclusive = true };
+
+        device.Open(HidOpenMode.PreferExclusive);
+
+        Assert.Equal(1, device.OpenCount);
+        Assert.True(device.IsConnected);
     }
 
     [Fact]
@@ -108,6 +137,36 @@ public class Pic32BootloaderHoldTests
         await hold.DisposeAsync();
         await hold.DisposeAsync();
 
+        Assert.Equal(1, device.CloseCount);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_CalledConcurrentlyWhileAReadIsPending_EveryCallReturnsAfterTheClose()
+    {
+        // A caller that awaits disposal and then starts the flasher must find the handle closed,
+        // whichever of the concurrent calls it made.
+        var readGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var device = new FakeBootloaderDevice("path-a") { ReadGate = readGate };
+        var hold = await StartAsync([device], "path-a");
+        await WaitUntilAsync(() => device.ReadsInFlight == 1);
+
+        var first = hold.DisposeAsync().AsTask();
+        var second = hold.DisposeAsync().AsTask();
+        await Task.Delay(100);
+
+        Assert.False(first.IsCompleted);
+        Assert.False(second.IsCompleted);
+        Assert.Equal(0, device.CloseCount);
+        Assert.False(hold.IsHolding);
+
+        readGate.SetResult();
+        await second.WaitAsync(WaitBudget);
+
+        Assert.Equal(1, device.CloseCount);
+        Assert.False(device.IsConnected);
+        Assert.False(device.ClosedWhileReadInFlight);
+
+        await first.WaitAsync(WaitBudget);
         Assert.Equal(1, device.CloseCount);
     }
 
@@ -233,11 +292,21 @@ public class Pic32BootloaderHoldTests
 
         public int OpenCount { get; private set; }
         public int CloseCount { get; private set; }
-        public bool LastOpenExclusive { get; private set; }
+        public HidOpenMode LastOpenMode { get; private set; }
         public int WriteCount { get; private set; }
         public int ReadCount => Volatile.Read(ref _readCount);
         public int? LastReadTimeoutMs { get; private set; }
         public bool ClosedWhileReadInFlight { get; private set; }
+        public int ReadsInFlight => Volatile.Read(ref _readsInFlight);
+
+        /// <summary>
+        /// Refuse an exclusive open, as the platforms do when another program has the device open.
+        /// A shared open is still allowed, so a best-effort exclusive open falls back to it.
+        /// </summary>
+        public bool RefuseExclusive { get; init; }
+
+        /// <summary>When set, each read stays pending until the test completes this.</summary>
+        public TaskCompletionSource? ReadGate { get; init; }
 
         public bool FailReads
         {
@@ -251,10 +320,15 @@ public class Pic32BootloaderHoldTests
             init => _dataReadsLeft = value;
         }
 
-        public void Open(bool exclusive)
+        public void Open(HidOpenMode mode)
         {
+            LastOpenMode = mode;
+            if (RefuseExclusive && mode == HidOpenMode.RequireExclusive)
+            {
+                throw new IOException("Exclusive open refused.");
+            }
+
             OpenCount++;
-            LastOpenExclusive = exclusive;
             IsConnected = true;
         }
 
@@ -300,7 +374,15 @@ public class Pic32BootloaderHoldTests
                     return HidTransportReadResult.Success([0x01]);
                 }
 
-                await Task.Delay(timeoutMs).ConfigureAwait(false);
+                if (ReadGate != null)
+                {
+                    await ReadGate.Task.ConfigureAwait(false);
+                }
+                else
+                {
+                    await Task.Delay(timeoutMs).ConfigureAwait(false);
+                }
+
                 return HidTransportReadResult.TimedOut([]);
             }
             finally

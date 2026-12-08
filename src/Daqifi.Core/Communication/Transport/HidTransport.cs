@@ -117,6 +117,18 @@ public sealed class HidTransport : IHidTransport
     /// </summary>
     public bool ExclusiveAccess { get; set; }
 
+    /// <summary>
+    /// Gets or sets whether the connect fails instead of falling back to a shared open when the
+    /// exclusive open is refused. Takes precedence over <see cref="ExclusiveAccess"/>. For a caller
+    /// whose guarantee depends on the exclusive handle, such as
+    /// <see cref="Firmware.Pic32BootloaderHold"/>.
+    /// </summary>
+    internal bool RequireExclusiveAccess { get; set; }
+
+    private HidOpenMode OpenMode => RequireExclusiveAccess
+        ? HidOpenMode.RequireExclusive
+        : ExclusiveAccess ? HidOpenMode.PreferExclusive : HidOpenMode.Shared;
+
     /// <inheritdoc />
     public async Task ConnectAsync(
         int vendorId,
@@ -206,7 +218,7 @@ public sealed class HidTransport : IHidTransport
 
             try
             {
-                device.Open(ExclusiveAccess);
+                device.Open(OpenMode);
             }
             catch (Exception ex)
             {

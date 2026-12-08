@@ -108,7 +108,21 @@ public class HidTransportTests
 
         // A2: the bootloader flash must hold the HID handle exclusively. The flag is threaded to the
         // device open so the stray-write guard (and discovery lockout) is actually requested.
-        Assert.True(device.LastOpenExclusive);
+        // Best-effort: a refused exclusive open may still fall back to a shared one.
+        Assert.Equal(HidOpenMode.PreferExclusive, device.LastOpenMode);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_WhenRequireExclusiveAccessSet_OpensWithNoSharedFallback()
+    {
+        var device = new FakeHidTransportDevice(0x04D8, 0x003C, "path-a", "SN-A");
+        var platform = new FakeHidPlatform([device]);
+
+        using var transport = new HidTransport(platform) { RequireExclusiveAccess = true };
+
+        await transport.ConnectAsync(0x04D8, 0x003C);
+
+        Assert.Equal(HidOpenMode.RequireExclusive, device.LastOpenMode);
     }
 
     [Fact]
@@ -364,7 +378,8 @@ public class HidTransportTests
 
         public int OpenCount { get; private set; }
         public int CloseCount { get; private set; }
-        public bool LastOpenExclusive { get; private set; }
+        public bool LastOpenExclusive => LastOpenMode != HidOpenMode.Shared;
+        public HidOpenMode LastOpenMode { get; private set; }
         public int? LastWriteTimeoutMs { get; private set; }
         public int? LastReadTimeoutMs { get; private set; }
 
@@ -375,10 +390,10 @@ public class HidTransportTests
         /// <summary>When set, reads stay in flight until the test completes it.</summary>
         public TaskCompletionSource<HidTransportReadResult>? PendingRead { get; init; }
 
-        public void Open(bool exclusive)
+        public void Open(HidOpenMode mode)
         {
             OpenCount++;
-            LastOpenExclusive = exclusive;
+            LastOpenMode = mode;
             IsConnected = true;
         }
 

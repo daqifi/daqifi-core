@@ -18,15 +18,31 @@ internal interface IHidTransportDevice
     string? ProductName { get; }
     bool IsConnected { get; }
 
-    // When exclusive is true, request an exclusive open (Windows dwShareMode=0; macOS IOKit seize)
-    // so no other user-mode opener can open or write to the device while this handle is held.
-    // Best-effort: a refused exclusive open falls back to a shared open.
-    void Open(bool exclusive);
+    // PreferExclusive and RequireExclusive request an exclusive open (Windows dwShareMode=0; macOS
+    // IOKit seize) so no other user-mode opener can open or write to the device while this handle is
+    // held. PreferExclusive falls back to a shared open when the exclusive open is refused;
+    // RequireExclusive throws an IOException instead.
+    void Open(HidOpenMode mode);
     void Close();
     bool Write(byte[] data, int timeoutMs);
     Task<bool> WriteAsync(byte[] data, int timeoutMs);
     HidTransportReadResult Read(int timeoutMs);
     Task<HidTransportReadResult> ReadAsync(int timeoutMs);
+}
+
+/// <summary>
+/// How <see cref="IHidTransportDevice.Open"/> shares the device with other openers.
+/// </summary>
+internal enum HidOpenMode
+{
+    /// <summary>A shared open.</summary>
+    Shared,
+
+    /// <summary>An exclusive open, or a shared open when the exclusive open is refused.</summary>
+    PreferExclusive,
+
+    /// <summary>An exclusive open; the open fails when exclusive access is refused.</summary>
+    RequireExclusive
 }
 
 internal enum HidTransportReadStatus
@@ -118,7 +134,7 @@ internal sealed class HidSharpTransportDevice : IHidTransportDevice
         }
     }
 
-    public void Open(bool exclusive)
+    public void Open(HidOpenMode mode)
     {
         if (_stream != null)
         {
@@ -128,7 +144,7 @@ internal sealed class HidSharpTransportDevice : IHidTransportDevice
         HidStream? opened = null;
         Exception? exclusiveOpenError = null;
 
-        if (exclusive)
+        if (mode != HidOpenMode.Shared)
         {
             // A2 (stray-write guard): open the bootloader's vendor collection exclusively
             // (Windows dwShareMode=0) so no other user-mode opener — the desktop's own HID discovery
@@ -161,6 +177,15 @@ internal sealed class HidSharpTransportDevice : IHidTransportDevice
                 // Exclusive open threw; remember why and leave opened == null so the shared open below
                 // is attempted. The cause is chained into the final throw if the shared open also fails.
                 exclusiveOpenError = ex;
+            }
+
+            if (opened == null && mode == HidOpenMode.RequireExclusive)
+            {
+                // The caller relies on no other opener reaching the device, so a shared handle
+                // would be a false guarantee.
+                throw new IOException(
+                    "The HID device could not be opened exclusively. Another program may have it open.",
+                    exclusiveOpenError);
             }
         }
 

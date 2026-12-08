@@ -18,7 +18,9 @@ namespace Daqifi.Core.Firmware;
 /// </para>
 /// <para>
 /// The hold opens the device exclusively, so it also keeps other programs from writing to it.
-/// That includes the flasher: dispose the hold before you call
+/// It requires the exclusive handle: if another program has the device open, or the platform
+/// refuses exclusive access, <see cref="StartAsync(string, CancellationToken)"/> fails rather than
+/// hold the device with a shared handle. The exclusive handle also keeps out the flasher: dispose the hold before you call
 /// <see cref="IFirmwareUpdateService.UpdateFirmwareAsync"/> for the same device. Disposal stops
 /// the read and closes the handle; it takes up to one keep-alive read (about 1 s) because the
 /// hold lets the read in flight finish instead of abandoning it.
@@ -38,13 +40,16 @@ public sealed class Pic32BootloaderHold : IAsyncDisposable
     /// </summary>
     internal static readonly TimeSpan DefaultKeepAliveReadTimeout = TimeSpan.FromSeconds(1);
 
-    private readonly IHidTransport _transport;
+    private readonly HidTransport _transport;
     private readonly TimeSpan _keepAliveReadTimeout;
     private readonly Task _keepAliveLoop;
     private volatile bool _stopRequested;
-    private int _disposed;
 
-    private Pic32BootloaderHold(IHidTransport transport, string devicePath, TimeSpan keepAliveReadTimeout)
+    // Set once, by the first DisposeAsync; completes after the handle is closed. Every later caller
+    // awaits it, so no caller's DisposeAsync returns while the handle is still open.
+    private TaskCompletionSource? _disposal;
+
+    private Pic32BootloaderHold(HidTransport transport, string devicePath, TimeSpan keepAliveReadTimeout)
     {
         _transport = transport;
         _keepAliveReadTimeout = keepAliveReadTimeout;
@@ -64,7 +69,7 @@ public sealed class Pic32BootloaderHold : IAsyncDisposable
     /// Gets whether the hold still has the device open with a read pending. Returns <c>false</c>
     /// after disposal, and after a read failed because the device went away.
     /// </summary>
-    public bool IsHolding => Volatile.Read(ref _disposed) == 0 && !_keepAliveLoop.IsCompleted;
+    public bool IsHolding => Volatile.Read(ref _disposal) == null && !_keepAliveLoop.IsCompleted;
 
     /// <summary>
     /// Opens the PIC32 bootloader at <paramref name="devicePath"/> exclusively and starts keeping
@@ -78,7 +83,10 @@ public sealed class Pic32BootloaderHold : IAsyncDisposable
     /// <param name="cancellationToken">Cancels the open.</param>
     /// <returns>The running hold. Dispose it to release the device.</returns>
     /// <exception cref="ArgumentException"><paramref name="devicePath"/> is null or white space.</exception>
-    /// <exception cref="IOException">No HID device has that path, or it could not be opened.</exception>
+    /// <exception cref="IOException">
+    /// No HID device has that path, or it could not be opened exclusively (another program has it
+    /// open, or the platform refuses exclusive access).
+    /// </exception>
     public static Task<Pic32BootloaderHold> StartAsync(
         string devicePath,
         CancellationToken cancellationToken = default)
@@ -89,11 +97,11 @@ public sealed class Pic32BootloaderHold : IAsyncDisposable
             cancellationToken);
 
     /// <summary>
-    /// Test seam: opens <paramref name="devicePath"/> on <paramref name="transport"/>, which the
-    /// hold then owns and disposes (also when the open fails).
+    /// Test seam: opens <paramref name="devicePath"/> exclusively on <paramref name="transport"/>,
+    /// which the hold then owns and disposes (also when the open fails).
     /// </summary>
     internal static async Task<Pic32BootloaderHold> StartAsync(
-        IHidTransport transport,
+        HidTransport transport,
         string devicePath,
         TimeSpan keepAliveReadTimeout,
         CancellationToken cancellationToken)
@@ -106,6 +114,9 @@ public sealed class Pic32BootloaderHold : IAsyncDisposable
                 throw new ArgumentException("Device path cannot be null or empty.", nameof(devicePath));
             }
 
+            // No shared-open fallback: IsHolding must not report a hold another program can write
+            // through.
+            transport.RequireExclusiveAccess = true;
             await transport.ConnectByPathAsync(devicePath, cancellationToken).ConfigureAwait(false);
         }
         catch
@@ -120,23 +131,38 @@ public sealed class Pic32BootloaderHold : IAsyncDisposable
     /// <summary>
     /// Stops the keep-alive read and closes the device handle, so a flasher can open the device.
     /// Waits for the read in flight to finish (up to one keep-alive read, about 1 s). Safe to call
-    /// more than once.
+    /// more than once and from several threads at once: every call returns only after the handle
+    /// is closed.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        var disposal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = Interlocked.CompareExchange(ref _disposal, disposal, null);
+        if (first != null)
         {
+            // Another call is closing the handle. Return when it has, not before: a caller that
+            // starts the flasher on return must find the device free.
+            await first.Task.ConfigureAwait(false);
             return;
         }
 
         _stopRequested = true;
 
-        // The read is not cancelled. Cancelling abandons the native read with the handle still
-        // open, and the close below would then run under it. Each read is bounded by the
-        // keep-alive read timeout, so the loop sees the flag within one read.
-        await _keepAliveLoop.ConfigureAwait(false);
+        try
+        {
+            // The read is not cancelled. Cancelling abandons the native read with the handle still
+            // open, and the close below would then run under it. Each read is bounded by the
+            // keep-alive read timeout, so the loop sees the flag within one read.
+            await _keepAliveLoop.ConfigureAwait(false);
 
-        _transport.Dispose();
+            _transport.Dispose();
+        }
+        finally
+        {
+            // The loop catches every exception and HidTransport.Dispose swallows close errors, so
+            // this does not hide a failure; it keeps the other callers from waiting forever.
+            disposal.TrySetResult();
+        }
     }
 
     private async Task KeepAliveLoopAsync()
