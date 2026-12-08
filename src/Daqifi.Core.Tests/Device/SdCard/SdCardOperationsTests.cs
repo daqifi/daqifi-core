@@ -279,14 +279,50 @@ public partial class SdCardOperationsTests
         await device.StartSdCardLoggingAsync("mylog.bin");
 
         // Assert
+        // The error queue is read before the sequence and again after it (#1086). This device
+        // has described no channels, so there is no digital port enable to send (#1100).
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
-        Assert.Equal(6, sentCommands.Count);
-        Assert.Equal("SYSTem:COMMunicate:LAN:ENAbled 0", sentCommands[0]);
-        Assert.Equal("SYSTem:STORage:SD:ENAble 1", sentCommands[1]);
-        Assert.Equal("SYSTem:STReam:INTerface 2", sentCommands[2]);
-        Assert.Equal("SYSTem:STORage:SD:FILE \"mylog.bin\"", sentCommands[3]);
-        Assert.Equal("SYSTem:STReam:FORmat 0", sentCommands[4]);
-        Assert.Equal("SYSTem:StartStreamData 100", sentCommands[5]);
+        Assert.Equal(
+            new[]
+            {
+                "SYSTem:ERRor?",
+                "SYSTem:COMMunicate:LAN:ENAbled 0",
+                "SYSTem:STORage:SD:ENAble 1",
+                "SYSTem:STReam:INTerface 2",
+                "SYSTem:STORage:SD:FILE \"mylog.bin\"",
+                "SYSTem:STReam:FORmat 0",
+                "SYSTem:StartStreamData 100",
+                "SYSTem:ERRor?",
+            },
+            sentCommands);
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_DeviceRefusesTheStart_ThrowsAndIsNotLogging()
+    {
+        // #1086, through the device's own error-queue drain and session: the refusal reaches the
+        // caller as a typed exception, and the device does not report a recording.
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.AfterSend = data =>
+        {
+            if (data.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal))
+            {
+                device.QueuedErrors.Enqueue("-200,\"Execution error\"");
+            }
+        };
+        device.Connect();
+
+        var refused = await Assert.ThrowsAsync<SdCardLogStartRefusedException>(
+            () => device.StartSdCardLoggingAsync("exists.bin"));
+
+        Assert.Equal("exists.bin", refused.FileName);
+        Assert.Equal(new[] { "-200,\"Execution error\"" }, refused.RawDeviceResponse);
+        Assert.False(device.IsLoggingToSdCard);
+        Assert.False(device.IsStreaming);
+        Assert.Contains("SYSTem:StopStreamData", device.SentMessages.Select(m => m.Data));
+
+        // The first query after the start waits out the device's own wait for the card.
+        Assert.Equal(TimeSpan.FromSeconds(15), device.ErrorQueryResponseTimeouts[1]);
     }
 
     [Fact]
@@ -792,14 +828,22 @@ public partial class SdCardOperationsTests
         await device.StartSdCardLoggingAsync("mylog.json", format: SdCardLogFormat.Json);
 
         // Assert
+        // The error queue is read before the sequence and again after it (#1086). This device
+        // has described no channels, so there is no digital port enable to send (#1100).
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
-        Assert.Equal(6, sentCommands.Count);
-        Assert.Equal("SYSTem:COMMunicate:LAN:ENAbled 0", sentCommands[0]);
-        Assert.Equal("SYSTem:STORage:SD:ENAble 1", sentCommands[1]);
-        Assert.Equal("SYSTem:STReam:INTerface 2", sentCommands[2]);
-        Assert.Equal("SYSTem:STORage:SD:FILE \"mylog.json\"", sentCommands[3]);
-        Assert.Equal("SYSTem:STReam:FORmat 1", sentCommands[4]);
-        Assert.Equal("SYSTem:StartStreamData 100", sentCommands[5]);
+        Assert.Equal(
+            new[]
+            {
+                "SYSTem:ERRor?",
+                "SYSTem:COMMunicate:LAN:ENAbled 0",
+                "SYSTem:STORage:SD:ENAble 1",
+                "SYSTem:STReam:INTerface 2",
+                "SYSTem:STORage:SD:FILE \"mylog.json\"",
+                "SYSTem:STReam:FORmat 1",
+                "SYSTem:StartStreamData 100",
+                "SYSTem:ERRor?",
+            },
+            sentCommands);
     }
 
     [Fact]
@@ -813,14 +857,22 @@ public partial class SdCardOperationsTests
         await device.StartSdCardLoggingAsync("mylog.csv", format: SdCardLogFormat.Csv);
 
         // Assert
+        // The error queue is read before the sequence and again after it (#1086). This device
+        // has described no channels, so there is no digital port enable to send (#1100).
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
-        Assert.Equal(6, sentCommands.Count);
-        Assert.Equal("SYSTem:COMMunicate:LAN:ENAbled 0", sentCommands[0]);
-        Assert.Equal("SYSTem:STORage:SD:ENAble 1", sentCommands[1]);
-        Assert.Equal("SYSTem:STReam:INTerface 2", sentCommands[2]);
-        Assert.Equal("SYSTem:STORage:SD:FILE \"mylog.csv\"", sentCommands[3]);
-        Assert.Equal("SYSTem:STReam:FORmat 2", sentCommands[4]);
-        Assert.Equal("SYSTem:StartStreamData 100", sentCommands[5]);
+        Assert.Equal(
+            new[]
+            {
+                "SYSTem:ERRor?",
+                "SYSTem:COMMunicate:LAN:ENAbled 0",
+                "SYSTem:STORage:SD:ENAble 1",
+                "SYSTem:STReam:INTerface 2",
+                "SYSTem:STORage:SD:FILE \"mylog.csv\"",
+                "SYSTem:STReam:FORmat 2",
+                "SYSTem:StartStreamData 100",
+                "SYSTem:ERRor?",
+            },
+            sentCommands);
     }
 
     [Fact]
@@ -3659,6 +3711,15 @@ public partial class SdCardOperationsTests
         /// <summary>Runs after a command was sent.</summary>
         public Action<string>? AfterSend { get; set; }
 
+        /// <summary>
+        /// The device's SCPI error queue, oldest first. A lone <c>SYSTem:ERRor?</c> exchange pops
+        /// the oldest entry; once it is empty the exchange answers "No error" as before.
+        /// </summary>
+        public Queue<string> QueuedErrors { get; } = new();
+
+        /// <summary>The response timeout each exchange that asked <c>SYSTem:ERRor?</c> passed, in order.</summary>
+        public List<TimeSpan?> ErrorQueryResponseTimeouts { get; } = new();
+
         protected override async Task<IReadOnlyList<string>> ExecuteTextCommandAsync(
             Action setupAction,
             TimeSpan? responseTimeout = null,
@@ -3682,6 +3743,17 @@ public partial class SdCardOperationsTests
                 // Execute the setup action so we can capture the SCPI commands
                 setupAction();
                 _executeTextCommandCallCount++;
+
+                var sentNow = SentMessages.Skip(sentBefore).Select(m => m.Data).ToList();
+                if (sentNow.Contains(ScpiMessageProducer.GetSystemError.Data))
+                {
+                    ErrorQueryResponseTimeouts.Add(responseTimeout);
+                    if (QueuedErrors.Count > 0)
+                    {
+                        return new[] { QueuedErrors.Dequeue() };
+                    }
+                }
+
                 return SdCardTestResponses.AnswerErrorQuery(
                     CannedTextResponse, SentMessages, sentBefore, _executeTextCommandCallCount, UnterminatedAttempts);
             }

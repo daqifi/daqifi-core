@@ -45,6 +45,20 @@ internal sealed class ChannelControlOperations
     /// </summary>
     private static readonly TimeSpan AnalogOutputResponseTimeout = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// Cap on the error-queue drain before an analog-output readback. A healthy device converges
+    /// on the first read; same value as <see cref="DeviceAdministrationOperations"/>' own cap.
+    /// </summary>
+    private const int ErrorQueueDrainCap = 16;
+
+    /// <summary>
+    /// Inactivity window that ends an analog-output readback's exchange. Longer than the 250 ms
+    /// default so the <c>SYSTem:ERRor?</c> verdict, which comes after the value (and after an echo
+    /// on a device that echoes), is still inside the exchange rather than arriving after it ended.
+    /// Same value as the diagnostics settings' confirmation window.
+    /// </summary>
+    private static readonly TimeSpan AnalogOutputCompletionTimeout = TimeSpan.FromSeconds(1);
+
     private readonly IDeviceOperationHost _host;
 
     /// <summary>
@@ -628,15 +642,46 @@ internal sealed class ChannelControlOperations
         var channelNumber = channel.ChannelNumber;
         var query = ScpiMessageProducer.GetAnalogOutputVoltage(channelNumber);
 
-        var lines = await _host.ExecuteTextCommandAsync(
-            () => _host.Send(query),
-            responseTimeout: AnalogOutputResponseTimeout,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+        // Whether the device refused the query is read from its error queue, not from the
+        // **ERROR line it volunteers today and is dropping (#991, daqifi-nyquist-firmware#1274).
+        // The queue is drained first and the drain and the exchange run as one exclusive section,
+        // so the entry SYSTem:ERRor? pops is this query's own.
+        IReadOnlyList<string> lines = Array.Empty<string>();
+        await _host.RunExclusiveAsync(
+            async ct =>
+            {
+                await _host.DrainErrorQueueAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
 
-        if (ScpiResponseClassifier.ContainsScpiError(lines))
+                lines = await _host.ExecuteTextCommandAsync(
+                    () =>
+                    {
+                        _host.Send(query);
+                        _host.Send(ScpiMessageProducer.GetSystemError);
+                    },
+                    responseTimeout: AnalogOutputResponseTimeout,
+                    completionTimeout: AnalogOutputCompletionTimeout,
+                    cancellationToken: ct).ConfigureAwait(false);
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        // A refusal wins over any number in the reply: a value printed alongside a queued error
+        // is not one the device stands behind.
+        var verdict = ErrorQueueVerdict.Read(lines);
+        if (verdict.IsRefusal)
         {
             throw new InvalidOperationException(
-                $"The device rejected a readback of analog output {channelNumber}. It answered: {DescribeLines(lines)}");
+                $"The device rejected a readback of analog output {channelNumber}: {verdict.ErrorLine}. It answered: {DescribeLines(lines)}");
+        }
+
+        // No verdict at all (a reply mangled by stream frames, nothing back, or a verdict that
+        // arrived after the exchange ended) leaves it unknown whether the device stands behind any
+        // number in the reply, so none is reported or recorded: the channel keeps its last
+        // confirmed value.
+        if (!verdict.Answered)
+        {
+            throw new InvalidOperationException(
+                $"The device did not confirm its readback of analog output {channelNumber} (no error-queue verdict arrived), "
+                + $"so the value is unknown and the channel's recorded voltage is unchanged. It answered: {DescribeLines(lines)}");
         }
 
         if (LineParsing.TryParseFirst<double>(lines, static (string? line, out double volts) =>

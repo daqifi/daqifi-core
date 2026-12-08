@@ -768,6 +768,14 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private static readonly TimeSpan StreamStopQuietMaximumWait = TimeSpan.FromSeconds(2);
 
     /// <summary>
+    /// How often <see cref="WaitForStreamToStopAsync"/> looks again, once
+    /// <see cref="StreamStopQuietWindow"/> has passed, for the reader to come back from a read
+    /// with nothing (issue #1141). The serial and TCP transports time a read out after 50 ms, so
+    /// on an idle line that takes up to about 100 ms.
+    /// </summary>
+    private static readonly TimeSpan StreamStopReaderPollInterval = TimeSpan.FromMilliseconds(5);
+
+    /// <summary>
     /// Timestamp on <see cref="_timeProvider"/> of the last protobuf frame that arrived while no
     /// protocol handler was installed. <see cref="WaitForStreamToStopAsync"/> reads it to tell
     /// whether the board is still sending.
@@ -3059,7 +3067,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         int maximumIterations = 256,
         CancellationToken cancellationToken = default)
     {
-        var drain = await DrainErrorQueueUntilEmptyAsync(maximumIterations, cancellationToken).ConfigureAwait(false);
+        var drain = await DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout: null, cancellationToken).ConfigureAwait(false);
         return drain.Entries;
     }
 
@@ -3072,7 +3080,13 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// missing or unreadable reply, or at its cap, older entries may still be queued, and an entry
     /// read later cannot be pinned on the command sent in between (the SD download, #959).
     /// </remarks>
-    /// <param name="maximumIterations">The most <c>SYSTem:ERRor?</c> queries to send.</param>
+    /// <param name="maximumIterations">Safety cap on the number of <c>SYSTem:ERRor?</c> queries.</param>
+    /// <param name="firstResponseTimeout">
+    /// How long to wait for the reply to the first query; <c>null</c> for the usual one second.
+    /// A command the device is still running holds the reply back until it finishes: an SD log
+    /// start waits up to seconds for the card before it answers anything (issue #1086). The later
+    /// queries only pop entries already queued, so they keep the usual wait.
+    /// </param>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <param name="beforeEachQuery">
     /// Called ahead of every query; a throw from it ends the drain with that exception. The SD
@@ -3081,6 +3095,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </param>
     internal async Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(
         int maximumIterations,
+        TimeSpan? firstResponseTimeout,
         CancellationToken cancellationToken,
         Action? beforeEachQuery = null)
     {
@@ -3095,6 +3110,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
             var lines = await ExecuteTextCommandAsync(
                 () => Send(ScpiMessageProducer.GetSystemError),
+                responseTimeout: i == 0 ? firstResponseTimeout : null,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 
             // The last line of the <code>,"<message>" shape, rather than the first non-blank
@@ -4487,7 +4503,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
     /// <summary>
     /// Sends <c>StopStreamData</c> and waits until no protobuf frame has arrived for
-    /// <see cref="StreamStopQuietWindow"/>, or for <see cref="StreamStopQuietMaximumWait"/> at most.
+    /// <see cref="StreamStopQuietWindow"/> and the reader has since found the line empty, or for
+    /// <see cref="StreamStopQuietMaximumWait"/> at most.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -4513,16 +4530,36 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         cancellationToken.ThrowIfCancellationRequested();
 
         var clock = _timeProvider;
+        var reader = _messageConsumer is StreamMessageConsumer<WireMessage> { IsRunning: true } running ? running : null;
         var stopSentAt = clock.GetTimestamp();
         Send(ScpiMessageProducer.StopStreaming);
 
+        // Where the reader's count of reads stood when the window last ran out, and the frame it
+        // ran out after. Null while the window is still running.
+        long? readsWhenQuiet = null;
+        var quietSince = 0L;
+
         while (true)
         {
+            // Asked before the frame time is read: the reader hands a read's frames on before it
+            // reads again, so an empty read seen here comes after every frame time it left.
+            var readerSawQuiet = readsWhenQuiet is { } reads && reader!.HasFinishedEmptyReadStartedAfter(reads);
+
             // A frame from before the stop is not news: the window starts at the stop at the
             // earliest.
             var lastFrameAt = Math.Max(stopSentAt, Volatile.Read(ref _lastUnhandledFrameTimestamp));
             var quietFor = clock.GetElapsedTime(lastFrameAt);
-            if (quietFor >= StreamStopQuietWindow)
+            var windowRanOut = quietFor >= StreamStopQuietWindow;
+
+            // No frame for the window is only quiet if the reader was looking. A reader the host
+            // stalled for longer than the window — a GC pause, a descheduled thread, a laptop
+            // waking up — hands on no frames either, while the board's last ones wait unread
+            // (issue #1141). So once the window runs out, a read has to begin and come back
+            // empty with no newer frame. A read that began after this point and found nothing
+            // means every byte sent before it was read and handed on. A consumer that is not
+            // the device's own reader cannot be asked, and is trusted on the window alone, as
+            // before.
+            if (windowRanOut && (reader is null || (readerSawQuiet && lastFrameAt == quietSince)))
             {
                 if (lastFrameAt > stopSentAt)
                 {
@@ -4534,15 +4571,37 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 return;
             }
 
+            if (!windowRanOut)
+            {
+                readsWhenQuiet = null;
+            }
+            else if (readsWhenQuiet is null || lastFrameAt != quietSince)
+            {
+                readsWhenQuiet = reader!.ReadsStarted;
+                quietSince = lastFrameAt;
+            }
+
             if (clock.GetElapsedTime(stopSentAt) >= StreamStopQuietMaximumWait)
             {
-                SafeLog(() => _logger.LogWarning(
-                    "[InitializeAsync] The device was still sending frames {WaitMs:F0}ms after the stop; continuing.",
-                    StreamStopQuietMaximumWait.TotalMilliseconds));
+                if (windowRanOut)
+                {
+                    SafeLog(() => _logger.LogWarning(
+                        "[InitializeAsync] No frame for {WindowMs:F0}ms, but the reader had not found the line empty {WaitMs:F0}ms after the stop; continuing.",
+                        StreamStopQuietWindow.TotalMilliseconds,
+                        StreamStopQuietMaximumWait.TotalMilliseconds));
+                }
+                else
+                {
+                    SafeLog(() => _logger.LogWarning(
+                        "[InitializeAsync] The device was still sending frames {WaitMs:F0}ms after the stop; continuing.",
+                        StreamStopQuietMaximumWait.TotalMilliseconds));
+                }
+
                 return;
             }
 
-            await Task.Delay(StreamStopQuietWindow - quietFor, clock, cancellationToken).ConfigureAwait(false);
+            var delay = windowRanOut ? StreamStopReaderPollInterval : StreamStopQuietWindow - quietFor;
+            await Task.Delay(delay, clock, cancellationToken).ConfigureAwait(false);
         }
     }
 
