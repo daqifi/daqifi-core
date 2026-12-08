@@ -150,6 +150,41 @@ public class SerialDeviceFinderHeldPortTests
     }
 
     [Fact]
+    public async Task DiscoverAsync_AHolderLookupThatOutlivesTheHardTimeout_NeverOpensThePortAfterDiscoveryReturns()
+    {
+        // A slow /proc scan can finish after discovery has given up on the port and returned. The
+        // caller may be connecting to the device by then, so the late lookup must not go on to
+        // open the port and raise DTR. Nothing cancels the pass here; only the deadline passes.
+        const string slowPort = "/dev/cu.usbmodem3301";
+        using var gate = new ManualResetEventSlim();
+        using var lookupReturned = new ManualResetEventSlim();
+        var probed = new ConcurrentBag<string>();
+        using var finder = NewFinder(
+            new[] { slowPort },
+            new FakeHolderProvider(_ =>
+            {
+                gate.Wait(TimeSpan.FromSeconds(10));
+                lookupReturned.Set();
+                return Array.Empty<SerialPortHolder>();
+            }),
+            probed);
+        finder.PortProbeHardTimeoutMs = 150;
+
+        try
+        {
+            var devices = await finder.DiscoverAsync();
+            Assert.Empty(devices);
+        }
+        finally
+        {
+            gate.Set();
+        }
+
+        Assert.True(lookupReturned.Wait(TimeSpan.FromSeconds(5)), "the holder lookup never returned");
+        Assert.False(SpinWait.SpinUntil(() => !probed.IsEmpty, TimeSpan.FromMilliseconds(500)), "the port was probed");
+    }
+
+    [Fact]
     public async Task ContinuousDiscovery_AHeldPort_IsInThePassReportWithTheHolderName()
     {
         // What an app shows: "cat (PID 4242) has this port open", from Core rather than from a

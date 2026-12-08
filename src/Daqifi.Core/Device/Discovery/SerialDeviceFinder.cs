@@ -590,8 +590,9 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
                 // The holder check runs inside the same Task.Run, for the same reason: lsof takes
                 // 0.1-0.25 s, and that must not run on the caller's thread either. It also sits
                 // under the hard per-port timeout below.
+                var probeClaim = claim;
                 var probeTask = Task.Run(
-                    () => ProbeUnlessHeldAsync(portName, probe, cancellationToken),
+                    () => ProbeUnlessHeldAsync(portName, probe, probeClaim, cancellationToken),
                     CancellationToken.None);
                 claim.Probe = probeTask;
 
@@ -689,6 +690,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     private Task<IDeviceInfo?> ProbeUnlessHeldAsync(
         string portName,
         Func<string, CancellationToken, Task<IDeviceInfo?>> probe,
+        PortProbeClaim claim,
         CancellationToken cancellationToken)
     {
         // Captured before the lookup, as TryGetDeviceInfoAsync does, so a probe abandoned on the
@@ -712,6 +714,15 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
         if (cancellationToken.IsCancellationRequested)
         {
             return Task.FromCanceled<IDeviceInfo?>(cancellationToken);
+        }
+
+        // The same for a lookup that outlived the hard per-port timeout without the caller
+        // cancelling: discovery has already returned without this port, and the caller may be
+        // connecting to the device by now, so opening the port here would cut into that session.
+        // The claim stays held until this worker exits; the abandonment continuation releases it.
+        if (claim.AbandonedAtTicks >= 0)
+        {
+            return Task.FromResult<IDeviceInfo?>(null);
         }
 
         if (holders is { Count: > 0 })
