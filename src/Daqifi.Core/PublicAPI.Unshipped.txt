@@ -1,1 +1,10 @@
 #nullable enable
+const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MaximumWifiPassphraseLength = 63 -> int
+const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MaximumWifiSsidLength = 32 -> int
+const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MinimumWifiPassphraseLength = 8 -> int
+Daqifi.Core.Device.DaqifiStreamingDevice.GetActiveIpAddressAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Net.IPAddress?>!
+Daqifi.Core.Device.Network.IWifiLinkStatusProvider.GetActiveIpAddressAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Net.IPAddress?>!
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.IsWifiPassphraseValid(string? passphrase) -> bool
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.IsWifiSsidValid(string? ssid) -> bool
+static readonly Daqifi.Core.Communication.Producers.ScpiMessageProducer.WifiPassphraseRule -> string!
+static readonly Daqifi.Core.Communication.Producers.ScpiMessageProducer.WifiSsidRule -> string!

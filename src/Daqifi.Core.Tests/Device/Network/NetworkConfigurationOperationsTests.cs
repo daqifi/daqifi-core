@@ -189,6 +189,7 @@ public class NetworkConfigurationOperationsTests
                 "send:" + EnableLan,
                 "send:" + SaveLan,
                 "send:" + ApplyLan,
+                "updatemetadata",
             },
             host.Calls);
     }
@@ -214,6 +215,7 @@ public class NetworkConfigurationOperationsTests
                 "send:" + EnableLan,
                 "send:" + SaveLan,
                 "send:" + ApplyLan,
+                "updatemetadata",
             },
             host.Calls);
     }
@@ -314,6 +316,145 @@ public class NetworkConfigurationOperationsTests
 
     #endregion
 
+    #region UpdateNetworkConfigurationAsync — metadata after the apply (#1108)
+
+    [Fact]
+    public async Task UpdateNetworkConfigurationAsync_AfterTheApply_MetadataHoldsTheAppliedWifiSettings()
+    {
+        // No status reply follows LAN:APPLY, so without this the metadata kept the old network.
+        using var cts = new CancellationTokenSource();
+        var host = new FakeHost
+        {
+            Metadata = new DeviceMetadata
+            {
+                Ssid = "OldNetwork",
+                WifiSecurityMode = WifiSecurityType.None,
+                WifiInfrastructureMode = WifiMode.SelfHosted,
+                FriendlyName = "Bench Unit",
+            },
+        };
+        SkipRestartDelay(host, cts);
+        var ops = new NetworkConfigurationOperations(host);
+
+        await ops.UpdateNetworkConfigurationAsync(ValidConfig(), cts.Token);
+
+        Assert.Equal("TestNetwork", host.Metadata.Ssid);
+        Assert.Equal(WifiSecurityType.WpaPskPhrase, host.Metadata.WifiSecurityMode);
+        Assert.Equal(WifiMode.ExistingNetwork, host.Metadata.WifiInfrastructureMode);
+        Assert.Equal("Bench Unit", host.Metadata.FriendlyName);
+        Assert.Equal("send:" + ApplyLan, host.Calls[^2]);
+        Assert.Equal("updatemetadata", host.Calls[^1]);
+    }
+
+    [Fact]
+    public async Task UpdateNetworkConfigurationAsync_CanceledBeforeTheSave_LeavesTheMetadataAlone()
+    {
+        // Nothing was applied, so the metadata must still describe the network the device runs.
+        using var cts = new CancellationTokenSource();
+        var host = new FakeHost
+        {
+            Metadata = new DeviceMetadata { Ssid = "OldNetwork", WifiInfrastructureMode = WifiMode.SelfHosted },
+            SendHook = call => { if (call == "send:" + EnableLan) cts.Cancel(); },
+        };
+        var before = host.Metadata;
+        var ops = new NetworkConfigurationOperations(host);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ops.UpdateNetworkConfigurationAsync(ValidConfig(), cts.Token));
+
+        Assert.Same(before, host.Metadata);
+        Assert.DoesNotContain("updatemetadata", host.Calls);
+    }
+
+    #endregion
+
+    #region UpdateNetworkConfigurationAsync — SSID and passphrase rules (#992)
+
+    public static TheoryData<string, string> RefusedValues => new()
+    {
+        { "", "TestPassword" },                                   // SSID of 0 characters
+        { new string('S', 33), "TestPassword" },                  // SSID of 33 characters
+        { "Sam’s iPhone", "TestPassword" },                  // iOS hotspot apostrophe -> '?'
+        { "Lab \"B\" 2.4", "TestPassword" },                      // inner quote ends the string
+        { "Tab\tNet", "TestPassword" },                           // control character
+        { "TestNetwork", "short77" },                             // passphrase of 7 characters
+        { "TestNetwork", new string('p', 64) },                   // passphrase of 64 characters
+        { "TestNetwork", "pa\"ss;word" },                         // inner quote
+        { "TestNetwork", "passéword" },                      // non-ASCII
+        { "TestNetwork", "pass\u007fword" },                      // DEL
+    };
+
+    [Theory]
+    [MemberData(nameof(RefusedValues))]
+    public async Task UpdateNetworkConfigurationAsync_RefusedSsidOrPassphrase_ThrowsBeforeAnything(string ssid, string password)
+    {
+        // A value the device cannot store as given stages nothing, saves nothing, applies nothing
+        // -- and does not even stop the stream, since the call is refused as misuse.
+        var host = new FakeHost { IsStreaming = true };
+        var ops = new NetworkConfigurationOperations(host);
+        var config = new NetworkConfiguration(WifiMode.ExistingNetwork, WifiSecurityType.WpaPskPhrase, ssid, password);
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(() => ops.UpdateNetworkConfigurationAsync(config));
+
+        Assert.Equal("configuration", ex.ParamName);
+        Assert.Empty(host.Calls);
+        Assert.True(host.IsStreaming);
+    }
+
+    [Fact]
+    public async Task UpdateNetworkConfigurationAsync_RefusedValueOnADisconnectedHost_ReportsTheArgumentFirst()
+    {
+        // Argument checks precede the cancellation and connectivity checks, as the null check does.
+        var host = new FakeHost { IsConnected = false };
+        var ops = new NetworkConfigurationOperations(host);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var config = new NetworkConfiguration(WifiMode.ExistingNetwork, WifiSecurityType.WpaPskPhrase, "TestNetwork", "short");
+
+        await Assert.ThrowsAsync<ArgumentException>(() => ops.UpdateNetworkConfigurationAsync(config, cts.Token));
+        Assert.Empty(host.Calls);
+    }
+
+    [Theory]
+    [InlineData("S", "12345678")]                                  // SSID of 1, passphrase of 8
+    [InlineData("SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS", "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp")] // 32 and 63
+    [InlineData("Lab B 2.4 ~!@#$%^&*()", "pass word;with,punct\\")] // spaces, punctuation, backslash
+    public async Task UpdateNetworkConfigurationAsync_ValuesAtTheLimits_AreSentUnchanged(string ssid, string password)
+    {
+        using var cts = new CancellationTokenSource();
+        var host = new FakeHost();
+        SkipRestartDelay(host, cts);
+        var ops = new NetworkConfigurationOperations(host);
+        var config = new NetworkConfiguration(WifiMode.ExistingNetwork, WifiSecurityType.WpaPskPhrase, ssid, password);
+
+        await ops.UpdateNetworkConfigurationAsync(config, cts.Token);
+
+        Assert.Contains($"send:SYSTem:COMMunicate:LAN:SSID \"{ssid}\"", host.Calls);
+        Assert.Contains($"send:SYSTem:COMMunicate:LAN:PASs \"{password}\"", host.Calls);
+        Assert.Contains("send:" + ApplyLan, host.Calls);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("short")]
+    [InlineData("pa\"ss")]
+    public async Task UpdateNetworkConfigurationAsync_OpenNetwork_DoesNotCheckTheUnsentPassword(string password)
+    {
+        // The password is sent only for WpaPskPhrase, so it is checked only then.
+        using var cts = new CancellationTokenSource();
+        var host = new FakeHost();
+        SkipRestartDelay(host, cts);
+        var ops = new NetworkConfigurationOperations(host);
+        var config = new NetworkConfiguration(WifiMode.SelfHosted, WifiSecurityType.None, "DAQiFi_Device", password);
+
+        await ops.UpdateNetworkConfigurationAsync(config, cts.Token);
+
+        Assert.Contains("send:" + ApplyLan, host.Calls);
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("send:SYSTem:COMMunicate:LAN:PASs", StringComparison.Ordinal));
+    }
+
+    #endregion
+
     #region LoadNetworkConfigurationAsync
 
     [Fact]
@@ -395,7 +536,7 @@ public class NetworkConfigurationOperationsTests
 
     /// <summary>
     /// An <see cref="IDeviceOperationHost"/> that records, in order, everything the network block is
-    /// allowed to do to a device: send a command and stop streaming. Everything else throws, so a
+    /// allowed to do to a device: send a command, stop streaming and update the metadata. Everything else throws, so a
     /// change that reaches further fails loudly.
     /// </summary>
     private sealed class FakeHost : IDeviceOperationHost
@@ -425,13 +566,19 @@ public class NetworkConfigurationOperationsTests
             IsStreaming = false;
         }
 
+        /// <summary>The metadata the block may update after an apply (#1108).</summary>
+        public DeviceMetadata Metadata { get; set; } = new();
+
+        public void UpdateMetadata(Func<DeviceMetadata, DeviceMetadata> change)
+        {
+            Metadata = change(Metadata);
+            Record("updatemetadata");
+        }
+
         // Outside the network block's remit — reaching for any of these is a regression, not a
         // refinement.
         public void StartStreaming() => throw new NotSupportedException();
         public int SampleRateHz => throw new NotSupportedException();
-        public DeviceMetadata Metadata => throw new NotSupportedException();
-
-        public void UpdateMetadata(Func<DeviceMetadata, DeviceMetadata> change) => throw new NotSupportedException();
         public void Disconnect() => throw new NotSupportedException();
         public IReadOnlyList<IChannel> SnapshotChannels() => throw new NotSupportedException();
         public long ChannelStateVersion => throw new NotSupportedException();

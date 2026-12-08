@@ -40,6 +40,58 @@ public class NetworkConfigurableTests
     }
 
     [Fact]
+    public async Task UpdateNetworkConfigurationAsync_RefusedSsid_ThrowsAndSendsNothing()
+    {
+        // #992 through the device: the iOS hotspot apostrophe would reach the device as '?'.
+        var device = new TestableDaqifiStreamingDevice("TestDevice");
+        device.Connect();
+        var config = new NetworkConfiguration(
+            WifiMode.ExistingNetwork, WifiSecurityType.WpaPskPhrase, "Sam’s iPhone", "TestPassword");
+
+        await Assert.ThrowsAsync<ArgumentException>(() => device.UpdateNetworkConfigurationAsync(config));
+
+        Assert.Empty(device.SentMessages);
+    }
+
+    [Fact]
+    public async Task UpdateNetworkConfigurationAsync_RefusedValueWithACanceledToken_ReportsTheArgument()
+    {
+        // The facade checks the arguments before the token and the lock wait, as the operation does.
+        var device = new TestableDaqifiStreamingDevice("TestDevice");
+        device.Connect();
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var config = new NetworkConfiguration(
+            WifiMode.ExistingNetwork, WifiSecurityType.WpaPskPhrase, "TestNetwork", "short77");
+
+        await Assert.ThrowsAsync<ArgumentException>(() => device.UpdateNetworkConfigurationAsync(config, cts.Token));
+    }
+
+    [Fact]
+    public async Task UpdateNetworkConfigurationAsync_AfterTheApply_MetadataReportsTheNewNetwork()
+    {
+        // #1108: no status reply follows the apply; the metadata must not keep the old network.
+        var device = new TestableDaqifiStreamingDevice("TestDevice");
+        using var cts = new CancellationTokenSource();
+        SkipRestartWait(device, cts);
+        device.Connect();
+        device.UpdateMetadata(metadata => metadata with
+        {
+            Ssid = "OldNetwork",
+            WifiSecurityMode = WifiSecurityType.None,
+            WifiInfrastructureMode = WifiMode.SelfHosted,
+        });
+        var config = new NetworkConfiguration(
+            WifiMode.ExistingNetwork, WifiSecurityType.WpaPskPhrase, "NewNetwork", "TestPassword");
+
+        await device.UpdateNetworkConfigurationAsync(config, cts.Token);
+
+        Assert.Equal("NewNetwork", device.Metadata.Ssid);
+        Assert.Equal(WifiSecurityType.WpaPskPhrase, device.Metadata.WifiSecurityMode);
+        Assert.Equal(WifiMode.ExistingNetwork, device.Metadata.WifiInfrastructureMode);
+    }
+
+    [Fact]
     public async Task UpdateNetworkConfigurationAsync_ExistingNetworkMode_SendsCorrectCommands()
     {
         // Arrange
@@ -136,7 +188,7 @@ public class NetworkConfigurableTests
             WifiMode.ExistingNetwork,
             WifiSecurityType.WpaPskPhrase,
             "Net",
-            "Pass",
+            "Password",
             IPAddress.Parse("10.0.0.5"),
             IPAddress.Parse("255.255.255.0"),
             IPAddress.Parse("10.0.0.1"));
@@ -177,7 +229,7 @@ public class NetworkConfigurableTests
             WifiMode.ExistingNetwork,
             WifiSecurityType.WpaPskPhrase,
             "Net",
-            "Pass");
+            "Password");
 
         // Act
         await device.UpdateNetworkConfigurationAsync(config, cts.Token);
@@ -203,7 +255,7 @@ public class NetworkConfigurableTests
             WifiMode.ExistingNetwork,
             WifiSecurityType.WpaPskPhrase,
             "Net",
-            "Pass",
+            "Password",
             IPAddress.Parse("10.0.0.5"),
             subnetMask: null,
             gateway: null);

@@ -10,7 +10,8 @@ namespace Daqifi.Core.Device.Network;
 /// These members write the configuration. The settings the device reports are in
 /// <see cref="DeviceMetadata.Ssid"/>, <see cref="DeviceMetadata.WifiInfrastructureMode"/> and
 /// <see cref="DeviceMetadata.WifiSecurityMode"/>. They come from the device's last full status
-/// message, so they do not change when a configuration is applied. The device never reports the
+/// message, and <see cref="UpdateNetworkConfigurationAsync"/> also sets them from the configuration
+/// it applied, because the device sends no status after an apply. The device never reports the
 /// password.
 /// </remarks>
 public interface INetworkConfigurable
@@ -58,10 +59,31 @@ public interface INetworkConfigurable
     /// reconnect on the new network, typically at a new address.
     /// </para>
     /// <para>
+    /// The SSID and passphrase are checked before any command is sent, so a value the device
+    /// cannot store as given changes nothing on the device: no setting is staged, saved or
+    /// applied. See <see cref="Communication.Producers.ScpiMessageProducer.IsWifiSsidValid"/> and
+    /// <see cref="Communication.Producers.ScpiMessageProducer.IsWifiPassphraseValid"/> (the
+    /// passphrase only when <see cref="NetworkConfiguration.SecurityType"/> is
+    /// <see cref="WifiSecurityType.WpaPskPhrase"/>).
+    /// </para>
+    /// <para>
+    /// After the apply, <see cref="DeviceMetadata.Ssid"/>, <see cref="DeviceMetadata.WifiSecurityMode"/>
+    /// and <see cref="DeviceMetadata.WifiInfrastructureMode"/> hold the applied values. The address
+    /// in <see cref="DeviceMetadata.IpAddress"/> is not known until the device joins; read it with
+    /// <see cref="IWifiLinkStatusProvider.GetActiveIpAddressAsync"/>.
+    /// </para>
+    /// <para>
     /// Note: The SD card and LAN interfaces share the same SPI bus on the device hardware
-    /// and cannot be used simultaneously. This method handles the interface switching automatically.
+    /// and cannot be used simultaneously. This method disables the SD interface and enables the
+    /// LAN, and leaves them that way: a caller that logs to the SD card calls
+    /// <see cref="SdCard.ISdCardOperations.PrepareSdInterface"/> afterwards to hand the bus back.
     /// </para>
     /// </remarks>
+    /// <exception cref="System.ArgumentNullException"><paramref name="configuration"/> is <c>null</c>.</exception>
+    /// <exception cref="System.ArgumentException">
+    /// The SSID or (for <see cref="WifiSecurityType.WpaPskPhrase"/>) the passphrase is one the
+    /// device cannot store as given; nothing was sent.
+    /// </exception>
     Task UpdateNetworkConfigurationAsync(NetworkConfiguration configuration, CancellationToken cancellationToken = default);
 
     /// <summary>
