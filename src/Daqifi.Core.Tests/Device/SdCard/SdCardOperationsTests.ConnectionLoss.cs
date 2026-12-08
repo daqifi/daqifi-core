@@ -1,4 +1,5 @@
 using Daqifi.Core.Communication.Messages;
+using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
 using System;
@@ -389,6 +390,36 @@ public partial class SdCardOperationsTests
     }
 
     [Fact]
+    public async Task DownloadSdCardFileAsync_WhenTheBoardReconnectsBetweenTwoErrorQueueQueries_SendsTheReplacementNoQuery()
+    {
+        // Owner review on #1135: on firmware v3.9.0+ the download reads the error queue to empty
+        // ahead of the GET, one SYSTem:ERRor? at a time, inside the device's own drain loop. A
+        // stale entry makes it ask twice. A reconnect after the first query must stop the drain
+        // before the second one reaches the replacement board, through the real drain loop.
+        var device = new ReconnectingErrorQueueDevice();
+        device.UpdateMetadata(metadata => metadata with
+        {
+            DeviceType = DeviceType.Nyquist1,
+            FirmwareVersion = "3.9.0",
+            Capabilities = DeviceCapabilities.FromDeviceType(DeviceType.Nyquist1)
+        });
+        device.QueuedErrors.Enqueue("-200,\"Execution error\"");
+        device.Connect();
+        using var destination = new MemoryStream();
+
+        var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
+            () => device.DownloadSdCardFileAsync("data.bin", destination).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.True(device.WasReplaced, "the drain never queried the error queue, so the test proves nothing.");
+        Assert.Equal(DeviceState.Connected, device.State);
+        Assert.Equal(SdCardTransferStallReason.TransportClosed, ex.Reason);
+        Assert.Equal("data.bin", ex.FileName);
+        Assert.Equal(0, ex.BytesReceived);
+        Assert.Equal(0, destination.Length);
+        Assert.Empty(device.SentToReplacement);
+    }
+
+    [Fact]
     public async Task DownloadSdCardFileAsync_WhenTheLinkDropsAsTheCaptureStarts_FailsAsTransportClosedWithTheFileName()
     {
         // Owner review on #1135: a link that dropped after the capture began and before the bus
@@ -683,6 +714,38 @@ public partial class SdCardOperationsTests
 
             using var stream = new MemoryStream(Encoding.ASCII.GetBytes(WasReplaced ? replacementReply : "ORIGINAL__END_OF_FILE__"));
             await rawAction(stream, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// A download device with the real error-queue drain whose board is replaced inside the first
+    /// <c>SYSTem:ERRor?</c> it is sent. It records every command sent to the replacement.
+    /// </summary>
+    private sealed class ReconnectingErrorQueueDevice : TestableRetryDownloadDevice
+    {
+        /// <summary>Whether the board was replaced.</summary>
+        public bool WasReplaced { get; private set; }
+
+        /// <summary>Commands sent on the replacement connection.</summary>
+        public List<string> SentToReplacement { get; } = new();
+
+        public override void Send<T>(IOutboundMessage<T> message)
+        {
+            if (WasReplaced && message is IOutboundMessage<string> replacementMessage)
+            {
+                SentToReplacement.Add(replacementMessage.Data);
+            }
+
+            base.Send(message);
+
+            if (!WasReplaced
+                && message is IOutboundMessage<string> stringMessage
+                && stringMessage.Data == ScpiMessageProducer.GetSystemError.Data)
+            {
+                Disconnect();
+                Connect();
+                WasReplaced = true;
+            }
         }
     }
 
