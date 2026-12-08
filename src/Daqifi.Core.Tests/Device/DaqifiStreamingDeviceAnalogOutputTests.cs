@@ -437,6 +437,7 @@ public class DaqifiStreamingDeviceAnalogOutputTests
         var device = ConnectedDeviceWith(TwoDacDocument);
         device.SyncAnalogOutputChannelsFromCapabilities();
         device.CannedTextResponse.Add("2.5000");
+        device.CannedTextResponse.Add("0,\"No error\"");
 
         var volts = await device.GetAnalogOutputAsync(Output(device, 0));
 
@@ -469,6 +470,7 @@ public class DaqifiStreamingDeviceAnalogOutputTests
         device.SyncAnalogOutputChannelsFromCapabilities();
         device.CannedTextResponse.Add("SOURce:VOLTage:LEVel? 0");
         device.CannedTextResponse.Add(" -1.2500 ");
+        device.CannedTextResponse.Add("0,\"No error\"");
 
         Assert.Equal(-1.25, await device.GetAnalogOutputAsync(Output(device, 1)));
     }
@@ -491,8 +493,24 @@ public class DaqifiStreamingDeviceAnalogOutputTests
         var device = ConnectedDeviceWith(TwoDacDocument);
         device.SyncAnalogOutputChannelsFromCapabilities();
         device.CannedTextResponse.Add("not a voltage");
+        device.CannedTextResponse.Add("0,\"No error\"");
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => device.GetAnalogOutputAsync(Output(device, 0)));
+    }
+
+    [Fact]
+    public async Task GetAnalogOutputAsync_NumberWithoutAVerdict_ThrowsAndKeepsTheLastValue()
+    {
+        // The SYSTem:ERRor? sent with the readback went unanswered: the number is unconfirmed, so it
+        // is neither returned nor recorded on the channel.
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        device.SyncAnalogOutputChannelsFromCapabilities();
+        device.CannedTextResponse.Add("3.3000");
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => device.GetAnalogOutputAsync(Output(device, 0)));
+        Assert.Contains("did not confirm", ex.Message);
+        Assert.Null(OutputChannels(device)[0].OutputVoltage);
     }
 
     [Fact]

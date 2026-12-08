@@ -51,6 +51,14 @@ internal sealed class ChannelControlOperations
     /// </summary>
     private const int ErrorQueueDrainCap = 16;
 
+    /// <summary>
+    /// Inactivity window that ends an analog-output readback's exchange. Longer than the 250 ms
+    /// default so the <c>SYSTem:ERRor?</c> verdict, which comes after the value (and after an echo
+    /// on a device that echoes), is still inside the exchange rather than arriving after it ended.
+    /// Same value as the diagnostics settings' confirmation window.
+    /// </summary>
+    private static readonly TimeSpan AnalogOutputCompletionTimeout = TimeSpan.FromSeconds(1);
+
     private readonly IDeviceOperationHost _host;
 
     /// <summary>
@@ -651,18 +659,29 @@ internal sealed class ChannelControlOperations
                         _host.Send(ScpiMessageProducer.GetSystemError);
                     },
                     responseTimeout: AnalogOutputResponseTimeout,
+                    completionTimeout: AnalogOutputCompletionTimeout,
                     cancellationToken: ct).ConfigureAwait(false);
             },
             cancellationToken).ConfigureAwait(false);
 
         // A refusal wins over any number in the reply: a value printed alongside a queued error
-        // is not one the device stands behind. With no verdict at all (a reply mangled by stream
-        // frames, or nothing back), the parse below decides, as it did before the queue was read.
+        // is not one the device stands behind.
         var verdict = ErrorQueueVerdict.Read(lines);
         if (verdict.IsRefusal)
         {
             throw new InvalidOperationException(
                 $"The device rejected a readback of analog output {channelNumber}: {verdict.ErrorLine}. It answered: {DescribeLines(lines)}");
+        }
+
+        // No verdict at all (a reply mangled by stream frames, nothing back, or a verdict that
+        // arrived after the exchange ended) leaves it unknown whether the device stands behind any
+        // number in the reply, so none is reported or recorded: the channel keeps its last
+        // confirmed value.
+        if (!verdict.Answered)
+        {
+            throw new InvalidOperationException(
+                $"The device did not confirm its readback of analog output {channelNumber} (no error-queue verdict arrived), "
+                + $"so the value is unknown and the channel's recorded voltage is unchanged. It answered: {DescribeLines(lines)}");
         }
 
         if (LineParsing.TryParseFirst<double>(lines, static (string? line, out double volts) =>

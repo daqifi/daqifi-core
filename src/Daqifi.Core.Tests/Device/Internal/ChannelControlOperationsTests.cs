@@ -833,13 +833,14 @@ public class ChannelControlOperationsTests
     {
         var output = new AnalogOutputChannel(2, minimumVoltage: 0.0, maximumVoltage: 5.0);
         var host = new FakeHost(output);
-        host.EnqueueResponse("3.30");
+        host.EnqueueResponse("3.30", "0,\"No error\"");
         var ops = new ChannelControlOperations(host);
 
         var volts = await ops.GetAnalogOutputAsync(output);
 
         Assert.Equal(3.30, volts);
         Assert.Equal(3.30, output.OutputVoltage);
+        Assert.Equal(TimeSpan.FromSeconds(1), host.LastCompletionTimeout);
         Assert.Equal(
             new[]
             {
@@ -934,11 +935,56 @@ public class ChannelControlOperationsTests
     {
         var output = new AnalogOutputChannel(0);
         var host = new FakeHost(output);
-        host.EnqueueResponse("not-a-voltage");
+        host.EnqueueResponse("not-a-voltage", "0,\"No error\"");
         var ops = new ChannelControlOperations(host);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ops.GetAnalogOutputAsync(output));
+        Assert.Contains("not a voltage", ex.Message);
         Assert.Contains("not-a-voltage", ex.Message);
+    }
+
+    /// <summary>
+    /// Replies that carry a number but no usable error-queue verdict: the queue query went
+    /// unanswered, stream frames mangled the verdict (#537), or the verdict arrived after the
+    /// exchange ended. Whether the device stands behind the number is unknown.
+    /// </summary>
+    public static TheoryData<string, string[]> ReadbackRepliesWithoutAVerdict => new()
+    {
+        { "number only", new[] { "3.30" } },
+        { "verdict mangled by stream frames", new[] { "3.30", "\u00000,\"No error\"" } },
+        { "nothing at all", Array.Empty<string>() },
+    };
+
+    [Theory]
+    [MemberData(nameof(ReadbackRepliesWithoutAVerdict))]
+    public async Task GetAnalogOutputAsync_NoVerdict_ReportsTheOutcomeAsUnknownAndKeepsTheLastValue(
+        string shape, string[] reply)
+    {
+        var output = new AnalogOutputChannel(2, minimumVoltage: 0.0, maximumVoltage: 5.0);
+        output.SetOutputVoltage(1.0, DateTime.Now);
+        var host = new FakeHost(output);
+        host.EnqueueResponse(reply);
+        var ops = new ChannelControlOperations(host);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ops.GetAnalogOutputAsync(output));
+
+        Assert.True(ex.Message.Contains("did not confirm", StringComparison.Ordinal), $"{shape}: {ex.Message}");
+        Assert.Equal(1.0, output.OutputVoltage);
+        Assert.Single(host.Calls, call => call == "send:SOURce:VOLTage:LEVel? 2");
+    }
+
+    [Fact]
+    public async Task GetAnalogOutputAsync_DelayedErrorLineAheadOfANoErrorVerdict_ReturnsTheVoltage()
+    {
+        // An earlier command's **ERROR line arriving late does not overrule this query's own
+        // "no error" verdict: the queue reply decides (same rule as #1147's diagnostics settings).
+        var output = new AnalogOutputChannel(1, minimumVoltage: 0.0, maximumVoltage: 5.0);
+        var host = new FakeHost(output);
+        host.EnqueueResponse("**ERROR: -200, \"Execution error\"", "1.25", "0,\"No error\"");
+        var ops = new ChannelControlOperations(host);
+
+        Assert.Equal(1.25, await ops.GetAnalogOutputAsync(output));
+        Assert.Equal(1.25, output.OutputVoltage);
     }
 
     [Fact]
@@ -1236,6 +1282,9 @@ public class ChannelControlOperationsTests
 
         public void EnqueueResponse(params string[] lines) => _responses.Enqueue(lines);
 
+        /// <summary>The inactivity window the last text exchange asked for.</summary>
+        public TimeSpan? LastCompletionTimeout { get; private set; }
+
         private void Record(string call)
         {
             lock (_calls) { _calls.Add(call); }
@@ -1305,6 +1354,7 @@ public class ChannelControlOperationsTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            LastCompletionTimeout = completionTimeout;
             setupAction();
             var lines = _responses.Count > 0 ? _responses.Dequeue() : Array.Empty<string>();
             return Task.FromResult<IReadOnlyList<string>>(lines);

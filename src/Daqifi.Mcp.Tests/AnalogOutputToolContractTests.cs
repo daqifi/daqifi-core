@@ -272,7 +272,9 @@ public class AnalogOutputToolContractTests
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
             () => agent.GetAnalogOutputAsync(AgentHarness.DeviceId, 0, CancellationToken.None));
 
-        Assert.Contains("not a voltage", ex.Message);
+        // Silence answers neither the readback nor the SYSTem:ERRor? sent with it, so the outcome is
+        // reported as unconfirmed rather than as a parse failure.
+        Assert.Contains("did not confirm", ex.Message);
     }
 
     [Fact]
