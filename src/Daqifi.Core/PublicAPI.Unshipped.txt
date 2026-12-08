@@ -39,6 +39,12 @@ Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
 Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleFirst.get -> bool
+Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleFirst.init -> void
+Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleSettleDelay.get -> System.TimeSpan
+Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleSettleDelay.init -> void
+Daqifi.Core.Firmware.WifiUpdateOptions.FirmwareVersion.get -> string?
+Daqifi.Core.Firmware.WifiUpdateOptions.FirmwareVersion.init -> void
 Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException
 Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.FileSerialNumber.get -> string!
 Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.OverrideSerialNumber.get -> string!
@@ -56,6 +62,10 @@ Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.FileName.get -> string!
 Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.SdCardLogStartRefusedException(string! fileName, System.Collections.Generic.IReadOnlyList<string!>! queuedErrors) -> void
 Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
 Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.DaqifiStreamingDevice.ConsoleKeepAliveInterval.get -> System.TimeSpan
+Daqifi.Core.Device.DaqifiStreamingDevice.ConsoleKeepAliveInterval.set -> void
+Daqifi.Core.Device.DeviceConnectionOptions.ConsoleKeepAliveInterval.get -> System.TimeSpan?
+Daqifi.Core.Device.DeviceConnectionOptions.ConsoleKeepAliveInterval.set -> void
 Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
 Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.init -> void
 Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
@@ -66,4 +76,13 @@ Daqifi.Core.Device.StreamFrameDecodedEventArgs.Health.get -> Daqifi.Core.Device.
 Daqifi.Core.Device.StreamFrameDecodedEventArgs.Samples.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.LiveSample!>!
 Daqifi.Core.Device.StreamFrameDecodedEventArgs.StreamFrameDecodedEventArgs(System.DateTime timestamp, uint deviceTimestamp, System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.LiveSample!>! samples, Daqifi.Core.Device.DeviceHealth! health) -> void
 Daqifi.Core.Device.StreamFrameDecodedEventArgs.Timestamp.get -> System.DateTime
+Daqifi.Core.Export.CsvExportOptions.ColumnHeader.get -> System.Func<Daqifi.Core.Export.ChannelDescriptor!, string?, string?>?
+Daqifi.Core.Export.CsvExportOptions.ColumnHeader.init -> void
+Daqifi.Core.Export.CsvExportOptions.TimeHeader.get -> string?
+Daqifi.Core.Export.CsvExportOptions.TimeHeader.init -> void
+Daqifi.Core.Export.CsvExportOptions.TimeZone.get -> System.TimeZoneInfo?
+Daqifi.Core.Export.CsvExportOptions.TimeZone.init -> void
+Daqifi.Core.Export.SampleRow.TimestampKind.get -> System.DateTimeKind
+Daqifi.Core.Export.SampleRow.TimestampKind.init -> void
 override Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.Message.get -> string!
+static Daqifi.Core.Export.CsvExporter.EscapeField(string! value, char delimiter, bool formulaSafe = true) -> string!

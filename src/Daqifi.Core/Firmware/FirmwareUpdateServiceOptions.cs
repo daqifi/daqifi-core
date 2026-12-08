@@ -168,6 +168,13 @@ public sealed class FirmwareUpdateServiceOptions
     public Func<CancellationToken, Task>? WifiBridgeActivationCallback { get; set; }
 
     /// <summary>
+    /// Sends the WiFi bridge exit on a raw serial port. The failed-update recovery uses it when the
+    /// device never reconnects (#1114). Internal so unit tests can observe the call without
+    /// opening a real serial port.
+    /// </summary>
+    internal Func<string, CancellationToken, Task> RawWifiBridgeExit { get; set; } = WifiBridgeActivator.DeactivateAsync;
+
+    /// <summary>
     /// Total attempts (initial + retries) for the external WINC flash process when an attempt fails
     /// with a transient bridge-init failure (e.g. "failed to read serial bridge ID query response"
     /// or "failed to initialise programming firmware"). A second attempt typically succeeds because
@@ -222,11 +229,19 @@ public sealed class FirmwareUpdateServiceOptions
 
     /// <summary>
     /// Arguments template for WiFi flash tool execution.
-    /// Supports <c>{port}</c> and optional <c>{firmwarePath}</c> placeholders.
+    /// Supports the <c>{port}</c>, <c>{version}</c> and optional <c>{firmwarePath}</c> placeholders.
     /// The default WINC script-based flow discovers firmware artifacts from its working directory
-    /// and therefore does not require <c>{firmwarePath}</c>.
+    /// and therefore does not require <c>{firmwarePath}</c>, but it does need <c>/v {version}</c>
+    /// to pick the release folder to flash: without it the tool exits without programming.
     /// </summary>
-    public string WifiFlashToolArgumentsTemplate { get; set; } = "/p {port} /d WINC1500 /k /e /i aio /w";
+    /// <remarks>
+    /// <c>{version}</c> is filled from <see cref="WifiUpdateOptions.FirmwareVersion"/> — pass the
+    /// <see cref="WifiFirmwareDownloadResult.Version"/> of the package being flashed. While the
+    /// template holds <c>{version}</c>, <see cref="IFirmwareUpdateService.UpdateWifiModuleAsync"/>
+    /// refuses to start without a version rather than launch a flash that cannot program
+    /// (issue #1113).
+    /// </remarks>
+    public string WifiFlashToolArgumentsTemplate { get; set; } = "/p {port} /d WINC1500 /v {version} /k /e /i aio /w";
 
     /// <summary>
     /// Optional explicit serial port override for WiFi updates.
@@ -315,12 +330,17 @@ public sealed class FirmwareUpdateServiceOptions
     /// Hard upper bound on wall-clock time spent in the LAN chip-info
     /// probe (including per-attempt query timeouts and retry delays).
     /// When exceeded, the loop short-circuits to ChipInfoUnavailable
-    /// regardless of remaining attempts. Prevents pathological multi-
-    /// attempt cases (e.g., 3 attempts × 2s device timeout + 2 × 2s delays
-    /// = ~10s) from stalling firmware flows or UI status probes that hold
+    /// regardless of remaining attempts. Keeps a raised attempt count or
+    /// delay from stalling firmware flows or UI status probes that hold
     /// the operation lock.
     /// </summary>
-    public TimeSpan WifiChipInfoTotalTimeout { get; set; } = TimeSpan.FromSeconds(8);
+    /// <remarks>
+    /// The default covers the default attempts: 3 attempts × 2s device
+    /// timeout + 2 × 2s delays is ~10s before the text exchange's own
+    /// overhead. It used to be 8s, which cut the third attempt short and
+    /// reported a module that would have answered as unreadable (#1113).
+    /// </remarks>
+    public TimeSpan WifiChipInfoTotalTimeout { get; set; } = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// When true, <see cref="FirmwareUpdateService.CheckWifiFirmwareStatusAsync"/> sends

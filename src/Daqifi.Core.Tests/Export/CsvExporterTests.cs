@@ -144,11 +144,9 @@ public class CsvExporterTests
             [Ch1],
             [new SampleRow(T0, Ch1.Key, 42.0)]);
 
-        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions());
+        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { TimeZone = TimeZoneInfo.Utc });
 
-        var dataLine = lines[1];
-        var expectedTime = new DateTime(T0).ToString("O");
-        Assert.StartsWith(expectedTime + ",", dataLine);
+        Assert.StartsWith("2024-01-01T00:00:00.0000000+00:00,", lines[1]);
     }
 
     [Fact]
@@ -746,7 +744,7 @@ public class CsvExporterTests
             channels.OrderBy(c => c, ChannelDescriptorComparer.Default),
             channels.Select((c, i) => new SampleRow(T0, c.Key, i)));
 
-        var (lines, header) = await ExportToLinesAsync(source, new CsvExportOptions());
+        var (lines, header) = await ExportToLinesAsync(source, new CsvExportOptions { TimeZone = TimeZoneInfo.Utc });
 
         Assert.Equal(
             "Time," + string.Join(",", channels.Select(c => c.Key)),
@@ -754,7 +752,7 @@ public class CsvExporterTests
 
         // And the values line up with the header they were written under.
         Assert.Equal(
-            new DateTime(T0).ToString("O") + "," + string.Join(",", Enumerable.Range(0, 12)),
+            "2024-01-01T00:00:00.0000000+00:00," + string.Join(",", Enumerable.Range(0, 12)),
             lines[1]);
     }
 
