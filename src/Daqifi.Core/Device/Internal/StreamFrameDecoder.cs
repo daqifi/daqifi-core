@@ -143,6 +143,13 @@ internal sealed class StreamFrameDecoder
     private long _admittedStreamFrameCount;
 
     /// <summary>
+    /// Moves on with every <see cref="BeginSession"/>, so a frame held for a session can tell
+    /// whether that session is still the one running once a subscriber has had the frame before
+    /// it. Interlocked, because <see cref="BeginSession"/> runs on the caller's thread.
+    /// </summary>
+    private long _sessionGeneration;
+
+    /// <summary>
     /// The <see cref="IDeviceOperationHost.ChannelStateVersion"/> the two cached views below
     /// were built from, or -1 before the first build. Any other value means they are stale.
     /// </summary>
@@ -242,6 +249,7 @@ internal sealed class StreamFrameDecoder
             validateFirstFramesWithoutReference: DeviceLatchesFramesAcrossSessions());
         Interlocked.Exchange(ref _discardedStreamFrameCount, 0);
         Interlocked.Exchange(ref _admittedStreamFrameCount, 0);
+        Interlocked.Increment(ref _sessionGeneration);
     }
 
     /// <summary>
@@ -319,10 +327,49 @@ internal sealed class StreamFrameDecoder
                 return;
 
             default: // StreamFrameAdmission.ReleaseHeldFrameThenThisOne
+                var generation = Interlocked.Read(ref _sessionGeneration);
                 EmitStreamFrame(heldFrame!);
-                EmitStreamFrame(message);
+                DeliverSecondOfReleasedPair(message, generation);
                 return;
         }
+    }
+
+    /// <summary>
+    /// Delivers the second frame of a released pair, unless a subscriber to the first one ended
+    /// the session they both belong to.
+    /// </summary>
+    /// <remarks>
+    /// Both frames arrived before any subscriber saw the first, but a subscriber that stops, or
+    /// stops and starts again, from inside a <see cref="IChannel.SampleReceived"/> or
+    /// <see cref="DaqifiStreamingDevice.StreamFrameDecoded"/> handler has ended that session by
+    /// the time the second is due. Delivered anyway, the second would reach the decoded path
+    /// after the stop returned, or become the first reading of the new acquisition. So it is
+    /// treated as the frame it now is: one that arrived while not streaming (re-raised for raw
+    /// consumers, not decoded), or one left over from the previous session (withheld and
+    /// reported). Its counter value is already tracked, so a new session's leftover guard
+    /// measures from it.
+    /// </remarks>
+    /// <param name="message">The second frame of the pair.</param>
+    /// <param name="generation">The session generation both frames were admitted under.</param>
+    private void DeliverSecondOfReleasedPair(DaqifiOutMessage message, long generation)
+    {
+        if (Interlocked.Read(ref _sessionGeneration) != generation)
+        {
+            RaiseStreamFrameDiscarded(
+                StreamFrameDiscardReason.StaleLeftoverFrame,
+                message,
+                CountAnalogValues(message),
+                GetActiveAnalogChannels().Length);
+            return;
+        }
+
+        if (!_host.IsStreaming)
+        {
+            _host.RaiseRawStreamFrame(message);
+            return;
+        }
+
+        EmitStreamFrame(message);
     }
 
     /// <summary>
