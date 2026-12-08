@@ -66,6 +66,36 @@ internal static partial class LogLevelParser
     public static bool TryParseLines(IEnumerable<string> lines, [NotNullWhen(true)] out LogLevelSetting? result) =>
         LineParsing.TryParseFirst(lines, TryParse, out result);
 
+    /// <summary>
+    /// Attempts to find the setting for one module among response lines, picking the line by its
+    /// shape and module name rather than its position: the last line that parses and names
+    /// <paramref name="module"/> (case-insensitively, as the firmware matches module names) wins.
+    /// </summary>
+    /// <remarks>
+    /// Last rather than first because a set followed by a <c>SYSTem:LOG:LEVel?</c> read-back
+    /// answers the module twice on today's firmware (the set's echo, then the read-back) and once
+    /// on firmware that drops the echo; the read-back is the authoritative one either way. Lines
+    /// for other modules, and leftover text from an earlier command, are skipped.
+    /// </remarks>
+    /// <param name="lines">Response lines from the device.</param>
+    /// <param name="module">The module to look for.</param>
+    /// <param name="result">The parsed setting, or <see langword="null"/> if no line names the module.</param>
+    /// <returns><see langword="true"/> if a line for the module was parsed; otherwise <see langword="false"/>.</returns>
+    public static bool TryParseModule(IEnumerable<string> lines, string module, [NotNullWhen(true)] out LogLevelSetting? result)
+    {
+        result = null;
+        foreach (var line in lines)
+        {
+            if (TryParse(line, out var candidate)
+                && string.Equals(candidate.Module, module, System.StringComparison.OrdinalIgnoreCase))
+            {
+                result = candidate;
+            }
+        }
+
+        return result != null;
+    }
+
     [GeneratedRegex(@"^(?<module>\S+):\s*(?<level>\d+)\s*\(ceiling\s*(?<ceiling>\d+)\)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BuildLevelRegex();

@@ -85,6 +85,7 @@ public class DaqifiDeviceExceptionTests
         new DeviceDiagnosticsCorruptedResponseException("failed", ["reply"]),
         new SdCardOperationException("failed", ["reply"]),
         new SdCardNotPresentException(["reply"]),
+        new SdCardLogStartRefusedException("log.bin", ["reply"]),
         new WifiNotInitializedException("reply"),
     };
 

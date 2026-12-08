@@ -34,7 +34,7 @@ namespace Daqifi.Core.Tests.Device.Diagnostics;
 /// that reaches for one of those fails loudly instead of passing quietly.
 /// </para>
 /// </remarks>
-public class DeviceDiagnosticsOperationsTests
+public partial class DeviceDiagnosticsOperationsTests
 {
     #region DrainSystemLogAsync — the "any line means answered" distinction (#543)
 
@@ -139,12 +139,14 @@ public class DeviceDiagnosticsOperationsTests
     public async Task ClearSystemLogAsync_Ack_Succeeds()
     {
         var host = new FakeHost();
-        host.EnqueueResponse("Log cleared");
+        host.EnqueueResponse("Log cleared", "0,\"No error\"");
         var ops = new DeviceDiagnosticsOperations(host);
 
         await ops.ClearSystemLogAsync();
 
-        Assert.Equal(new[] { "send:SYSTem:LOG:CLEar" }, host.Calls);
+        Assert.Equal(
+            new[] { "exclusive:enter", "drain", "send:SYSTem:LOG:CLEar", "send:SYSTem:ERRor?", "exclusive:exit" },
+            host.Calls);
     }
 
     [Fact]
@@ -161,12 +163,14 @@ public class DeviceDiagnosticsOperationsTests
     public async Task TestSystemLogAsync_Ack_Succeeds()
     {
         var host = new FakeHost();
-        host.EnqueueResponse("Added test log messages");
+        host.EnqueueResponse("Added test log messages", "0,\"No error\"");
         var ops = new DeviceDiagnosticsOperations(host);
 
         await ops.TestSystemLogAsync();
 
-        Assert.Equal(new[] { "send:SYSTem:LOG:TEST" }, host.Calls);
+        Assert.Equal(
+            new[] { "exclusive:enter", "drain", "send:SYSTem:LOG:TEST", "send:SYSTem:ERRor?", "exclusive:exit" },
+            host.Calls);
     }
 
     [Fact]
@@ -187,7 +191,7 @@ public class DeviceDiagnosticsOperationsTests
     public async Task SetLogLevelAsync_ValidEcho_ReturnsParsedSetting()
     {
         var host = new FakeHost();
-        host.EnqueueResponse("STREAM: 2 (ceiling 3)");
+        host.EnqueueResponse("STREAM: 2 (ceiling 3)", "0,\"No error\"");
         var ops = new DeviceDiagnosticsOperations(host);
 
         var setting = await ops.SetLogLevelAsync("STREAM", DeviceLogLevel.Info);
@@ -195,7 +199,17 @@ public class DeviceDiagnosticsOperationsTests
         Assert.Equal("STREAM", setting.Module);
         Assert.Equal(DeviceLogLevel.Info, setting.Level);
         Assert.Equal(DeviceLogLevel.Debug, setting.Ceiling);
-        Assert.Equal(new[] { "send:SYSTem:LOG:LEVel STREAM,2" }, host.Calls);
+        Assert.Equal(
+            new[]
+            {
+                "exclusive:enter",
+                "drain",
+                "send:SYSTem:LOG:LEVel STREAM,2",
+                "send:SYSTem:LOG:LEVel?",
+                "send:SYSTem:ERRor?",
+                "exclusive:exit",
+            },
+            host.Calls);
     }
 
     [Fact]
@@ -214,7 +228,7 @@ public class DeviceDiagnosticsOperationsTests
     public async Task SetLogLevelAsync_UnparseableEcho_Throws()
     {
         var host = new FakeHost();
-        host.EnqueueResponse("not a level echo");
+        host.EnqueueResponse("not a level echo", "0,\"No error\"");
         var ops = new DeviceDiagnosticsOperations(host);
 
         await Assert.ThrowsAsync<DeviceDiagnosticsException>(() => ops.SetLogLevelAsync("STREAM", DeviceLogLevel.Info));
@@ -226,7 +240,7 @@ public class DeviceDiagnosticsOperationsTests
         // Checked after the rejection check but before the parse -- a mangled echo would otherwise
         // fail the parse with a less useful message.
         var host = new FakeHost();
-        host.EnqueueResponse("STR\u0001EAM: 2 (ceiling 3)");
+        host.EnqueueResponse("STR\u0001EAM: 2 (ceiling 3)", "0,\"No error\"");
         var ops = new DeviceDiagnosticsOperations(host);
 
         await Assert.ThrowsAsync<DeviceDiagnosticsCorruptedResponseException>(
@@ -499,9 +513,28 @@ public class DeviceDiagnosticsOperationsTests
         public void WithChannelsLock(Action action) => throw new NotSupportedException();
         public Task<IReadOnlyList<string>> DrainErrorQueueAsync(
             int maxIterations = 256, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-        public Task RunExclusiveAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
+        {
+            Record("drain");
+            Assert.True(_insideExclusive, "The error-queue drain must run inside the exclusive section.");
+            return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+        }
+
+        private bool _insideExclusive;
+
+        public async Task RunExclusiveAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)
+        {
+            Record("exclusive:enter");
+            _insideExclusive = true;
+            try
+            {
+                await operation(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _insideExclusive = false;
+                Record("exclusive:exit");
+            }
+        }
         public Task ExecuteRawCaptureAsync(
             Func<System.IO.Stream, CancellationToken, Task> rawAction,
             CancellationToken cancellationToken = default)

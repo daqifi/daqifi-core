@@ -833,14 +833,90 @@ public class ChannelControlOperationsTests
     {
         var output = new AnalogOutputChannel(2, minimumVoltage: 0.0, maximumVoltage: 5.0);
         var host = new FakeHost(output);
-        host.EnqueueResponse("3.30");
+        host.EnqueueResponse("3.30", "0,\"No error\"");
         var ops = new ChannelControlOperations(host);
 
         var volts = await ops.GetAnalogOutputAsync(output);
 
         Assert.Equal(3.30, volts);
         Assert.Equal(3.30, output.OutputVoltage);
-        Assert.Equal(new[] { "send:SOURce:VOLTage:LEVel? 2" }, host.Calls);
+        Assert.Equal(TimeSpan.FromSeconds(1), host.LastCompletionTimeout);
+        Assert.Equal(
+            new[]
+            {
+                "exclusive:begin",
+                "drain",
+                "send:SOURce:VOLTage:LEVel? 2",
+                "send:SYSTem:ERRor?",
+                "exclusive:end",
+            },
+            host.Calls);
+    }
+
+    /// <summary>
+    /// The two shapes of reply a refused readback gets: today's firmware volunteers a
+    /// <c>**ERROR</c> line as well as queueing the error, and strict-SCPI firmware
+    /// (daqifi-nyquist-firmware#1274, #991) only queues it, so the <c>SYSTem:ERRor?</c> reply is
+    /// the only sign of the refusal.
+    /// </summary>
+    public static TheoryData<string, string[]> RefusedReadbackReplies => new()
+    {
+        { "today", new[] { "**ERROR: -224, \"Illegal parameter value\"", "-224,\"Illegal parameter value\"" } },
+        { "queue only", new[] { "-224,\"Illegal parameter value\"" } },
+    };
+
+    [Theory]
+    [MemberData(nameof(RefusedReadbackReplies))]
+    public async Task GetAnalogOutputAsync_DeviceRefusesTheQuery_ReportsTheRefusalOnBothFirmwareShapes(
+        string firmware, string[] reply)
+    {
+        var output = new AnalogOutputChannel(0);
+        var host = new FakeHost(output);
+        host.EnqueueResponse(reply);
+        var ops = new ChannelControlOperations(host);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ops.GetAnalogOutputAsync(output));
+
+        Assert.True(ex.Message.Contains("rejected", StringComparison.Ordinal), $"{firmware}: {ex.Message}");
+        Assert.Contains("-224", ex.Message);
+    }
+
+    /// <summary>
+    /// A number in the reply is not an answer the device stands behind when the queue says it
+    /// refused the query. Without the queue check, the queue-only shape reported the number.
+    /// </summary>
+    public static TheoryData<string, string[]> RefusedReadbackRepliesCarryingAValue => new()
+    {
+        { "today", new[] { "**ERROR: -200, \"Execution error\"", "0.0000", "-200,\"Execution error\"" } },
+        { "queue only", new[] { "0.0000", "-200,\"Execution error\"" } },
+    };
+
+    [Theory]
+    [MemberData(nameof(RefusedReadbackRepliesCarryingAValue))]
+    public async Task GetAnalogOutputAsync_RefusedWithANumberInTheReply_ThrowsAndRecordsNothing(
+        string firmware, string[] reply)
+    {
+        var output = new AnalogOutputChannel(0);
+        var host = new FakeHost(output);
+        host.EnqueueResponse(reply);
+        var ops = new ChannelControlOperations(host);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ops.GetAnalogOutputAsync(output));
+
+        Assert.True(ex.Message.Contains("-200", StringComparison.Ordinal), $"{firmware}: {ex.Message}");
+        Assert.Null(output.OutputVoltage);
+    }
+
+    [Fact]
+    public async Task GetAnalogOutputAsync_QueueReportsNoError_ReturnsTheVoltage()
+    {
+        var output = new AnalogOutputChannel(1, minimumVoltage: 0.0, maximumVoltage: 5.0);
+        var host = new FakeHost(output);
+        host.EnqueueResponse("1.25", "0,\"No error\"");
+        var ops = new ChannelControlOperations(host);
+
+        Assert.Equal(1.25, await ops.GetAnalogOutputAsync(output));
+        Assert.Equal(1.25, output.OutputVoltage);
     }
 
     [Fact]
@@ -859,11 +935,56 @@ public class ChannelControlOperationsTests
     {
         var output = new AnalogOutputChannel(0);
         var host = new FakeHost(output);
-        host.EnqueueResponse("not-a-voltage");
+        host.EnqueueResponse("not-a-voltage", "0,\"No error\"");
         var ops = new ChannelControlOperations(host);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ops.GetAnalogOutputAsync(output));
+        Assert.Contains("not a voltage", ex.Message);
         Assert.Contains("not-a-voltage", ex.Message);
+    }
+
+    /// <summary>
+    /// Replies that carry a number but no usable error-queue verdict: the queue query went
+    /// unanswered, stream frames mangled the verdict (#537), or the verdict arrived after the
+    /// exchange ended. Whether the device stands behind the number is unknown.
+    /// </summary>
+    public static TheoryData<string, string[]> ReadbackRepliesWithoutAVerdict => new()
+    {
+        { "number only", new[] { "3.30" } },
+        { "verdict mangled by stream frames", new[] { "3.30", "\u00000,\"No error\"" } },
+        { "nothing at all", Array.Empty<string>() },
+    };
+
+    [Theory]
+    [MemberData(nameof(ReadbackRepliesWithoutAVerdict))]
+    public async Task GetAnalogOutputAsync_NoVerdict_ReportsTheOutcomeAsUnknownAndKeepsTheLastValue(
+        string shape, string[] reply)
+    {
+        var output = new AnalogOutputChannel(2, minimumVoltage: 0.0, maximumVoltage: 5.0);
+        output.SetOutputVoltage(1.0, DateTime.Now);
+        var host = new FakeHost(output);
+        host.EnqueueResponse(reply);
+        var ops = new ChannelControlOperations(host);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ops.GetAnalogOutputAsync(output));
+
+        Assert.True(ex.Message.Contains("did not confirm", StringComparison.Ordinal), $"{shape}: {ex.Message}");
+        Assert.Equal(1.0, output.OutputVoltage);
+        Assert.Single(host.Calls, call => call == "send:SOURce:VOLTage:LEVel? 2");
+    }
+
+    [Fact]
+    public async Task GetAnalogOutputAsync_DelayedErrorLineAheadOfANoErrorVerdict_ReturnsTheVoltage()
+    {
+        // An earlier command's **ERROR line arriving late does not overrule this query's own
+        // "no error" verdict: the queue reply decides (same rule as #1147's diagnostics settings).
+        var output = new AnalogOutputChannel(1, minimumVoltage: 0.0, maximumVoltage: 5.0);
+        var host = new FakeHost(output);
+        host.EnqueueResponse("**ERROR: -200, \"Execution error\"", "1.25", "0,\"No error\"");
+        var ops = new ChannelControlOperations(host);
+
+        Assert.Equal(1.25, await ops.GetAnalogOutputAsync(output));
+        Assert.Equal(1.25, output.OutputVoltage);
     }
 
     [Fact]
@@ -1161,6 +1282,9 @@ public class ChannelControlOperationsTests
 
         public void EnqueueResponse(params string[] lines) => _responses.Enqueue(lines);
 
+        /// <summary>The inactivity window the last text exchange asked for.</summary>
+        public TimeSpan? LastCompletionTimeout { get; private set; }
+
         private void Record(string call)
         {
             lock (_calls) { _calls.Add(call); }
@@ -1230,9 +1354,34 @@ public class ChannelControlOperationsTests
             CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            LastCompletionTimeout = completionTimeout;
             setupAction();
             var lines = _responses.Count > 0 ? _responses.Dequeue() : Array.Empty<string>();
             return Task.FromResult<IReadOnlyList<string>>(lines);
+        }
+
+        /// <summary>
+        /// Recorded, and answers an already-empty queue, so a test can see that the analog-output
+        /// readback drains before it asks (#991) without spending a canned response on it.
+        /// </summary>
+        public Task<IReadOnlyList<string>> DrainErrorQueueAsync(
+            int maxIterations = 256, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Record("drain");
+            return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+        }
+
+        /// <summary>
+        /// Runs the operation inline, bracketed in <see cref="Calls"/>, so a test can see what ran
+        /// inside the exclusive section and what did not.
+        /// </summary>
+        public async Task RunExclusiveAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Record("exclusive:begin");
+            await operation(cancellationToken).ConfigureAwait(false);
+            Record("exclusive:end");
         }
 
         /// <summary>
@@ -1263,11 +1412,6 @@ public class ChannelControlOperationsTests
         public void StopStreaming() => throw new NotSupportedException();
         public void StartStreaming() => throw new NotSupportedException();
         public void Disconnect() => throw new NotSupportedException();
-        public Task<IReadOnlyList<string>> DrainErrorQueueAsync(
-            int maxIterations = 256, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
-        public Task RunExclusiveAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException();
         public Task ExecuteRawCaptureAsync(
             Func<System.IO.Stream, CancellationToken, Task> rawAction,
             CancellationToken cancellationToken = default)
