@@ -273,6 +273,10 @@ public class WifiDeviceFinder : DeviceFinderBase
         var networkInterfaces = InterfaceProvider?.Invoke() ?? GetAllNetworkInterfaces(_discoveryPort);
         var unicastTargets = Volatile.Read(ref _unicastTargets);
 
+        // A pass that ended during interface lookup has no answer, not an empty one, even when the
+        // lookup found no interface: an adapter change can make the lookup both slow and empty.
+        passToken.ThrowIfCancellationRequested();
+
         if (networkInterfaces.Count == 0 && unicastTargets.Length == 0)
         {
             return discoveredDevices;

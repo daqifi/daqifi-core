@@ -397,6 +397,80 @@ public class WifiDeviceFinderTests
     }
 
     [Fact]
+    public async Task DiscoverAsync_DeadlinePassesDuringAnEmptyInterfaceLookup_ReportsPartial()
+    {
+        using var finder = new WifiDeviceFinder(0)
+        {
+            InterfaceProvider = () =>
+            {
+                Thread.Sleep(TimeSpan.FromSeconds(1)); // well past the 25 ms deadline
+                return [];
+            }
+        };
+
+        Assert.Empty(await finder.DiscoverAsync(TimeSpan.FromMilliseconds(25)));
+        Assert.True(((IPartialResultReporter)finder).TakeResultsWerePartialFromLastPass());
+    }
+
+    [Fact]
+    public async Task ContinuousDiscovery_EveryLookupOutlivesItsPassAndFindsNoInterface_LosesNothing()
+    {
+        // An adapter change can make the lookup both slow and empty. A pass that ran out of time
+        // there gave the board no chance to answer, so it is not a miss.
+        var lookups = 0;
+        var inner = new WifiDeviceFinder(0)
+        {
+            InterfaceProvider = () =>
+            {
+                Thread.Sleep(TimeSpan.FromMilliseconds(250));
+                Interlocked.Increment(ref lookups);
+                return [];
+            }
+        };
+        await using var finder = new ContinuousDeviceFinder(inner, new ContinuousDiscoveryOptions
+        {
+            MissThreshold = 1,
+            Interval = TimeSpan.FromMilliseconds(10),
+            PassTimeout = TimeSpan.FromMilliseconds(40)
+        });
+        finder.Reconcile([new DeviceInfo { ConnectionType = ConnectionType.Wifi, MacAddress = "AA:BB" }]);
+        var lost = 0;
+        finder.DeviceLost += (_, _) => Interlocked.Increment(ref lost);
+
+        finder.Start();
+        await WaitUntil.ThatAsync(
+            () => Volatile.Read(ref lookups) >= 3, "the passes never ran", TimeSpan.FromSeconds(10));
+        await finder.StopAsync();
+
+        Assert.Equal(0, Volatile.Read(ref lost));
+        Assert.Single(finder.Devices);
+    }
+
+    [Fact]
+    public async Task ContinuousDiscovery_TimelyLookupFindsNoInterface_IsAMiss()
+    {
+        // The control for the test above: a pass that had its time and found no interface is a
+        // complete, empty answer.
+        var inner = new WifiDeviceFinder(0) { InterfaceProvider = () => [] };
+        await using var finder = new ContinuousDeviceFinder(inner, new ContinuousDiscoveryOptions
+        {
+            MissThreshold = 1,
+            Interval = TimeSpan.FromMilliseconds(10),
+            PassTimeout = TimeSpan.FromSeconds(5)
+        });
+        finder.Reconcile([new DeviceInfo { ConnectionType = ConnectionType.Wifi, MacAddress = "AA:BB" }]);
+        var lost = 0;
+        finder.DeviceLost += (_, _) => Interlocked.Increment(ref lost);
+
+        finder.Start();
+        await WaitUntil.ThatAsync(
+            () => Volatile.Read(ref lost) >= 1, "the board was never lost", TimeSpan.FromSeconds(10));
+        await finder.StopAsync();
+
+        Assert.Empty(finder.Devices);
+    }
+
+    [Fact]
     public void UnicastTargets_DefaultsToEmpty()
     {
         using var finder = new WifiDeviceFinder();
