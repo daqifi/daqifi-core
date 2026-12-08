@@ -150,6 +150,32 @@ internal sealed class SdCardOperations
     /// </remarks>
     private static readonly TimeSpan SdProtectCardReadyTimeout = TimeSpan.FromSeconds(4);
 
+    /// <summary>
+    /// How long <see cref="FormatSdCardAsync"/> waits between two <c>SYSTem:STORage:SD:FORmat?</c>
+    /// queries while the device formats the card.
+    /// </summary>
+    private static readonly TimeSpan SdFormatPollInterval = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// How long <see cref="FormatSdCardAsync"/> waits for the device to report the format finished
+    /// before it hands the bus back anyway.
+    /// </summary>
+    /// <remarks>
+    /// The device writes the file system's tables, not the whole card, which takes seconds even
+    /// on a large card; the firmware's own format wait was 30 s. A device that is still formatting
+    /// after this is not going to finish usefully, and one that no longer answers is gone.
+    /// </remarks>
+    private static readonly TimeSpan SdFormatCompletionTimeout = TimeSpan.FromMinutes(2);
+
+    /// <summary><c>SYSTem:STORage:SD:FORmat?</c> status: no format running, none to report.</summary>
+    private const int SdFormatStatusIdle = 0;
+
+    /// <summary><c>SYSTem:STORage:SD:FORmat?</c> status: the format is running.</summary>
+    private const int SdFormatStatusRunning = 1;
+
+    /// <summary><c>SYSTem:STORage:SD:FORmat?</c> status: the format failed.</summary>
+    private const int SdFormatStatusFailed = -1;
+
     private readonly ISdCardOperationHost _host;
 
     private IReadOnlyList<SdCardFileInfo> _sdCardFiles = Array.Empty<SdCardFileInfo>();
@@ -216,15 +242,15 @@ internal sealed class SdCardOperations
     /// <remarks>
     /// Written only by the transition methods: <see cref="PrepareSdInterface"/>,
     /// <see cref="PrepareWifiInterface"/>, <see cref="ClaimBusForLogStart"/>,
-    /// <see cref="StartSdCardLoggingAsync"/>, <see cref="TryEndLoggingSessionFrom"/>,
-    /// <see cref="FormatSdCardAsync"/> and <see cref="IsBusHeldByLog"/>.
+    /// <see cref="StartSdCardLoggingAsync"/>, <see cref="TryEndLoggingSessionFrom"/> and
+    /// <see cref="IsBusHeldByLog"/>.
     /// <para>
     /// Remaining limit: the file operations check this at their guard and only record
     /// <see cref="SdBusMode.SdBorrowed"/> when their bus switch goes out, so a log start that
     /// arrives between the two is still admitted. And <see cref="SdBusMode.SdBorrowed"/> is
     /// not something a start can be refused on: a borrow is not always handed back (a device
     /// that drops mid-operation, an abandoned download, a caller's own
-    /// <see cref="PrepareSdInterface"/>, a format), so refusing on it could refuse logging for
+    /// <see cref="PrepareSdInterface"/>, a cancelled format), so refusing on it could refuse logging for
     /// the rest of the connection.
     /// </para>
     /// </remarks>
@@ -2104,14 +2130,35 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// Formats the entire SD card, erasing all data.
+    /// Formats the entire SD card, erasing all data, and returns once the device has finished
+    /// and the shared bus is back with the LAN.
     /// </summary>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>A task that represents the asynchronous operation.</returns>
+    /// <remarks>
+    /// <para>
+    /// The device starts the format and answers at once, then formats in the background, and it
+    /// refuses <c>SD:ENAble 0</c> (<c>-200</c>) for as long as the format runs. So the bus is
+    /// handed back only once <c>SYSTem:STORage:SD:FORmat?</c> stops reporting the format as
+    /// running: before this the call returned straight after the format command and SD storage
+    /// stayed on, with the LAN not restored (issue #941). The bus goes over to the card through
+    /// <see cref="PrepareSdInterface"/>, as for a list or a delete, and back through
+    /// <see cref="PrepareWifiInterface"/>.
+    /// </para>
+    /// <para>
+    /// The wait is bounded by <see cref="SdFormatCompletionTimeout"/>. A device that does not know
+    /// the query (<c>-113</c>), or is still not done by then, gets the bus hand-back anyway, best
+    /// effort, and the call returns. A cancellation after the format command has gone out stops
+    /// the wait but not the format, and the hand-back is skipped, since the device would refuse
+    /// it; the next SD file operation hands the bus back.
+    /// </para>
+    /// </remarks>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="SdCardBusyException">Thrown when the device is currently logging to SD card.</exception>
+    /// <exception cref="SdCardNotPresentException">Thrown when the device refused the format because no card is fitted.</exception>
+    /// <exception cref="SdCardOperationException">Thrown when the device refused the format, or reported that it failed.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
-    internal Task FormatSdCardAsync(CancellationToken cancellationToken = default)
+    internal async Task FormatSdCardAsync(CancellationToken cancellationToken = default)
     {
         _host.EnsureConnected();
 
@@ -2123,35 +2170,164 @@ internal sealed class SdCardOperations
         cancellationToken.ThrowIfCancellationRequested();
 
         var wasStreaming = PauseStreamingForSdOperation();
+        var formatSent = false;
+        var handBack = true;
 
         try
         {
-            _host.Send(ScpiMessageProducer.EnableStorageSd);
+            // The bus switch and its settle wait are the exchange's prepare phase, as for a
+            // listing: the card is not ready for a command straight after the switch. The first
+            // status query goes in the same exchange, so a refusal of the format comes back with
+            // the "not running" status that proves it.
+            var reply = await _host.ExecuteTextCommandAsync(
+                () =>
+                {
+                    _host.Send(ScpiMessageProducer.FormatSdCard);
+                    formatSent = true;
+                    _host.Send(ScpiMessageProducer.GetSdFormatStatus);
+                },
+                cancellationToken: cancellationToken,
+                prepareAsync: PrepareSdInterfaceAndSettleAsync).ConfigureAwait(false);
 
-            // SD storage is on from here and nothing below switches it off, so say so. Not a
-            // record anything refuses on; the next list, delete or log stop puts it back.
-            MoveBusMode(SdBusMode.LanActive, SdBusMode.SdBorrowed);
+            ThrowIfFormatRefused(reply);
 
-            _host.Send(ScpiMessageProducer.FormatSdCard);
+            var (status, lastReply) = await WaitForFormatToFinishAsync(reply, cancellationToken).ConfigureAwait(false);
 
-            // Nothing is sent after the format, and SD storage is left ON (issue #941, still
-            // open for format). The firmware arms the format and returns at once, and it
-            // answers SD:ENAble 0 with -200 for as long as the format runs, so a restore sent
-            // here is refused every time: the card stays on anyway and each format leaves an
-            // entry in the SCPI error queue. Handing the bus back needs a wait on
-            // SYSTem:STORage:SD:FORmat? first, which would make this call block for the whole
-            // format; that is left to a follow-up.
+            if (status == SdFormatStatusFailed)
+            {
+                throw new SdCardOperationException("The device reported that the SD card format failed.", lastReply);
+            }
+        }
+        catch (OperationCanceledException) when (formatSent)
+        {
+            // The format runs on without us, and the device refuses SD:ENAble 0 until it is done.
+            handBack = false;
+            throw;
         }
         finally
         {
-            // In a finally, not only on the path where both sends succeed: a stream that was
-            // silenced by the stop above must come back even if EnableStorageSd or FormatSdCard
-            // itself throws (e.g. the device dropped mid-command), the same as every other SD
-            // operation in this file now guarantees.
+            if (handBack)
+            {
+                HandBackBusAfterFormat();
+            }
+
+            // In a finally, not only on the path where the format succeeds: a stream that was
+            // silenced by the stop above must come back even if the format itself throws (e.g.
+            // the device dropped mid-command), the same as every other SD operation in this file.
             RestoreStreamingIfNeeded(wasStreaming);
         }
+    }
 
-        return Task.CompletedTask;
+    /// <summary>
+    /// Throws when the first reply of <see cref="FormatSdCardAsync"/> shows the device refused the
+    /// format: no card, or an error with the status query answering that nothing is running.
+    /// </summary>
+    private static void ThrowIfFormatRefused(IReadOnlyList<string> reply)
+    {
+        var refusal = ScpiResponseClassifier.GetLastScpiErrorLine(reply);
+
+        if (ContainsNoSdCardMarker(reply))
+        {
+            throw new SdCardNotPresentException(reply, refusal);
+        }
+
+        if (refusal != null
+            && TryReadFormatStatus(reply, out var status)
+            && status == SdFormatStatusIdle)
+        {
+            throw new SdCardOperationException("The device refused the SD card format: " + refusal, reply, refusal);
+        }
+    }
+
+    /// <summary>
+    /// Asks <c>SYSTem:STORage:SD:FORmat?</c> until the device no longer reports the format as
+    /// running, the device turns out not to know the query, or
+    /// <see cref="SdFormatCompletionTimeout"/> runs out.
+    /// </summary>
+    /// <returns>
+    /// The last status read, or <c>null</c> when none ended the wait, with the reply it came from.
+    /// </returns>
+    /// <remarks>
+    /// A reply with no status in it is not taken as an answer: the device can be slow to answer
+    /// while it formats, so only the time limit ends the wait on silence. Idle after running is
+    /// a format that finished and whose result something else already read off the device.
+    /// </remarks>
+    private async Task<(int? Status, IReadOnlyList<string> Reply)> WaitForFormatToFinishAsync(
+        IReadOnlyList<string> firstReply, CancellationToken cancellationToken)
+    {
+        var start = Clock.GetTimestamp();
+        var reply = firstReply;
+
+        while (true)
+        {
+            if (TryReadFormatStatus(reply, out var status))
+            {
+                if (status != SdFormatStatusRunning)
+                {
+                    return (status, reply);
+                }
+            }
+            else if (ScpiResponseClassifier.GetLastScpiErrorLine(reply) is { } error
+                && ScpiResponseClassifier.TryExtractErrorCode(error, out var code)
+                && code == ScpiErrorCodeUndefinedHeader)
+            {
+                return (null, reply);
+            }
+
+            if (Clock.GetElapsedTime(start) >= SdFormatCompletionTimeout)
+            {
+                return (null, reply);
+            }
+
+            await Task.Delay(SdFormatPollInterval, Clock, cancellationToken).ConfigureAwait(false);
+
+            reply = await _host.ExecuteTextCommandAsync(
+                () => _host.Send(ScpiMessageProducer.GetSdFormatStatus),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Reads the status from a <c>SYSTem:STORage:SD:FORmat?</c> reply (<c>status,progress</c>):
+    /// the last line made of two integers.
+    /// </summary>
+    private static bool TryReadFormatStatus(IReadOnlyList<string> lines, out int status)
+    {
+        for (var i = lines.Count - 1; i >= 0; i--)
+        {
+            var fields = lines[i].Trim().Split(',');
+            if (fields.Length == 2
+                && int.TryParse(fields[0].Trim(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out status)
+                && int.TryParse(fields[1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            {
+                return true;
+            }
+        }
+
+        status = 0;
+        return false;
+    }
+
+    /// <summary>
+    /// Switches SD storage off and, over USB, the LAN back on after a format. Best effort: it runs
+    /// from a <c>finally</c>, where a send that fails on a dropped link must not replace the
+    /// format's own outcome.
+    /// </summary>
+    private void HandBackBusAfterFormat()
+    {
+        if (!_host.IsConnected)
+        {
+            return;
+        }
+
+        try
+        {
+            PrepareWifiInterface();
+        }
+        catch
+        {
+            // The link went between the check and the send: nothing left to hand back to.
+        }
     }
 
     /// <summary>

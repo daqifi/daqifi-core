@@ -301,6 +301,17 @@ public static class ScpiMessageProducer
     public static IOutboundMessage<string> FormatSdCard { get; } = new ScpiMessage("SYSTem:STORage:SD:FORmat");
 
     /// <summary>
+    /// Creates a query message to ask how a format started by <see cref="FormatSdCard"/> is going.
+    /// </summary>
+    /// <remarks>
+    /// Firmware v3.5.0 and later. Answers <c>status,progress</c>: status <c>0</c> idle, <c>1</c>
+    /// running, <c>2</c> finished, <c>-1</c> failed; progress is a percentage. The device clears
+    /// a finished or failed status once it has been read, so it reads as idle after that.
+    /// Command: SYSTem:STORage:SD:FORmat?
+    /// </remarks>
+    internal static IOutboundMessage<string> GetSdFormatStatus { get; } = new ScpiMessage("SYSTem:STORage:SD:FORmat?");
+
+    /// <summary>
     /// Creates a command message to set the maximum file size before auto-splitting on the SD card.
     /// </summary>
     /// <param name="bytes">The maximum file size in bytes. Use 0 for the default (3.9 GB).</param>

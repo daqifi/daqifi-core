@@ -1983,16 +1983,25 @@ public partial class SdCardOperationsTests
         // Arrange
         var device = new TestableSdCardStreamingDevice("TestDevice");
         device.Connect();
+        device.CannedTextResponse = new List<string> { "2,100" };
 
         // Act
         await device.FormatSdCardAsync();
 
-        // Assert — defensive stop is always sent first (issue #118)
-        var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
-        Assert.Equal(3, sentCommands.Count);
-        Assert.Equal("SYSTem:StopStreamData", sentCommands[0]);
-        Assert.Equal("SYSTem:STORage:SD:ENAble 1", sentCommands[1]);
-        Assert.Equal("SYSTem:STORage:SD:FORmat", sentCommands[2]);
+        // Assert — defensive stop is always sent first (issue #118), and the bus goes to the card
+        // and back as for any other SD operation once the format reports done (issue #941)
+        Assert.Equal(
+            new[]
+            {
+                "SYSTem:StopStreamData",
+                "SYSTem:COMMunicate:LAN:ENAbled 0",
+                "SYSTem:STORage:SD:ENAble 1",
+                "SYSTem:STORage:SD:FORmat",
+                "SYSTem:STORage:SD:FORmat?",
+                "SYSTem:STORage:SD:ENAble 0",
+                "SYSTem:COMMunicate:LAN:ENAbled 1",
+            },
+            device.SentMessages.Select(m => m.Data));
     }
 
     #region GetSdCardStorageAsync Tests

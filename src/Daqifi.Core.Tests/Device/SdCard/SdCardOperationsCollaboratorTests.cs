@@ -1758,35 +1758,238 @@ public partial class SdCardOperationsCollaboratorTests
 
     #region FormatSdCardAsync
 
-    [Fact]
-    public async Task FormatSdCardAsync_IsFireAndForget_WithNoTextExchange()
+    private const string FormatStatusQuery = "SYSTem:STORage:SD:FORmat?";
+
+    /// <summary>The bus hand-back after a format over USB: SD storage off, then the LAN on.</summary>
+    private static readonly string[] FormatHandBack = { "send:" + DisableSd, "send:" + EnableLan };
+
+    /// <summary>
+    /// A host for the format tests: no settle wait, and a clock on which each poll delay passes
+    /// at once while still counting toward the format's time limit.
+    /// </summary>
+    private static FakeHost FormatHost(bool usb = true) => new()
     {
-        // Format has no reply to collect, so it deliberately does not open an exchange — and
-        // sends nothing after the format either. The firmware answers SD:ENAble 0 with -200 for
-        // as long as the format runs, so a restore here would be refused every time and leave
-        // an entry in the SCPI error queue; SD storage is left on (#941, open for format).
-        var host = new FakeHost();
+        IsUsbConnection = usb,
+        SdInterfaceSettleDelay = TimeSpan.Zero,
+        TimeProvider = new SkippingTimeProvider(),
+    };
+
+    [Fact]
+    public async Task FormatSdCardAsync_OverUsb_DropsLanFirst_WaitsForTheFormat_ThenHandsTheBusBack()
+    {
+        // #941: the format used to return straight after the command with SD storage left on and
+        // the LAN never dropped. The device refuses SD:ENAble 0 while it formats, so the hand-back
+        // waits for FORmat? to stop answering "running".
+        var host = FormatHost();
+        host.EnqueueResponse("1,0");
+        host.EnqueueResponse("1,40");
+        host.EnqueueResponse("2,100");
         var ops = new SdCardOperations(host);
 
         await ops.FormatSdCardAsync();
 
         Assert.Equal(
-            new[] { "send:" + StopStreaming, "send:" + EnableSd, "send:" + FormatCard },
+            new[]
+            {
+                "send:" + StopStreaming,
+                "exchange:begin",
+                "send:" + DisableLan,
+                "send:" + EnableSd,
+                "send:" + FormatCard,
+                "send:" + FormatStatusQuery,
+                "exchange:end",
+                "exchange:begin",
+                "send:" + FormatStatusQuery,
+                "exchange:end",
+                "exchange:begin",
+                "send:" + FormatStatusQuery,
+                "exchange:end",
+                "send:" + DisableSd,
+                "send:" + EnableLan,
+            },
             host.Calls);
-        Assert.Equal(0, host.ExchangeCount);
     }
 
     [Fact]
-    public async Task FormatSdCardAsync_LeavesTheCardUsableByLaterSdOperations()
+    public async Task FormatSdCardAsync_OverWifi_LeavesTheLanAlone()
     {
-        // SD storage is still on after a format, and the bus record says so. That record must
-        // not refuse anything: a list still runs, and so does a log start.
-        var host = new FakeHost { SdInterfaceSettleDelay = TimeSpan.Zero, TimeProvider = new NoWaitTimeProvider() };
+        // The SD reply routes over the TCP link itself, so the LAN is neither dropped nor
+        // re-enabled (#598/#599); only SD storage is switched.
+        var host = FormatHost(usb: false);
+        host.EnqueueResponse("2,100");
         var ops = new SdCardOperations(host);
+
+        await ops.FormatSdCardAsync();
+
+        Assert.DoesNotContain("send:" + DisableLan, host.Calls);
+        Assert.DoesNotContain("send:" + EnableLan, host.Calls);
+        Assert.Equal("send:" + DisableSd, host.Calls[^1]);
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_PollsOnThroughRepliesWithNoStatus()
+    {
+        // The device can be slow to answer while it formats: a reply with no status is not an
+        // answer, and handing the bus back then would only be refused.
+        var host = FormatHost();
+        host.EnqueueResponse("1,0");
+        host.EnqueueResponse();
+        host.EnqueueResponse();
+        host.EnqueueResponse("2,100");
+        var ops = new SdCardOperations(host);
+
+        await ops.FormatSdCardAsync();
+
+        Assert.Equal(4, host.ExchangeCount);
+        Assert.Equal(FormatHandBack, host.Calls.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_IdleAfterRunning_IsTakenAsFinished()
+    {
+        // The device clears a finished status once it has been read, so idle after running is a
+        // format whose result something else already read.
+        var host = FormatHost();
+        host.EnqueueResponse("1,0");
+        host.EnqueueResponse("0,0");
+        var ops = new SdCardOperations(host);
+
+        await ops.FormatSdCardAsync();
+
+        Assert.Equal(2, host.ExchangeCount);
+        Assert.Equal(FormatHandBack, host.Calls.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_DeviceReportsTheFormatFailed_ThrowsAfterHandingTheBusBack()
+    {
+        var host = FormatHost();
+        host.EnqueueResponse("1,0");
+        host.EnqueueResponse("-1,0");
+        var ops = new SdCardOperations(host);
+
+        var ex = await Assert.ThrowsAsync<SdCardOperationException>(() => ops.FormatSdCardAsync());
+
+        Assert.Contains("failed", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(new[] { "-1,0" }, ex.RawDeviceResponse);
+        Assert.Equal(FormatHandBack, host.Calls.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_NoCard_ThrowsNotPresentAfterHandingTheBusBack()
+    {
+        var host = FormatHost();
+        host.EnqueueResponse("Error !! No SD Card Detected", "**ERROR: -200, \"Execution error\"", "0,0");
+        var ops = new SdCardOperations(host);
+
+        await Assert.ThrowsAsync<SdCardNotPresentException>(() => ops.FormatSdCardAsync());
+
+        Assert.Equal(1, host.ExchangeCount);
+        Assert.Equal(FormatHandBack, host.Calls.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_DeviceRefusesTheFormat_ThrowsWithTheRefusal()
+    {
+        // Busy, or SD storage not on: the device pushes -200 and nothing starts.
+        var host = FormatHost();
+        host.EnqueueResponse("**ERROR: -200, \"Execution error\"", "0,0");
+        var ops = new SdCardOperations(host);
+
+        var ex = await Assert.ThrowsAsync<SdCardOperationException>(() => ops.FormatSdCardAsync());
+
+        Assert.IsNotType<SdCardNotPresentException>(ex);
+        Assert.Equal("**ERROR: -200, \"Execution error\"", ex.LastScpiError);
+        Assert.Equal(1, host.ExchangeCount);
+        Assert.Equal(FormatHandBack, host.Calls.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_DeviceDoesNotKnowTheStatusQuery_HandsTheBusBackWithoutWaiting()
+    {
+        // Firmware without FORmat? (all supported firmware has it, v3.5.0+) answers -113. There
+        // is nothing to wait on, so the hand-back goes out best effort.
+        var host = FormatHost();
+        host.EnqueueResponse("**ERROR: -113, \"Undefined header\"");
+        var ops = new SdCardOperations(host);
+
+        await ops.FormatSdCardAsync();
+
+        Assert.Equal(1, host.ExchangeCount);
+        Assert.Equal(FormatHandBack, host.Calls.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_StillRunningAtTheTimeLimit_HandsTheBusBackAndReturns()
+    {
+        var host = FormatHost();
+        host.Responder = () => new[] { "1,50" };
+        var ops = new SdCardOperations(host);
+
+        await ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget);
+
+        // A poll every 500 ms for two minutes, after the exchange that sent the format.
+        Assert.Equal(1 + 240, host.ExchangeCount);
+        Assert.Equal(FormatHandBack, host.Calls.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_CancelledWhileTheFormatRuns_SkipsTheHandBack()
+    {
+        // The format goes on without the caller, and the device would refuse SD:ENAble 0 until
+        // it is done; the next SD file operation hands the bus back.
+        using var cts = new CancellationTokenSource();
+        var host = FormatHost();
+        host.TimeProvider = new FakeTimeProvider();
+        host.EnqueueResponse("1,0");
+        host.AfterExchangeSetup = _ => cts.Cancel();
+        var ops = new SdCardOperations(host);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ops.FormatSdCardAsync(cts.Token).WaitAsync(ParkedTestBudget));
+
+        Assert.Equal("exchange:end", host.Calls[^1]);
+        Assert.DoesNotContain("send:" + DisableSd, host.Calls);
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_CancelledBeforeTheFormatIsSent_HandsTheBusBack()
+    {
+        // Cancelled in the settle wait after the bus switch: nothing is formatting, so the bus
+        // goes back as for any other SD operation.
+        using var cts = new CancellationTokenSource();
+        var host = FormatHost();
+        host.SdInterfaceSettleDelay = TimeSpan.FromMilliseconds(100);
+        host.TimeProvider = new FakeTimeProvider();
+        host.AfterSend = data =>
+        {
+            if (data == EnableSd)
+            {
+                cts.Cancel();
+            }
+        };
+        var ops = new SdCardOperations(host);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ops.FormatSdCardAsync(cts.Token).WaitAsync(ParkedTestBudget));
+
+        Assert.DoesNotContain("send:" + FormatCard, host.Calls);
+        Assert.Equal(FormatHandBack, host.Calls.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_HandsTheBusBack_SoLaterSdOperationsRun()
+    {
+        // After the hand-back the bus record is back with the LAN: a list still runs, and so
+        // does a log start.
+        var host = FormatHost();
+        var ops = new SdCardOperations(host);
+        host.EnqueueResponse("2,100");
         await ops.FormatSdCardAsync();
 
         host.EnqueueResponse(NoErrorTerminator);
         await ops.GetSdCardFilesAsync();
+        host.EnqueueResponse("2,100");
         await ops.FormatSdCardAsync();
         await ops.StartSdCardLoggingAsync("after-format.bin");
 
@@ -1794,10 +1997,12 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
-    public async Task FormatSdCardAsync_WasStreaming_ResumesStreamingAfterward()
+    public async Task FormatSdCardAsync_WasStreaming_ResumesStreamingAfterTheHandBack()
     {
         // #533
-        var host = new FakeHost { IsStreaming = true };
+        var host = FormatHost();
+        host.IsStreaming = true;
+        host.EnqueueResponse("2,100");
         var ops = new SdCardOperations(host);
 
         await ops.FormatSdCardAsync();
@@ -1805,20 +2010,16 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.True(host.IsStreaming);
         Assert.Equal(1, host.StartStreamingCallCount);
         Assert.Equal(
-            new[]
-            {
-                "send:" + StopStreaming,
-                "send:" + EnableSd,
-                "send:" + FormatCard,
-                "send:SYSTem:StartStreamData 100",
-            },
-            host.Calls);
+            new[] { "send:" + DisableSd, "send:" + EnableLan, "send:SYSTem:StartStreamData 100" },
+            host.Calls.TakeLast(3));
     }
 
     [Fact]
     public async Task FormatSdCardAsync_WasNotStreaming_LeavesStreamingOff()
     {
-        var host = new FakeHost { IsStreaming = false };
+        var host = FormatHost();
+        host.IsStreaming = false;
+        host.EnqueueResponse("2,100");
         var ops = new SdCardOperations(host);
 
         await ops.FormatSdCardAsync();
@@ -1831,18 +2032,39 @@ public partial class SdCardOperationsCollaboratorTests
     public async Task FormatSdCardAsync_WasStreaming_RestoresEvenWhenTheFormatCommandThrows()
     {
         // Qodo review (#566): the restore must not be reachable only from the success path — a
-        // device that drops between EnableStorageSd and FormatSdCard must not leave a live stream
-        // that was active before this call silenced for good.
-        var host = new FakeHost
-        {
-            IsStreaming = true,
-            ThrowOnSend = (FormatCard, new DeviceNotConnectedException()),
-        };
+        // device that drops mid-command must not leave a live stream that was active before this
+        // call silenced for good.
+        var host = FormatHost();
+        host.IsStreaming = true;
+        host.ThrowOnSend = (FormatCard, new DeviceNotConnectedException());
         var ops = new SdCardOperations(host);
 
         await Assert.ThrowsAsync<DeviceNotConnectedException>(() => ops.FormatSdCardAsync());
 
         Assert.Equal(1, host.StartStreamingCallCount);
+    }
+
+    /// <summary>
+    /// A clock whose timers fire at once but move its time forward by their due time, so a wait
+    /// that is paced by delays and bounded by elapsed time runs to its limit without spending it.
+    /// </summary>
+    private sealed class SkippingTimeProvider : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (dueTime > TimeSpan.Zero)
+            {
+                Interlocked.Add(ref _ticks, dueTime.Ticks);
+            }
+
+            return base.CreateTimer(callback, state, TimeSpan.Zero, period);
+        }
     }
 
     #endregion
