@@ -70,6 +70,20 @@ public class DeviceConnectionOptions
     public bool PreserveActiveStream { get; set; }
 
     /// <summary>
+    /// Gets or sets how long the link must be quiet before the device sends a keep-alive query, so
+    /// the firmware does not close the console for inactivity. <c>null</c>, the default, uses the
+    /// transport's default: 60 seconds on WiFi (TCP), off on serial. <see cref="TimeSpan.Zero"/>
+    /// turns the keep-alive off.
+    /// </summary>
+    /// <remarks>
+    /// The firmware closes a TCP console that has received nothing for 300 s. See
+    /// <see cref="DaqifiStreamingDevice.ConsoleKeepAliveInterval"/> for when a keep-alive is sent
+    /// and when it is not. A negative value, or one longer than <see cref="int.MaxValue"/>
+    /// milliseconds, makes the connecting call throw <see cref="ArgumentOutOfRangeException"/>.
+    /// </remarks>
+    public TimeSpan? ConsoleKeepAliveInterval { get; set; }
+
+    /// <summary>
     /// Optional logger the constructed device routes its diagnostics through (bad calibration/
     /// resolution warnings, SCPI text-exchange timing). When null, the device uses a no-op logger.
     /// </summary>
