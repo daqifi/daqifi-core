@@ -283,6 +283,19 @@ A device connected through discovery is named after what that transport reported
 USB, a host name over WiFi). Set `DeviceConnectionOptions.DeviceName` to keep one name everywhere, or
 join on the serial number, which is the same in every export.
 
+Each absolute time carries its UTC offset (`2026-12-07T10:00:00.0000000-07:00`), in the host's time
+zone unless `CsvExportOptions.TimeZone` names another, so a live recording and an SD-card log of the
+same instant read the same. For readable headers, set `TimeHeader` and `ColumnHeader`; Core escapes
+the text you return, and `CsvExporter.EscapeField` applies the same rules to rows of your own:
+
+```csharp
+var options = new CsvExportOptions
+{
+    TimeHeader = "Local time",
+    ColumnHeader = (channel, unit) => unit is null ? channel.ChannelName : $"{channel.ChannelName} ({unit})",
+};
+```
+
 ### Digital output
 
 Digital channels default to inputs. Flip one to output and drive it — the level is applied
