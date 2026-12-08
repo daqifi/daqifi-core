@@ -389,6 +389,35 @@ public class StreamTransportCancellationTests
         Assert.Equal(2, serial.OpenCount);
     }
 
+    [Fact]
+    public async Task SerialConnectAsync_WhenSettingTheTimeoutsFails_ClosesThePortBeforeTheRetryOpens()
+    {
+        // On Windows the timeout setters reach the driver and can throw after the port is open
+        // (#1154). That port was never published, so nothing else will ever close it.
+        using var serial = new HeldSerialTransport();
+        var timeoutsFailures = 1;
+        serial.Transport.OperationalTimeoutsApplier = port =>
+        {
+            if (Interlocked.Decrement(ref timeoutsFailures) >= 0)
+            {
+                throw new IOException("the driver rejected the timeouts");
+            }
+
+            SerialStreamTransport.ApplyOperationalTimeouts(port);
+        };
+
+        var connect = serial.Transport.ConnectAsync(RetryAtOnce);
+        var firstOpen = await serial.NextOpenAsync();
+        firstOpen.Release();
+        var secondOpen = await serial.NextOpenAsync();
+        Assert.True(firstOpen.PortDisposed.IsCompleted, "The retry must not open until the first port is closed.");
+        secondOpen.Release();
+        await connect.WaitAsync(Budget);
+
+        Assert.False(secondOpen.PortDisposed.IsCompleted);
+        Assert.Equal(2, serial.OpenCount);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

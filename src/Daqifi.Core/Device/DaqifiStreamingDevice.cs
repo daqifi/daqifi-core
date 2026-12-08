@@ -1632,8 +1632,22 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => _sdCardOperations.GetSdCardCrcProtectionAsync(cancellationToken);
 
     /// <inheritdoc />
-    public Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default)
-        => _sdCardOperations.StartSdCardLoggingAsync(fileName, format, cancellationToken);
+    /// <remarks>
+    /// Runs under <see cref="DaqifiDevice.RunExclusiveAsync{TResult}(Func{CancellationToken, Task{TResult}}, CancellationToken)"/>:
+    /// the start reads the error queue before and after its commands (issue #1086), and another
+    /// caller's query between them could take the start's error off the queue or add its own. A
+    /// channel change from another caller is deferred until the start has finished, so it cannot
+    /// slip between the channel set the start records and the stream start (issue #1100).
+    /// </remarks>
+    public async Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default)
+    {
+        // Before the lock wait, so a pre-cancelled token surfaces as OperationCanceledException
+        // rather than the lock wait's TaskCanceledException, as it did before the lock.
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return await RunExclusiveAsync(ct => _sdCardOperations.StartSdCardLoggingAsync(fileName, format, ct), cancellationToken)
+            .ConfigureAwait(false);
+    }
 
     /// <inheritdoc />
     public Task StopSdCardLoggingAsync(CancellationToken cancellationToken = default)
@@ -1901,8 +1915,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     Task<ErrorQueueDrainResult> ISdCardOperationHost.DrainErrorQueueUntilEmptyAsync(
         int maximumIterations,
+        TimeSpan? firstResponseTimeout,
         CancellationToken cancellationToken)
-        => DrainErrorQueueUntilEmptyAsync(maximumIterations, cancellationToken);
+        => DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout, cancellationToken);
 
     Task ISdCardOperationHost.RunAbandonableExclusiveAsync(
         Func<CancellationToken, Task> operation,
