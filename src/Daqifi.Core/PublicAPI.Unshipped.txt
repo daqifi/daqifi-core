@@ -17,3 +17,17 @@ Daqifi.Core.Device.ReconnectOptions.ReplugTimeout.get -> System.TimeSpan
 Daqifi.Core.Device.ReconnectOptions.ReplugTimeout.set -> void
 Daqifi.Core.Device.ReconnectOptions.RequireSameIdentity.get -> bool
 Daqifi.Core.Device.ReconnectOptions.RequireSameIdentity.set -> void
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.FileSerialNumber.get -> string!
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.OverrideSerialNumber.get -> string!
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.SdCardConfigurationMismatchException(string! fileSerialNumber, string! overrideSerialNumber) -> void
+Daqifi.Core.Device.SdCard.SdCardLogEntry.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.SdCard.SdCardLogEntry.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogEntry.HasDigitalData.get -> bool
+Daqifi.Core.Device.SdCard.SdCardLogEntry.HasDigitalData.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogSession.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.SdCard.SdCardLogSession.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.get -> bool
+Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.init -> void
+Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.init -> void
