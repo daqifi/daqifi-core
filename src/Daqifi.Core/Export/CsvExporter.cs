@@ -51,17 +51,7 @@ public sealed class CsvExporter
                 options.AverageWindow.Value,
                 $"{nameof(CsvExportOptions.AverageWindow)} must be greater than zero.");
 
-        // The double-quote is reserved as the RFC 4180 quoting character used by
-        // EscapeCsvField, so allowing it as the delimiter would produce ambiguous,
-        // unparseable output. Newlines would split fields across rows.
-        if (options.Delimiter is '"' or '\r' or '\n')
-        {
-            // Format the bad value as a code point so a stray '\r' or '\n' doesn't break the
-            // exception message into multiple log lines.
-            throw new ArgumentException(
-                $"Delimiter must not be a newline or double-quote (got U+{(int)options.Delimiter:X4}).",
-                $"{nameof(options)}.{nameof(CsvExportOptions.Delimiter)}");
-        }
+        ThrowIfInvalidDelimiter(options.Delimiter, $"{nameof(options)}.{nameof(CsvExportOptions.Delimiter)}");
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -77,7 +67,7 @@ public sealed class CsvExporter
         var channelKeys = channels.Select(c => c.Key).ToList();
         EnsureUniqueKeys(channelKeys);
 
-        await WriteHeaderAsync(writer, HeaderLabels(channels, source.ValueUnit), options).ConfigureAwait(false);
+        await WriteHeaderAsync(writer, HeaderLabels(channels, source.ValueUnit, options.ColumnHeader), options).ConfigureAwait(false);
 
         var totalSamples = progress != null
             ? await source.GetSampleCountAsync(cancellationToken).ConfigureAwait(false)
@@ -114,8 +104,9 @@ public sealed class CsvExporter
     }
 
     /// <summary>
-    /// The header text for each column: the channel's key, and the source's unit after it for an
-    /// analog column when the source states one.
+    /// The header text for each column: the caller's <paramref name="columnHeader"/> text when it
+    /// gives one, else the channel's key, and the source's unit after it for an analog column when
+    /// the source states one.
     /// </summary>
     /// <remarks>
     /// A header, not a key. <see cref="SampleRow.ChannelKey"/> still matches
@@ -125,27 +116,31 @@ public sealed class CsvExporter
     /// </remarks>
     private static List<string> HeaderLabels(
         IReadOnlyList<ChannelDescriptor> channels,
-        string? valueUnit)
+        string? valueUnit,
+        Func<ChannelDescriptor, string?, string?>? columnHeader)
     {
         var labels = new List<string>(channels.Count);
         foreach (var channel in channels)
         {
-            labels.Add(string.IsNullOrWhiteSpace(valueUnit) || channel.ChannelType != ChannelType.Analog
-                ? channel.Key
-                : $"{channel.Key} ({valueUnit})");
+            var unit = string.IsNullOrWhiteSpace(valueUnit) || channel.ChannelType != ChannelType.Analog
+                ? null
+                : valueUnit;
+
+            labels.Add(columnHeader?.Invoke(channel, unit)
+                       ?? (unit is null ? channel.Key : $"{channel.Key} ({unit})"));
         }
 
         return labels;
     }
 
-    private static async Task WriteHeaderAsync(TextWriter writer, List<string> channelKeys, CsvExportOptions options)
+    private static async Task WriteHeaderAsync(TextWriter writer, List<string> labels, CsvExportOptions options)
     {
-        var timeHeader = options.UseRelativeTime ? "Relative Time (s)" : "Time";
+        var timeHeader = options.TimeHeader ?? (options.UseRelativeTime ? "Relative Time (s)" : "Time");
         await writer.WriteAsync(EscapeCsvField(timeHeader, options.Delimiter)).ConfigureAwait(false);
-        foreach (var key in channelKeys)
+        foreach (var label in labels)
         {
             await writer.WriteAsync(options.Delimiter).ConfigureAwait(false);
-            await writer.WriteAsync(EscapeCsvField(key, options.Delimiter)).ConfigureAwait(false);
+            await writer.WriteAsync(EscapeCsvField(label, options.Delimiter)).ConfigureAwait(false);
         }
         await writer.WriteLineAsync().ConfigureAwait(false);
     }
@@ -160,6 +155,7 @@ public sealed class CsvExporter
         CancellationToken cancellationToken)
     {
         var sb = new StringBuilder(4 * 1024);
+        var zone = options.TimeZone ?? TimeZoneInfo.Local;
         long? firstTicks = null;
         long? currentTick = null;
         var bucket = new List<SampleRow>();
@@ -171,7 +167,7 @@ public sealed class CsvExporter
 
             if (currentTick.HasValue && sample.TimestampTicks != currentTick.Value)
             {
-                await WriteTimestampRowAsync(writer, sb, bucket, channelKeys, firstTicks.Value, options).ConfigureAwait(false);
+                await WriteTimestampRowAsync(writer, sb, bucket, channelKeys, firstTicks.Value, options, zone).ConfigureAwait(false);
                 processed += bucket.Count;
                 ReportProgress(progress, processed, totalSamples);
                 bucket.Clear();
@@ -182,7 +178,7 @@ public sealed class CsvExporter
         }
 
         if (bucket.Count > 0)
-            await WriteTimestampRowAsync(writer, sb, bucket, channelKeys, firstTicks!.Value, options).ConfigureAwait(false);
+            await WriteTimestampRowAsync(writer, sb, bucket, channelKeys, firstTicks!.Value, options, zone).ConfigureAwait(false);
 
         progress?.Report(100);
     }
@@ -193,7 +189,8 @@ public sealed class CsvExporter
         List<SampleRow> bucket,
         List<string> channelKeys,
         long firstTicks,
-        CsvExportOptions options)
+        CsvExportOptions options,
+        TimeZoneInfo zone)
     {
         var ticks = bucket[0].TimestampTicks;
         sb.Clear();
@@ -201,7 +198,7 @@ public sealed class CsvExporter
         // internally generated; their leading '-' is a sign on negative numbers,
         // not a formula char.
         sb.Append(EscapeCsvField(
-            FormatTimestamp(ticks, firstTicks, options.UseRelativeTime),
+            FormatTimestamp(ticks, bucket[0].TimestampKind, firstTicks, options.UseRelativeTime, zone),
             options.Delimiter, formulaSafe: false));
 
         var lookup = new Dictionary<string, double>(bucket.Count);
@@ -234,8 +231,10 @@ public sealed class CsvExporter
         var totals = channelKeys.ToDictionary(k => k, _ => 0.0);
         var counts = channelKeys.ToDictionary(k => k, _ => 0);
         var sb = new StringBuilder(4 * 1024);
+        var zone = options.TimeZone ?? TimeZoneInfo.Local;
         long? firstTicks = null;
         long lastTick = 0;
+        var lastKind = DateTimeKind.Unspecified;
         var windowCount = 0;
         var processed = 0L;
 
@@ -243,6 +242,7 @@ public sealed class CsvExporter
         {
             firstTicks ??= sample.TimestampTicks;
             lastTick = sample.TimestampTicks;
+            lastKind = sample.TimestampKind;
 
             if (totals.ContainsKey(sample.ChannelKey))
             {
@@ -255,7 +255,7 @@ public sealed class CsvExporter
 
             if (windowCount >= window)
             {
-                await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, firstTicks.Value, options).ConfigureAwait(false);
+                await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, lastKind, firstTicks.Value, options, zone).ConfigureAwait(false);
 
                 foreach (var key in channelKeys)
                 {
@@ -270,7 +270,7 @@ public sealed class CsvExporter
 
         // Flush any trailing samples that didn't fill a complete window.
         if (windowCount > 0 && firstTicks.HasValue)
-            await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, firstTicks.Value, options).ConfigureAwait(false);
+            await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, lastKind, firstTicks.Value, options, zone).ConfigureAwait(false);
 
         progress?.Report(100);
     }
@@ -282,12 +282,14 @@ public sealed class CsvExporter
         Dictionary<string, double> totals,
         Dictionary<string, int> counts,
         long lastTick,
+        DateTimeKind lastKind,
         long firstTicks,
-        CsvExportOptions options)
+        CsvExportOptions options,
+        TimeZoneInfo zone)
     {
         sb.Clear();
         sb.Append(EscapeCsvField(
-            FormatTimestamp(lastTick, firstTicks, options.UseRelativeTime),
+            FormatTimestamp(lastTick, lastKind, firstTicks, options.UseRelativeTime, zone),
             options.Delimiter, formulaSafe: false));
 
         foreach (var key in channelKeys)
@@ -309,7 +311,12 @@ public sealed class CsvExporter
     /// in both modes. ticks==0 (DateTime.MinValue, 0001-01-01 00:00:00) is a legal
     /// value and IS rendered through the formatter; only negative ticks are invalid.
     /// </summary>
-    private static string FormatTimestamp(long ticks, long firstTicks, bool useRelativeTime)
+    private static string FormatTimestamp(
+        long ticks,
+        DateTimeKind kind,
+        long firstTicks,
+        bool useRelativeTime,
+        TimeZoneInfo zone)
     {
         if (ticks < 0 || ticks > DateTime.MaxValue.Ticks)
             return $"INVALID({ticks})";
@@ -317,7 +324,83 @@ public sealed class CsvExporter
         if (useRelativeTime)
             return ((ticks - firstTicks) / (double)TimeSpan.TicksPerSecond).ToString("F3", CultureInfo.InvariantCulture);
 
-        return new DateTime(ticks).ToString("O");
+        return FormatAbsolute(ticks, kind, zone);
+    }
+
+    /// <summary>
+    /// Writes the time with its UTC offset in <paramref name="zone"/>, so a reader in any other
+    /// zone gets the same instant back (issue #1103).
+    /// </summary>
+    /// <remarks>
+    /// UTC and local ticks name an instant and are converted to <paramref name="zone"/>.
+    /// Unspecified ticks are taken to be a wall-clock time in <paramref name="zone"/> and keep
+    /// their clock reading. A time whose offset would carry it outside the range of
+    /// <see cref="DateTimeOffset"/> is written with no offset, as every time was before.
+    /// </remarks>
+    private static string FormatAbsolute(long ticks, DateTimeKind kind, TimeZoneInfo zone)
+    {
+        var clock = new DateTime(ticks, DateTimeKind.Unspecified);
+        try
+        {
+            var time = kind switch
+            {
+                DateTimeKind.Utc => TimeZoneInfo.ConvertTime(new DateTimeOffset(clock, TimeSpan.Zero), zone),
+                DateTimeKind.Local => TimeZoneInfo.ConvertTime(
+                    new DateTimeOffset(clock, TimeZoneInfo.Local.GetUtcOffset(clock)), zone),
+                _ => new DateTimeOffset(clock, zone.GetUtcOffset(clock)),
+            };
+
+            return time.ToString("O", CultureInfo.InvariantCulture);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return clock.ToString("O", CultureInfo.InvariantCulture);
+        }
+    }
+
+    /// <summary>
+    /// Escapes one CSV field the way <see cref="ExportAsync"/> escapes its headers: RFC 4180
+    /// quoting, and optional neutralization of text a spreadsheet would run as a formula.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For a client that writes rows of its own beside Core's — a title row, a footer — and needs
+    /// them to read back the same way. The field is quoted when it holds the delimiter, a
+    /// double-quote, a carriage return or a line feed, or starts or ends with white space; a
+    /// double-quote inside it is doubled.
+    /// </para>
+    /// <para>
+    /// With <paramref name="formulaSafe"/> set, a field whose first non-white-space character is
+    /// <c>=</c>, <c>+</c>, <c>-</c> or <c>@</c> is given a leading <c>'</c>, so a spreadsheet shows
+    /// it as text. Clear it for a number, whose leading <c>-</c> is a sign.
+    /// </para>
+    /// </remarks>
+    /// <param name="value">The field text.</param>
+    /// <param name="delimiter">The delimiter of the file. A newline or double-quote is rejected.</param>
+    /// <param name="formulaSafe">Whether to neutralize text a spreadsheet would run as a formula.</param>
+    /// <returns>The escaped field, ready to write between delimiters.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="value"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException"><paramref name="delimiter"/> is a newline or double-quote.</exception>
+    public static string EscapeField(string value, char delimiter, bool formulaSafe = true)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        ThrowIfInvalidDelimiter(delimiter, nameof(delimiter));
+        return EscapeCsvField(value, delimiter, formulaSafe);
+    }
+
+    private static void ThrowIfInvalidDelimiter(char delimiter, string paramName)
+    {
+        // The double-quote is reserved as the RFC 4180 quoting character used by
+        // EscapeCsvField, so allowing it as the delimiter would produce ambiguous,
+        // unparseable output. Newlines would split fields across rows.
+        if (delimiter is '"' or '\r' or '\n')
+        {
+            // Format the bad value as a code point so a stray '\r' or '\n' doesn't break the
+            // exception message into multiple log lines.
+            throw new ArgumentException(
+                $"Delimiter must not be a newline or double-quote (got U+{(int)delimiter:X4}).",
+                paramName);
+        }
     }
 
     /// <summary>

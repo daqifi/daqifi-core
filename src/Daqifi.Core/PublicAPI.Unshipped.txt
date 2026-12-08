@@ -69,4 +69,13 @@ Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.get -> System.Col
 Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.init -> void
 Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
 Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.init -> void
+Daqifi.Core.Export.CsvExportOptions.ColumnHeader.get -> System.Func<Daqifi.Core.Export.ChannelDescriptor!, string?, string?>?
+Daqifi.Core.Export.CsvExportOptions.ColumnHeader.init -> void
+Daqifi.Core.Export.CsvExportOptions.TimeHeader.get -> string?
+Daqifi.Core.Export.CsvExportOptions.TimeHeader.init -> void
+Daqifi.Core.Export.CsvExportOptions.TimeZone.get -> System.TimeZoneInfo?
+Daqifi.Core.Export.CsvExportOptions.TimeZone.init -> void
+Daqifi.Core.Export.SampleRow.TimestampKind.get -> System.DateTimeKind
+Daqifi.Core.Export.SampleRow.TimestampKind.init -> void
 override Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.Message.get -> string!
+static Daqifi.Core.Export.CsvExporter.EscapeField(string! value, char delimiter, bool formulaSafe = true) -> string!
