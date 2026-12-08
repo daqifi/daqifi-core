@@ -8,9 +8,45 @@ namespace Daqifi.Core.Device.Discovery;
 public interface IDeviceInfo
 {
     /// <summary>
-    /// Gets the device name/hostname.
+    /// Gets display text for the device. Its source depends on the finder: the part number (or the
+    /// port name) over USB, the WiFi module's host name over the UDP broadcast, and the friendly name
+    /// (or the service-instance name) over mDNS. It is kept for compatibility. To show one name for
+    /// one device on every transport, use <see cref="FriendlyName"/> and fall back to
+    /// <see cref="Type"/> and <see cref="SerialNumber"/>.
     /// </summary>
     string Name { get; }
+
+    /// <summary>
+    /// Gets the name the device owner gave the device (the status reply's
+    /// <c>friendly_device_name</c>, or the mDNS TXT <c>friendly</c> key), or null when the device
+    /// reported none. Every finder that reads it gives the same value for the same device, so it
+    /// matches <see cref="DeviceMetadata.FriendlyName"/> after connect.
+    /// </summary>
+    /// <remarks>
+    /// The default implementation returns null, so implementations written before this property
+    /// existed keep compiling. <see cref="DeviceInfo"/> overrides it.
+    /// </remarks>
+    string? FriendlyName => null;
+
+    /// <summary>
+    /// Gets the part number the device reported during discovery (for example <c>Nq1</c>), or null
+    /// when it reported none. <see cref="Type"/> is the same value parsed into an enum.
+    /// </summary>
+    /// <remarks>
+    /// The default implementation returns null. <see cref="DeviceInfo"/> overrides it.
+    /// </remarks>
+    string? PartNumber => null;
+
+    /// <summary>
+    /// Gets the network host name the device reported during discovery (for example
+    /// <c>DAQiFi-95AC</c>), or null when it reported none. Host names are not case-sensitive, and the
+    /// mDNS advertisement can give a different case than the broadcast reply, so compare it with
+    /// <see cref="System.StringComparison.OrdinalIgnoreCase"/>.
+    /// </summary>
+    /// <remarks>
+    /// The default implementation returns null. <see cref="DeviceInfo"/> overrides it.
+    /// </remarks>
+    string? HostName => null;
 
     /// <summary>
     /// Gets the device serial number.
