@@ -2269,17 +2269,17 @@ public partial class SdCardOperationsCollaboratorTests
         // SD:ENAble 0 and LAN:ENAbled 1 went to the replacement before the retry was refused.
         using var cts = new CancellationTokenSource();
         var host = FormatHost();
-        host.Metadata = new DeviceMetadata { SerialNumber = "1001" };
         host.IsStreaming = true;
         host.TimeProvider = new FakeTimeProvider();
         host.EnqueueResponse("1,0");
         host.AfterExchangeSetup = _ => cts.Cancel();
         var ops = new SdCardOperations(host);
+        ops.OnBoardIdentified("1001");
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => ops.FormatSdCardAsync(cts.Token).WaitAsync(ParkedTestBudget));
 
-        // The reconnect is to the same board (serial 1001), so its later status check stays.
+        // The reconnect is to the same board (serial 1001); its status check stays once it reports.
         host.TimeProvider = new SkippingTimeProvider();
         host.AfterExchangeSetup = _ =>
         {
@@ -2294,6 +2294,9 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.Equal(FormatStatusCheck, host.Calls.Skip(before));
         Assert.Equal(0, host.StartStreamingCallCount);
         Assert.False(host.IsStreaming);
+
+        // The same board reports its serial on the new connection.
+        ops.OnBoardIdentified("1001");
 
         // The card stays claimed until the board now up is asked; its answer then hands the bus
         // back on this connection, and the stream paused on the old one stays stopped. The second
@@ -3896,7 +3899,7 @@ public partial class SdCardOperationsCollaboratorTests
         }
 
         // Outside the SD block's remit — reaching for any of these is a regression, not a refinement.
-        public DeviceMetadata Metadata { get; set; } = new();
+        public DeviceMetadata Metadata => throw new NotSupportedException();
 
         public void UpdateMetadata(Func<DeviceMetadata, DeviceMetadata> change) => throw new NotSupportedException();
         public long ChannelStateVersion => throw new NotSupportedException();

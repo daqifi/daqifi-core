@@ -377,6 +377,29 @@ internal sealed class SdCardOperations
     /// </summary>
     internal void OnConnectionEnded() => Interlocked.Increment(ref _connectionGeneration);
 
+    /// <summary>A serial number a status message reported, and the connection it arrived on.</summary>
+    private sealed record IdentifiedBoard(string SerialNumber, int Connection);
+
+    /// <summary>The last serial number a status message reported, with its connection.</summary>
+    private IdentifiedBoard? _identifiedBoard;
+
+    /// <summary>
+    /// Called by the device when a status message reports a serial number. Only a serial number
+    /// reported on the current connection identifies the board now up: the device's cached
+    /// <see cref="DeviceMetadata.SerialNumber"/> still names the previous board after a reconnect,
+    /// until the new board's first status arrives (owner review on #1138).
+    /// </summary>
+    internal void OnBoardIdentified(string serialNumber) =>
+        Volatile.Write(
+            ref _identifiedBoard,
+            new IdentifiedBoard(serialNumber, Volatile.Read(ref _connectionGeneration)));
+
+    /// <summary>The serial number reported on <paramref name="connection"/>, or <see langword="null"/> when none has been.</summary>
+    private string? BoardIdentifiedOn(int connection) =>
+        Volatile.Read(ref _identifiedBoard) is { } board && board.Connection == connection
+            ? board.SerialNumber
+            : null;
+
     /// <summary>
     /// True while an SD log owns the bus: starting, recording or stopping. Every other SD
     /// operation refuses in that case, because each of them ends by switching SD storage off
@@ -2258,8 +2281,9 @@ internal sealed class SdCardOperations
         _host.EnsureConnected();
 
         // The board this format is for, kept with an unfinished format so a later connection to
-        // a different board is never handed its cleanup (owner review on #1138).
-        var board = _host.Metadata.SerialNumber;
+        // a different board is never handed its cleanup (owner review on #1138). Only a serial
+        // reported on this connection counts; a cached one may name the previous board.
+        var board = BoardIdentifiedOn(connection);
 
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
 
@@ -2415,7 +2439,8 @@ internal sealed class SdCardOperations
     /// </summary>
     /// <remarks>
     /// On a later connection the check only goes ahead when that connection is to the same board,
-    /// identified by its serial number. A different board, or one that cannot be identified,
+    /// identified by the serial number a status reported on that connection. A different board,
+    /// or one that has not identified itself on that connection yet,
     /// never owned the format: the claim is released locally and that board is sent nothing, so
     /// a status query, an SD disable or a LAN enable never interrupts what it is doing (owner
     /// review on #1138).
@@ -2435,7 +2460,7 @@ internal sealed class SdCardOperations
         var queriedOn = Volatile.Read(ref _connectionGeneration);
 
         if (queriedOn != Volatile.Read(ref _unfinishedFormatOn)
-            && !IsBoardUp(Volatile.Read(ref _unfinishedFormatBoard)))
+            && !IsBoardUp(Volatile.Read(ref _unfinishedFormatBoard), queriedOn))
         {
             // A reconnect to a board that did not own the format: release the claim, send nothing.
             Interlocked.Exchange(ref _unfinishedFormatPausedStreamOn, 0);
@@ -2472,10 +2497,14 @@ internal sealed class SdCardOperations
         }
     }
 
-    /// <summary>True when the board now up reports <paramref name="serialNumber"/>, and that is a real serial number.</summary>
-    private bool IsBoardUp(string? serialNumber) =>
+    /// <summary>
+    /// True when a status on <paramref name="connection"/> reported <paramref name="serialNumber"/>,
+    /// and that is a real serial number. A board that has not yet reported one on this connection
+    /// is not identified, whatever the cached metadata still says.
+    /// </summary>
+    private bool IsBoardUp(string? serialNumber, int connection) =>
         !string.IsNullOrEmpty(serialNumber)
-        && string.Equals(serialNumber, _host.Metadata.SerialNumber, StringComparison.Ordinal);
+        && string.Equals(serialNumber, BoardIdentifiedOn(connection), StringComparison.Ordinal);
 
     /// <summary>True when the reply's last error is <c>-113</c>: the device does not know the query.</summary>
     private static bool IsUndefinedHeaderReply(IReadOnlyList<string> reply) =>

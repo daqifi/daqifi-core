@@ -1155,6 +1155,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     /// <inheritdoc />
+    internal override void OnSerialNumberReported(string serialNumber)
+    {
+        base.OnSerialNumberReported(serialNumber);
+
+        // Null only if a status arrives during construction, before the collaborator exists.
+        _sdCardOperations?.OnBoardIdentified(serialNumber);
+    }
+
+    /// <inheritdoc />
     internal override void ReleaseDerivedResources()
     {
         base.ReleaseDerivedResources();
