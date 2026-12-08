@@ -35,6 +35,39 @@ public sealed class HidTransport : IHidTransport
         _hidPlatform = hidPlatform ?? throw new ArgumentNullException(nameof(hidPlatform));
     }
 
+    /// <summary>
+    /// The read and write timeout <see cref="ForPic32Bootloader()"/> sets, and the default
+    /// <see cref="Firmware.FirmwareUpdateServiceOptions.BootloaderResponseTimeout"/>. The PIC32
+    /// bootloader can keep its HID endpoint busy for more than 10 s during a late erase or a bank
+    /// finalize; 30 s is the value the DAQiFi app proved on a bench board (daqifi/daqifi-app#575).
+    /// </summary>
+    internal static readonly TimeSpan Pic32BootloaderTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Creates a transport configured for a PIC32 bootloader flash: 30 s read and write timeouts
+    /// and <see cref="ExclusiveAccess"/> on. Pass it to
+    /// <see cref="Firmware.FirmwareUpdateService"/> instead of a transport with the general-purpose
+    /// defaults.
+    /// <para>
+    /// The bootloader can keep its HID endpoint busy for more than the 10 s default during a late
+    /// erase or a bank finalize, which fails a flash with <c>IOException: HID write failed</c>. Its
+    /// CRC check is off, so the exclusive open stops a frame from another program being read as a
+    /// command (an ERASE, for example). Exclusive access is best-effort, as described on
+    /// <see cref="ExclusiveAccess"/>.
+    /// </para>
+    /// </summary>
+    /// <returns>A new, unconnected transport. The caller owns it and disposes it.</returns>
+    public static HidTransport ForPic32Bootloader()
+        => ForPic32Bootloader(HidPlatformFactory.CreateForCurrentPlatform());
+
+    internal static HidTransport ForPic32Bootloader(IHidPlatform hidPlatform)
+        => new(hidPlatform)
+        {
+            ReadTimeout = Pic32BootloaderTimeout,
+            WriteTimeout = Pic32BootloaderTimeout,
+            ExclusiveAccess = true
+        };
+
     /// <inheritdoc />
     public bool IsConnected => !_disposed && _connectedDevice?.IsConnected == true;
 
@@ -80,6 +113,7 @@ public sealed class HidTransport : IHidTransport
     /// guards against a stray frame from another opener being mis-parsed as an ERASE and locks the
     /// discovery loop out of the device for the flash. Best-effort — a refused exclusive open falls
     /// back to a shared open so a flash that works today is never regressed.
+    /// <see cref="ForPic32Bootloader()"/> sets it for you.
     /// </summary>
     public bool ExclusiveAccess { get; set; }
 

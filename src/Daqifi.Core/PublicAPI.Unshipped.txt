@@ -8,3 +8,9 @@ Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
 Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Firmware.Pic32BootloaderHold
+Daqifi.Core.Firmware.Pic32BootloaderHold.DevicePath.get -> string!
+Daqifi.Core.Firmware.Pic32BootloaderHold.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Daqifi.Core.Firmware.Pic32BootloaderHold.IsHolding.get -> bool
+static Daqifi.Core.Communication.Transport.HidTransport.ForPic32Bootloader() -> Daqifi.Core.Communication.Transport.HidTransport!
+static Daqifi.Core.Firmware.Pic32BootloaderHold.StartAsync(string! devicePath, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Firmware.Pic32BootloaderHold!>!
