@@ -87,6 +87,55 @@ public sealed class SdCardLogSession
     public int ObservedAnalogValueCount { get; init; }
 
     /// <summary>
+    /// Gets the channel number of each analog value in an entry, in the order
+    /// <see cref="SdCardLogEntry.AnalogValues"/> holds them, or <c>null</c> when neither the file
+    /// nor <see cref="SdCardParseOptions.AnalogChannelNumbers"/> named them.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// An entry holds one value per enabled channel, so a log of AI5 alone holds one value per
+    /// entry, and only this list says it is AI5 (issue #1088). It comes from the file when the
+    /// file names its channels — the CSV column header, the JSON <c>"ch"</c> field, or an
+    /// enabled-channel mask in a <c>.bin</c> status message — and otherwise from
+    /// <see cref="SdCardParseOptions.AnalogChannelNumbers"/>. Each raw ADC code was scaled with
+    /// the coefficients of the channel this list names for its position.
+    /// </para>
+    /// <para>
+    /// <c>null</c> means the values were taken as AI0, AI1, AI2… by position, for naming and for
+    /// scaling. That is right only for a log whose enabled channels start at AI0 with no gaps.
+    /// </para>
+    /// <para>
+    /// For a JSON log this is the layout of the first analog reading only, because a JSON log
+    /// names the channels reading by reading and a later reading can name different ones. Read
+    /// <see cref="SdCardLogEntry.AnalogChannelNumbers"/> to label each entry's values; it is
+    /// exact for every format.
+    /// </para>
+    /// </remarks>
+    public IReadOnlyList<int>? AnalogChannelNumbers { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether an entry whose
+    /// <see cref="SdCardLogEntry.SourceAnalogValueUnit"/> is
+    /// <see cref="SdCardAnalogValueUnit.RawAdcCodes"/> holds volts (<c>true</c>), or the ADC
+    /// codes unchanged (<c>false</c>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The parse converts ADC codes to volts only when it has a device configuration with an
+    /// ADC resolution (<see cref="SdCardDeviceConfiguration.FullScaleCount"/>), from the file or
+    /// from <see cref="SdCardParseOptions.ConfigurationOverride"/>. Without one it passes the
+    /// codes through, and the entry's unit alone cannot tell a code of 2 from a reading of 2 V
+    /// (issue #1100).
+    /// </para>
+    /// <para>
+    /// This says nothing about an entry in <see cref="SdCardAnalogValueUnit.Volts"/> or
+    /// <see cref="SdCardAnalogValueUnit.Millivolts"/>: the device calibrated those itself, and
+    /// they are volts either way.
+    /// </para>
+    /// </remarks>
+    public bool RawAdcCodesScaled { get; init; }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="SdCardLogSession"/> class.
     /// </summary>
     /// <param name="fileName">The source file name.</param>
