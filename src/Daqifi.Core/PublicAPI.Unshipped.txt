@@ -1,4 +1,7 @@
 #nullable enable
+Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
 Daqifi.Core.Device.DeviceIdentityMismatchException
 Daqifi.Core.Device.DeviceIdentityMismatchException.ActualIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
 Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceIdentityMismatchException(string! deviceName, Daqifi.Core.Device.DeviceIdentity! expectedIdentity, Daqifi.Core.Device.DeviceIdentity! actualIdentity) -> void
