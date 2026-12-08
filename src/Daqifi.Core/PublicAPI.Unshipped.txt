@@ -7,6 +7,33 @@ Daqifi.Core.Device.DeviceIdentityMismatchException.ActualIdentity.get -> Daqifi.
 Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceIdentityMismatchException(string! deviceName, Daqifi.Core.Device.DeviceIdentity! expectedIdentity, Daqifi.Core.Device.DeviceIdentity! actualIdentity) -> void
 Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceName.get -> string!
 Daqifi.Core.Device.DeviceIdentityMismatchException.ExpectedIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
+Daqifi.Core.Device.Discovery.BusySerialPort
+Daqifi.Core.Device.Discovery.BusySerialPort.<Clone>$() -> Daqifi.Core.Device.Discovery.BusySerialPort!
+Daqifi.Core.Device.Discovery.BusySerialPort.BusySerialPort() -> void
+Daqifi.Core.Device.Discovery.BusySerialPort.Equals(Daqifi.Core.Device.Discovery.BusySerialPort? other) -> bool
+Daqifi.Core.Device.Discovery.BusySerialPort.Holders.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.Discovery.SerialPortHolder>!
+Daqifi.Core.Device.Discovery.BusySerialPort.Holders.init -> void
+Daqifi.Core.Device.Discovery.BusySerialPort.PortName.get -> string!
+Daqifi.Core.Device.Discovery.BusySerialPort.PortName.init -> void
+Daqifi.Core.Device.Discovery.DiscoveryPassReport.BusyPorts.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.Discovery.BusySerialPort!>!
+Daqifi.Core.Device.Discovery.DiscoveryPassReport.BusyPorts.init -> void
+Daqifi.Core.Device.Discovery.SerialPortHolder
+Daqifi.Core.Device.Discovery.SerialPortHolder.Equals(Daqifi.Core.Device.Discovery.SerialPortHolder other) -> bool
+Daqifi.Core.Device.Discovery.SerialPortHolder.ProcessId.get -> int
+Daqifi.Core.Device.Discovery.SerialPortHolder.ProcessId.init -> void
+Daqifi.Core.Device.Discovery.SerialPortHolder.ProcessName.get -> string!
+Daqifi.Core.Device.Discovery.SerialPortHolder.ProcessName.init -> void
+Daqifi.Core.Device.Discovery.SerialPortHolder.SerialPortHolder() -> void
+override Daqifi.Core.Device.Discovery.BusySerialPort.Equals(object? obj) -> bool
+override Daqifi.Core.Device.Discovery.BusySerialPort.GetHashCode() -> int
+override Daqifi.Core.Device.Discovery.BusySerialPort.ToString() -> string!
+override Daqifi.Core.Device.Discovery.SerialPortHolder.GetHashCode() -> int
+static Daqifi.Core.Device.Discovery.BusySerialPort.operator !=(Daqifi.Core.Device.Discovery.BusySerialPort? left, Daqifi.Core.Device.Discovery.BusySerialPort? right) -> bool
+static Daqifi.Core.Device.Discovery.BusySerialPort.operator ==(Daqifi.Core.Device.Discovery.BusySerialPort? left, Daqifi.Core.Device.Discovery.BusySerialPort? right) -> bool
+static Daqifi.Core.Device.Discovery.SerialPortHolder.operator !=(Daqifi.Core.Device.Discovery.SerialPortHolder left, Daqifi.Core.Device.Discovery.SerialPortHolder right) -> bool
+static Daqifi.Core.Device.Discovery.SerialPortHolder.operator ==(Daqifi.Core.Device.Discovery.SerialPortHolder left, Daqifi.Core.Device.Discovery.SerialPortHolder right) -> bool
+~override Daqifi.Core.Device.Discovery.SerialPortHolder.Equals(object obj) -> bool
+~override Daqifi.Core.Device.Discovery.SerialPortHolder.ToString() -> string
 Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.init -> void
 Daqifi.Core.Device.Discovery.DeviceInfo.HostName.get -> string?
