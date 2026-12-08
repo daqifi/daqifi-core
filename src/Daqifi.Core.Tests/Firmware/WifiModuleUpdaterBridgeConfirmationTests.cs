@@ -144,6 +144,50 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
     }
 
     [Fact]
+    public async Task Entry_WhenTheConsoleIsQuietBeforeTheApply_NeverSendsItAndFails()
+    {
+        // Silence after the apply only means "bridged" if the console answered before it. A
+        // console already quiet must not send the update into programming.
+        var device = new BridgeConsoleDevice();
+        device.StartQuiet();
+        var runner = SucceedingRunner();
+        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(150));
+
+        var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(CreateUpdater(options, runner), device));
+
+        Assert.Equal(FirmwareUpdateState.PreparingDevice, ex.FailedState);
+        var timeout = Assert.IsType<TimeoutException>(ex.InnerException);
+        Assert.Contains("empty error queue", timeout.Message);
+        Assert.Equal(0, runner.RunCount);
+        Assert.Equal(0, device.DisconnectCalls);
+        Assert.DoesNotContain(Apply, device.SentCommands);
+        Assert.Equal([TransparentOff, RebootCommand], device.SentCommands.TakeLast(2));
+    }
+
+    [Fact]
+    public async Task Entry_WithAFullErrorQueueAndARefusal_StillSendsTheApplyAgain()
+    {
+        // The firmware queues up to 17 entries. All of them are stale, and the first apply is
+        // refused: the drain must reach the empty answer, or a stale code reads as the apply's.
+        var device = new BridgeConsoleDevice { EntryRefusals = 1, AnsweredReadsBeforeBridge = 0 };
+        for (var i = 0; i < 17; i++)
+        {
+            device.QueueError(-350);
+        }
+
+        List<string>? sentWhenTheToolStarted = null;
+        var runner = SucceedingRunner(() => sentWhenTheToolStarted = [.. device.SentCommands]);
+
+        await RunUpdateAsync(CreateUpdater(CreateOptions(), runner), device);
+
+        Assert.Equal(1, runner.RunCount);
+        Assert.Equal(1, device.EntriesAccepted);
+        Assert.Equal(2, sentWhenTheToolStarted!.Count(c => c == Apply));
+        Assert.Equal(0, device.Reboots);
+    }
+
+    [Fact]
     public async Task Entry_OnADeviceThatCannotBeReadBack_KeepsTheFixedWait()
     {
         // A custom IStreamingDevice has no query path, so nothing reads the error queue.
@@ -223,6 +267,79 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
                      && entry.Message.Contains("power cycle", StringComparison.Ordinal));
         Assert.True(device.SentCommands.Count(c => c == TransparentOff) > 1, "The exit was never sent again.");
         Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"Took {clock.Elapsed}.");
+    }
+
+    [Fact]
+    public async Task Exit_WhenTheSettleOutlastsTheBudget_SendsOneWholeExitAndNothingAfterTheDeadline()
+    {
+        // The console never comes back, and the transparent-mode settle is longer than the whole
+        // budget. The first exit still goes out whole; no second attempt starts past the deadline.
+        var device = new BridgeConsoleDevice
+        {
+            AnsweredReadsBeforeBridge = 0,
+            TransparentExitRestoresConsole = false,
+        };
+        var logger = new ListLogger();
+        var sentBeforeTheTool = -1;
+        var runner = FailingRunner(() => sentBeforeTheTool = device.SentCommands.Count);
+        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(80));
+        options.PostUsbTransparentModeExitDelay = TimeSpan.FromMilliseconds(300);
+
+        var clock = Stopwatch.StartNew();
+        await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(CreateUpdater(options, runner, logger), device));
+        clock.Stop();
+
+        var recovery = device.SentCommands.Skip(sentBeforeTheTool).Where(c => c != ErrorQuery).ToList();
+        Assert.Equal([TransparentOff, Apply], recovery);
+        Assert.Contains(
+            logger.Entries,
+            entry => entry.Level == LogLevel.Warning
+                     && entry.Message.Contains("Could not confirm the WiFi bridge exit", StringComparison.Ordinal));
+        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(300 * 2), $"Took {clock.Elapsed}.");
+    }
+
+    [Fact]
+    public async Task RawExit_WhenTheReconnectGivesUpBeforeTheEntryCouldLand_WaitsOutTheConfirmationWindow()
+    {
+        // The device drops off the managed connection right after its entry apply was accepted,
+        // and never comes back on it. The raw exit must wait out the rest of the confirmation
+        // window, which is how late the entry can still land, not the fixed wait's short window.
+        var budget = TimeSpan.FromMilliseconds(400);
+        var clock = Stopwatch.StartNew();
+        var rawExitAt = TimeSpan.MinValue;
+        var rawExits = 0;
+        var logger = new ListLogger();
+        var device = new BridgeConsoleDevice { AnsweredReadsBeforeBridge = null };
+        device.ConnectFailuresBeforeSuccess = int.MaxValue;
+        device.OnErrorQuery = count =>
+        {
+            // 1 = the drain, 2 = the apply's answer.
+            if (count == 2)
+            {
+                device.Disconnect();
+            }
+        };
+
+        var options = CreateOptions(budget: budget);
+        options.VerifyingTimeout = TimeSpan.FromMilliseconds(35);
+        options.RawWifiBridgeExit = (_, _) =>
+        {
+            rawExitAt = clock.Elapsed;
+            rawExits++;
+            return Task.CompletedTask;
+        };
+
+        await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(CreateUpdater(options, SucceedingRunner(), logger), device));
+
+        Assert.Equal(1, rawExits);
+        Assert.True(rawExitAt >= budget - TimeSpan.FromMilliseconds(20), $"Raw exit sent at {rawExitAt}.");
+        Assert.Contains(
+            logger.Entries,
+            entry => entry.Level == LogLevel.Warning
+                     && entry.Message.Contains("cannot confirm the exit", StringComparison.Ordinal)
+                     && entry.Message.Contains("power-cycle", StringComparison.Ordinal));
     }
 
     // ---------------------------------------------------------------------------------------
@@ -425,7 +542,7 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         public bool TransparentExitRestoresConsole { get; set; } = true;
 
         /// <summary>Called with the running count of error-queue reads, before each is answered.</summary>
-        public Action<int>? OnErrorQuery { get; init; }
+        public Action<int>? OnErrorQuery { get; set; }
 
         public int ErrorQueries { get; private set; }
         public int EntriesAccepted { get; private set; }
@@ -434,9 +551,17 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
 
         public void QueueError(int code) => _errorQueue.Enqueue(code);
 
+        /// <summary>A console that is quiet from the start, as if the device were already bridged.</summary>
+        public void StartQuiet() => _consoleQuiet = true;
+
         public Task<int?> ReadErrorCodeAsync(TimeSpan responseTimeout, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!IsConnected)
+            {
+                return Task.FromException<int?>(new IOException("Simulated read on a disconnected device."));
+            }
+
             SentCommands.Add(ErrorQuery);
             ErrorQueries++;
             OnErrorQuery?.Invoke(ErrorQueries);

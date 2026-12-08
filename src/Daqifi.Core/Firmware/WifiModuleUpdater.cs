@@ -36,10 +36,11 @@ internal sealed class WifiModuleUpdater
     // sent again (#879).
     private const int ApplyRefusedErrorCode = -200;
 
-    // Safety cap on the SYSTem:ERRor? reads that empty the queue before an apply. The firmware's
-    // queue is short; the cap only stops a device that keeps answering with errors from holding
-    // the confirmation in a loop of its own.
-    private const int MaximumErrorQueueDrainReads = 16;
+    // Safety cap on the SYSTem:ERRor? reads that empty the queue before an apply. The Nyquist
+    // firmware queues at most 17 entries, so a full queue plus its empty answer fits with room to
+    // spare; the cap only stops a device that keeps answering with errors from holding the
+    // confirmation in a loop of its own.
+    private const int MaximumErrorQueueDrainReads = 32;
 
     /// <summary>
     /// How far the prepare step took the device into WiFi firmware-update mode. The firmware has
@@ -1123,8 +1124,27 @@ internal sealed class WifiModuleUpdater
             // apply leaves it, so it gets that state's reboot below.
             if (progress == LanUpdateModeProgress.BridgeEntryPending && console != null)
             {
-                if (await WaitForQuietConsoleAsync(console, Options.WifiBridgeConfirmationTimeout, CancellationToken.None)
-                        .ConfigureAwait(false))
+                // Bounded by a deadline as well as checked against the budget, so a slow read or a
+                // long pace cannot carry the watch past it. A watch cut off by the deadline saw no
+                // quiet console, which the reboot below covers either way.
+                bool quiet;
+                using (var watchDeadline = new CancellationTokenSource(Options.WifiBridgeConfirmationTimeout))
+                {
+                    try
+                    {
+                        quiet = await WaitForQuietConsoleAsync(
+                                console,
+                                Options.WifiBridgeConfirmationTimeout,
+                                watchDeadline.Token)
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (watchDeadline.IsCancellationRequested)
+                    {
+                        quiet = false;
+                    }
+                }
+
+                if (quiet)
                 {
                     Logger.LogInformation(
                         "The WiFi bridge came up after the WiFi module update failed; leaving it again.");
@@ -1251,12 +1271,19 @@ internal sealed class WifiModuleUpdater
     /// <para>
     /// <see cref="LanUpdateModeProgress.BridgeEntryPending"/> still owes the rest of the entry
     /// window, for the reason <c>TryLeaveLanUpdateModeAfterFailureAsync</c> gives: an exit sent
-    /// while the firmware's apply gate is held is rejected. The reconnect wait has already used up
-    /// <paramref name="elapsed"/> of it, which with the defaults is all of it.
+    /// while the firmware's apply gate is held is rejected, and a bridge that comes up after the
+    /// exit undoes it. The window is
+    /// <see cref="FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout"/> for a device that is
+    /// confirmed by reading it back (the entry it was waiting on can take that long, #879), and
+    /// <see cref="FirmwareUpdateServiceOptions.PostWifiBridgeEntryDelay"/> for one that is not. The
+    /// reconnect wait has already used up <paramref name="elapsed"/> of it, which with the defaults
+    /// is all of it.
     /// </para>
     /// <para>
-    /// The exit opens the port itself and is bounded by its own hard timeout, so it takes no
-    /// token. The device stays disconnected afterwards: the caller reconnects it.
+    /// The raw port has no reply path, so this exit cannot be confirmed; the warning says so and
+    /// gives the power-cycle instruction. The exit opens the port itself and is bounded by its own
+    /// hard timeout, so it takes no token. The device stays disconnected afterwards: the caller
+    /// reconnects it.
     /// </para>
     /// </remarks>
     private async Task SendRawBridgeExitAsync(
@@ -1266,7 +1293,10 @@ internal sealed class WifiModuleUpdater
     {
         if (progress == LanUpdateModeProgress.BridgeEntryPending)
         {
-            var remaining = Options.PostWifiBridgeEntryDelay - elapsed;
+            var entryWindow = device is IErrorQueueReader
+                ? Options.WifiBridgeConfirmationTimeout
+                : Options.PostWifiBridgeEntryDelay;
+            var remaining = entryWindow - elapsed;
             if (remaining > TimeSpan.Zero)
             {
                 await Task.Delay(remaining).ConfigureAwait(false);
@@ -1278,7 +1308,8 @@ internal sealed class WifiModuleUpdater
 
         Logger.LogWarning(
             "The device did not reconnect after a failed WiFi module update, so the WiFi bridge exit was sent " +
-            "on the raw serial port {Port} instead. Reconnect the device before using it again.",
+            "on the raw serial port {Port} instead. The raw port cannot confirm the exit: reconnect the device " +
+            "before using it again, and power-cycle it if it does not answer.",
             port);
     }
 
@@ -1318,8 +1349,25 @@ internal sealed class WifiModuleUpdater
 
         while (true)
         {
-            // Empty first, or the code read after the apply can belong to an earlier command.
-            await DrainErrorQueueAsync(console, cancellationToken).ConfigureAwait(false);
+            // Empty first, or the code read after the apply can belong to an earlier command. The
+            // empty answer is also the proof the console answers before the apply: a console that
+            // is already quiet would make the read after the apply look like a bridge.
+            if (!await DrainErrorQueueAsync(console, cancellationToken).ConfigureAwait(false))
+            {
+                if (clock.Elapsed >= budget)
+                {
+                    throw new TimeoutException(
+                        "The device did not enter the WiFi bridge: its console never reported an empty error queue " +
+                        $"before LAN:APPLY within {budget.TotalSeconds:F0} s ({nameof(FirmwareUpdateServiceOptions)}." +
+                        $"{nameof(FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout)}), so the apply was not " +
+                        "sent. The flash tool was not started.");
+                }
+
+                Logger.LogInformation(
+                    "The device's console did not report an empty error queue before LAN:APPLY; checking again.");
+                await PaceAsync(cancellationToken).ConfigureAwait(false);
+                continue;
+            }
 
             device.Send(ScpiMessageProducer.ApplyNetworkLan);
 
@@ -1390,64 +1438,123 @@ internal sealed class WifiModuleUpdater
     /// out it logs that the exit is not confirmed and the device needs a power cycle.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The exit is sent again when the apply is refused (<c>-200</c>), when the console does not
-    /// answer the read after it (the transparent-mode exit did not take), and when the console
-    /// goes quiet after an accepted exit (a bridge came up late, and has to be left again). Takes
-    /// no token: recovery runs after the caller's token is canceled, and is bounded by the budget.
+    /// report an empty queue before it or answer the read after it (the transparent-mode exit did
+    /// not take), and when the console goes quiet after an accepted exit (a bridge came up late,
+    /// and has to be left again).
+    /// </para>
+    /// <para>
+    /// Every read and pause observes a deadline of the budget, and a later attempt starts only
+    /// when its transparent-mode settle still fits, so no command goes out after the deadline. The
+    /// first attempt is the exception: its two commands always go out with the settle between
+    /// them, because half an exit (console back, WiFi manager still in its bridge state) is worse
+    /// than none, and those two commands are what recovery sent before the exit was confirmed. A
+    /// budget shorter than <see cref="FirmwareUpdateServiceOptions.PostUsbTransparentModeExitDelay"/>
+    /// is overrun by that one settle. Takes no caller token: recovery runs after the caller's token
+    /// is canceled.
+    /// </para>
     /// </remarks>
     private async Task LeaveBridgeConfirmedAsync(IStreamingDevice device, IErrorQueueReader console)
     {
         var budget = Options.WifiBridgeConfirmationTimeout;
+        var settle = Options.PostUsbTransparentModeExitDelay;
         var clock = Stopwatch.StartNew();
+        using var deadline = new CancellationTokenSource(budget);
+        var token = deadline.Token;
         var attempts = 0;
+        var reason = "did not answer its console";
 
-        while (true)
+        try
         {
-            attempts++;
-
-            // The managed-connection twin of WifiBridgeActivator.DeactivateAsync, as before: the
-            // console back first, then the apply that takes the WiFi manager out of the bridge.
-            device.Send(ScpiMessageProducer.SetUsbTransparencyMode(false));
-            if (Options.PostUsbTransparentModeExitDelay > TimeSpan.Zero)
+            while (true)
             {
-                await Task.Delay(Options.PostUsbTransparentModeExitDelay).ConfigureAwait(false);
-            }
-
-            await DrainErrorQueueAsync(console, CancellationToken.None).ConfigureAwait(false);
-            device.Send(ScpiMessageProducer.ApplyNetworkLan);
-
-            var code = await console.ReadErrorCodeAsync(Options.WifiConsoleProbeTimeout, CancellationToken.None)
-                .ConfigureAwait(false);
-            if (code is not null && code != ApplyRefusedErrorCode)
-            {
-                // Accepted. Check once more after it has had time to act: a console that went
-                // quiet again means a bridge came up late, and it has to be left too.
-                await PaceAsync(CancellationToken.None).ConfigureAwait(false);
-                var after = await console.ReadErrorCodeAsync(Options.WifiConsoleProbeTimeout, CancellationToken.None)
-                    .ConfigureAwait(false);
-                if (after is not null)
+                if (attempts > 0 && (token.IsCancellationRequested || budget - clock.Elapsed <= settle))
                 {
-                    Logger.LogInformation(
-                        "WiFi bridge exit confirmed after a failed WiFi module update (attempt {Attempt}).",
-                        attempts);
-                    return;
+                    break;
                 }
-            }
 
-            if (clock.Elapsed >= budget)
-            {
-                Logger.LogWarning(
-                    "Could not confirm the WiFi bridge exit after a failed WiFi module update: {Attempts} attempts " +
-                    "in {Budget}, and the device {Reason}. It may still be in USB-transparent bridge mode and need a " +
-                    "power cycle.",
-                    attempts,
-                    budget,
-                    code == ApplyRefusedErrorCode ? "kept refusing LAN:APPLY with -200" : "did not answer its console");
-                return;
-            }
+                attempts++;
 
-            await PaceAsync(CancellationToken.None).ConfigureAwait(false);
+                // The managed-connection twin of WifiBridgeActivator.DeactivateAsync, as before:
+                // the console back first, then the apply that takes the WiFi manager out of the
+                // bridge. The settle is not cut short: the check above only starts an attempt
+                // whose settle fits, and the first one runs whole (see the remarks).
+                device.Send(ScpiMessageProducer.SetUsbTransparencyMode(false));
+                if (settle > TimeSpan.Zero)
+                {
+                    await Task.Delay(settle).ConfigureAwait(false);
+                }
+
+                bool drained;
+                try
+                {
+                    drained = await DrainErrorQueueAsync(console, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (attempts == 1 && token.IsCancellationRequested)
+                {
+                    drained = false;
+                }
+
+                if (!drained)
+                {
+                    // No empty answer, so the code read after an apply could not be trusted. The
+                    // first attempt still completes its pair, unconfirmed; later ones send nothing
+                    // more until the console answers.
+                    if (attempts == 1)
+                    {
+                        device.Send(ScpiMessageProducer.ApplyNetworkLan);
+                    }
+
+                    reason = "did not answer its console";
+                    await PaceAsync(token).ConfigureAwait(false);
+                    continue;
+                }
+
+                device.Send(ScpiMessageProducer.ApplyNetworkLan);
+
+                var code = await console.ReadErrorCodeAsync(Options.WifiConsoleProbeTimeout, token)
+                    .ConfigureAwait(false);
+                if (code == ApplyRefusedErrorCode)
+                {
+                    reason = "kept refusing LAN:APPLY with -200";
+                }
+                else if (code is null)
+                {
+                    reason = "did not answer its console";
+                }
+                else
+                {
+                    // Accepted. Check once more after it has had time to act: a console that went
+                    // quiet again means a bridge came up late, and it has to be left too.
+                    await PaceAsync(token).ConfigureAwait(false);
+                    var after = await console.ReadErrorCodeAsync(Options.WifiConsoleProbeTimeout, token)
+                        .ConfigureAwait(false);
+                    if (after is not null)
+                    {
+                        Logger.LogInformation(
+                            "WiFi bridge exit confirmed after a failed WiFi module update (attempt {Attempt}).",
+                            attempts);
+                        return;
+                    }
+
+                    reason = "went quiet again after an accepted exit";
+                }
+
+                await PaceAsync(token).ConfigureAwait(false);
+            }
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // The deadline. Nothing more goes out; report below.
+        }
+
+        Logger.LogWarning(
+            "Could not confirm the WiFi bridge exit after a failed WiFi module update: {Attempts} attempts in " +
+            "{Budget}, and the device {Reason}. It may still be in USB-transparent bridge mode and need a power cycle.",
+            attempts,
+            budget,
+            reason);
     }
 
     /// <summary>
@@ -1483,19 +1590,32 @@ internal sealed class WifiModuleUpdater
     /// Reads <c>SYSTem:ERRor?</c> until the queue reports empty, nothing answers, or the safety cap
     /// is reached, so the next read is the answer to the command sent after it.
     /// </summary>
-    private async Task DrainErrorQueueAsync(IErrorQueueReader console, CancellationToken cancellationToken)
+    /// <returns>
+    /// <c>true</c> only when the queue reported empty (<c>0</c>): that is the evidence that the
+    /// console answers and that the next code read belongs to the next command. A quiet console
+    /// or a queue still full at the cap returns <c>false</c>, and the caller must not send the
+    /// apply on it.
+    /// </returns>
+    private async Task<bool> DrainErrorQueueAsync(IErrorQueueReader console, CancellationToken cancellationToken)
     {
         for (var read = 0; read < MaximumErrorQueueDrainReads; read++)
         {
             var code = await console.ReadErrorCodeAsync(Options.WifiConsoleProbeTimeout, cancellationToken)
                 .ConfigureAwait(false);
-            if (code is null or 0)
+            if (code is null)
             {
-                return;
+                return false;
+            }
+
+            if (code == 0)
+            {
+                return true;
             }
 
             Logger.LogDebug("Cleared a stale error-queue entry ({Code}) before LAN:APPLY.", code);
         }
+
+        return false;
     }
 
     /// <summary>The pause between two confirmation steps; none when the option is zero.</summary>
