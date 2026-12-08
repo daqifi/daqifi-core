@@ -472,7 +472,8 @@ public sealed class SdCardCsvFileParserTests
             AnalogPortCount = 4,
             DigitalPortCount = 1,
             TimestampFrequencyHz = 1_000_000u,
-            DeviceSerialNumber = "OVERRIDE_SN",
+            // Same board: an override from another board is refused outright (issue #1100).
+            DeviceSerialNumber = "9090539562006014104",
             DevicePartNumber = "OVERRIDE_DEVICE",
             FirmwareVersion = "9.9.9",
             CalibrationValues = null
