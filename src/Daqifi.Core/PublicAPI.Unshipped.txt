@@ -8,3 +8,5 @@ Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
 Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Device.Discovery.WifiDeviceFinder.UnicastTargets.get -> System.Collections.Generic.IReadOnlyList<System.Net.IPAddress!>!
+Daqifi.Core.Device.Discovery.WifiDeviceFinder.UnicastTargets.set -> void

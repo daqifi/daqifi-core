@@ -167,6 +167,237 @@ public class WifiDeviceFinderTests
         Assert.Single(finder.Devices);
     }
 
+    // ---------------------------------------------------------------------
+    // Unicast targets (issue #1106): networks that drop broadcast between WiFi clients
+    // ---------------------------------------------------------------------
+
+    // Long enough that a busy CI process still gets the query and its reply through.
+    private static readonly TimeSpan UnicastPass = TimeSpan.FromSeconds(2);
+
+    private static WifiDeviceFinder UnicastFinder(
+        DiscoveryResponder responder, params WifiDeviceFinder.NetworkInterfaceInfo[] interfaces)
+        => new(0)
+        {
+            InterfaceProvider = () => interfaces,
+            UnicastPort = responder.EndPoint.Port,
+            UnicastTargets = [IPAddress.Loopback]
+        };
+
+    [Fact]
+    public async Task DiscoverAsync_BroadcastDroppedButUnicastTargetAnswers_FindsTheDeviceOnce()
+    {
+        // The broadcast goes to a socket nobody reads (the network dropped it); the board still
+        // answers a query sent to its own address.
+        using var responder = new DiscoveryResponder(BuildDiscoveryReply(9760, "DAQiFi-95AC"));
+        using var finder = UnicastFinder(responder, Loopback());
+        var raised = 0;
+        finder.DeviceDiscovered += (_, _) => Interlocked.Increment(ref raised);
+
+        var devices = await finder.DiscoverAsync(UnicastPass);
+
+        var device = Assert.Single(devices);
+        Assert.Equal("1", device.SerialNumber);
+        Assert.Equal(IPAddress.Loopback, device.IpAddress);
+        Assert.Equal(9760, device.Port);
+        Assert.Equal(IPAddress.Loopback, device.LocalInterfaceAddress);
+        Assert.Equal(ConnectionType.Wifi, device.ConnectionType);
+        Assert.Equal(1, Volatile.Read(ref raised));
+        Assert.False(((IPartialResultReporter)finder).TakeResultsWerePartialFromLastPass());
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_DeviceAnswersBroadcastAndUnicast_IsReportedOnce()
+    {
+        using var responder = new DiscoveryResponder(BuildDiscoveryReply(9760, "DAQiFi-95AC"));
+        var broadcastReachesTheBoard = new WifiDeviceFinder.NetworkInterfaceInfo
+        {
+            LocalAddress = IPAddress.Loopback,
+            BroadcastEndpoint = responder.EndPoint
+        };
+        using var finder = UnicastFinder(responder, broadcastReachesTheBoard);
+        var raised = 0;
+        finder.DeviceDiscovered += (_, _) => Interlocked.Increment(ref raised);
+
+        var devices = await finder.DiscoverAsync(UnicastPass);
+
+        // Both queries reached the board, so it answered twice; it is one device.
+        Assert.Equal(2, responder.Queries);
+        Assert.Single(devices);
+        Assert.Equal(1, Volatile.Read(ref raised));
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_NoInterfacesButUnicastTargetAnswers_FindsTheDevice()
+    {
+        // A routed address (a VPN, another subnet): no interface broadcasts to it, unicast still reaches it.
+        using var responder = new DiscoveryResponder(BuildDiscoveryReply(9760, "DAQiFi-95AC"));
+        using var finder = UnicastFinder(responder);
+
+        var device = Assert.Single(await finder.DiscoverAsync(UnicastPass));
+
+        Assert.Equal(IPAddress.Loopback, device.IpAddress);
+        Assert.False(((IPartialResultReporter)finder).TakeResultsWerePartialFromLastPass());
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_UnicastTargetRefuses_IsNotAnErrorAndTheBroadcastStillListens()
+    {
+        // Nothing listens on the port, so the target answers with an ICMP error, which a connected
+        // socket reports as a receive error. A stale address of a recent device does that every pass.
+        using var finder = new WifiDeviceFinder(0)
+        {
+            InterfaceProvider = () => [Loopback()],
+            UnicastPort = ClosedLoopbackPort(),
+            UnicastTargets = [IPAddress.Loopback]
+        };
+        var browse = finder.DiscoverAsync(TimeSpan.FromMilliseconds(500));
+
+        // The broadcast socket keeps the pass open to its timeout.
+        var endedOnItsOwn = await Task.WhenAny(browse, Task.Delay(TimeSpan.FromMilliseconds(200))) == browse;
+        Assert.False(endedOnItsOwn, "the pass ended before its timeout");
+
+        Assert.Empty(await browse.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.False(((IPartialResultReporter)finder).TakeResultsWerePartialFromLastPass());
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_OnlyUnicastTargetRefuses_FindsNothingWithoutError()
+    {
+        using var finder = new WifiDeviceFinder(0)
+        {
+            InterfaceProvider = () => [],
+            UnicastPort = ClosedLoopbackPort(),
+            UnicastTargets = [IPAddress.Loopback]
+        };
+
+        Assert.Empty(await finder.DiscoverAsync(TimeSpan.FromMilliseconds(500)).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.False(((IPartialResultReporter)finder).TakeResultsWerePartialFromLastPass());
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_EveryInterfaceFailsButUnicastTargetAnswers_ReturnsItAsPartial()
+    {
+        // The broadcast failed as a whole, so what unicast found is only part of the answer.
+        using var responder = new DiscoveryResponder(BuildDiscoveryReply(9760, "DAQiFi-95AC"));
+        using var finder = UnicastFinder(responder, Unusable());
+
+        Assert.Single(await finder.DiscoverAsync(UnicastPass));
+        Assert.True(((IPartialResultReporter)finder).TakeResultsWerePartialFromLastPass());
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_EveryInterfaceFailsAndUnicastTargetIsSilent_Throws()
+    {
+        // The broadcast failed and nothing answered, so an empty list would read as "nothing is there".
+        using var finder = new WifiDeviceFinder(0)
+        {
+            InterfaceProvider = () => [Unusable()],
+            UnicastPort = SilentPeerPort,
+            UnicastTargets = [IPAddress.Loopback]
+        };
+
+        await Assert.ThrowsAsync<SocketException>(() => finder.DiscoverAsync(TimeSpan.FromMilliseconds(300)));
+    }
+
+    [Fact]
+    public void UnicastTargets_DefaultsToEmpty()
+    {
+        using var finder = new WifiDeviceFinder();
+
+        Assert.Empty(finder.UnicastTargets);
+    }
+
+    [Fact]
+    public void UnicastTargets_SetNull_ThrowsArgumentNullException()
+    {
+        using var finder = new WifiDeviceFinder();
+
+        var ex = Assert.Throws<ArgumentNullException>(() => finder.UnicastTargets = null!);
+        Assert.Equal("value", ex.ParamName);
+    }
+
+    [Fact]
+    public void UnicastTargets_SetWithNullAddress_ThrowsArgumentExceptionAndKeepsTheOldList()
+    {
+        using var finder = new WifiDeviceFinder { UnicastTargets = [IPAddress.Loopback] };
+
+        var ex = Assert.Throws<ArgumentException>(() => finder.UnicastTargets = [IPAddress.Loopback, null!]);
+        Assert.Equal("value", ex.ParamName);
+        Assert.Equal([IPAddress.Loopback], finder.UnicastTargets);
+    }
+
+    [Fact]
+    public void UnicastTargets_Set_CopiesTheListAndDropsRepeats()
+    {
+        var targets = new List<IPAddress> { IPAddress.Parse("192.168.1.30"), IPAddress.Parse("192.168.1.30") };
+        using var finder = new WifiDeviceFinder { UnicastTargets = targets };
+
+        // A later change to the caller's list does not reach the finder.
+        targets.Add(IPAddress.Parse("10.0.0.2"));
+
+        Assert.Equal([IPAddress.Parse("192.168.1.30")], finder.UnicastTargets);
+    }
+
+    private static int ClosedLoopbackPort()
+    {
+        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        return ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
+    }
+
+    /// <summary>
+    /// A board on loopback that answers every discovery query with <c>reply</c>, from its own
+    /// thread so a busy thread pool cannot hold its answer back.
+    /// </summary>
+    private sealed class DiscoveryResponder : IDisposable
+    {
+        private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        private readonly Thread _thread;
+        private int _queries;
+        private volatile bool _stopping;
+
+        public DiscoveryResponder(byte[] reply)
+        {
+            _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+
+            // Disposing a socket that a thread is blocked receiving on can wait for that receive
+            // forever on macOS, so the thread wakes up regularly to see whether it should stop.
+            _socket.ReceiveTimeout = 100;
+            _thread = new Thread(() => Answer(reply)) { IsBackground = true };
+            _thread.Start();
+        }
+
+        public IPEndPoint EndPoint => (IPEndPoint)_socket.LocalEndPoint!;
+
+        public int Queries => Volatile.Read(ref _queries);
+
+        private void Answer(byte[] reply)
+        {
+            var buffer = new byte[1024];
+            while (!_stopping)
+            {
+                try
+                {
+                    EndPoint sender = new IPEndPoint(IPAddress.Any, 0);
+                    _socket.ReceiveFrom(buffer, ref sender);
+                    Interlocked.Increment(ref _queries);
+                    _socket.SendTo(reply, sender);
+                }
+                catch (SocketException)
+                {
+                    // The receive timed out, or (on Windows) an earlier reply's ICMP error surfaced
+                    // here. Either way, keep answering until told to stop.
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            _stopping = true;
+            _thread.Join();
+            _socket.Dispose();
+        }
+    }
+
     // Virtual / tunnel adapter filter — issue #179.
     // WSL2 mirrored networking, Hyper-V vEthernet, VPN/TAP adapters frequently share a /24
     // subnet with the real WiFi/Ethernet NIC and cause Windows routing to pick the wrong egress
