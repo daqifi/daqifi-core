@@ -441,8 +441,25 @@ public class DaqifiStreamingDeviceAnalogOutputTests
         var volts = await device.GetAnalogOutputAsync(Output(device, 0));
 
         Assert.Equal(2.5, volts);
-        Assert.Equal(new[] { "SOURce:VOLTage:LEVel? 0" }, device.SentCommands);
+        // The drain's query, then the readback and the query that confirms it (#991).
+        Assert.Equal(new[] { "SYSTem:ERRor?", "SOURce:VOLTage:LEVel? 0", "SYSTem:ERRor?" }, device.SentCommands);
         Assert.Equal(2.5, OutputChannels(device)[0].OutputVoltage);
+    }
+
+    [Fact]
+    public async Task GetAnalogOutputAsync_RefusalOnlyInTheErrorQueue_Throws()
+    {
+        // Strict-SCPI firmware (daqifi-nyquist-firmware#1274) prints no **ERROR line; the refusal
+        // shows up only as the SYSTem:ERRor? reply, next to whatever number the device printed.
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        device.SyncAnalogOutputChannelsFromCapabilities();
+        device.CannedTextResponse.Add("0.0000");
+        device.CannedTextResponse.Add("-200,\"Execution error\"");
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => device.GetAnalogOutputAsync(Output(device, 0)));
+        Assert.Contains("rejected", ex.Message);
+        Assert.Null(OutputChannels(device)[0].OutputVoltage);
     }
 
     [Fact]

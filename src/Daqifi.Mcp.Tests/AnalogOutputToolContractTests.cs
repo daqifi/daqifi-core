@@ -250,7 +250,15 @@ public class AnalogOutputToolContractTests
         var reading = await agent.GetAnalogOutputAsync(AgentHarness.DeviceId, 1, CancellationToken.None);
 
         Assert.Equal(3.75, reading.Volts);
-        Assert.Equal(new[] { ScpiMessageProducer.GetAnalogOutputVoltage(1).Data }, device.Sent);
+        // The readback, bracketed by the error-queue reads that decide whether it was refused (#991).
+        Assert.Equal(
+            new[]
+            {
+                ScpiMessageProducer.GetSystemError.Data,
+                ScpiMessageProducer.GetAnalogOutputVoltage(1).Data,
+                ScpiMessageProducer.GetSystemError.Data,
+            },
+            device.Sent);
         // Recorded on the channel, so list_analog_outputs agrees with the round-trip afterwards
         // instead of still reporting "nothing has driven this".
         Assert.Equal(3.75, agent.ListAnalogOutputs(AgentHarness.DeviceId).Outputs[1].Volts);

@@ -45,6 +45,12 @@ internal sealed class ChannelControlOperations
     /// </summary>
     private static readonly TimeSpan AnalogOutputResponseTimeout = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// Cap on the error-queue drain before an analog-output readback. A healthy device converges
+    /// on the first read; same value as <see cref="DeviceAdministrationOperations"/>' own cap.
+    /// </summary>
+    private const int ErrorQueueDrainCap = 16;
+
     private readonly IDeviceOperationHost _host;
 
     /// <summary>
@@ -628,15 +634,35 @@ internal sealed class ChannelControlOperations
         var channelNumber = channel.ChannelNumber;
         var query = ScpiMessageProducer.GetAnalogOutputVoltage(channelNumber);
 
-        var lines = await _host.ExecuteTextCommandAsync(
-            () => _host.Send(query),
-            responseTimeout: AnalogOutputResponseTimeout,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+        // Whether the device refused the query is read from its error queue, not from the
+        // **ERROR line it volunteers today and is dropping (#991, daqifi-nyquist-firmware#1274).
+        // The queue is drained first and the drain and the exchange run as one exclusive section,
+        // so the entry SYSTem:ERRor? pops is this query's own.
+        IReadOnlyList<string> lines = Array.Empty<string>();
+        await _host.RunExclusiveAsync(
+            async ct =>
+            {
+                await _host.DrainErrorQueueAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
 
-        if (ScpiResponseClassifier.ContainsScpiError(lines))
+                lines = await _host.ExecuteTextCommandAsync(
+                    () =>
+                    {
+                        _host.Send(query);
+                        _host.Send(ScpiMessageProducer.GetSystemError);
+                    },
+                    responseTimeout: AnalogOutputResponseTimeout,
+                    cancellationToken: ct).ConfigureAwait(false);
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        // A refusal wins over any number in the reply: a value printed alongside a queued error
+        // is not one the device stands behind. With no verdict at all (a reply mangled by stream
+        // frames, or nothing back), the parse below decides, as it did before the queue was read.
+        var verdict = ErrorQueueVerdict.Read(lines);
+        if (verdict.IsRefusal)
         {
             throw new InvalidOperationException(
-                $"The device rejected a readback of analog output {channelNumber}. It answered: {DescribeLines(lines)}");
+                $"The device rejected a readback of analog output {channelNumber}: {verdict.ErrorLine}. It answered: {DescribeLines(lines)}");
         }
 
         if (LineParsing.TryParseFirst<double>(lines, static (string? line, out double volts) =>
