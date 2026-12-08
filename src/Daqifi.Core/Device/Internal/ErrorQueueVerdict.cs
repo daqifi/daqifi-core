@@ -13,11 +13,12 @@ namespace Daqifi.Core.Device.Internal;
 /// the <c>**ERROR: ...</c> line it now volunteers for every queued error, and the acknowledgements
 /// some commands print on success. After that the error queue is the only place a refusal shows
 /// up, so a caller that wants to know whether a command was accepted has to ask the queue. This
-/// reads the answer in a way that gives the same result on both firmware behaviours: a
-/// volunteered <c>**ERROR</c> line with a non-zero (or unreadable) code is still honoured while
-/// the firmware prints one, and the bare <c>&lt;code&gt;,"&lt;text&gt;"</c> reply to the query is
-/// read by its shape wherever it sits in the response, so leftover text from an earlier command
-/// arriving ahead of it does not matter.
+/// reads the answer in a way that gives the same result on both firmware behaviours: the bare
+/// <c>&lt;code&gt;,"&lt;text&gt;"</c> reply to the query is read by its shape wherever it sits in
+/// the response, so leftover text from an earlier command arriving ahead of it does not matter,
+/// and it decides the outcome whenever it is present, even over a volunteered <c>**ERROR</c> line
+/// (which can arrive late from an earlier command). Only when no usable reply arrived is a
+/// volunteered line with a non-zero (or unreadable) code honoured as a refusal.
 /// </para>
 /// <para>
 /// The queue is FIFO, so the reply only belongs to this command if the queue was empty when the
@@ -42,36 +43,36 @@ internal readonly record struct ErrorQueueVerdict(bool Answered, int? ErrorCode,
     /// <param name="lines">Every line the exchange returned, in arrival order.</param>
     internal static ErrorQueueVerdict Read(IReadOnlyList<string> lines)
     {
-        var volunteered = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
-        if (volunteered != null)
-        {
-            if (!ScpiResponseClassifier.TryExtractErrorCode(volunteered, out var volunteeredCode))
-            {
-                // A refusal whose code cannot be read is still a refusal.
-                return new ErrorQueueVerdict(true, null, volunteered);
-            }
-
-            if (volunteeredCode != 0)
-            {
-                return new ErrorQueueVerdict(true, volunteeredCode, volunteered);
-            }
-
-            // Code 0 is "no error", whatever shape it arrived in. Let the queue reply decide.
-        }
-
+        // The queue reply is authoritative: the drain left the queue empty, so the entry it pops is
+        // this command's own. It is read first, so a volunteered **ERROR line that arrived late from
+        // an earlier command cannot overrule a current "no error" (and a stale "no error" ahead of
+        // a current refusal cannot hide it, because the LAST reply is the one that counts).
         var reply = lines.LastOrDefault(ScpiResponseClassifier.IsSystemErrorReplyLine)?.Trim();
-        if (reply == null)
+        if (reply != null && ScpiResponseClassifier.TryParseSystemErrorReplyCode(reply, out var code))
         {
-            return new ErrorQueueVerdict(volunteered != null, null, null);
+            return code == 0
+                ? new ErrorQueueVerdict(true, null, null)
+                : new ErrorQueueVerdict(true, code, reply);
         }
 
-        if (!ScpiResponseClassifier.TryParseSystemErrorReplyCode(reply, out var code))
+        // No usable queue reply. The volunteered line is the only verdict left, and is used only
+        // here, while the firmware still prints one.
+        var volunteered = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
+        if (volunteered == null)
         {
-            return new ErrorQueueVerdict(true, null, reply);
+            // Nothing the device said decides the outcome: it is unknown, not a success.
+            return new ErrorQueueVerdict(false, null, null);
         }
 
-        return code == 0
+        if (!ScpiResponseClassifier.TryExtractErrorCode(volunteered, out var volunteeredCode))
+        {
+            // A refusal whose code cannot be read is still a refusal.
+            return new ErrorQueueVerdict(true, null, volunteered);
+        }
+
+        // Code 0 is "no error", whatever shape it arrived in.
+        return volunteeredCode == 0
             ? new ErrorQueueVerdict(true, null, null)
-            : new ErrorQueueVerdict(true, code, reply);
+            : new ErrorQueueVerdict(true, volunteeredCode, volunteered);
     }
 }

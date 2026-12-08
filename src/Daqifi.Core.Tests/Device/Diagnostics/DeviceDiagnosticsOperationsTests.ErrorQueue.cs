@@ -108,18 +108,100 @@ public partial class DeviceDiagnosticsOperationsTests
         await Assert.ThrowsAsync<DeviceDiagnosticsException>(() => RunShortAck(ops, which));
     }
 
+    private static string ShortAckCommand(string which)
+        => which == "clear" ? "send:SYSTem:LOG:CLEar" : "send:SYSTem:LOG:TEST";
+
     [Theory]
     [InlineData("clear")]
     [InlineData("test")]
-    public async Task ShortAckCommand_VerdictMangledByStreamFrames_DoesNotReportAFailure(string which)
+    public async Task ShortAckCommand_VerdictMangledByStreamFrames_ReportsTheOutcomeAsUnknown(string which)
     {
-        // A queue reply mangled by stream frames (#537) leaves the outcome unknown; the command
-        // most likely ran, so this must not report a failure that did not happen.
+        // A queue reply mangled by stream frames (#537) leaves the outcome unknown. That is not a
+        // success: the caller is told, with the raw reply, and the command is not replayed.
         var host = new FakeHost();
         host.EnqueueResponse("\u0000" + NoError);
         var ops = new DeviceDiagnosticsOperations(host);
 
+        var ex = await Assert.ThrowsAsync<DeviceDiagnosticsCorruptedResponseException>(() => RunShortAck(ops, which));
+
+        Assert.Contains("did not confirm", ex.Message);
+        Assert.Equal(new[] { "\u0000" + NoError }, ex.RawDeviceResponse);
+        Assert.Single(host.Calls, call => call == ShortAckCommand(which));
+    }
+
+    [Theory]
+    [InlineData("clear")]
+    [InlineData("test")]
+    public async Task ShortAckCommand_NoReplyAtAll_ReportsTheOutcomeAsUnknown(string which)
+    {
+        // A strict-SCPI device that answered nothing, not even the queue query: there is no
+        // evidence the command was accepted, so it must not complete as if it had been.
+        var host = new FakeHost();
+        host.EnqueueResponse();
+        var ops = new DeviceDiagnosticsOperations(host);
+
+        var ex = await Assert.ThrowsAsync<DeviceDiagnosticsException>(() => RunShortAck(ops, which));
+
+        Assert.IsNotType<DeviceDiagnosticsCorruptedResponseException>(ex);
+        Assert.Contains("did not confirm", ex.Message);
+        Assert.Empty(ex.RawDeviceResponse);
+        Assert.Single(host.Calls, call => call == ShortAckCommand(which));
+    }
+
+    [Theory]
+    [InlineData("clear")]
+    [InlineData("test")]
+    public async Task ShortAckCommand_AckMangledButVerdictIntact_Succeeds(string which)
+    {
+        // Stream frames that only hit the ack leave the verdict readable, and the verdict decides.
+        var host = new FakeHost();
+        host.EnqueueResponse("\u0000Log cleared", NoError);
+        var ops = new DeviceDiagnosticsOperations(host);
+
         await RunShortAck(ops, which);
+    }
+
+    [Theory]
+    [InlineData("clear")]
+    [InlineData("test")]
+    public async Task ShortAckCommand_DelayedErrorLineAheadOfANoErrorVerdict_Succeeds(string which)
+    {
+        // An earlier command's **ERROR line arriving late, then this command's ack and its queue
+        // verdict. The queue reply is authoritative; the stale line must not report a refusal of a
+        // command that succeeded.
+        var host = new FakeHost();
+        host.EnqueueResponse(VolunteeredExecutionError, "Log cleared", NoError);
+        var ops = new DeviceDiagnosticsOperations(host);
+
+        await RunShortAck(ops, which);
+    }
+
+    [Theory]
+    [InlineData("clear")]
+    [InlineData("test")]
+    public async Task ShortAckCommand_DelayedErrorLineAfterANoErrorVerdict_Succeeds(string which)
+    {
+        // The reverse order: the verdict says no error and a stray error line trails it.
+        var host = new FakeHost();
+        host.EnqueueResponse(NoError, VolunteeredExecutionError);
+        var ops = new DeviceDiagnosticsOperations(host);
+
+        await RunShortAck(ops, which);
+    }
+
+    [Theory]
+    [InlineData("clear")]
+    [InlineData("test")]
+    public async Task ShortAckCommand_StaleNoErrorAheadOfARefusalVerdict_Throws(string which)
+    {
+        // A leftover "no error" ahead of this command's refusal: the last queue reply is the one
+        // that counts.
+        var host = new FakeHost();
+        host.EnqueueResponse(NoError, ExecutionError);
+        var ops = new DeviceDiagnosticsOperations(host);
+
+        var ex = await Assert.ThrowsAsync<DeviceDiagnosticsException>(() => RunShortAck(ops, which));
+        Assert.Contains("-200", ex.Message);
     }
 
     #endregion
@@ -186,6 +268,34 @@ public partial class DeviceDiagnosticsOperationsTests
         Assert.IsNotType<DeviceDiagnosticsCorruptedResponseException>(ex);
         Assert.Contains("STREAM", ex.Message);
         Assert.Contains("-224", ex.Message);
+    }
+
+    [Fact]
+    public async Task SetLogLevelAsync_DelayedErrorLineAheadOfANoErrorVerdict_ReturnsTheReadBack()
+    {
+        var host = new FakeHost();
+        host.EnqueueResponse(new[] { VolunteeredExecutionError }.Concat(LevelDump).Append(NoError).ToArray());
+        var ops = new DeviceDiagnosticsOperations(host);
+
+        var setting = await ops.SetLogLevelAsync("STREAM", DeviceLogLevel.Info);
+
+        Assert.Equal(DeviceLogLevel.Info, setting.Level);
+    }
+
+    [Fact]
+    public async Task SetLogLevelAsync_ReadBackWithoutAVerdict_ReportsTheOutcomeAsUnknown()
+    {
+        // The level dump arrived but the queue query did not: acceptance is unconfirmed.
+        var host = new FakeHost();
+        host.EnqueueResponse(LevelDump);
+        var ops = new DeviceDiagnosticsOperations(host);
+
+        var ex = await Assert.ThrowsAsync<DeviceDiagnosticsException>(
+            () => ops.SetLogLevelAsync("STREAM", DeviceLogLevel.Info));
+
+        Assert.IsNotType<DeviceDiagnosticsCorruptedResponseException>(ex);
+        Assert.Contains("did not confirm", ex.Message);
+        Assert.Single(host.Calls, call => call == "send:SYSTem:LOG:LEVel STREAM,2");
     }
 
     [Fact]
