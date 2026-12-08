@@ -2296,7 +2296,7 @@ internal sealed class SdCardOperations
                 cancellationToken: cancellationToken,
                 prepareAsync: PrepareSdInterfaceAndSettleAsync).ConfigureAwait(false);
 
-            var (outcome, lastReply, refusal) = await WaitForFormatToFinishAsync(reply, cancellationToken).ConfigureAwait(false);
+            var (outcome, lastReply, refusal) = await WaitForFormatToFinishAsync(reply, connection, cancellationToken).ConfigureAwait(false);
 
             formatOver = outcome != SdFormatOutcome.StillRunning;
 
@@ -2316,16 +2316,25 @@ internal sealed class SdCardOperations
         }
         finally
         {
-            if (!formatSent || formatOver || !_host.IsConnected)
+            var replaced = connection != Volatile.Read(ref _connectionGeneration);
+            if (replaced && !formatSent)
+            {
+                // The connection this format started on is gone and nothing was formatted. The
+                // hand-back commands belong to that connection, not to its replacement: only the
+                // record is released.
+                MoveBusMode(SdBusMode.Formatting, SdBusMode.LanActive);
+            }
+            else if (!replaced && (!formatSent || formatOver || !_host.IsConnected))
             {
                 // Nothing is formatting (or the link is gone): hand the bus back, then, in a
-                // finally so it also follows a failure, resume a stream the stop above silenced,
-                // if the connection it was silenced on is still the one up.
-                ReleaseBusAfterFormat(wasStreaming && connection == Volatile.Read(ref _connectionGeneration));
+                // finally so it also follows a failure, resume a stream the stop above silenced.
+                ReleaseBusAfterFormat(wasStreaming);
             }
             else
             {
-                // Cancelled, timed out, or a poll failed while the device may still be formatting.
+                // Cancelled, timed out, a poll failed, or the connection was replaced while the
+                // device may still be formatting. A replacement gets no cleanup commands, and the
+                // stream stays with the connection it was paused on (it carries that generation).
                 // It refuses SD:ENAble 0 until it is done, and a stream restarted now would run
                 // while the card formats, so the card stays claimed and the stream stays stopped
                 // until a later SD operation sees the format over (ResolveUnfinishedFormatAsync).
@@ -2430,8 +2439,12 @@ internal sealed class SdCardOperations
     /// error before any "running" is held on to: the status that shows the format never started
     /// can arrive in a later reply than the refusal.
     /// </remarks>
+    /// <exception cref="DeviceNotConnectedException">
+    /// The connection the format started on (<paramref name="connection"/>) was replaced: a status
+    /// from the replacement says nothing about this format (owner review on #1138).
+    /// </exception>
     private async Task<(SdFormatOutcome Outcome, IReadOnlyList<string> Reply, string? Refusal)> WaitForFormatToFinishAsync(
-        IReadOnlyList<string> firstReply, CancellationToken cancellationToken)
+        IReadOnlyList<string> firstReply, int connection, CancellationToken cancellationToken)
     {
         var start = Clock.GetTimestamp();
         var reply = firstReply;
@@ -2440,6 +2453,10 @@ internal sealed class SdCardOperations
 
         while (true)
         {
+            // Before reading each reply: one that arrived after a reconnect may be the
+            // replacement board's, and its "idle" is not this format's result.
+            ThrowIfConnectionReplaced(connection);
+
             if (!sawRunning)
             {
                 if (ContainsNoSdCardMarker(reply))
@@ -2484,9 +2501,25 @@ internal sealed class SdCardOperations
 
             await Task.Delay(SdFormatPollInterval, Clock, cancellationToken).ConfigureAwait(false);
 
+            // And before each poll, so no status query goes to a replacement connection.
+            ThrowIfConnectionReplaced(connection);
+
             reply = await _host.ExecuteTextCommandAsync(
                 () => _host.Send(ScpiMessageProducer.GetSdFormatStatus),
                 cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Ends a format whose connection was replaced while it waited: the outcome on the original
+    /// board is unknown.
+    /// </summary>
+    private void ThrowIfConnectionReplaced(int connection)
+    {
+        if (Volatile.Read(ref _connectionGeneration) != connection)
+        {
+            throw new DeviceNotConnectedException(
+                "The connection the SD card format started on ended before the device reported the format over; its outcome is unknown.");
         }
     }
 

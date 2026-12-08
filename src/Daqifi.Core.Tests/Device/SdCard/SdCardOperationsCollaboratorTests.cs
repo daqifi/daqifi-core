@@ -2075,11 +2075,60 @@ public partial class SdCardOperationsCollaboratorTests
         var ops = new SdCardOperations(host);
         host.AfterExchangeSetup = _ => ops.OnConnectionEnded();
 
-        await ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget);
+        // The reply came after the reconnect, so it is not this format's result either.
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(() => ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget));
 
-        Assert.Equal(FormatHandBack, host.Calls.Where(c => c.StartsWith("send:", StringComparison.Ordinal)).TakeLast(2));
+        Assert.DoesNotContain("send:" + DisableSd, host.Calls);
         Assert.Equal(0, host.StartStreamingCallCount);
         Assert.False(host.IsStreaming);
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_ReplacementBoardAnswersIdleAfterTheFirstReportedRunning_EndsAsDisconnectedWithNoCleanupOnIt()
+    {
+        // Owner review on #1138: the original board said running, the connection was replaced
+        // during the poll delay, and the replacement's idle was taken as success, with SD disable
+        // and LAN enable sent to the replacement board.
+        var host = FormatHost();
+        host.IsStreaming = true;
+        host.EnqueueResponse("1,25");
+        host.EnqueueResponse("0,0");
+        var ops = new SdCardOperations(host);
+        host.AfterExchangeSetup = index =>
+        {
+            // Exchange 2 is the first poll: the reconnect lands while it is out, so its idle
+            // reply is the replacement board's.
+            if (index == 2)
+            {
+                ops.OnConnectionEnded();
+            }
+        };
+
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(() => ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget));
+
+        Assert.DoesNotContain("send:" + DisableSd, host.Calls);
+        Assert.DoesNotContain("send:" + EnableLan, host.Calls);
+        Assert.Equal(0, host.StartStreamingCallCount);
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_ConnectionReplacedDuringThePollDelay_SendsNoStatusQueryToTheReplacement()
+    {
+        var clock = new FakeTimeProvider();
+        var host = FormatHost();
+        host.TimeProvider = clock;
+        host.EnqueueResponse("1,25");
+        var ops = new SdCardOperations(host);
+
+        var format = ops.FormatSdCardAsync();
+        Assert.False(format.IsCompleted);
+        ops.OnConnectionEnded();
+        clock.Advance(TimeSpan.FromMilliseconds(500));
+
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(() => format.WaitAsync(ParkedTestBudget));
+
+        Assert.Equal(1, host.ExchangeCount);
+        Assert.DoesNotContain("send:" + DisableSd, host.Calls);
     }
 
     [Fact]
