@@ -2269,6 +2269,7 @@ public partial class SdCardOperationsCollaboratorTests
         // SD:ENAble 0 and LAN:ENAbled 1 went to the replacement before the retry was refused.
         using var cts = new CancellationTokenSource();
         var host = FormatHost();
+        host.Metadata = new DeviceMetadata { SerialNumber = "1001" };
         host.IsStreaming = true;
         host.TimeProvider = new FakeTimeProvider();
         host.EnqueueResponse("1,0");
@@ -2278,6 +2279,7 @@ public partial class SdCardOperationsCollaboratorTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => ops.FormatSdCardAsync(cts.Token).WaitAsync(ParkedTestBudget));
 
+        // The reconnect is to the same board (serial 1001), so its later status check stays.
         host.TimeProvider = new SkippingTimeProvider();
         host.AfterExchangeSetup = _ =>
         {
@@ -3894,7 +3896,7 @@ public partial class SdCardOperationsCollaboratorTests
         }
 
         // Outside the SD block's remit — reaching for any of these is a regression, not a refinement.
-        public DeviceMetadata Metadata => throw new NotSupportedException();
+        public DeviceMetadata Metadata { get; set; } = new();
 
         public void UpdateMetadata(Func<DeviceMetadata, DeviceMetadata> change) => throw new NotSupportedException();
         public long ChannelStateVersion => throw new NotSupportedException();

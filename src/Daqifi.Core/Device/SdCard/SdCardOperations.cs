@@ -371,7 +371,9 @@ internal sealed class SdCardOperations
     /// <summary>
     /// Called by the device when its connection ends. A format left
     /// <see cref="SdBusMode.FormatUnfinished"/> stays so, and the next SD operation still asks
-    /// whether it is over, but the stream it paused belonged to the connection that ended.
+    /// whether it is over if the board then up is the one that was formatting
+    /// (<see cref="ResolveUnfinishedFormatAsync"/>), but the stream it paused belonged to the
+    /// connection that ended.
     /// </summary>
     internal void OnConnectionEnded() => Interlocked.Increment(ref _connectionGeneration);
 
@@ -2255,6 +2257,10 @@ internal sealed class SdCardOperations
 
         _host.EnsureConnected();
 
+        // The board this format is for, kept with an unfinished format so a later connection to
+        // a different board is never handed its cleanup (owner review on #1138).
+        var board = _host.Metadata.SerialNumber;
+
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -2352,6 +2358,8 @@ internal sealed class SdCardOperations
                 // while the card formats, so the card stays claimed and the stream stays stopped
                 // until a later SD operation sees the format over (ResolveUnfinishedFormatAsync).
                 Volatile.Write(ref _unfinishedFormatPausedStreamOn, wasStreaming ? connection : 0);
+                Volatile.Write(ref _unfinishedFormatOn, connection);
+                Volatile.Write(ref _unfinishedFormatBoard, board);
                 MoveBusMode(SdBusMode.Formatting, SdBusMode.FormatUnfinished);
             }
         }
@@ -2388,11 +2396,30 @@ internal sealed class SdCardOperations
     private int _unfinishedFormatPausedStreamOn;
 
     /// <summary>
+    /// The connection (<see cref="_connectionGeneration"/>) an unfinished format
+    /// (<see cref="SdBusMode.FormatUnfinished"/>) was sent on.
+    /// </summary>
+    private int _unfinishedFormatOn;
+
+    /// <summary>
+    /// The serial number of the board an unfinished format (<see cref="SdBusMode.FormatUnfinished"/>)
+    /// was sent to, empty when the board had not reported one.
+    /// </summary>
+    private string? _unfinishedFormatBoard;
+
+    /// <summary>
     /// When a format call ended with the device possibly still formatting
     /// (<see cref="SdBusMode.FormatUnfinished"/>), asks <c>SYSTem:STORage:SD:FORmat?</c> once. If
     /// the format is over, hands the bus back and resumes the stream that format had silenced;
     /// otherwise the card stays claimed, and the caller's <see cref="IsBusHeld"/> guard refuses.
     /// </summary>
+    /// <remarks>
+    /// On a later connection the check only goes ahead when that connection is to the same board,
+    /// identified by its serial number. A different board, or one that cannot be identified,
+    /// never owned the format: the claim is released locally and that board is sent nothing, so
+    /// a status query, an SD disable or a LAN enable never interrupts what it is doing (owner
+    /// review on #1138).
+    /// </remarks>
     private async Task ResolveUnfinishedFormatAsync(CancellationToken cancellationToken)
     {
         // Taken back to Formatting while asking, so a second caller arriving meanwhile is refused
@@ -2406,6 +2433,16 @@ internal sealed class SdCardOperations
         // taken as an answer, and the hand-back only goes to this connection (owner review on
         // #1138): the card stays claimed, and the next SD operation asks the board then up.
         var queriedOn = Volatile.Read(ref _connectionGeneration);
+
+        if (queriedOn != Volatile.Read(ref _unfinishedFormatOn)
+            && !IsBoardUp(Volatile.Read(ref _unfinishedFormatBoard)))
+        {
+            // A reconnect to a board that did not own the format: release the claim, send nothing.
+            Interlocked.Exchange(ref _unfinishedFormatPausedStreamOn, 0);
+            MoveBusMode(SdBusMode.Formatting, SdBusMode.LanActive);
+            return;
+        }
+
         var formatOver = false;
         try
         {
@@ -2434,6 +2471,11 @@ internal sealed class SdCardOperations
             }
         }
     }
+
+    /// <summary>True when the board now up reports <paramref name="serialNumber"/>, and that is a real serial number.</summary>
+    private bool IsBoardUp(string? serialNumber) =>
+        !string.IsNullOrEmpty(serialNumber)
+        && string.Equals(serialNumber, _host.Metadata.SerialNumber, StringComparison.Ordinal);
 
     /// <summary>True when the reply's last error is <c>-113</c>: the device does not know the query.</summary>
     private static bool IsUndefinedHeaderReply(IReadOnlyList<string> reply) =>
