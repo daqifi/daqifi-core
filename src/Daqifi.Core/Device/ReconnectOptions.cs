@@ -115,27 +115,24 @@ public class ReconnectOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// When <c>true</c>, each attempt compares the <see cref="DeviceIdentity"/> the device reports
-    /// after it is re-initialized with the identity the session had when the connection dropped,
-    /// <em>before</em> the session is restored. A device that is not the same unit — another board
-    /// plugged into the same USB port, say — fails the attempt with a
-    /// <see cref="DeviceIdentityMismatchException"/>: its channels are not configured and no stream
-    /// is started on it. The loop then goes on to its next attempt, so putting the right board
-    /// back still recovers, and if the attempts run out, <see cref="DaqifiDevice.ReconnectFailed"/>
-    /// carries the mismatch as its last error.
+    /// When <c>true</c>, each attempt first asks the board that answers which unit it is — a status
+    /// request and nothing else — and compares that <see cref="DeviceIdentity"/> with the identity
+    /// the session had when the connection dropped, <em>before</em> it initializes the board. A
+    /// board that is not the same unit — another board plugged into the same USB port, say — fails
+    /// the attempt with a <see cref="DeviceIdentityMismatchException"/> and is left as it was: its
+    /// stream is not stopped, its power state and stream format are not changed, the lost session's
+    /// channels are not configured on it, and <see cref="DaqifiDevice.Metadata"/> still describes
+    /// the lost board. The loop then goes on to its next attempt, so putting the right board back
+    /// still recovers, and if the attempts run out, <see cref="DaqifiDevice.ReconnectFailed"/>
+    /// carries the mismatch as its last error. A board that sends no status at all fails the
+    /// attempt with a <see cref="TimeoutException"/>.
     /// </para>
     /// <para>
     /// The comparison follows <see cref="DeviceIdentity.Matches"/>: the serial number decides when
-    /// both sides report one, then the MAC address. It fails closed. If the session's identity was
-    /// never known (the device was not initialized before the drop), or the device that answers
-    /// reports no identity at all, the attempt fails rather than taking an unverified device for
-    /// the lost one.
-    /// </para>
-    /// <para>
-    /// The identity is only known once the device has answered, so a refused board has already
-    /// been through the initialization handshake: until the right board is back,
-    /// <see cref="DaqifiDevice.Metadata"/> and the channel list describe the board that was
-    /// refused.
+    /// both sides report one, then the MAC address, with the firmware's all-zero placeholder MAC
+    /// counting as none. It fails closed. If the session's identity was never known (the device
+    /// was not initialized before the drop), or the board that answers reports no identity, the
+    /// attempt fails rather than taking an unverified board for the lost one.
     /// </para>
     /// </remarks>
     public bool RequireSameIdentity { get; set; }
@@ -150,16 +147,20 @@ public class ReconnectOptions
     /// Unplugging a board removes its serial port from the system, and plugging it back in can
     /// take far longer to bring the port back than the backoff ladder lasts. With a wait set, an
     /// attempt that finds the port gone does not try to open it and fail: it waits for the port to
-    /// be listed again, then connects. Waiting does not use up attempts, so
-    /// <see cref="MaximumAttempts"/> counts only attempts made on a port that is there.
+    /// be listed again, then runs its backoff delay and connects. Waiting does not use up attempts,
+    /// and neither does an attempt that fails because the port vanished under it (the system can
+    /// report the drop before it removes the port), so <see cref="MaximumAttempts"/> counts only
+    /// attempts made on a port that is there.
     /// </para>
     /// <para>
     /// The wait is one budget for the whole loop, counted from the drop. If the port is still gone
     /// when it runs out, the loop gives up and reports a <see cref="TimeoutException"/> as the last
-    /// error. It has no effect on a transport whose endpoint cannot be observed — a WiFi (TCP)
-    /// connection, or a serial port the system lists under a different name — where attempts run
-    /// as if no wait were set. Pair it with <see cref="RequireSameIdentity"/> so that the board
-    /// that comes back on the port is checked to be the one that left.
+    /// error. It has no effect where the port cannot be observed — a WiFi (TCP) connection, a serial
+    /// port the system lists under another spelling, or one whose presence check is off
+    /// (<see cref="Communication.Transport.SerialTransportOptions.LivenessCheckInterval"/> zero) —
+    /// and attempts there run as if no wait were set. Pair it with
+    /// <see cref="RequireSameIdentity"/> so that the board that comes back on the port is checked
+    /// to be the one that left.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is negative.</exception>

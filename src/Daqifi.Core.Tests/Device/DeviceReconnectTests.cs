@@ -702,105 +702,6 @@ public class DeviceReconnectTests
 
     #endregion
 
-    #region The board that comes back (issue #1110)
-
-    private const ulong LostBoardSerial = 9090539562006014104;
-    private const ulong OtherBoardSerial = 1234567890;
-
-    [Fact]
-    public async Task WithRequireSameIdentity_TheSameBoardComingBackIsReconnectedOnce()
-    {
-        using var transport = new ScriptedReconnectTransport();
-        using var device = new ScriptedStreamingDevice("Replugged Device", transport)
-        {
-            SerialNumberOnInitialize = _ => LostBoardSerial,
-        };
-        var policy = FastPolicy();
-        policy.RequireSameIdentity = true;
-        device.ReconnectOptions = policy;
-
-        ConnectAndInitialize(device);
-        device.EnableChannel(device.Channels.First(c => c.Type == ChannelType.Analog));
-        device.StartStreaming();
-
-        var reconnected = WaitFor<ReconnectedEventArgs>(h => device.Reconnected += h);
-        device.ClearSentCommands();
-
-        transport.SimulateDrop();
-        var result = await reconnected;
-
-        Assert.Equal(1, result.AttemptNumber);
-        Assert.True(result.StreamingResumed);
-        Assert.Equal(DeviceState.Connected, device.State);
-        Assert.Contains("ENAble:VOLTage:DC 1", device.SentCommands);
-    }
-
-    [Fact]
-    public async Task WithRequireSameIdentity_AnotherBoardOnThePortIsRefusedAndNeverConfigured()
-    {
-        // A different board answers on the port from the first reconnect on. It must not be
-        // taken for the lost one, nor be given the lost session's channels and stream.
-        using var transport = new ScriptedReconnectTransport();
-        using var device = new ScriptedStreamingDevice("Swapped Device", transport)
-        {
-            SerialNumberOnInitialize = attempt => attempt == 1 ? LostBoardSerial : OtherBoardSerial,
-        };
-        var policy = FastPolicy(maxAttempts: 2);
-        policy.RequireSameIdentity = true;
-        device.ReconnectOptions = policy;
-
-        ConnectAndInitialize(device);
-        device.EnableChannel(device.Channels.First(c => c.Type == ChannelType.Analog));
-        device.StartStreaming();
-
-        var reconnectedCount = 0;
-        device.Reconnected += (_, _) => Interlocked.Increment(ref reconnectedCount);
-        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
-        device.ClearSentCommands();
-
-        transport.SimulateDrop();
-        var result = await failed;
-
-        Assert.False(result.WasCanceled);
-        Assert.Equal(2, result.AttemptsMade);
-        var mismatch = Assert.IsType<DeviceIdentityMismatchException>(result.LastError);
-        Assert.Equal(LostBoardSerial.ToString(), mismatch.ExpectedIdentity.SerialNumber);
-        Assert.Equal(OtherBoardSerial.ToString(), mismatch.ActualIdentity.SerialNumber);
-
-        Assert.Equal(0, Volatile.Read(ref reconnectedCount));
-        Assert.Equal(DeviceState.Failed, device.State);
-        Assert.Equal(3, device.InitializeCount);
-        Assert.DoesNotContain(device.SentCommands, c => c.StartsWith("ENAble:VOLTage:DC", StringComparison.Ordinal));
-        Assert.DoesNotContain(device.SentCommands, c => c.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task WithRequireSameIdentity_ABoardWhoseStatusOmitsItsSerial_DoesNotInheritTheLostOne()
-    {
-        // A status with serial number 0 leaves Metadata's serial as it was, so the device keeps
-        // describing the lost board. The check reads what this connection reported instead.
-        using var transport = new ScriptedReconnectTransport();
-        using var device = new ScriptedStreamingDevice("Anonymous Device", transport)
-        {
-            SerialNumberOnInitialize = attempt => attempt == 1 ? LostBoardSerial : 0,
-        };
-        var policy = FastPolicy(maxAttempts: 1);
-        policy.RequireSameIdentity = true;
-        device.ReconnectOptions = policy;
-
-        ConnectAndInitialize(device);
-
-        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
-        transport.SimulateDrop();
-        var result = await failed;
-
-        var mismatch = Assert.IsType<DeviceIdentityMismatchException>(result.LastError);
-        Assert.True(mismatch.ActualIdentity.IsEmpty);
-        Assert.Equal(LostBoardSerial.ToString(), device.Metadata.SerialNumber);
-    }
-
-    #endregion
-
     #region Giving up
 
     [Fact]
@@ -1914,12 +1815,6 @@ public class DeviceReconnectTests
         /// </summary>
         public Func<int, Exception?>? InitializeFailure { get; set; }
 
-        /// <summary>
-        /// When set, the serial number the board reports on each 1-based initialization, so a
-        /// test can put a different board on the port for a reconnect (issue #1110).
-        /// </summary>
-        public Func<int, ulong>? SerialNumberOnInitialize { get; set; }
-
         public int InitializeCount => Volatile.Read(ref _initializeCount);
 
         /// <summary>
@@ -1994,18 +1889,7 @@ public class DeviceReconnectTests
                 return Task.FromException(failure);
             }
 
-            if (SerialNumberOnInitialize?.Invoke(attempt) is { } serialNumber)
-            {
-                // Through the full status path, as a real initialization delivers it, so the
-                // device records which board answered (issue #1110).
-                var status = BuildStatusMessage();
-                status.DeviceSn = serialNumber;
-                OnStatusMessageReceived(status);
-            }
-            else
-            {
-                PopulateChannelsFromStatus(BuildStatusMessage());
-            }
+            PopulateChannelsFromStatus(BuildStatusMessage());
 
             // Where the real initialization reads it: after the channels, before the session is
             // restored.

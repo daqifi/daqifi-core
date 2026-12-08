@@ -2,6 +2,7 @@ using Daqifi.Core.Device;
 using Daqifi.Core.Device.Internal;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Daqifi.Core.Tests.Device.Internal;
 
@@ -22,13 +23,15 @@ public class ReconnectSupervisorReplugTests
     [Fact]
     public async Task TheSameBoardComingBack_IsReconnected()
     {
-        var host = new ReplugHost(LostBoard) { BoardOnConnect = _ => LostBoard };
+        var host = new ReplugHost(LostBoard) { BoardOnConnect = _ => LostBoard, ExpectIdentityReadFirst = true };
         var supervisor = NewSupervisor(host, requireSameIdentity: true);
 
         supervisor.BeginIfEnabled(supervisor.PrepareForDrop());
 
         var reconnected = await host.Reconnected.Task.WaitAsync(EventTimeout);
         Assert.Equal(1, reconnected.AttemptNumber);
+        Assert.Equal(1, host.IdentityReads);
+        Assert.Equal(1, host.InitializeCount);
         Assert.Equal(1, host.RestoreCount);
         Assert.False(host.Failed.Task.IsCompleted);
     }
@@ -51,8 +54,9 @@ public class ReconnectSupervisorReplugTests
         Assert.Equal("FakeNq1", mismatch.DeviceName);
         Assert.Contains("1234567890", mismatch.Message);
 
-        // The lost session's channels and stream never went onto the other board, and the
+        // The other board was never initialized, so nothing on it was changed, and the
         // connection to it was closed rather than left up behind the terminal state.
+        Assert.Equal(0, host.InitializeCount);
         Assert.Equal(0, host.RestoreCount);
         Assert.False(host.Reconnected.Task.IsCompleted);
         Assert.Equal(DeviceState.Failed, host.LastDisconnectState);
@@ -228,6 +232,93 @@ public class ReconnectSupervisorReplugTests
     }
 
     [Fact]
+    public async Task APortThatStaysGone_EndsTheLoopAtTheDeadline_NotAfterTheBackoff()
+    {
+        // The backoff (1 s) is longer than the whole replug budget (60 ms). Waiting for the port
+        // first means the deadline is what ends the loop.
+        var clock = new FakeTimeProvider();
+        var host = new ReplugHost(LostBoard)
+        {
+            BoardOnConnect = _ => LostBoard,
+            Presence = _ => false,
+            Clock = clock,
+        };
+        var supervisor = new ReconnectSupervisor(host)
+        {
+            Options = new ReconnectOptions
+            {
+                Enabled = true,
+                MaximumAttempts = 3,
+                InitialDelay = TimeSpan.FromSeconds(1),
+                RequireSameIdentity = true,
+                ReplugTimeout = TimeSpan.FromMilliseconds(60),
+            },
+        };
+        var startedAt = clock.GetUtcNow();
+
+        supervisor.BeginIfEnabled(supervisor.PrepareForDrop());
+
+        var deadline = DateTime.UtcNow + EventTimeout;
+        while (!host.Failed.Task.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(10));
+            await Task.Delay(5);
+        }
+
+        var failed = await host.Failed.Task.WaitAsync(EventTimeout);
+        Assert.IsType<TimeoutException>(failed.LastError);
+        Assert.Equal(0, host.ConnectCount);
+        Assert.True(
+            clock.GetUtcNow() - startedAt < TimeSpan.FromSeconds(1),
+            $"gave up {(clock.GetUtcNow() - startedAt).TotalMilliseconds} ms after the drop");
+    }
+
+    [Fact]
+    public async Task APortThatVanishesDuringTheLastAttempt_IsStillWaitedFor()
+    {
+        // The system reported the drop before it removed the port: it is listed at the first
+        // look, gone by the open, then back. The failed open never reached a board, so it does
+        // not use up the only attempt.
+        var host = new ReplugHost(LostBoard)
+        {
+            BoardOnConnect = _ => LostBoard,
+            ConnectFailure = attempt => attempt == 1 ? new IOException("the port is gone") : null,
+            Presence = probe => probe switch
+            {
+                1 => true,   // before the first open
+                2 or 3 => false, // after it failed, and the next look
+                _ => true,
+            },
+        };
+        var supervisor = NewSupervisor(host, requireSameIdentity: true, maxAttempts: 1, replugTimeout: TimeSpan.FromSeconds(30));
+
+        supervisor.BeginIfEnabled(supervisor.PrepareForDrop());
+
+        var reconnected = await host.Reconnected.Task.WaitAsync(EventTimeout);
+        Assert.Equal(1, reconnected.AttemptNumber);
+        Assert.Equal(2, host.ConnectCount);
+        Assert.False(host.Failed.Task.IsCompleted);
+    }
+
+    [Fact]
+    public async Task AFailureOnAPortThatIsStillThere_StillUsesUpTheAttempt()
+    {
+        var host = new ReplugHost(LostBoard)
+        {
+            BoardOnConnect = _ => LostBoard,
+            ConnectFailure = _ => new IOException("the board did not answer"),
+            Presence = _ => true,
+        };
+        var supervisor = NewSupervisor(host, requireSameIdentity: true, maxAttempts: 2, replugTimeout: TimeSpan.FromSeconds(30));
+
+        supervisor.BeginIfEnabled(supervisor.PrepareForDrop());
+
+        var failed = await host.Failed.Task.WaitAsync(EventTimeout);
+        Assert.Equal(2, failed.AttemptsMade);
+        Assert.Equal(2, host.ConnectCount);
+    }
+
+    [Fact]
     public async Task CancellingWhileWaitingForThePort_StopsTheLoopAsCancelled()
     {
         var host = new ReplugHost(LostBoard)
@@ -278,7 +369,8 @@ public class ReconnectSupervisorReplugTests
     {
         private readonly List<ReconnectAttemptEventArgs> _attempts = new();
         private DeviceIdentity _current = identityBeforeDrop;
-        private DeviceIdentity _reported = DeviceIdentity.Empty;
+        private int _identityReads;
+        private int _initializeCount;
         private int _connectCount;
         private int _probeCount;
         private int _probeCountAtFirstConnect = -1;
@@ -289,18 +381,30 @@ public class ReconnectSupervisorReplugTests
         /// <summary>The board each 1-based connect reaches.</summary>
         public Func<int, DeviceIdentity> BoardOnConnect { get; init; } = _ => DeviceIdentity.Empty;
 
+        /// <summary>What each 1-based connect throws, if anything.</summary>
+        public Func<int, Exception?>? ConnectFailure { get; init; }
+
         /// <summary>
-        /// Whether the board a connect reached becomes what the device describes, as initializing
-        /// a real one rewrites its metadata.
+        /// Whether the board a connect reached becomes what the device describes, as anything that
+        /// rewrote the metadata from it would.
         /// </summary>
         public bool ConnectedBoardBecomesCurrent { get; init; }
+
+        /// <summary>Whether an initialization with no identity read before it is a failure.</summary>
+        public bool ExpectIdentityReadFirst { get; init; }
 
         /// <summary>The port's presence at each 1-based look.</summary>
         public Func<int, bool?> Presence { get; init; } = _ => true;
 
         public Action<int>? OnProbe { get; set; }
 
+        public TimeProvider Clock { get; init; } = TimeProvider.System;
+
         public int ConnectCount => Volatile.Read(ref _connectCount);
+
+        public int InitializeCount => Volatile.Read(ref _initializeCount);
+
+        public int IdentityReads => Volatile.Read(ref _identityReads);
 
         public int ProbeCount => Volatile.Read(ref _probeCount);
 
@@ -340,7 +444,7 @@ public class ReconnectSupervisorReplugTests
 
         public string Name => "FakeNq1";
 
-        public TimeProvider TimeProvider => TimeProvider.System;
+        public TimeProvider TimeProvider => Clock;
 
         public DeviceState State => DeviceState.Lost;
 
@@ -354,7 +458,17 @@ public class ReconnectSupervisorReplugTests
 
         public DeviceIdentity CurrentIdentity => Volatile.Read(ref _current);
 
-        public DeviceIdentity IdentityReportedSinceConnect => Volatile.Read(ref _reported);
+        public Task<DeviceIdentity> ReadIdentityAsync(CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _identityReads);
+            var board = BoardOnConnect(ConnectCount);
+            if (ConnectedBoardBecomesCurrent)
+            {
+                Volatile.Write(ref _current, board);
+            }
+
+            return Task.FromResult(board);
+        }
 
         public bool? IsEndpointPresent()
         {
@@ -365,23 +479,28 @@ public class ReconnectSupervisorReplugTests
 
         public void ConnectCore()
         {
-            Volatile.Write(ref _reported, DeviceIdentity.Empty);
             var attempt = Interlocked.Increment(ref _connectCount);
             Interlocked.CompareExchange(ref _probeCountAtFirstConnect, ProbeCount, -1);
-
-            // What the board says when it is initialized.
-            var board = BoardOnConnect(attempt);
-            Volatile.Write(ref _reported, board);
-            if (ConnectedBoardBecomesCurrent)
+            if (ConnectFailure?.Invoke(attempt) is { } failure)
             {
-                Volatile.Write(ref _current, board);
+                throw failure;
             }
         }
 
         public void DisconnectCore(DeviceState finalState) =>
             Volatile.Write(ref _lastDisconnectState, (int)finalState);
 
-        public Task InitializeAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task InitializeAsync(CancellationToken cancellationToken)
+        {
+            // Initialization must never run before the identity has been read.
+            if (Volatile.Read(ref _identityReads) == 0 && ExpectIdentityReadFirst)
+            {
+                throw new InvalidOperationException("initialized before the board was identified");
+            }
+
+            Interlocked.Increment(ref _initializeCount);
+            return Task.CompletedTask;
+        }
 
         public void CaptureSessionSnapshot()
         {

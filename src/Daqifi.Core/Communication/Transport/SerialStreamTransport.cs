@@ -729,6 +729,8 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
             return;
         }
 
+        _portPresenceConfirmed = true;
+
         _watchdog.StartPresencePolling(
             IsPortPresent,
             $"Serial port {_portName} is no longer present; the device appears to have been disconnected.",
@@ -736,12 +738,26 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     }
 
     /// <summary>
-    /// Observes whether the port exists, for classifying a failed open and for a reconnect waiting
-    /// for an unplugged port to come back (issue #1110). Returns <c>null</c> when the probe could
-    /// not answer — a failure to observe is not evidence of absence, and reporting it as absence
-    /// would turn an unrelated connect failure into a bogus "port was not found".
+    /// Set once the probe has seen this port present while it was open, which is what proves the
+    /// probe can see it at all. Never cleared: the port name does not change.
     /// </summary>
-    internal bool? TryObservePortPresence()
+    private volatile bool _portPresenceConfirmed;
+
+    /// <summary>
+    /// Observes whether the port exists, for a reconnect waiting for an unplugged port to come
+    /// back (issue #1110). <c>null</c> — no evidence either way — unless the probe has seen this
+    /// port present while it was open: a platform that lists the port under another spelling would
+    /// otherwise read as "gone" forever and hold the reconnect to its deadline for nothing.
+    /// </summary>
+    internal bool? TryObserveReturningPort() =>
+        _portPresenceConfirmed ? TryObservePortPresence() : null;
+
+    /// <summary>
+    /// Observes whether the port exists, for classifying a failed open. Returns <c>null</c> when
+    /// the probe could not answer — a failure to observe is not evidence of absence, and reporting
+    /// it as absence would turn an unrelated connect failure into a bogus "port was not found".
+    /// </summary>
+    private bool? TryObservePortPresence()
     {
         try
         {

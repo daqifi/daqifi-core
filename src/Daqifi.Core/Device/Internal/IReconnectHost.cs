@@ -69,11 +69,15 @@ internal interface IReconnectHost
     DeviceIdentity CurrentIdentity { get; }
 
     /// <summary>
-    /// The identity reported by the status messages received since the last
-    /// <see cref="ConnectCore"/>, from those messages' own fields only — nothing inherited from an
-    /// earlier connection — or <see cref="DeviceIdentity.Empty"/> when none has arrived.
+    /// Asks the board on a freshly opened transport which unit it is, without changing anything on
+    /// it: no stream stop, no power or format command, no channel or metadata update. Only the
+    /// status request goes out, and the reply is read from that message's own fields, so nothing
+    /// is inherited from an earlier connection. <see cref="DeviceIdentity.Empty"/> when the board
+    /// answered but reported no identity.
     /// </summary>
-    DeviceIdentity IdentityReportedSinceConnect { get; }
+    /// <exception cref="TimeoutException">The board sent no status in time.</exception>
+    /// <exception cref="OperationCanceledException">The loop was cancelled.</exception>
+    Task<DeviceIdentity> ReadIdentityAsync(CancellationToken cancellationToken);
 
     /// <summary>
     /// Whether the transport's endpoint is present on the system right now: <c>true</c> or
@@ -84,8 +88,7 @@ internal interface IReconnectHost
 
     /// <summary>
     /// Opens the transport and starts the pumps, without the supersede step a caller's
-    /// <c>Connect()</c> performs — the loop must not cancel itself. Also forgets
-    /// <see cref="IdentityReportedSinceConnect"/>, so only the new connection's reports count.
+    /// <c>Connect()</c> performs — the loop must not cancel itself.
     /// </summary>
     void ConnectCore();
 

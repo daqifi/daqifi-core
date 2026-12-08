@@ -305,20 +305,12 @@ internal sealed class ReconnectSupervisor
                 // asked for this teardown.
                 _host.DisconnectCore(DeviceState.Retrying);
 
-                if (delay > TimeSpan.Zero)
-                {
-                    await Task.Delay(delay, clock, cancellationToken).ConfigureAwait(false);
-                }
-
-                if (IsSessionStale(epoch))
-                {
-                    ReportReconnectStopped(epoch, attempt, lastError, wasCanceled: true);
-                    return;
-                }
-
                 // A USB board that was unplugged takes its serial port with it. With a replug
                 // wait set, an attempt does not try to open a port that is not there; it waits
                 // for the port to come back, on one budget counted from the drop (issue #1110).
+                // Before the backoff, not after it, so a port that stays gone ends the loop at the
+                // deadline rather than a whole backoff interval past it. Once the port is back the
+                // backoff still runs, which gives a board that has just enumerated time to boot.
                 if (options.ReplugTimeout > TimeSpan.Zero
                     && !await WaitForEndpointAsync(options.ReplugTimeout, startedAt, epoch, cancellationToken)
                         .ConfigureAwait(false))
@@ -330,6 +322,17 @@ internal sealed class ReconnectSupervisor
                     // This attempt only waited, so it is not counted as one made.
                     ReportReconnectStopped(epoch, attempt - 1, lastError, wasCanceled: false);
                     return;
+                }
+
+                if (IsSessionStale(epoch))
+                {
+                    ReportReconnectStopped(epoch, attempt, lastError, wasCanceled: true);
+                    return;
+                }
+
+                if (delay > TimeSpan.Zero)
+                {
+                    await Task.Delay(delay, clock, cancellationToken).ConfigureAwait(false);
                 }
 
                 if (IsSessionStale(epoch))
@@ -352,20 +355,20 @@ internal sealed class ReconnectSupervisor
                     return;
                 }
 
-                await _host.InitializeAsync(cancellationToken).ConfigureAwait(false);
-
-                // Before the restore, so a board that is not the lost one never has the lost
-                // session's channels configured or its stream started on it (issue #1110). A
-                // mismatch fails this attempt like any other failure; the next one may find the
-                // right board back on the port.
+                // Before initialization, which stops a running stream and sets the power state
+                // and stream format, so a board that is not the lost one is asked which unit it
+                // is and nothing else (issue #1110). A mismatch fails this attempt like any other
+                // failure; the next one may find the right board back on the port.
                 if (options.RequireSameIdentity)
                 {
-                    var reported = _host.IdentityReportedSinceConnect;
+                    var reported = await _host.ReadIdentityAsync(cancellationToken).ConfigureAwait(false);
                     if (!identityAtDrop.Matches(reported))
                     {
                         throw new DeviceIdentityMismatchException(_host.Name, identityAtDrop, reported);
                     }
                 }
+
+                await _host.InitializeAsync(cancellationToken).ConfigureAwait(false);
 
                 var streamingResumed = await _host.RestoreSessionSnapshotAsync(
                     options, cancellationToken).ConfigureAwait(false);
@@ -399,6 +402,20 @@ internal sealed class ReconnectSupervisor
                     attempt,
                     options.MaximumAttempts,
                     _host.Name));
+
+                // A port that was still listed when the attempt began can vanish under it: the
+                // system can report the drop before it removes the port. That attempt never
+                // reached a board, so with a replug wait set it does not count, and the next pass
+                // waits for the port within what is left of the budget instead of spending the
+                // last attempt on a port that is not there (issue #1110). Only inside the budget:
+                // past the deadline every failure counts, so a port that flickers cannot keep the
+                // loop alive.
+                if (options.ReplugTimeout > TimeSpan.Zero
+                    && clock.GetElapsedTime(startedAt) < options.ReplugTimeout
+                    && ObservedEndpointGone())
+                {
+                    attempt--;
+                }
             }
         }
 
@@ -430,7 +447,7 @@ internal sealed class ReconnectSupervisor
         {
             // Only a definite "absent" waits. A probe that cannot answer is no evidence the port
             // is gone, and treating it as gone would stall a reconnect that could have worked.
-            if (_host.IsEndpointPresent() != false || IsSessionStale(epoch))
+            if (!ObservedEndpointGone() || IsSessionStale(epoch))
             {
                 return true;
             }
@@ -452,6 +469,22 @@ internal sealed class ReconnectSupervisor
 
             var pause = remaining < EndpointPollInterval ? remaining : EndpointPollInterval;
             await Task.Delay(pause, clock, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Whether the transport's endpoint is definitely gone right now. A probe that cannot answer,
+    /// or throws, is no evidence of that.
+    /// </summary>
+    private bool ObservedEndpointGone()
+    {
+        try
+        {
+            return _host.IsEndpointPresent() == false;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
