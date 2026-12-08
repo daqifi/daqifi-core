@@ -40,6 +40,7 @@ public interface IDeviceDiagnostics
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>A task that represents the asynchronous operation.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="DeviceDiagnosticsException">Thrown when the device's error queue reports that it refused the command.</exception>
     Task ClearSystemLogAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -48,7 +49,7 @@ public interface IDeviceDiagnostics
     /// <param name="module">The module name (e.g. <c>STREAM</c>, <c>WIFI</c>, <c>SD</c>). Case-insensitive on the device.</param>
     /// <param name="level">The log level.</param>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
-    /// <returns>The level actually applied, as echoed by the device (may be capped by the module's ceiling).</returns>
+    /// <returns>The level actually applied, as read back from the device with <c>SYSTem:LOG:LEVel?</c> (may be capped by the module's ceiling).</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="System.ArgumentException">Thrown when <paramref name="module"/> is null, empty, or contains invalid characters.</exception>
     /// <exception cref="System.ArgumentOutOfRangeException">Thrown when <paramref name="level"/> is not a defined <see cref="DeviceLogLevel"/>.</exception>
