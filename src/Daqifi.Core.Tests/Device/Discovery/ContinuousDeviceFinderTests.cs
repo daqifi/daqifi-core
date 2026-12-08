@@ -609,6 +609,24 @@ public class ContinuousDeviceFinderTests
     }
 
     [Fact]
+    public void Reconcile_DeviceRenamedOnAStablePort_RaisesUpdated()
+    {
+        // Issue #1092. Over USB, Name is the part number, so a rename changes FriendlyName only.
+        // The update event must still report it, or a consumer's row keeps the old name.
+        using var finder = NewFinder(new StubDeviceFinder());
+        var updated = new List<DeviceUpdatedEventArgs>();
+        finder.DeviceUpdated += (_, e) => updated.Add(e);
+
+        finder.Reconcile(new[] { SerialRunning("SN-1", "3.8.0") with { FriendlyName = "Nyquist 1" } });
+        finder.Reconcile(new[] { SerialRunning("SN-1", "3.8.0") with { FriendlyName = "Bench rig" } });
+
+        var update = Assert.Single(updated);
+        Assert.Equal("Nyquist 1", update.PreviousDeviceInfo.FriendlyName);
+        Assert.Equal("Bench rig", update.DeviceInfo.FriendlyName);
+        Assert.Equal("Bench rig", finder.Devices[0].FriendlyName);
+    }
+
+    [Fact]
     public void Reconcile_SeveralDevicesChangeInOnePass_RaisesUpdatedForEachOne()
     {
         // One event per changed device, and nothing for the device that did not change.
