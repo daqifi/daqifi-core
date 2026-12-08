@@ -1360,6 +1360,19 @@ public static class ScpiMessageProducer
     }
 
     /// <summary>
+    /// Creates a query message that reads the runtime log level of every module.
+    /// </summary>
+    /// <remarks>
+    /// Answers one <c>MODULE: &lt;level&gt; (ceiling &lt;ceiling&gt;)</c> line per module — the same
+    /// shape <see cref="SetLogLevel"/>'s echo has today. Used to read a level back after setting it,
+    /// because the firmware is dropping that echo (daqifi-nyquist-firmware#1274). The no-argument
+    /// form is used rather than <c>SYSTem:LOG:LEVel? module</c> because only it reports the
+    /// ceiling.
+    /// Command: SYSTem:LOG:LEVel?
+    /// </remarks>
+    internal static IOutboundMessage<string> GetLogLevels { get; } = new ScpiMessage("SYSTem:LOG:LEVel?");
+
+    /// <summary>
     /// Creates a query message to read the device's recent SCPI command history.
     /// </summary>
     /// <remarks>

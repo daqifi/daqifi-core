@@ -79,7 +79,7 @@ public class DeviceDiagnosticsTests
     {
         var device = new TestableDiagnosticsDevice("TestDevice")
         {
-            CannedTextResponse = { "Log cleared" },
+            CannedTextResponse = { "Log cleared", "0,\"No error\"" },
         };
         device.Connect();
 
@@ -105,7 +105,7 @@ public class DeviceDiagnosticsTests
     {
         var device = new TestableDiagnosticsDevice("TestDevice")
         {
-            CannedTextResponse = { "STREAM: 2 (ceiling 3)" },
+            CannedTextResponse = { "STREAM: 2 (ceiling 3)", "0,\"No error\"" },
         };
         device.Connect();
 
@@ -186,7 +186,7 @@ public class DeviceDiagnosticsTests
     {
         var device = new TestableDiagnosticsDevice("TestDevice")
         {
-            CannedTextResponse = { "Added test log messages" },
+            CannedTextResponse = { "Added test log messages", "0,\"No error\"" },
         };
         device.Connect();
 
@@ -413,11 +413,11 @@ public class DeviceDiagnosticsTests
     [Fact]
     public async Task ClearSystemLogAsync_WhenTheAckIsCorrupted_DoesNotReportAFailure()
     {
-        // Deliberately NOT guarded: the reply is an ack, not a result. The command ran; failing it
-        // over a mangled ack would report a failure that did not happen.
+        // Deliberately NOT guarded: the reply is an ack, not a result. The error queue's verdict
+        // decides, and here it arrived intact.
         var device = new TestableDiagnosticsDevice("TestDevice")
         {
-            CannedTextResponse = { "\u0000Log cleared" },
+            CannedTextResponse = { "\u0000Log cleared", "0,\"No error\"" },
         };
         device.Connect();
 
@@ -431,7 +431,7 @@ public class DeviceDiagnosticsTests
     {
         var device = new TestableDiagnosticsDevice("TestDevice")
         {
-            CannedTextResponse = { "\u0000Added test log messages" },
+            CannedTextResponse = { "\u0000Added test log messages", "0,\"No error\"" },
         };
         device.Connect();
 

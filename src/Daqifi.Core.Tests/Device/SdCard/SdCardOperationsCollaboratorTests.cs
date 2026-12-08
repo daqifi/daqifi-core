@@ -46,7 +46,9 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 /// The fake host below throws <see cref="NotSupportedException"/> for every member outside this
 /// block's remit, so a change that reaches for the channels lock or the metadata fails loudly
 /// instead of passing quietly. The error-queue drain is in its remit since #959: a download that
-/// comes back empty on firmware v3.9.0+ reads the device's queued reason through it.
+/// comes back empty on firmware v3.9.0+ reads the device's queued reason through it. The channel
+/// snapshot is in it since #1100: an SD log start records the channel set and sets the digital
+/// port enable from it.
 /// </para>
 /// </remarks>
 public partial class SdCardOperationsCollaboratorTests
@@ -987,9 +989,12 @@ public partial class SdCardOperationsCollaboratorTests
         var start = ops.StartSdCardLoggingAsync("session.bin", cancellationToken: cts.Token);
         host.EnqueueResponse("1024");
 
+        // The start stops the live stream itself before it reads the error queue (#1086); what
+        // matters is that this call adds no stop of its own.
+        var sentByStart = host.Calls.Count;
         await ops.SetSdCardMinimumFreeSpaceAsync(1024);
 
-        Assert.DoesNotContain("send:SYSTem:StopStreamData", host.Calls);
+        Assert.DoesNotContain("send:SYSTem:StopStreamData", host.Calls.Skip(sentByStart));
 
         await cts.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start);
@@ -1311,10 +1316,19 @@ public partial class SdCardOperationsCollaboratorTests
     #region Start sequence cleanup and gating (#941)
 
     /// <summary>
-    /// The start sequence: five commands, each followed by a cancellable
-    /// spacing delay, then the start itself.
+    /// The start sequence on a device with digital channels: six commands (the digital port enable
+    /// is the sixth, #1100), each followed by a cancellable spacing delay, then the start itself.
     /// </summary>
-    private const int SpacedStartCommands = 5;
+    private const int SpacedStartCommands = 6;
+
+    /// <summary>A host whose device has described one analog and one digital channel, both off.</summary>
+    private static FakeHost HostWithChannels()
+    {
+        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
+        host.Channels.Add(new AnalogChannel(0));
+        host.Channels.Add(new DigitalChannel(0));
+        return host;
+    }
 
     [Theory]
     [InlineData(1)]
@@ -1322,6 +1336,7 @@ public partial class SdCardOperationsCollaboratorTests
     [InlineData(3)]
     [InlineData(4)]
     [InlineData(5)]
+    [InlineData(6)]
     public async Task StartSdCardLoggingAsync_CanceledAfterEachCommand_SendsTheStopSequenceAndThrows(
         int commandsBeforeCancel)
     {
@@ -1330,7 +1345,7 @@ public partial class SdCardOperationsCollaboratorTests
         // to the card in a text format — while Core reported an idle device.
         using var cts = new CancellationTokenSource();
         var sent = 0;
-        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
+        var host = HostWithChannels();
         host.AfterSend = _ =>
         {
             if (++sent == commandsBeforeCancel)
@@ -1343,9 +1358,11 @@ public partial class SdCardOperationsCollaboratorTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => ops.StartSdCardLoggingAsync("data.csv", format: SdCardLogFormat.Csv, cts.Token));
 
+        // The drain that empties the error queue comes before the first command (#1086).
         var calls = host.Calls;
-        Assert.Equal(commandsBeforeCancel + StopSequence.Length, calls.Count);
-        Assert.Equal(StopSequence, calls.Skip(commandsBeforeCancel));
+        Assert.Equal("drain", calls[0]);
+        Assert.Equal(1 + commandsBeforeCancel + StopSequence.Length, calls.Count);
+        Assert.Equal(StopSequence, calls.Skip(1 + commandsBeforeCancel));
         Assert.DoesNotContain(calls, c => c.StartsWith("send:SYSTem:StartStreamData", StringComparison.Ordinal));
         Assert.False(host.IsLoggingToSdCard);
         Assert.False(host.IsStreaming);
@@ -1355,13 +1372,15 @@ public partial class SdCardOperationsCollaboratorTests
     public async Task StartSequence_HasTheNumberOfSpacedCommandsTheCancellationTheoryCovers()
     {
         // Keeps the theory above honest: if a command is added to the sequence, the theory must
-        // gain a case for cancelling after it.
-        var host = new FakeHost { TimeProvider = new NoWaitTimeProvider() };
+        // gain a case for cancelling after it. The two drains around the sequence are not sends.
+        var host = HostWithChannels();
         var ops = new SdCardOperations(host);
 
         await ops.StartSdCardLoggingAsync("data.bin");
 
-        Assert.Equal(SpacedStartCommands + 1, host.Calls.Count);
+        var calls = host.Calls;
+        Assert.Equal(SpacedStartCommands + 1, calls.Count(c => c.StartsWith("send:", StringComparison.Ordinal)));
+        Assert.Equal(SpacedStartCommands + 3, calls.Count);
     }
 
     [Theory]
@@ -1409,7 +1428,7 @@ public partial class SdCardOperationsCollaboratorTests
             () => ops.StartSdCardLoggingAsync("data.bin"));
 
         Assert.Same(failure, thrown);
-        Assert.Equal(new[] { "send:" + DisableLan }, host.Calls);
+        Assert.Equal(new[] { "drain", "send:" + DisableLan }, host.Calls);
 
         host.AfterSend = null;
         host.ThrowOnEverySend = null;
@@ -1432,7 +1451,7 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.False(start.IsCompleted);
         Assert.False(host.IsLoggingToSdCard);
         var sentByStart = host.Calls;
-        Assert.Equal(new[] { "send:" + DisableLan }, sentByStart);
+        Assert.Equal(new[] { "drain", "send:" + DisableLan }, sentByStart);
 
         // Bounded, because an operation that is wrongly admitted parks on the same stopped
         // clock: the bound turns that regression into a failure rather than a hung run.
@@ -1644,8 +1663,11 @@ public partial class SdCardOperationsCollaboratorTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => ops.StartSdCardLoggingAsync("data.bin", cancellationToken: cts.Token));
 
+        // The start stops the live stream itself before it reads the error queue (#1086).
         Assert.Equal(
-            new[] { "send:" + DisableLan }.Concat(StopSequence).Append("send:SYSTem:StartStreamData 100"),
+            new[] { "send:" + StopStreaming, "drain", "send:" + DisableLan }
+                .Concat(StopSequence)
+                .Append("send:SYSTem:StartStreamData 100"),
             host.Calls);
         Assert.Equal(1, host.StartStreamingCallCount);
         Assert.True(host.IsStreaming);
@@ -3297,7 +3319,15 @@ public partial class SdCardOperationsCollaboratorTests
             IsStreaming = true;
         }
         public void Disconnect() => throw new NotSupportedException();
-        public IReadOnlyList<IChannel> SnapshotChannels() => throw new NotSupportedException();
+
+        /// <summary>
+        /// The device's channels, as <see cref="SnapshotChannels"/> hands them out. The SD log start
+        /// reads them for the channel set it records and the digital port enable it sends (#1100).
+        /// Empty by default: a device that has not described its channels yet.
+        /// </summary>
+        public List<IChannel> Channels { get; } = new();
+
+        public IReadOnlyList<IChannel> SnapshotChannels() => Channels.ToArray();
         public void WithChannelsLock(Action action) => throw new NotSupportedException();
 
         /// <summary>
@@ -3316,15 +3346,27 @@ public partial class SdCardOperationsCollaboratorTests
         /// </summary>
         public HashSet<int> DrainsThatStopEarly { get; } = new();
 
+        /// <summary>
+        /// The drains (1-based, in order) the device answers but whose reply is lost: the device
+        /// takes everything off the queue, and the drain reads nothing and reports that it did not
+        /// reach "No error".
+        /// </summary>
+        public HashSet<int> DrainsThatEmptyTheQueueAndLoseTheReply { get; } = new();
+
         /// <summary>The read cap each drain asked for, in order.</summary>
         public List<int> DrainCaps { get; } = new();
 
+        /// <summary>The wait for the first reply each drain asked for, in order.</summary>
+        public List<TimeSpan?> DrainFirstResponseTimeouts { get; } = new();
+
         public Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(
             int maxIterations,
+            TimeSpan? firstResponseTimeout,
             CancellationToken cancellationToken = default)
         {
             Record("drain");
             DrainCaps.Add(maxIterations);
+            DrainFirstResponseTimeouts.Add(firstResponseTimeout);
 
             if (ThrowOnDrain != null)
             {
@@ -3333,6 +3375,12 @@ public partial class SdCardOperationsCollaboratorTests
 
             if (DrainsThatStopEarly.Contains(DrainCaps.Count))
             {
+                return Task.FromResult(new ErrorQueueDrainResult(Array.Empty<string>(), ReachedEmpty: false));
+            }
+
+            if (DrainsThatEmptyTheQueueAndLoseTheReply.Contains(DrainCaps.Count))
+            {
+                QueuedErrors.Clear();
                 return Task.FromResult(new ErrorQueueDrainResult(Array.Empty<string>(), ReachedEmpty: false));
             }
 

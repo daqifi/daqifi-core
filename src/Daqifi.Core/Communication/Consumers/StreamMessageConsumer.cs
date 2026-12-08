@@ -81,6 +81,19 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
     private int _dispatching;
 
     /// <summary>
+    /// How many reads the reader has begun on the stream, counting from 1. Written only by the
+    /// reader thread, just before each read. See <see cref="ReadsStarted"/>.
+    /// </summary>
+    private long _readsStarted;
+
+    /// <summary>
+    /// The number, in <see cref="_readsStarted"/>, of the most recent read that came back with no
+    /// data: a read timeout, or a 0-byte read on a stream where that means "nothing yet". Written
+    /// only by the reader thread. See <see cref="HasFinishedEmptyReadStartedAfter"/>.
+    /// </summary>
+    private long _lastEmptyRead;
+
+    /// <summary>
     /// Initializes a new instance of the StreamMessageConsumer class.
     /// </summary>
     /// <param name="stream">The stream to read messages from.</param>
@@ -121,6 +134,37 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
             }
         }
     }
+
+    /// <summary>
+    /// How many reads the reader has begun so far. Pass it to
+    /// <see cref="HasFinishedEmptyReadStartedAfter"/> to learn when the reader has looked at the
+    /// line again since this moment and found nothing.
+    /// </summary>
+    internal long ReadsStarted => Interlocked.Read(ref _readsStarted);
+
+    /// <summary>
+    /// Whether a read that began after <paramref name="readsStarted"/> reads has come back with
+    /// no data.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Proves that every byte that had arrived by the time <paramref name="readsStarted"/> was
+    /// taken from <see cref="ReadsStarted"/> has been read and handed on: such a read began after
+    /// that moment, and a read returns whatever is waiting, so it could only come back empty if
+    /// nothing was. The reader hands on everything a read returns before it reads again, so
+    /// anything those bytes held has been dispatched by then as well, and is visible to a caller
+    /// that sees this return <c>true</c>.
+    /// </para>
+    /// <para>
+    /// A wall-clock "nothing for a while" cannot prove that: it is just as true of a reader that
+    /// stopped reading for a while — a GC pause, a descheduled thread — with bytes still waiting
+    /// (issue #1141). A read that was already in progress at that moment does not count, because
+    /// it could have come back empty before it and only been counted after.
+    /// </para>
+    /// </remarks>
+    /// <param name="readsStarted">A value <see cref="ReadsStarted"/> returned earlier.</param>
+    internal bool HasFinishedEmptyReadStartedAfter(long readsStarted)
+        => Interlocked.Read(ref _lastEmptyRead) > readsStarted;
 
     /// <summary>
     /// Occurs when a message is received and parsed from the device.
@@ -440,6 +484,10 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
 
                     // Try to read data from stream
                     int bytesRead = 0;
+
+                    // Numbered before the read begins, so a read counted as starting after some
+                    // moment really did start after it (see HasFinishedEmptyReadStartedAfter).
+                    var readNumber = Interlocked.Increment(ref _readsStarted);
                     try
                     {
                         bytesRead = _stream.Read(_buffer, 0, _buffer.Length);
@@ -447,6 +495,7 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                     catch (TimeoutException)
                     {
                         // Expected when no data is available within ReadTimeout; just loop
+                        Interlocked.Exchange(ref _lastEmptyRead, readNumber);
                         continue;
                     }
                     catch (IOException ex) when (IsReadTimeout(ex))
@@ -455,6 +504,7 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                         // SocketException rather than TimeoutException, so it needs the same benign
                         // "no data yet" treatment — otherwise every idle interval on a TCP transport
                         // would raise ErrorOccurred (issue #383).
+                        Interlocked.Exchange(ref _lastEmptyRead, readNumber);
                         continue;
                     }
                     catch (Exception ex)
@@ -493,6 +543,7 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                             continue;
                         }
 
+                        Interlocked.Exchange(ref _lastEmptyRead, readNumber);
                         Thread.Sleep(NoDataBackoffMs); // No data available, wait briefly
                         continue;
                     }
