@@ -1,0 +1,229 @@
+using Daqifi.Core.Channel;
+using Daqifi.Core.Device.SdCard;
+using Daqifi.Core.Tests.TestSupport;
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using Xunit;
+
+namespace Daqifi.Core.Tests.Device.SdCard;
+
+/// <summary>
+/// The SD log start's refusal check (#1086) and the channel set it records and commands (#1100).
+/// </summary>
+public partial class SdCardOperationsCollaboratorTests
+{
+    private const string StartAt100Hz = "SYSTem:StartStreamData 100";
+    private const string ExecutionError = "-200,\"Execution error\"";
+
+    /// <summary>A host whose device queues <paramref name="error"/> when the log start reaches it.</summary>
+    private static FakeHost HostThatRefusesTheStart(string error = ExecutionError)
+    {
+        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
+        host.AfterSend = data =>
+        {
+            if (data == StartAt100Hz)
+            {
+                host.QueuedErrors.Add(error);
+            }
+        };
+        return host;
+    }
+
+    #region Refusal (#1086)
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_DeviceQueuesAnErrorForTheStart_ThrowsAndEndsTheSession()
+    {
+        // #1086: nothing in the start is answered, so a refused start used to return a recording
+        // and leave IsLoggingToSdCard true while the card recorded nothing.
+        var host = HostThatRefusesTheStart();
+        var ops = new SdCardOperations(host);
+
+        var refused = await Assert.ThrowsAsync<SdCardLogStartRefusedException>(
+            () => ops.StartSdCardLoggingAsync("exists.bin"));
+
+        Assert.Equal("exists.bin", refused.FileName);
+        Assert.Equal(new[] { ExecutionError }, refused.RawDeviceResponse);
+        Assert.Equal(ExecutionError, refused.LastScpiError);
+        Assert.Contains("exists.bin", refused.Message, StringComparison.Ordinal);
+        Assert.Contains(ExecutionError, refused.Message, StringComparison.Ordinal);
+
+        // The start went out, the queue was read after it, and the cleanup of #941 put the device
+        // back: the session is over and the card is free for the other SD operations again.
+        var calls = host.Calls;
+        var start = calls.ToList().IndexOf("send:" + StartAt100Hz);
+        Assert.True(start > 0);
+        Assert.Equal("drain", calls[start + 1]);
+        Assert.Equal(StopSequence, calls.Skip(start + 2));
+        Assert.False(host.IsLoggingToSdCard);
+        Assert.False(host.IsStreaming);
+
+        host.EnqueueResponse(NoErrorTerminator);
+        await ops.GetSdCardFilesAsync();
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_RefusedWhileALiveStreamRan_ResumesTheLiveStream()
+    {
+        // The cleanup's stop also silenced the live stream that ran before the start. As with a
+        // failed send, it is resumed, so its consumer does not go quiet with no error (#533).
+        var host = HostThatRefusesTheStart();
+        host.IsStreaming = true;
+        var ops = new SdCardOperations(host);
+
+        await Assert.ThrowsAsync<SdCardLogStartRefusedException>(() => ops.StartSdCardLoggingAsync("data.bin"));
+
+        Assert.Equal(1, host.StartStreamingCallCount);
+        Assert.False(host.IsLoggingToSdCard);
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_ErrorLeftByAnEarlierCommand_IsReadBeforeTheStartAndDoesNotFailIt()
+    {
+        // The queue is emptied before the first command, so an entry an earlier command left is
+        // not taken for a refusal of this start.
+        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
+        host.QueuedErrors.Add("-113,\"Undefined header\"");
+        var ops = new SdCardOperations(host);
+
+        var recording = await ops.StartSdCardLoggingAsync("data.bin");
+
+        Assert.Equal("data.bin", recording.FileName);
+        Assert.Equal("drain", host.Calls[0]);
+        Assert.Equal("drain", host.Calls[^1]);
+        Assert.True(host.IsLoggingToSdCard);
+        Assert.DoesNotContain("send:" + StopStreaming, host.Calls);
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_WhileALiveStreamRuns_DoesNotReadTheQueueBeforeTheStart()
+    {
+        // A text exchange during a live stream would misframe its frames.
+        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider(), IsStreaming = true };
+        var ops = new SdCardOperations(host);
+
+        await ops.StartSdCardLoggingAsync("data.bin");
+
+        Assert.Equal("drain", Assert.Single(host.Calls, c => c == "drain"));
+        Assert.Equal("drain", host.Calls[^1]);
+        Assert.True(host.IsLoggingToSdCard);
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_ReadAfterTheStart_WaitsLongForItsFirstReply()
+    {
+        // The device answers nothing until the start has finished, and the start waits up to
+        // seconds for the card, so the usual one-second wait would miss the refusal.
+        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
+        var ops = new SdCardOperations(host);
+
+        await ops.StartSdCardLoggingAsync("data.bin");
+
+        Assert.Equal(new TimeSpan?[] { null, TimeSpan.FromSeconds(15) }, host.DrainFirstResponseTimeouts);
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_QueueCannotBeRead_LeavesTheStartStanding()
+    {
+        // A read that fails says nothing about the start either way, and the start stands as it
+        // did before the check existed.
+        var host = new FakeHost
+        {
+            IsUsbConnection = true,
+            TimeProvider = new NoWaitTimeProvider(),
+            ThrowOnDrain = new IOException("no reply"),
+        };
+        var ops = new SdCardOperations(host);
+
+        var recording = await ops.StartSdCardLoggingAsync("data.bin");
+
+        Assert.Equal("data.bin", recording.FileName);
+        Assert.True(host.IsLoggingToSdCard);
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_ReadAfterTheStartGetsNoReply_LeavesTheStartStanding()
+    {
+        var host = HostThatRefusesTheStart();
+        host.DrainsThatStopEarly.Add(2);
+        var ops = new SdCardOperations(host);
+
+        await ops.StartSdCardLoggingAsync("data.bin");
+
+        Assert.True(host.IsLoggingToSdCard);
+    }
+
+    #endregion
+
+    #region Channel set and digital port enable (#1100)
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_ReturnsTheEnabledChannelsAndEnablesTheDigitalPort()
+    {
+        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
+        foreach (var number in new[] { 5, 0, 2 })
+        {
+            var analog = new AnalogChannel(number);
+            analog.SetEnabled(number != 0);
+            host.Channels.Add(analog);
+        }
+
+        foreach (var number in new[] { 3, 1, 0 })
+        {
+            var digital = new DigitalChannel(number);
+            digital.SetEnabled(number != 1);
+            host.Channels.Add(digital);
+        }
+
+        var ops = new SdCardOperations(host);
+
+        var recording = await ops.StartSdCardLoggingAsync("data.bin");
+
+        Assert.Equal(new[] { 2, 5 }, recording.AnalogChannelNumbers);
+        Assert.Equal(new[] { 0, 3 }, recording.DigitalChannelNumbers);
+
+        // Set after the stream is routed to the card and before the start, so the start records
+        // the port as Core has it, not as an earlier session left it.
+        var sends = host.Calls.Where(c => c.StartsWith("send:", StringComparison.Ordinal)).ToList();
+        Assert.Equal("send:DIO:PORt:ENAble 1", sends[^2]);
+        Assert.Equal("send:" + StartAt100Hz, sends[^1]);
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_NoDigitalChannelEnabled_DisablesTheDigitalPort()
+    {
+        // The device would otherwise record the port when an earlier session left it enabled.
+        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
+        var analog = new AnalogChannel(5);
+        analog.SetEnabled(true);
+        host.Channels.Add(analog);
+        host.Channels.Add(new DigitalChannel(0));
+        var ops = new SdCardOperations(host);
+
+        var recording = await ops.StartSdCardLoggingAsync("data.bin");
+
+        Assert.Equal(new[] { 5 }, recording.AnalogChannelNumbers);
+        Assert.Empty(recording.DigitalChannelNumbers);
+        var sends = host.Calls.Where(c => c.StartsWith("send:", StringComparison.Ordinal)).ToList();
+        Assert.Equal("send:DIO:PORt:ENAble 0", sends[^2]);
+        Assert.Equal("send:" + StartAt100Hz, sends[^1]);
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_DeviceHasDescribedNoDigitalChannel_SendsNoPortEnable()
+    {
+        // Nothing to set it from: a device that has not described its channels yet.
+        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
+        var ops = new SdCardOperations(host);
+
+        var recording = await ops.StartSdCardLoggingAsync("data.bin");
+
+        Assert.Empty(recording.AnalogChannelNumbers);
+        Assert.Empty(recording.DigitalChannelNumbers);
+        Assert.DoesNotContain(host.Calls, c => c.StartsWith("send:DIO:PORt:ENAble", StringComparison.Ordinal));
+    }
+
+    #endregion
+}

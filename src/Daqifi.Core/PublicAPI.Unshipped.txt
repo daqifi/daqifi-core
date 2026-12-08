@@ -8,3 +8,11 @@ Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
 Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException
+Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.FileName.get -> string!
+Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.SdCardLogStartRefusedException(string! fileName, System.Collections.Generic.IReadOnlyList<string!>! queuedErrors) -> void
+Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
+Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
+Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.init -> void
+override Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.Message.get -> string!

@@ -1,3 +1,4 @@
+using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Communication;
 using Daqifi.Core.Communication.Messages;
@@ -85,6 +86,18 @@ internal sealed class SdCardOperations
     /// always reach "No error" on a full queue.
     /// </summary>
     private const int SdGetErrorQueueDrainCap = 18;
+
+    /// <summary>
+    /// How long the read of the error queue after an SD log start waits for its first reply.
+    /// </summary>
+    /// <remarks>
+    /// The firmware answers nothing until it has finished the start, and the start waits for the
+    /// card: up to 5 s for the log file to open, then, once it has resized its buffers, up to 5 s
+    /// more for the file to reopen (<c>SCPI_StartStreaming</c>). A refusal is queued at the end of
+    /// that wait, so a read that gave up after the usual second would miss it (issue #1086). A
+    /// healthy start answers well within it, and the read ends as soon as it does.
+    /// </remarks>
+    private static readonly TimeSpan SdLogStartErrorReplyTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// Firmware status text for a missing card. Not SCPI-shaped, so
@@ -1597,11 +1610,24 @@ internal sealed class SdCardOperations
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>
     /// A task that resolves to an <see cref="SdCardRecording"/> carrying the effective on-card
-    /// file name (supplied or auto-generated) and the logging format.
+    /// file name (supplied or auto-generated), the logging format, and the channels recorded.
     /// </returns>
+    /// <remarks>
+    /// <para>
+    /// The device answers none of the commands that start a log, so whether it refused is read
+    /// from its error queue: emptied before the first command, read again once the start has gone
+    /// out (issue #1086). Any entry there fails the start, through the same cleanup as a failed
+    /// send.
+    /// </para>
+    /// <para>
+    /// The digital port enable is set from Core's record of the digital channels before the start
+    /// (issue #1100), since the device otherwise keeps whatever an earlier session left.
+    /// </para>
+    /// </remarks>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="SdCardRequiresUsbException">Thrown when the device is not connected over USB/serial.</exception>
     /// <exception cref="SdCardBusyException">Thrown when an SD log is already starting, recording or stopping.</exception>
+    /// <exception cref="SdCardLogStartRefusedException">Thrown when the device queued an error for the start.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
     internal async Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default)
     {
@@ -1660,8 +1686,17 @@ internal sealed class SdCardOperations
             _sdProtectGate.Release();
         }
 
+        SdCardRecording recording;
         try
         {
+            // Empty the error queue first, so what it holds after the start came from the start
+            // and not from an earlier command (issue #1086). Not while a live stream runs: a text
+            // exchange would misframe its frames. Best effort, like the reads around an SD:GET.
+            if (!wasLiveStreaming)
+            {
+                await ReadErrorQueueAsync(cancellationToken).ConfigureAwait(false);
+            }
+
             // SD card and LAN share the SPI bus on the hardware, so LAN must be
             // disabled before the SD card can be used.
             _host.Send(ScpiMessageProducer.DisableNetworkLan);
@@ -1680,12 +1715,42 @@ internal sealed class SdCardOperations
             _host.Send(formatCommand);
             await Task.Delay(SdLogStartCommandSpacing, Clock, cancellationToken).ConfigureAwait(false);
 
+            // The channels the log records, as Core holds them. The device records its digital
+            // port when the port enable is on, and keeps that enable from whatever session set it
+            // last, so it is set here from Core's own record (issue #1100). Not when the device
+            // has described no digital channel: there is nothing to set it from.
+            var (analogChannels, digitalChannels, hasDigitalChannels) = RecordedChannels();
+            if (hasDigitalChannels)
+            {
+                _host.Send(digitalChannels.Length > 0
+                    ? ScpiMessageProducer.EnableDioPorts
+                    : ScpiMessageProducer.DisableDioPorts);
+                await Task.Delay(SdLogStartCommandSpacing, Clock, cancellationToken).ConfigureAwait(false);
+            }
+
+            recording = new SdCardRecording(logFileName, format)
+            {
+                AnalogChannelNumbers = analogChannels,
+                DigitalChannelNumbers = digitalChannels,
+            };
+
             // Checked here, once the stream is routed to the card in its format and channel set:
             // that is the configuration the device checks the rate against. A rate inherited
             // from a faster USB stream would otherwise be refused, and nothing recorded.
             await _host.LowerInheritedStreamingFrequencyAsync(cancellationToken).ConfigureAwait(false);
 
             _host.StartSdCardLogStream(_host.SampleRateHz);
+
+            // None of the commands above is answered, so a refusal shows only in the error queue.
+            // The device holds the reply until it has finished the start, which waits for the card,
+            // hence the long first wait. A read that fails or gets no reply cannot tell either way
+            // and leaves the start standing, as it stood before this check existed.
+            var drain = await ReadErrorQueueAsync(SdLogStartErrorReplyTimeout, cancellationToken)
+                .ConfigureAwait(false);
+            if (drain is { } read && read.Entries.Count > 0)
+            {
+                throw new SdCardLogStartRefusedException(logFileName, read.Entries);
+            }
 
             // From the mode this start claimed. Nothing else leaves LogStarting — a stop is refused
             // on it and the cleanup below is this start's own — so this cannot miss.
@@ -1717,7 +1782,28 @@ internal sealed class SdCardOperations
             throw;
         }
 
-        return new SdCardRecording(logFileName, format);
+        return recording;
+    }
+
+    /// <summary>
+    /// The enabled analog and digital channel numbers, each ascending, as Core records them, and
+    /// whether the device has described any digital channel at all.
+    /// </summary>
+    private (int[] Analog, int[] Digital, bool HasDigital) RecordedChannels()
+    {
+        var channels = _host.SnapshotChannels();
+
+        int[] Enabled(ChannelType type) => channels
+            .Where(channel => channel.Type == type && channel.IsEnabled)
+            .Select(channel => channel.ChannelNumber)
+            .Distinct()
+            .Order()
+            .ToArray();
+
+        return (
+            Enabled(ChannelType.Analog),
+            Enabled(ChannelType.Digital),
+            channels.Any(channel => channel.Type == ChannelType.Digital));
     }
 
     /// <summary>
@@ -2568,7 +2654,7 @@ internal sealed class SdCardOperations
     /// the GET's own error off it, but not classified, and the download's own answer stands.
     /// </para>
     /// <para>
-    /// Best effort (see <see cref="ReadErrorQueueAsync"/>): if the read itself fails, the
+    /// Best effort (see <see cref="ReadErrorQueueAsync(CancellationToken)"/>): if the read itself fails, the
     /// download's own answer is still the right one.
     /// </para>
     /// </remarks>
@@ -2601,11 +2687,18 @@ internal sealed class SdCardOperations
     /// failure is dropped. Cancellation is not: it belongs to the caller or to the download
     /// deadline.
     /// </remarks>
-    private async Task<ErrorQueueDrainResult?> ReadErrorQueueAsync(CancellationToken cancellationToken)
+    private Task<ErrorQueueDrainResult?> ReadErrorQueueAsync(CancellationToken cancellationToken)
+        => ReadErrorQueueAsync(firstResponseTimeout: null, cancellationToken);
+
+    /// <inheritdoc cref="ReadErrorQueueAsync(CancellationToken)"/>
+    /// <param name="firstResponseTimeout">How long to wait for the first reply; <c>null</c> for the usual wait.</param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    private async Task<ErrorQueueDrainResult?> ReadErrorQueueAsync(
+        TimeSpan? firstResponseTimeout, CancellationToken cancellationToken)
     {
         try
         {
-            return await _host.DrainErrorQueueUntilEmptyAsync(SdGetErrorQueueDrainCap, cancellationToken)
+            return await _host.DrainErrorQueueUntilEmptyAsync(SdGetErrorQueueDrainCap, firstResponseTimeout, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

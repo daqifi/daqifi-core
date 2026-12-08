@@ -241,6 +241,16 @@ public interface ISdCardOperations
     /// <para>
     /// The log records the channels enabled on the device when it starts. Choose them first with
     /// <see cref="IStreamingDevice.EnableChannels"/> and <see cref="IStreamingDevice.DisableAllChannels"/>.
+    /// The returned <see cref="SdCardRecording"/> names them, and the start sets the device's
+    /// digital port enable from the digital channels enabled, so the port is recorded exactly when
+    /// one of them is.
+    /// </para>
+    /// <para>
+    /// The device does not answer the commands that start a log, so Core reads the device's error
+    /// queue once the start has gone out. When the device refused the start, the start throws
+    /// <see cref="SdCardLogStartRefusedException"/>, puts the device back as it was, and leaves
+    /// <see cref="DaqifiStreamingDevice.IsLoggingToSdCard"/> <c>false</c>. A successful start
+    /// therefore returns only once the device has finished starting, which waits for the card.
     /// </para>
     /// <para>
     /// This method does not perform a free-space pre-flight. To warn the user about a near-full card
@@ -257,8 +267,9 @@ public interface ISdCardOperations
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>
     /// A task that resolves to an <see cref="SdCardRecording"/> carrying the effective on-card
-    /// file name (supplied or auto-generated) and the logging format, so callers can report,
-    /// download, or later delete the log without re-deriving Core's naming convention.
+    /// file name (supplied or auto-generated), the logging format and the channels recorded, so
+    /// callers can report, download, parse, or later delete the log without re-deriving Core's
+    /// naming convention or keeping their own record of the channel set.
     /// </returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="SdCardRequiresUsbException">
@@ -266,6 +277,11 @@ public interface ISdCardOperations
     /// </exception>
     /// <exception cref="SdCardBusyException">Thrown when an SD log is already starting, recording or stopping.</exception>
     /// <exception cref="System.ArgumentException">Thrown when the file name contains invalid characters.</exception>
+    /// <exception cref="SdCardLogStartRefusedException">
+    /// Thrown when the device refused the start, for example because no card is ready, the sample
+    /// rate is more than the card can take, or the file name is already on the card. Nothing is
+    /// recorded.
+    /// </exception>
     Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default);
 
     /// <summary>

@@ -1,0 +1,64 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+namespace Daqifi.Core.Device.SdCard;
+
+/// <summary>
+/// Thrown when the device refused to start an SD card log: it queued a SCPI error for the start
+/// sequence, so nothing is being recorded.
+/// </summary>
+/// <remarks>
+/// <para>
+/// The device does not answer the commands that start a log, so a refusal used to go unseen and
+/// the start reported success while the card recorded nothing (issue #1086). Core now reads the
+/// device's error queue once the start has gone out, and any entry there fails the start. Core
+/// then sends the same commands a stop sends, so the device is left as it was before the start
+/// and <see cref="DaqifiStreamingDevice.IsLoggingToSdCard"/> stays <c>false</c>.
+/// </para>
+/// <para>
+/// The device reports the reason in its system log (<c>SYSTem:LOG?</c>), not in the error code,
+/// which is usually <c>-200,"Execution error"</c>. The usual reasons are: no card, or a card that
+/// is not ready; a sample rate the card cannot take with the channels enabled; no channel
+/// enabled; and, from the firmware that added SD file manifests (daqifi-nyquist-firmware#1124),
+/// a log file name that is already on the card, which that firmware does not overwrite.
+/// </para>
+/// <para>
+/// <see cref="DaqifiDeviceException.RawDeviceResponse"/> holds every entry read from the queue
+/// after the start, oldest first, and <see cref="SdCardOperationException.LastScpiError"/> the
+/// newest of them. When Core could not empty the queue before the start (a live stream was
+/// running, or the device did not answer), an entry left from an earlier command can be among
+/// them. The start is refused all the same: a start that may have failed is not reported as a
+/// recording.
+/// </para>
+/// </remarks>
+public class SdCardLogStartRefusedException : SdCardOperationException
+{
+    /// <summary>
+    /// Gets the name of the log file the start asked for.
+    /// </summary>
+    public string FileName { get; }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="SdCardLogStartRefusedException"/> class.
+    /// </summary>
+    /// <param name="fileName">The name of the log file the start asked for.</param>
+    /// <param name="queuedErrors">The error-queue entries read after the start, oldest first.</param>
+    public SdCardLogStartRefusedException(string fileName, IReadOnlyList<string> queuedErrors)
+        : base(
+            string.Empty,
+            queuedErrors ?? throw new ArgumentNullException(nameof(queuedErrors)),
+            queuedErrors.Count > 0 ? queuedErrors[^1] : null)
+    {
+        FileName = fileName ?? throw new ArgumentNullException(nameof(fileName));
+    }
+
+    /// <inheritdoc />
+    public override string Message => string.Format(
+        CultureInfo.InvariantCulture,
+        "The device refused to start the SD card log '{0}' ({1}), so nothing is being recorded. " +
+        "The device's system log (SYSTem:LOG?) says why: for example no card, a sample rate the " +
+        "card cannot take, or a file name that is already on the card.",
+        FileName,
+        LastScpiError ?? "no error code");
+}

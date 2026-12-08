@@ -3059,7 +3059,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         int maximumIterations = 256,
         CancellationToken cancellationToken = default)
     {
-        var drain = await DrainErrorQueueUntilEmptyAsync(maximumIterations, cancellationToken).ConfigureAwait(false);
+        var drain = await DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout: null, cancellationToken).ConfigureAwait(false);
         return drain.Entries;
     }
 
@@ -3072,8 +3072,17 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// missing or unreadable reply, or at its cap, older entries may still be queued, and an entry
     /// read later cannot be pinned on the command sent in between (the SD download, #959).
     /// </remarks>
+    /// <param name="maximumIterations">Safety cap on the number of <c>SYSTem:ERRor?</c> queries.</param>
+    /// <param name="firstResponseTimeout">
+    /// How long to wait for the reply to the first query; <c>null</c> for the usual one second.
+    /// A command the device is still running holds the reply back until it finishes: an SD log
+    /// start waits up to seconds for the card before it answers anything (issue #1086). The later
+    /// queries only pop entries already queued, so they keep the usual wait.
+    /// </param>
+    /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     internal async Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(
         int maximumIterations,
+        TimeSpan? firstResponseTimeout,
         CancellationToken cancellationToken)
     {
         if (maximumIterations <= 0)
@@ -3086,6 +3095,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
             var lines = await ExecuteTextCommandAsync(
                 () => Send(ScpiMessageProducer.GetSystemError),
+                responseTimeout: i == 0 ? firstResponseTimeout : null,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 
             // The last line of the <code>,"<message>" shape, rather than the first non-blank
