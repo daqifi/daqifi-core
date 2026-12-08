@@ -2278,11 +2278,12 @@ public partial class SdCardOperationsTests
     [Fact]
     public async Task DownloadSdCardFileAsync_OverWifi_BelowMinFirmware_ThrowsFeatureNotSupported()
     {
-        // Over WiFi (non-USB), SD file transfer requires firmware >= v3.7.0 (#598/#599).
-        // A below-minimum reported version gets the typed, actionable feature exception —
+        // Over WiFi (non-USB), SD file transfer requires firmware newer than v3.9.1 (#598/#599,
+        // then firmware#1380: a WiFi SD transfer on v3.9.1 and older can leave the board refusing
+        // TCP). A below-minimum reported version gets the typed, actionable feature exception —
         // superseding the old blanket "only supported over USB" InvalidOperationException.
         var device = new TestableNonUsbStreamingDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.6.3" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.1" });
         device.Connect();
         using var stream = new MemoryStream();
 
@@ -2290,7 +2291,7 @@ public partial class SdCardOperationsTests
         var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(
             () => device.DownloadSdCardFileAsync("test.bin", stream));
         Assert.Equal(DeviceFeature.SdFileTransferOverWifi, ex.Feature);
-        Assert.Equal(new FirmwareVersion(3, 7, 0, 0, null, 0), ex.RequiredVersion);
+        Assert.Equal(new FirmwareVersion(3, 9, 2, 0, null, 0), ex.RequiredVersion);
     }
 
     [Fact]
@@ -2306,19 +2307,17 @@ public partial class SdCardOperationsTests
         Assert.Equal(DeviceFeature.SdFileTransferOverWifi, ex.Feature);
     }
 
-    #region SD-over-WiFi firmware gate (#598/#599 — requires firmware >= v3.7.0)
+    #region SD-over-WiFi firmware gate (#598/#599 and firmware#1380 — requires firmware newer than v3.9.1)
 
     [Theory]
-    [InlineData("3.7.0")]
-    [InlineData("3.7.2")]
-    [InlineData("3.8.0")]
+    [InlineData("3.9.2")]
+    [InlineData("3.10.0")]
+    [InlineData("4.0.0")]
     public async Task GetSdCardFilesAsync_OverWifi_AtOrAboveMinFirmware_Succeeds(string firmware)
     {
         var device = new TestableNonUsbSdCardStreamingDevice("TestDevice");
         device.UpdateMetadata(metadata => metadata with { FirmwareVersion = firmware });
-        // The marker is what v3.8.0 firmware actually appends (#794/#796); on the two older
-        // versions it is simply absent from the real reply and harmless in this one, since the
-        // parser treats it as framing either way.
+        // Every version above the gate appends the end-of-listing marker (#794/#796, v3.8.0+).
         device.CannedTextResponse = new List<string> { "Daqifi/log.bin", "__END_OF_LIST__ OK" };
         device.Connect();
 
@@ -2371,6 +2370,10 @@ public partial class SdCardOperationsTests
     }
 
     [Theory]
+    [InlineData("3.9.1")] // the newest release with the firmware#1380 TCP wedge
+    [InlineData("3.9.2b1")] // a pre-release of the gate version precedes it
+    [InlineData("3.8.0")]
+    [InlineData("3.7.0")]
     [InlineData("3.6.3")]
     [InlineData("3.5.0")]
     [InlineData("")]
@@ -2385,22 +2388,27 @@ public partial class SdCardOperationsTests
         var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(
             () => device.GetSdCardFilesAsync());
         Assert.Equal(DeviceFeature.SdFileTransferOverWifi, ex.Feature);
-        Assert.Equal(new FirmwareVersion(3, 7, 0, 0, null, 0), ex.RequiredVersion);
-        // The gate short-circuits up front — no SD command should have been dispatched over
-        // a transport the firmware can't service (else it would stall on the shared SPI bus).
-        Assert.DoesNotContain("SYSTem:STORage:SD:LIST?", device.SentMessages.Select(m => m.Data));
+        Assert.Equal(new FirmwareVersion(3, 9, 2, 0, null, 0), ex.RequiredVersion);
+        // The gate short-circuits up front — no SD command at all (not even SD:ENAble) may be
+        // dispatched over a transport the firmware can't service: below v3.7.0 it stalls on the
+        // shared SPI bus, and through v3.9.1 a WiFi listing can wedge the board's TCP stack.
+        Assert.DoesNotContain(
+            device.SentMessages.Select(m => m.Data),
+            command => command.StartsWith("SYSTem:STORage:SD", StringComparison.Ordinal));
     }
 
     [Theory]
     [InlineData("3.4.3")]
     [InlineData("3.0.0b0")]
+    [InlineData("3.9.1")] // the WiFi-wedging release reads its SD card fine over USB
     public async Task GetSdCardFilesAsync_OverUsb_IsNotFirmwareGated(string oldFirmware)
     {
         // Over USB the SD file ops are available on all SD-capable firmware — the WiFi gate
-        // must NOT apply, even for firmware far below v3.7.0.
+        // must NOT apply, even for firmware far below the WiFi minimum.
         var device = new TestableSdCardStreamingDevice("TestDevice");
         device.UpdateMetadata(metadata => metadata with { FirmwareVersion = oldFirmware });
-        device.CannedTextResponse = new List<string> { "Daqifi/log.bin" };
+        // The marker is framing to the parser on every version, and v3.8.0+ firmware sends it.
+        device.CannedTextResponse = new List<string> { "Daqifi/log.bin", "__END_OF_LIST__ OK" };
         device.Connect();
 
         var files = await device.GetSdCardFilesAsync();
@@ -2412,7 +2420,7 @@ public partial class SdCardOperationsTests
     public async Task DownloadSdCardFileAsync_OverWifi_AtMinFirmware_Succeeds()
     {
         var device = new TestableNonUsbSdCardStreamingDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.0" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
         device.CannedFileData = Encoding.ASCII.GetBytes("hello");
         device.Connect();
         using var stream = new MemoryStream();
@@ -2426,7 +2434,7 @@ public partial class SdCardOperationsTests
     public async Task DeleteSdCardFileAsync_OverWifi_BelowMinFirmware_ThrowsFeatureNotSupported()
     {
         var device = new TestableNonUsbSdCardStreamingDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.6.3" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.1" });
         device.Connect();
 
         var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(
@@ -2438,7 +2446,9 @@ public partial class SdCardOperationsTests
     public async Task DeleteSdCardFileAsync_OverWifi_AtMinFirmware_Succeeds()
     {
         var device = new TestableNonUsbSdCardStreamingDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
+        // The delete confirms itself with a listing, which v3.8.0+ firmware ends with the marker.
+        device.CannedTextResponse = new List<string> { "__END_OF_LIST__ OK" };
         device.Connect();
 
         // Passes the gate and completes (no FeatureNotSupportedException).
@@ -2448,6 +2458,7 @@ public partial class SdCardOperationsTests
     }
 
     [Theory]
+    [InlineData("3.9.1")]
     [InlineData("3.6.3")]
     [InlineData("")]
     public async Task GetSdCardStorageAsync_OverWifi_BelowMinFirmware_ThrowsFeatureNotSupported(string firmware)
@@ -2475,7 +2486,7 @@ public partial class SdCardOperationsTests
         new Random(599).NextBytes(fileData);
 
         var device = new ChunkedWifiDownloadDevice("TestDevice", fileData, chunkSize: 1024);
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
         device.Connect();
         using var destination = new MemoryStream();
 
@@ -2495,7 +2506,7 @@ public partial class SdCardOperationsTests
         {
             IdleTimeoutOverride = TimeSpan.FromMilliseconds(200)
         };
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
         device.Connect();
         using var destination = new MemoryStream();
 

@@ -1,4 +1,7 @@
 #nullable enable
+Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
 Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.init -> void
 Daqifi.Core.Device.Discovery.DeviceInfo.HostName.get -> string?

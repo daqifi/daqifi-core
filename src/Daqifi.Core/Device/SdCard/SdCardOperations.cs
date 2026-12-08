@@ -1101,9 +1101,10 @@ internal sealed class SdCardOperations
 
         // The storage-space query drives the SD card through the same transport-aware
         // PrepareSdInterface() as LIST/GET/DELETE, so it carries the identical SD-over-WiFi
-        // requirement: over WiFi it needs firmware >= v3.7.0 (#598/#599 SPI arbitration) — else
-        // it would access the SD card with the LAN still enabled on firmware that never learned
-        // to arbitrate the shared bus. Gate it up front for the same reason as its siblings.
+        // requirement: over WiFi it needs SdOverWifiMinFirmware (newer than v3.9.1) — else it
+        // would access the SD card with the LAN still enabled on firmware that either never
+        // learned to arbitrate the shared bus (< v3.7.0, #598/#599) or can wedge its TCP stack
+        // doing so (<= v3.9.1, firmware#1380). Gate it up front for the same reason as its siblings.
         EnsureSdFileTransferSupportedOnTransport();
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -1695,8 +1696,8 @@ internal sealed class SdCardOperations
                 "SD card logging requires a USB/serial connection. Starting a logging session " +
                 "disables the LAN interface to give the SD card the shared SPI bus, which over " +
                 "a network connection would drop the very link the command arrived on. " +
-                "Listing, downloading and deleting SD files do work over WiFi on firmware " +
-                "v3.7.0 and later.");
+                "Listing, downloading and deleting SD files work over WiFi only on firmware " +
+                "newer than v3.9.1.");
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -2369,7 +2370,8 @@ internal sealed class SdCardOperations
 
         _host.EnsureConnected();
 
-        // Over WiFi/TCP this requires firmware >= v3.7.0 (#598/#599); over USB it is always
+        // Over WiFi/TCP this requires firmware newer than v3.9.1 (SdOverWifiMinFirmware: the
+        // #598/#599 SPI arbitration plus the firmware#1380 TCP wedge); over USB it is always
         // available on SD-capable firmware. Older firmware over WiFi gets a typed
         // FeatureNotSupportedException instead of the old blanket USB-only rejection (ADR 0001).
         EnsureSdFileTransferSupportedOnTransport();
