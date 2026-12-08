@@ -422,7 +422,9 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// <exception cref="ArgumentException">The channel does not belong to this device.</exception>
     /// <exception cref="DeviceNotConnectedException">The device is not connected.</exception>
     /// <exception cref="InvalidOperationException">
-    /// The device rejected the query or answered with something that is not a voltage.
+    /// The device rejected the query, did not confirm it (no error-queue verdict arrived, so the
+    /// value is unknown and the channel keeps its last recorded voltage), or answered with
+    /// something that is not a voltage.
     /// </exception>
     /// <exception cref="FeatureNotSupportedException">The known board does not support analog output.</exception>
     Task<double> GetAnalogOutputAsync(IAnalogOutputChannel channel, CancellationToken cancellationToken = default);
