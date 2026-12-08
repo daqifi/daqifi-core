@@ -103,17 +103,21 @@ public sealed record ChannelAcquisitionStatistics
     public required long OutOfOrderSampleCount { get; init; }
 
     /// <summary>
-    /// Gets the smallest value seen, seeded from the first sample, in <see cref="Unit"/>.
+    /// Gets the smallest finite value seen, seeded from the first one, in <see cref="Unit"/>, or
+    /// <see cref="double.NaN"/> when <see cref="ValueSampleCount"/> is 0.
     /// </summary>
     public required double MinimumValue { get; init; }
 
     /// <summary>
-    /// Gets the largest value seen, seeded from the first sample, in <see cref="Unit"/>.
+    /// Gets the largest finite value seen, seeded from the first one, in <see cref="Unit"/>, or
+    /// <see cref="double.NaN"/> when <see cref="ValueSampleCount"/> is 0.
     /// </summary>
     public required double MaximumValue { get; init; }
 
     /// <summary>
-    /// Gets the arithmetic mean of every value seen in the window, in <see cref="Unit"/>.
+    /// Gets the arithmetic mean of every finite value seen in the window, in <see cref="Unit"/>,
+    /// or <see cref="double.NaN"/> when <see cref="ValueSampleCount"/> is 0. Samples counted by
+    /// <see cref="NonFiniteSampleCount"/> are not part of it.
     /// </summary>
     public required double MeanValue { get; init; }
 
@@ -137,7 +141,8 @@ public sealed record ChannelAcquisitionStatistics
     /// <see cref="SampleCount"/>.
     /// </summary>
     /// <remarks>
-    /// It differs when the channel's scaling was reassigned mid-window. Aggregating across that is
+    /// It differs when the channel's scaling was reassigned mid-window, or when some samples were
+    /// non-finite (see <see cref="NonFiniteSampleCount"/>). Aggregating across a scaling change is
     /// meaningless — a minimum in PSI and a maximum in Bar are not the extremes of anything — so
     /// the value figures restart at the change and describe only the samples taken under the
     /// scaling <see cref="Unit"/> names. This field is what makes that restart visible
@@ -145,6 +150,21 @@ public sealed record ChannelAcquisitionStatistics
     /// scaling and continue across it.
     /// </remarks>
     public long ValueSampleCount { get; init; }
+
+    /// <summary>
+    /// Gets how many samples in the window carried a value that was NaN or an infinity. Normally
+    /// zero.
+    /// </summary>
+    /// <remarks>
+    /// Such a sample still arrived, so it is part of <see cref="SampleCount"/>, the rates, the
+    /// intervals and the latency. It is not a value, though, so it is kept out of
+    /// <see cref="MinimumValue"/>, <see cref="MaximumValue"/>, <see cref="MeanValue"/> and
+    /// <see cref="ValueSampleCount"/>: added to the mean, one of them would make it NaN for the
+    /// rest of the window. Unlike the value figures this count does not restart when the scaling
+    /// changes, so with a stable scaling <c>ValueSampleCount + NonFiniteSampleCount</c> equals
+    /// <see cref="SampleCount"/>.
+    /// </remarks>
+    public long NonFiniteSampleCount { get; init; }
 
     /// <summary>
     /// Gets the sample rate the host actually received this channel at, in Hz, measured against
