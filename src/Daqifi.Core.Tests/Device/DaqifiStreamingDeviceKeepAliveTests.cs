@@ -153,7 +153,9 @@ public class DaqifiStreamingDeviceKeepAliveTests
     [Fact]
     public async Task ALostConnection_StopsTheKeepAlive_AndAReconnectRunsExactlyOne()
     {
-        var (device, wire, clock) = await ConnectedAsync();
+        // The first keep-alive's write is held a clock slice behind its send, as a producer thread
+        // running late does on a loaded CI runner (issue #1158): the gaps must hold anyway.
+        var (device, wire, clock) = await ConnectedAsync(holdFirstKeepAliveWrite: true);
         using (device)
         {
             var first = device.ConsoleKeepAlive.Loop;
@@ -172,10 +174,15 @@ public class DaqifiStreamingDeviceKeepAliveTests
             await FakeClockPump.UntilAsync(clock, wire.KeepAliveNumber(3), Slice);
 
             // Two loops — one left over from the lost session — would both send at every due point.
-            var sent = wire.KeepAlives.ToArray();
+            // Measured from the send stamp the loop counts its quiet from, not from when the wire
+            // saw the line: the producer thread writes it later, and the clock pump can move the
+            // clock a slice on in between, so a late first write made the wire's gap read 59 s.
+            var sent = device.KeepAliveSendStamps;
+            Assert.True(sent.Length >= 3, $"Only {sent.Length} keep-alives were stamped.");
             for (var i = 1; i < sent.Length; i++)
             {
-                Assert.True(sent[i] - sent[i - 1] >= Interval, $"Keep-alives {i} and {i + 1} went out {sent[i] - sent[i - 1]} apart.");
+                var gap = clock.GetElapsedTime(sent[i - 1], sent[i]);
+                Assert.True(gap >= Interval, $"Keep-alives {i} and {i + 1} went out {gap} apart.");
             }
         }
     }
@@ -227,10 +234,10 @@ public class DaqifiStreamingDeviceKeepAliveTests
         await device.DisconnectAsync();
     }
 
-    private static async Task<(KeepAliveDevice Device, Wire Wire, FakeTimeProvider Clock)> ConnectedAsync()
+    private static async Task<(KeepAliveDevice Device, Wire Wire, FakeTimeProvider Clock)> ConnectedAsync(bool holdFirstKeepAliveWrite = false)
     {
         var clock = new FakeTimeProvider();
-        var wire = new Wire(clock);
+        var wire = new Wire(clock) { HoldFirstKeepAliveWrite = holdFirstKeepAliveWrite };
         var device = new KeepAliveDevice(wire);
         device.SetTimeProviderForTesting(clock);
         device.ConsoleKeepAliveInterval = Interval;
@@ -244,9 +251,16 @@ public class DaqifiStreamingDeviceKeepAliveTests
     /// <summary>A streaming device whose text exchange sends its commands and answers "0".</summary>
     private sealed class KeepAliveDevice(Wire wire) : DaqifiStreamingDevice("Keep-alive", wire)
     {
+        private readonly ConcurrentQueue<long> _keepAliveSendStamps = new();
         private int _keepAliveExchanges;
 
         public int KeepAliveExchanges => Volatile.Read(ref _keepAliveExchanges);
+
+        /// <summary>
+        /// The device's own send stamp (<see cref="DaqifiDevice.LastSendTimestamp"/>) for each
+        /// exchange, taken on the sending thread right after the command was handed off.
+        /// </summary>
+        public long[] KeepAliveSendStamps => _keepAliveSendStamps.ToArray();
 
         protected override Task<IReadOnlyList<string>> ExecuteTextCommandAsync(
             Action setupAction,
@@ -259,6 +273,7 @@ public class DaqifiStreamingDeviceKeepAliveTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             setupAction();
+            _keepAliveSendStamps.Enqueue(LastSendTimestamp);
             Interlocked.Increment(ref _keepAliveExchanges);
             return Task.FromResult<IReadOnlyList<string>>(["0"]);
         }
@@ -280,6 +295,22 @@ public class DaqifiStreamingDeviceKeepAliveTests
 
         public TimeSpan Elapsed => _clock.GetElapsedTime(_start);
 
+        /// <summary>
+        /// Holds the write of the first keep-alive until the clock has moved on, as the device's
+        /// producer thread does when it runs a slice behind the test's clock pump.
+        /// </summary>
+        public bool HoldFirstKeepAliveWrite { get; init; }
+
+        private void WaitForTheClockToMove()
+        {
+            var at = _clock.GetTimestamp();
+            var bound = System.Diagnostics.Stopwatch.StartNew();
+            while (_clock.GetTimestamp() == at && bound.Elapsed < FakeClockPump.DefaultRealTimeBound)
+            {
+                Thread.Sleep(1);
+            }
+        }
+
         public TimeSpan[] KeepAlives => _lines.Where(l => l.Line == KeepAliveQuery).Select(l => l.At).ToArray();
 
         public Task KeepAliveNumber(int number) => LineNumber(KeepAliveQuery, number);
@@ -300,6 +331,11 @@ public class DaqifiStreamingDeviceKeepAliveTests
             var text = Encoding.ASCII.GetString(buffer, offset, count);
             foreach (var line in text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
+                if (HoldFirstKeepAliveWrite && line == KeepAliveQuery && !_lines.Any(l => l.Line == KeepAliveQuery))
+                {
+                    WaitForTheClockToMove();
+                }
+
                 _lines.Enqueue((line, Elapsed));
                 var seen = _lines.Count(l => l.Line == line);
                 foreach (var ((waitedLine, number), waiter) in _waiters)
