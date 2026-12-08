@@ -119,6 +119,36 @@ internal sealed class OperationSerializer : IDisposable
     /// </summary>
     private bool _deferralOverflowReported;
 
+    /// <summary>
+    /// How often a teardown waiting for the lock looks again at whether its holder has been
+    /// abandoned (issue #1097).
+    /// </summary>
+    /// <remarks>
+    /// The wait is cut into slices, rather than woken by the abandonment itself, because the
+    /// holder can change while the teardown waits: a check per slice always asks about whoever
+    /// holds the lock now, with no registration to keep in step with it.
+    /// </remarks>
+    private static readonly TimeSpan AbandonedHolderPollInterval = TimeSpan.FromMilliseconds(25);
+
+    /// <summary>
+    /// Guards <see cref="_holderAbandonedSignal"/>, so a teardown never reads it half-way through
+    /// a change of holder.
+    /// </summary>
+    private readonly Lock _holderGate = new();
+
+    /// <summary>
+    /// The abandonment signal the flow that holds the lock took it with, or
+    /// <see cref="CancellationToken.None"/> when the holder has none or nobody holds it.
+    /// </summary>
+    /// <remarks>
+    /// Set just after a <see cref="RunExclusiveAsync{TResult}"/> acquires the lock and cleared
+    /// just before it releases it, so it can only ever describe the current holder. When the
+    /// token is cancelled, whoever started that holder has given up on it: an SD download whose
+    /// caller cancelled or whose hard deadline expired, and whose worker is still parked in a
+    /// read only the transport close can end (issue #1097).
+    /// </remarks>
+    private CancellationToken _holderAbandonedSignal;
+
     internal OperationSerializer(IOperationSerializationHost host)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -216,9 +246,19 @@ internal sealed class OperationSerializer : IDisposable
     }
 
     /// <inheritdoc cref="DaqifiDevice.RunExclusiveAsync{TResult}(Func{CancellationToken, Task{TResult}}, CancellationToken)"/>
+    /// <param name="operation">The sequence to run exclusively.</param>
+    /// <param name="cancellationToken">Observed while waiting for the lock, then handed to the operation.</param>
+    /// <param name="abandonedSignal">
+    /// Cancelled by whoever started this operation once it has given up on it while the
+    /// operation may still be running. While this operation holds the lock, a teardown that sees
+    /// it cancelled stops waiting for the lock and closes the transport at once, which is what
+    /// ends a read the operation is parked in (issue #1097). Ignored when this flow already holds
+    /// the lock: the operation then runs nested and the outer holder is still being waited for.
+    /// </param>
     internal async Task<TResult> RunExclusiveAsync<TResult>(
         Func<CancellationToken, Task<TResult>> operation,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CancellationToken abandonedSignal = default)
     {
         // Already ours: run nested, exactly as a reentrant monitor would. This is what lets an
         // exclusive block call GetSdCardFilesAsync — which opens a text exchange on this same
@@ -235,6 +275,7 @@ internal sealed class OperationSerializer : IDisposable
         // is what makes the body — and everything the body awaits — see the ownership.
         _operationLockGeneration.Value = Volatile.Read(ref _operationGeneration);
         MarkOperationInFlight();
+        SetHolderAbandonedSignal(abandonedSignal);
 
         try
         {
@@ -244,7 +285,34 @@ internal sealed class OperationSerializer : IDisposable
         {
             _operationLockGeneration.Value = 0;
             FlushDeferredSends();
+
+            // Cleared while the lock is still held, so the next holder can never be judged by
+            // this one's signal.
+            SetHolderAbandonedSignal(CancellationToken.None);
             ReleaseOperationLock();
+        }
+    }
+
+    /// <summary>Records the abandonment signal of the flow that now holds the lock.</summary>
+    private void SetHolderAbandonedSignal(CancellationToken signal)
+    {
+        lock (_holderGate)
+        {
+            _holderAbandonedSignal = signal;
+        }
+    }
+
+    /// <summary>
+    /// True when the flow holding the lock was given up on by whoever started it (issue #1097).
+    /// </summary>
+    private bool IsHolderAbandoned
+    {
+        get
+        {
+            lock (_holderGate)
+            {
+                return _holderAbandonedSignal.IsCancellationRequested;
+            }
         }
     }
 
@@ -658,6 +726,13 @@ internal sealed class OperationSerializer : IDisposable
     /// <c>Connect</c> followed by <c>ExecuteTextCommandAsync</c> isn't blocked); a stuck
     /// exchange that holds past the timeout drops to the <c>_isDisconnecting</c> validation path
     /// inside the exchange.
+    /// <para>
+    /// The wait also ends, unsuccessfully, as soon as the holder is one its starter has abandoned
+    /// (issue #1097). Nobody is still using the transport through that holder: it is parked in a
+    /// read that only the transport close can end, and that close comes after this wait. Waiting
+    /// for it only kept a cancelled SD download's caller blocked in <c>Disconnect()</c> for the
+    /// read timeout or the full budget.
+    /// </para>
     /// </remarks>
     /// <param name="wait">How long to wait before tearing down regardless.</param>
     /// <returns><c>true</c> when the lock was acquired and must be released after teardown.</returns>
@@ -675,7 +750,25 @@ internal sealed class OperationSerializer : IDisposable
 
         try
         {
-            return _operationLock.Wait(wait);
+            var startedAt = Environment.TickCount64;
+            while (true)
+            {
+                if (IsHolderAbandoned)
+                {
+                    return false;
+                }
+
+                var remaining = RemainingTeardownWait(wait, startedAt);
+                if (_operationLock.Wait(Min(remaining, AbandonedHolderPollInterval)))
+                {
+                    return true;
+                }
+
+                if (remaining <= AbandonedHolderPollInterval)
+                {
+                    return false;
+                }
+            }
         }
         catch (ObjectDisposedException)
         {
@@ -683,6 +776,15 @@ internal sealed class OperationSerializer : IDisposable
             return false;
         }
     }
+
+    /// <summary>What is left of a teardown's lock wait, floored at zero.</summary>
+    private static TimeSpan RemainingTeardownWait(TimeSpan wait, long startedAt)
+    {
+        var remaining = wait - TimeSpan.FromMilliseconds(Environment.TickCount64 - startedAt);
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
+    private static TimeSpan Min(TimeSpan a, TimeSpan b) => a < b ? a : b;
 
     /// <inheritdoc cref="TryAcquireForTeardown"/>
     /// <param name="wait">How long to wait before tearing down regardless.</param>
@@ -702,7 +804,28 @@ internal sealed class OperationSerializer : IDisposable
 
         try
         {
-            return await _operationLock.WaitAsync(wait, cancellationToken).ConfigureAwait(false);
+            // Sliced for the same reason as the synchronous wait: see TryAcquireForTeardown.
+            var startedAt = Environment.TickCount64;
+            while (true)
+            {
+                if (IsHolderAbandoned)
+                {
+                    return false;
+                }
+
+                var remaining = RemainingTeardownWait(wait, startedAt);
+                if (await _operationLock
+                        .WaitAsync(Min(remaining, AbandonedHolderPollInterval), cancellationToken)
+                        .ConfigureAwait(false))
+                {
+                    return true;
+                }
+
+                if (remaining <= AbandonedHolderPollInterval)
+                {
+                    return false;
+                }
+            }
         }
         catch (ObjectDisposedException)
         {

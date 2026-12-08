@@ -111,10 +111,13 @@ internal sealed class StreamFrameDecoder
     /// the firmware emits at stream start (issue #351): its fast streaming encoder can emit a
     /// leading frame with fewer analog values than the enabled channel mask, which would
     /// otherwise reach every consumer as a partial <see cref="DataSample"/> (silently corrupting
-    /// first-value baselining, gap detection, and export). For such leading short frames only
-    /// the malformed analog decode is skipped — a combined frame's digital payload is still
-    /// decoded and the raw frame is still re-raised — until the first full frame arrives,
-    /// bounded by <see cref="MaxSuppressedWarmupFrames"/>.
+    /// first-value baselining, gap detection, and export). Such a leading short frame yields no
+    /// samples at all: its analog payload is malformed, and its digital payload is withheld with
+    /// it so that the first emitted time point carries both analog and digital samples (issue
+    /// #1093) — the same digital state arrives one sample period later in the first full frame.
+    /// Its timestamp still anchors the session clock and still feeds gap detection. This holds
+    /// until the first full frame arrives, bounded by <see cref="MaxSuppressedWarmupFrames"/>.
+    /// A digital-only start never arms the guard, so its frames are not affected.
     /// </summary>
     private bool _awaitingFirstFullAnalogFrame;
 
@@ -346,10 +349,10 @@ internal sealed class StreamFrameDecoder
     /// <remarks>
     /// The firmware's malformed leading frame (issue #351) is caught here rather than by the
     /// gate, because it needs the enabled-channel count and because what it costs is narrower:
-    /// only the analog payload is unusable. Such a frame is withheld from raw consumers — they
-    /// read <c>AnalogInData</c> straight off it, so there is no way to hand it over safely — but
-    /// its digital payload is still decoded and its timestamp still anchors the session clock,
-    /// exactly as before.
+    /// the frame still belongs to this session. Such a frame is withheld from raw consumers — they
+    /// read <c>AnalogInData</c> straight off it, so there is no way to hand it over safely — and
+    /// it yields no per-channel samples, digital ones included (issue #1093), but its timestamp
+    /// still anchors the session clock and still feeds gap detection.
     /// </remarks>
     /// <param name="message">The frame to deliver.</param>
     private void EmitStreamFrame(DaqifiOutMessage message)
@@ -498,13 +501,15 @@ internal sealed class StreamFrameDecoder
     /// pushes a sample to each channel.
     /// </summary>
     /// <param name="message">The streaming message to decode.</param>
-    /// <param name="suppressAnalog">
-    /// When <c>true</c>, the frame's analog payload is the firmware's malformed warmup frame
-    /// (issue #351) and is skipped. Only the analog values are withheld — a combined frame's
-    /// digital payload is still decoded, and the frame's (normal one-period) timestamp still
-    /// anchors the session clock, so digital state and edges are not lost.
+    /// <param name="isWarmupFrame">
+    /// When <c>true</c>, the frame is the firmware's malformed warmup frame (issue #351) and no
+    /// samples are decoded from it. Its analog payload is malformed, and its digital payload is
+    /// withheld too, so that the first time point of an analog-and-digital session is complete
+    /// rather than digital-only (issue #1093). Nothing is lost: the same digital state arrives
+    /// one sample period later in the first full frame. The frame's (normal one-period)
+    /// timestamp still anchors the session clock and still feeds gap detection.
     /// </param>
-    private void DecodeStreamFrame(DaqifiOutMessage message, bool suppressAnalog)
+    private void DecodeStreamFrame(DaqifiOutMessage message, bool isWarmupFrame)
     {
         var hasFloat = message.AnalogInDataFloat.Count > 0;
         var hasRawAnalog = message.AnalogInData.Count > 0;
@@ -539,7 +544,15 @@ internal sealed class StreamFrameDecoder
                 hostTimestamp, timestampResult.SecondsBetweenMessages, deviceTimestamp));
         }
 
-        if ((hasFloat || hasRawAnalog) && !suppressAnalog)
+        // The warmup frame stops here, after it has anchored the clock and fed gap detection.
+        // Decoding its digital payload alone would start every analog-and-digital session with
+        // a digital-only time point (issue #1093).
+        if (isWarmupFrame)
+        {
+            return;
+        }
+
+        if (hasFloat || hasRawAnalog)
         {
             DecodeAnalog(message, activeAnalog, hostTimestamp, deviceTimestamp, hasFloat);
         }
