@@ -47,8 +47,9 @@ public class TextExchangeLineFramingTests
     /// correctly returned what it had (issues #666, #702, #1128). Every widening of the margin only
     /// moved the stall it took. Now the test owns the device's clock and moves it exactly
     /// <see cref="StageGapMs"/> between fragments, and only after the reader has delivered the
-    /// previous one, so a stall on the runner costs real time and no device time at all. That is
-    /// why the gap can sit at 80% of the window: nothing can stretch it.
+    /// previous one and the exchange has seen it and armed its next wait, so a stall on the runner
+    /// costs real time and no device time at all. That is why the gap can sit at 80% of the window:
+    /// nothing can stretch it.
     /// </para>
     /// </remarks>
     private const int StagedCompletionTimeoutMs = 500;
@@ -233,18 +234,23 @@ public class TextExchangeLineFramingTests
         // would return the first few lines here and drop the rest.
         //
         // Paced on a stepped clock (issue #1128). The test hands each fragment over, waits until
-        // the reader has delivered it, and only then moves the device's clock on by StageGapMs, so
-        // every gap the exchange can measure is exactly StageGapMs whatever the runner is doing.
-        // The races left are all lenient: an exchange that notices a line late restarts its window
-        // later, never earlier. The sizing is in the note on StagedCompletionTimeoutMs.
+        // the reader has delivered it AND the exchange has seen it and armed its next wait, and
+        // only then moves the device's clock on by StageGapMs. Both waits matter: the reader and
+        // the exchange run on different threads, and a stall on either one (PR #1133 review) would
+        // otherwise let the test step the clock past a line the exchange had not yet seen. With
+        // both, every gap the exchange can measure is exactly StageGapMs whatever the runner is
+        // doing. The sizing is in the note on StagedCompletionTimeoutMs.
         var expected = Enumerable.Range(1, StagedFragmentCount).Select(i => $"line{i}").ToArray();
 
         var clock = new FakeTimeProvider();
+        var deviceClock = new CompletionWaitObservingClock(
+            clock,
+            TimeSpan.FromMilliseconds(StagedCompletionTimeoutMs));
         using var transport = new ScriptedReplyTransport(
             clock,
             expected.Select(line => $"{line}\r\n").ToArray());
         using var device = new LineFramingTestableDevice("Fragmented Device", transport);
-        device.SetTimeProviderForTesting(clock);
+        device.SetTimeProviderForTesting(deviceClock);
 
         device.Connect();
 
@@ -265,14 +271,27 @@ public class TextExchangeLineFramingTests
             TimeSpan.FromMilliseconds(10),
             "the exchange never reached its setup action.");
 
-        for (var i = 0; i < expected.Length; i++)
+        for (var i = 0; i < expected.Length && !call.IsCompleted; i++)
         {
             if (i > 0)
             {
                 clock.Advance(TimeSpan.FromMilliseconds(StageGapMs));
             }
 
+            // Taken before the hand-over. The exchange's previous wait was armed before this, and it
+            // can only wake from that wait for the new fragment: its deadline is still ahead of the
+            // clock, which nothing moves until the next arm is seen. So the next completion-phase
+            // arm is the exchange coming back for more after this fragment, having read the clock
+            // the test is holding still. A first-response arm (before line 1) is longer than the
+            // window and does not count.
+            var armedBefore = deviceClock.CompletionWaitsArmed;
+
             await transport.HandOverNextFragmentAsync().WaitAsync(FakeClockPump.DefaultRealTimeBound);
+
+            // Also released by the call finishing, so an exchange that wrongly gave up shows up
+            // as a short line list below rather than as a hang.
+            await Task.WhenAny(deviceClock.WhenCompletionWaitArmedAfterAsync(armedBefore), call)
+                .WaitAsync(FakeClockPump.DefaultRealTimeBound);
         }
 
         // Only now can the reply go quiet for a whole window.
@@ -387,6 +406,92 @@ public class TextExchangeLineFramingTests
                 responseTimeout: TimeSpan.FromMilliseconds(ResponseTimeoutMs),
                 completionTimeout: TimeSpan.FromMilliseconds(completionTimeoutMs ?? CompletionTimeoutMs),
                 cancellationToken: cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// The device's clock for the fragmented-reply test: a <see cref="FakeTimeProvider"/> that also
+    /// counts the waits the exchange arms in its completion phase, so the test can tell when the
+    /// exchange has come back for more after a fragment.
+    /// </summary>
+    /// <remarks>
+    /// A completion-phase wait is any timer due within the completion window. The exchange arms one
+    /// each time it goes back to waiting after a line, due exactly one window out when it has just
+    /// restarted that window. First-response waits are due further out and are not counted.
+    /// </remarks>
+    private sealed class CompletionWaitObservingClock : TimeProvider
+    {
+        private readonly FakeTimeProvider _inner;
+        private readonly TimeSpan _completionWindow;
+        private readonly object _gate = new();
+        private int _armed;
+        private TaskCompletionSource? _nextArm;
+
+        public CompletionWaitObservingClock(FakeTimeProvider inner, TimeSpan completionWindow)
+        {
+            _inner = inner;
+            _completionWindow = completionWindow;
+        }
+
+        /// <summary>How many completion-phase waits have been armed so far.</summary>
+        public int CompletionWaitsArmed
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _armed;
+                }
+            }
+        }
+
+        /// <summary>Completes once more than <paramref name="count"/> completion-phase waits have been armed.</summary>
+        public async Task WhenCompletionWaitArmedAfterAsync(int count)
+        {
+            while (true)
+            {
+                Task next;
+                lock (_gate)
+                {
+                    if (_armed > count)
+                    {
+                        return;
+                    }
+
+                    _nextArm ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    next = _nextArm.Task;
+                }
+
+                await next.ConfigureAwait(false);
+            }
+        }
+
+        public override long TimestampFrequency => _inner.TimestampFrequency;
+
+        public override long GetTimestamp() => _inner.GetTimestamp();
+
+        public override DateTimeOffset GetUtcNow() => _inner.GetUtcNow();
+
+        public override TimeZoneInfo LocalTimeZone => _inner.LocalTimeZone;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = _inner.CreateTimer(callback, state, dueTime, period);
+
+            if (dueTime > TimeSpan.Zero && dueTime <= _completionWindow)
+            {
+                TaskCompletionSource? toSignal;
+                lock (_gate)
+                {
+                    _armed++;
+                    toSignal = _nextArm;
+                    _nextArm = null;
+                }
+
+                toSignal?.TrySetResult();
+            }
+
+            return timer;
         }
     }
 
