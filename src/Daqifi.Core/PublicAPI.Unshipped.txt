@@ -1,1 +1,4 @@
 #nullable enable
+Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
