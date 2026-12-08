@@ -747,6 +747,7 @@ catch (DaqifiDeviceException ex)
 | `DeviceDiagnosticsException` and its subclass | A diagnostics query that failed or could not be read |
 | `WifiNotInitializedException` | A WiFi chip that is not initialized yet |
 | `DeviceReconnectFailedException` | Automatic reconnect gave up (on `ErrorOccurred`, never thrown) |
+| `DeviceIdentityMismatchException` | A reconnect attempt reached a different board (with `RequireSameIdentity`; on the reconnect events, never thrown) |
 
 Connection failures keep the framework type they always had, and need their own `catch`:
 `DeviceNotConnectedException` (`InvalidOperationException`), `ChannelPopulationTimeoutException`
@@ -938,6 +939,27 @@ detector resets, because the device's tick counter may well have restarted while
 follow a device that moved: a serial device that comes back on a different port path, or one whose
 IP address changed after a reboot, is a new endpoint and needs a fresh `DaqifiDeviceFactory`
 connect. Failing over from one transport to another (USB to WiFi, say) is out of scope.
+
+**Unplugging and plugging back in.** Two opt-in settings cover a USB board that is unplugged and
+plugged back in. `ReplugTimeout` lets the loop wait for the serial port to come back instead of
+failing attempts against a port that is not there: an attempt that finds the port gone waits for
+it, and neither the wait nor an open that fails because the port vanished uses up an attempt,
+until the port is listed again or the timeout (counted from the drop) runs out, which ends the
+loop with a `TimeoutException`. `RequireSameIdentity` makes each attempt ask the board that
+answers which unit it is — a status request and nothing else — and check that it has the serial
+number (or MAC address) of the one that was lost, before initializing it. A different board on
+the port fails the attempt with a `DeviceIdentityMismatchException` and is left exactly as it was
+(its stream keeps running, nothing is configured on it); the next attempt may find the right
+board back.
+
+```csharp
+device.ReconnectOptions = new ReconnectOptions
+{
+    Enabled = true,
+    ReplugTimeout = TimeSpan.FromMinutes(2),
+    RequireSameIdentity = true
+};
+```
 
 **Stopping it.** `CancelReconnect()` stops the loop at its next checkpoint and leaves the device on
 `Lost`; `Disconnect()` and `Dispose()` do the same and then tear down. A caller-issued `Connect()`

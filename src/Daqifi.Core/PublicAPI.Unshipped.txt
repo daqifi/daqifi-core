@@ -2,6 +2,11 @@
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
 Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
 Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
+Daqifi.Core.Device.DeviceIdentityMismatchException
+Daqifi.Core.Device.DeviceIdentityMismatchException.ActualIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
+Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceIdentityMismatchException(string! deviceName, Daqifi.Core.Device.DeviceIdentity! expectedIdentity, Daqifi.Core.Device.DeviceIdentity! actualIdentity) -> void
+Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceName.get -> string!
+Daqifi.Core.Device.DeviceIdentityMismatchException.ExpectedIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
 Daqifi.Core.Device.Discovery.BusySerialPort
 Daqifi.Core.Device.Discovery.BusySerialPort.<Clone>$() -> Daqifi.Core.Device.Discovery.BusySerialPort!
 Daqifi.Core.Device.Discovery.BusySerialPort.BusySerialPort() -> void
@@ -38,6 +43,10 @@ Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
 Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Device.ReconnectOptions.ReplugTimeout.get -> System.TimeSpan
+Daqifi.Core.Device.ReconnectOptions.ReplugTimeout.set -> void
+Daqifi.Core.Device.ReconnectOptions.RequireSameIdentity.get -> bool
+Daqifi.Core.Device.ReconnectOptions.RequireSameIdentity.set -> void
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleFirst.get -> bool
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleFirst.init -> void
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleSettleDelay.get -> System.TimeSpan
