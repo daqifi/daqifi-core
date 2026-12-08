@@ -84,7 +84,14 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    # The macOS leg can run on a self-hosted Mac instead of GitHub's macOS pool, whose
+    # runners can take 10+ min to arrive even when the org is under its cap. Off unless the
+    # repo variable MACOS_RUNNER is `self-hosted` (docs/SELF_HOSTED_MAC_RUNNER.md), and
+    # never on pull_request: a self-hosted machine only runs code already put in the queue
+    # or already on main. The extra `daqifi-core-queue` label keeps any other runner from
+    # picking these jobs up. With no such runner online the job queues until one appears,
+    # so clear the variable before taking the machine offline.
+    runs-on: ${{ matrix.os == 'macos-latest' && github.event_name != 'pull_request' && vars.MACOS_RUNNER == 'self-hosted' && fromJSON('["self-hosted","macOS","ARM64","daqifi-core-queue"]') || matrix.os }}
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -99,7 +106,11 @@ jobs:
     # does not use, so cache the package folder directly. Keyed by OS because the
     # restored graph differs per platform, and by the project files because that is
     # what decides which packages get pulled.
+    #
+    # Hosted runners only: a self-hosted machine keeps ~/.nuget/packages between jobs
+    # already, and restoring a cache over it would overwrite that machine's own packages.
     - name: Cache NuGet packages
+      if: runner.environment == 'github-hosted'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.nuget/packages
