@@ -122,6 +122,34 @@ public class SerialDeviceFinderHeldPortTests
     }
 
     [Fact]
+    public async Task DiscoverAsync_CancelledDuringTheHolderLookup_NeverOpensTheFreePort()
+    {
+        // The lookup takes no token and can run for up to a second. The real probe opens the port
+        // and raises DTR before its first cancellable wait, so a caller who cancelled during the
+        // lookup would still have touched the device.
+        using var cts = new CancellationTokenSource();
+        using var lookupReturned = new ManualResetEventSlim();
+        var probed = new ConcurrentBag<string>();
+        using var finder = NewFinder(
+            new[] { Port },
+            new FakeHolderProvider(_ =>
+            {
+                cts.Cancel();
+                lookupReturned.Set();
+                return Array.Empty<SerialPortHolder>();
+            }),
+            probed);
+
+        var thrown = await Record.ExceptionAsync(() => finder.DiscoverAsync(cancellationToken: cts.Token));
+
+        Assert.True(thrown is null or OperationCanceledException, $"unexpected {thrown}");
+        Assert.True(lookupReturned.Wait(TimeSpan.FromSeconds(5)), "the holder lookup never ran");
+        // The probe would run on the lookup's thread right after it returns, possibly after
+        // DiscoverAsync has already surfaced the cancellation; give it ample time to show up.
+        Assert.False(SpinWait.SpinUntil(() => !probed.IsEmpty, TimeSpan.FromMilliseconds(500)), "the port was probed");
+    }
+
+    [Fact]
     public async Task ContinuousDiscovery_AHeldPort_IsInThePassReportWithTheHolderName()
     {
         // What an app shows: "cat (PID 4242) has this port open", from Core rather than from a

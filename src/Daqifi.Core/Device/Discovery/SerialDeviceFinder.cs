@@ -706,6 +706,14 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             holders = null;
         }
 
+        // The lookup takes no token and can run for up to a second (lsof, the /proc scan). A
+        // caller who cancelled during it must not see the port opened and DTR raised afterwards:
+        // the probe's first cancellable wait comes only after both.
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<IDeviceInfo?>(cancellationToken);
+        }
+
         if (holders is { Count: > 0 })
         {
             // A process holds an open file on the port, so the port is present; the presence check
