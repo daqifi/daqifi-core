@@ -1148,6 +1148,19 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // The stream session ends with the connection too, for the same reason: nothing stopped
         // it, and what the device does from here is unknown. See #940.
         _session.EndSessionOnConnectionEnd();
+
+        // A stream an unfinished SD format paused belongs to this connection too: a later one
+        // must not resume it (owner review on #1138).
+        _sdCardOperations.OnConnectionEnded();
+    }
+
+    /// <inheritdoc />
+    internal override void OnSerialNumberReported(string serialNumber)
+    {
+        base.OnSerialNumberReported(serialNumber);
+
+        // Null only if a status arrives during construction, before the collaborator exists.
+        _sdCardOperations?.OnBoardIdentified(serialNumber);
     }
 
     /// <inheritdoc />

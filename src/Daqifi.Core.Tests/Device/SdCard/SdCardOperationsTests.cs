@@ -1983,16 +1983,124 @@ public partial class SdCardOperationsTests
         // Arrange
         var device = new TestableSdCardStreamingDevice("TestDevice");
         device.Connect();
+        device.CannedTextResponse = new List<string> { "2,100" };
 
         // Act
         await device.FormatSdCardAsync();
 
-        // Assert — defensive stop is always sent first (issue #118)
-        var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
-        Assert.Equal(3, sentCommands.Count);
-        Assert.Equal("SYSTem:StopStreamData", sentCommands[0]);
-        Assert.Equal("SYSTem:STORage:SD:ENAble 1", sentCommands[1]);
-        Assert.Equal("SYSTem:STORage:SD:FORmat", sentCommands[2]);
+        // Assert — defensive stop is always sent first (issue #118), and the bus goes to the card
+        // and back as for any other SD operation once the format reports done (issue #941)
+        Assert.Equal(
+            new[]
+            {
+                "SYSTem:StopStreamData",
+                "SYSTem:COMMunicate:LAN:ENAbled 0",
+                "SYSTem:STORage:SD:ENAble 1",
+                "SYSTem:STORage:SD:FORmat",
+                "SYSTem:STORage:SD:FORmat?",
+                "SYSTem:STORage:SD:ENAble 0",
+                "SYSTem:COMMunicate:LAN:ENAbled 1",
+            },
+            device.SentMessages.Select(m => m.Data));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_CancelledThenReconnected_AListOnTheNewConnectionLeavesItIdle()
+    {
+        // Owner review on #1138: a format cancelled while it ran kept the paused stream to resume
+        // once the format was seen over, and the device keeps this collaborator across a
+        // reconnect. A list on the new, idle connection then started acquisition from the old one.
+        using var cts = new CancellationTokenSource();
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.Connect();
+        device.ReportSerialNumber(1001);
+        device.StartStreaming();
+        Assert.True(device.IsStreaming);
+        device.CannedTextResponse = new List<string> { "1,0" };
+        device.AfterSend = data =>
+        {
+            if (data == "SYSTem:STORage:SD:FORmat")
+            {
+                cts.Cancel();
+            }
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => device.FormatSdCardAsync(cts.Token));
+        Assert.False(device.IsStreaming);
+
+        device.AfterSend = null;
+        device.Disconnect();
+        device.Connect();
+        device.ReportSerialNumber(1001);
+        device.SentMessages.Clear();
+        device.CannedTextResponse = new List<string> { "2,100" };
+
+        // The listing's own result does not matter here, only what it did to the connection.
+        await Record.ExceptionAsync(() => device.GetSdCardFilesAsync());
+
+        // The status check is kept: the same board reported serial 1001 on the new connection, and
+        // the card was still claimed by its unfinished format.
+        Assert.Equal("SYSTem:STORage:SD:FORmat?", Sent(device)[0]);
+        Assert.DoesNotContain(Sent(device), m => m.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal));
+        Assert.False(device.IsStreaming);
+    }
+
+    [Theory]
+    [InlineData(2002UL)]
+    [InlineData(0UL)]
+    public async Task FormatSdCardAsync_CancelledThenAnotherBoardConnected_ItsNextSdOperationSendsItNoFormatCleanup(ulong nextBoard)
+    {
+        // Owner review on #1138: a format cancelled on board 1001 was left unfinished, and the
+        // next SD operation after a reconnect to board 2002 asked 2002 for the format status and
+        // sent it SD:ENAble 0 and LAN:ENAbled 1 -- which can interrupt a recording on a board
+        // that never owned the format. nextBoard 0: the new board has not reported a status yet,
+        // so the cached serial still reads 1001 (the follow-up review); that is not proof the
+        // board up is 1001, and it is sent nothing either.
+        using var cts = new CancellationTokenSource();
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.Connect();
+        device.ReportSerialNumber(1001);
+        device.CannedTextResponse = new List<string> { "1,0" };
+        device.AfterSend = data =>
+        {
+            if (data == "SYSTem:STORage:SD:FORmat")
+            {
+                cts.Cancel();
+            }
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => device.FormatSdCardAsync(cts.Token));
+
+        device.AfterSend = null;
+        device.Disconnect();
+        device.Connect();
+        if (nextBoard != 0)
+        {
+            device.ReportSerialNumber(nextBoard);
+        }
+        else
+        {
+            Assert.Equal("1001", device.Metadata.SerialNumber);
+        }
+
+        device.SentMessages.Clear();
+        device.CannedTextResponse = new List<string> { "1048576000,2097152000" };
+
+        var storage = await device.GetSdCardStorageAsync();
+
+        // Only the storage query's own traffic: no status check, no hand-back for the old format.
+        Assert.Equal(
+            new[]
+            {
+                "SYSTem:StopStreamData",
+                "SYSTem:COMMunicate:LAN:ENAbled 0",
+                "SYSTem:STORage:SD:ENAble 1",
+                "SYSTem:STORage:SD:SPACe?",
+                "SYSTem:STORage:SD:ENAble 0",
+                "SYSTem:COMMunicate:LAN:ENAbled 1",
+            },
+            Sent(device));
+        Assert.Equal(1_048_576_000L, storage.FreeBytes);
     }
 
     #region GetSdCardStorageAsync Tests
@@ -3593,6 +3701,10 @@ public partial class SdCardOperationsTests
         /// the operation to actually suspend in the settle wait.
         /// </summary>
         public TimeSpan SettleDelay { get; set; } = TimeSpan.Zero;
+
+        /// <summary>Delivers a status message that reports only <paramref name="serialNumber"/>, as the board on the current connection.</summary>
+        public void ReportSerialNumber(ulong serialNumber) =>
+            OnStatusMessageReceived(new DaqifiOutMessage { DeviceSn = serialNumber });
 
         /// <summary>Production's settle period, for the tests that must suspend inside it.</summary>
         public static readonly TimeSpan RealSettleDelay = TimeSpan.FromMilliseconds(100);

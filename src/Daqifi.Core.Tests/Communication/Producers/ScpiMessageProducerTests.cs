@@ -66,6 +66,7 @@ public class ScpiMessageProducerTests
         { () => ScpiMessageProducer.DisableStorageSd, "SYSTem:STORage:SD:ENAble 0" },
         { () => ScpiMessageProducer.GetSdFileList, "SYSTem:STORage:SD:LIST?" },
         { () => ScpiMessageProducer.FormatSdCard, "SYSTem:STORage:SD:FORmat" },
+        { () => ScpiMessageProducer.GetSdFormatStatus, "SYSTem:STORage:SD:FORmat?" },
         { () => ScpiMessageProducer.GetSdMaximumFileSize, "SYSTem:STORage:SD:MAXSize?" },
         { () => ScpiMessageProducer.GetSdBenchmarkResults, "SYSTem:STORage:SD:BENCHmark?" },
         { () => ScpiMessageProducer.GetSdSpace, "SYSTem:STORage:SD:SPACe?" },

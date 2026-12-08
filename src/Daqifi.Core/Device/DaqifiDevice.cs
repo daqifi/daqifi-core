@@ -4910,6 +4910,17 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     }
 
     /// <summary>
+    /// Called when a status message reports a serial number, before the metadata is updated.
+    /// Unlike <see cref="Metadata"/>, which keeps the last serial across a reconnect until the new
+    /// board reports its own, this marks the moment the board on the current connection identified
+    /// itself (owner review on #1138).
+    /// </summary>
+    /// <param name="serialNumber">The reported serial number, as <see cref="DeviceMetadata.SerialNumber"/> spells it.</param>
+    internal virtual void OnSerialNumberReported(string serialNumber)
+    {
+    }
+
+    /// <summary>
     /// Handles status messages received from the device during initialization.
     /// </summary>
     /// <param name="message">The status message from the device.</param>
@@ -4921,6 +4932,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // answer for them: a status update keeps what an earlier status already set, so a
         // status carrying no identity at all would inherit the identity of the one before it.
         _initialStatusWatcher?.Invoke(message);
+
+        if (message.DeviceSn != 0)
+        {
+            OnSerialNumberReported(message.DeviceSn.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
 
         // Update device metadata
         UpdateMetadata(metadata => metadata.WithStatus(message));
