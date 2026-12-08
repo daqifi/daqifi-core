@@ -2132,6 +2132,68 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
+    public async Task FormatSdCardAsync_ConnectionReplacedAfterTheDefensiveStop_SendsTheReplacementNoBusSwitchAndNoFormat()
+    {
+        // Owner review on #1138: a disconnect and reconnect straight after the defensive
+        // StopStreamData handed the replacement board LAN disable, SD enable, FORmat and FORmat?,
+        // erasing a card the caller never chose.
+        var host = FormatHost();
+        host.IsStreaming = true;
+        host.EnqueueResponse("2,100");
+        var ops = new SdCardOperations(host);
+        host.AfterSend = command =>
+        {
+            if (command == StopStreaming)
+            {
+                host.AfterSend = null;
+                ops.OnConnectionEnded();
+            }
+        };
+
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(() => ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget));
+
+        var afterStop = host.Calls.SkipWhile(c => c != "send:" + StopStreaming).Skip(1).ToList();
+        Assert.DoesNotContain("send:" + DisableLan, afterStop);
+        Assert.DoesNotContain("send:" + EnableSd, afterStop);
+        Assert.DoesNotContain("send:" + FormatCard, afterStop);
+        Assert.DoesNotContain("send:" + FormatStatusQuery, afterStop);
+        Assert.DoesNotContain("send:" + DisableSd, afterStop);
+        Assert.DoesNotContain("send:" + EnableLan, afterStop);
+        Assert.Equal(0, host.StartStreamingCallCount);
+
+        // Nothing was formatted, so the card is not left claimed: a format on the new connection
+        // goes ahead.
+        await ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget);
+        Assert.Contains("send:" + FormatCard, host.Calls);
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_ConnectionReplacedDuringTheBusSettleWait_SendsNoFormatToTheReplacement()
+    {
+        // The same review, one step later: the bus switch went to the original board, then the
+        // connection was replaced while the card settled. The FORmat must not follow on the
+        // replacement, and neither must a hand-back.
+        var host = FormatHost();
+        host.EnqueueResponse("2,100");
+        var ops = new SdCardOperations(host);
+        host.AfterSend = command =>
+        {
+            if (command == EnableSd)
+            {
+                host.AfterSend = null;
+                ops.OnConnectionEnded();
+            }
+        };
+
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(() => ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget));
+
+        Assert.DoesNotContain("send:" + FormatCard, host.Calls);
+        Assert.DoesNotContain("send:" + FormatStatusQuery, host.Calls);
+        Assert.DoesNotContain("send:" + DisableSd, host.Calls);
+        Assert.DoesNotContain("send:" + EnableLan, host.Calls);
+    }
+
+    [Fact]
     public async Task FormatSdCardAsync_RefusalAndIdleStatusInSeparateReplies_ThrowsWithTheRefusal()
     {
         // Owner review on #1138: the status that proves the format never started can arrive a

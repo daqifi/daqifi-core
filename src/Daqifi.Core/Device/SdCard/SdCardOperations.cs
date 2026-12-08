@@ -2241,7 +2241,7 @@ internal sealed class SdCardOperations
     /// bus back and resumes the stream.
     /// </para>
     /// </remarks>
-    /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected, or the connection the format started on was replaced; no command goes to the replacement.</exception>
     /// <exception cref="SdCardBusyException">Thrown when the device is logging to SD card, or another format holds the card.</exception>
     /// <exception cref="SdCardNotPresentException">Thrown when the device refused the format because no card is fitted.</exception>
     /// <exception cref="SdCardOperationException">Thrown when the device refused the format, or reported that it failed.</exception>
@@ -2280,6 +2280,11 @@ internal sealed class SdCardOperations
 
         try
         {
+            // Every command this format sends is for the connection it started on, so each send
+            // point checks that connection is still the one up, right before it sends (owner
+            // review on #1138): a reconnect anywhere in between must not hand the replacement
+            // board a stream stop, a bus switch or, worst, the FORmat that erases its card.
+            ThrowIfConnectionReplaced(connection, formatSent: false);
             wasStreaming = PauseStreamingForSdOperation();
 
             // The bus switch and its settle wait are the exchange's prepare phase, as for a
@@ -2289,12 +2294,20 @@ internal sealed class SdCardOperations
             var reply = await _host.ExecuteTextCommandAsync(
                 () =>
                 {
+                    // Under the exchange's lock, after the settle wait, with nothing between this
+                    // check and the send: a teardown waits for the exchange to finish before it
+                    // ends the connection.
+                    ThrowIfConnectionReplaced(connection, formatSent: false);
                     _host.Send(ScpiMessageProducer.FormatSdCard);
                     formatSent = true;
                     _host.Send(ScpiMessageProducer.GetSdFormatStatus);
                 },
                 cancellationToken: cancellationToken,
-                prepareAsync: PrepareSdInterfaceAndSettleAsync).ConfigureAwait(false);
+                prepareAsync: token =>
+                {
+                    ThrowIfConnectionReplaced(connection, formatSent: false);
+                    return PrepareSdInterfaceAndSettleAsync(token);
+                }).ConfigureAwait(false);
 
             var (outcome, lastReply, refusal) = await WaitForFormatToFinishAsync(reply, connection, cancellationToken).ConfigureAwait(false);
 
@@ -2511,15 +2524,19 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// Ends a format whose connection was replaced while it waited: the outcome on the original
+    /// Ends a format whose connection was replaced: before the format command went out nothing
+    /// was formatted and nothing goes to the replacement; after it, the outcome on the original
     /// board is unknown.
     /// </summary>
-    private void ThrowIfConnectionReplaced(int connection)
+    /// <param name="connection">The connection generation the format captured at its start.</param>
+    /// <param name="formatSent">Whether the format command has gone out on that connection.</param>
+    private void ThrowIfConnectionReplaced(int connection, bool formatSent = true)
     {
         if (Volatile.Read(ref _connectionGeneration) != connection)
         {
-            throw new DeviceNotConnectedException(
-                "The connection the SD card format started on ended before the device reported the format over; its outcome is unknown.");
+            throw new DeviceNotConnectedException(formatSent
+                ? "The connection the SD card format started on ended before the device reported the format over; its outcome is unknown."
+                : "The connection the SD card format started on ended before the format command was sent; nothing was formatted.");
         }
     }
 
