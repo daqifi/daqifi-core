@@ -347,6 +347,55 @@ public class WifiDeviceFinderTests
         Assert.Equal(0, responder.Queries);
     }
 
+    // The broadcast path (issue #1132) ends the same way as the unicast path above.
+    private static WifiDeviceFinder.NetworkInterfaceInfo BroadcastTo(DiscoveryResponder responder) => new()
+    {
+        LocalAddress = IPAddress.Loopback,
+        BroadcastEndpoint = responder.EndPoint
+    };
+
+    [Fact]
+    public async Task DiscoverAsync_DeadlinePassesDuringInterfaceLookup_SendsNoBroadcastAndReportsPartial()
+    {
+        using var responder = new DiscoveryResponder(BuildDiscoveryReply(9760, "DAQiFi-95AC"));
+        using var finder = new WifiDeviceFinder(0)
+        {
+            InterfaceProvider = () =>
+            {
+                Thread.Sleep(TimeSpan.FromSeconds(1)); // well past the 25 ms deadline, even on a busy CI box
+                return [BroadcastTo(responder)];
+            }
+        };
+
+        Assert.Empty(await finder.DiscoverAsync(TimeSpan.FromMilliseconds(25)));
+        Assert.True(((IPartialResultReporter)finder).TakeResultsWerePartialFromLastPass());
+
+        // A query sent on loopback arrives within this window; none was sent.
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        Assert.Equal(0, responder.Queries);
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_CancelledDuringInterfaceLookup_SendsNoBroadcast()
+    {
+        using var responder = new DiscoveryResponder(BuildDiscoveryReply(9760, "DAQiFi-95AC"));
+        using var cts = new CancellationTokenSource();
+        using var finder = new WifiDeviceFinder(0)
+        {
+            InterfaceProvider = () =>
+            {
+                cts.Cancel();
+                return [BroadcastTo(responder)];
+            }
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => finder.DiscoverAsync(TimeSpan.FromSeconds(30), cts.Token));
+
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        Assert.Equal(0, responder.Queries);
+    }
+
     [Fact]
     public void UnicastTargets_DefaultsToEmpty()
     {

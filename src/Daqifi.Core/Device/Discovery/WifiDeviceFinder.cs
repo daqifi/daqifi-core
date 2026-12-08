@@ -289,6 +289,10 @@ public class WifiDeviceFinder : DeviceFinderBase
         {
             foreach (var interfaceInfo in networkInterfaces)
             {
+                // A pass that ended while it was being set up sends no broadcast, for the same reason
+                // it asks no unicast target (below): the board would have no time to reply.
+                passToken.ThrowIfCancellationRequested();
+
                 UdpClient? udp = null;
                 var added = false;
                 try
@@ -314,11 +318,11 @@ public class WifiDeviceFinder : DeviceFinderBase
                         // it). Devices that reply to source-port still reach us either way.
                         udp.Client.Bind(new IPEndPoint(interfaceInfo.LocalAddress, 0));
                     }
-                    await udp.SendAsync(_queryCommandBytes, _queryCommandBytes.Length, interfaceInfo.BroadcastEndpoint).ConfigureAwait(false);
+                    await udp.SendAsync(_queryCommandBytes, interfaceInfo.BroadcastEndpoint, passToken).ConfigureAwait(false);
                     perNicClients.Add((udp, interfaceInfo.LocalAddress));
                     added = true;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     // Skip this NIC; continue with others. Any setup or send failure is
                     // recoverable at the discovery level, as long as one NIC carries the query.
