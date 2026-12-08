@@ -1,1 +1,10 @@
 #nullable enable
+Daqifi.Core.Device.DeviceIdentityMismatchException
+Daqifi.Core.Device.DeviceIdentityMismatchException.ActualIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
+Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceIdentityMismatchException(string! deviceName, Daqifi.Core.Device.DeviceIdentity! expectedIdentity, Daqifi.Core.Device.DeviceIdentity! actualIdentity) -> void
+Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceName.get -> string!
+Daqifi.Core.Device.DeviceIdentityMismatchException.ExpectedIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
+Daqifi.Core.Device.ReconnectOptions.ReplugTimeout.get -> System.TimeSpan
+Daqifi.Core.Device.ReconnectOptions.ReplugTimeout.set -> void
+Daqifi.Core.Device.ReconnectOptions.RequireSameIdentity.get -> bool
+Daqifi.Core.Device.ReconnectOptions.RequireSameIdentity.set -> void

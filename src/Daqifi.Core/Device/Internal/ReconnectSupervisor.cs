@@ -198,6 +198,12 @@ internal sealed class ReconnectSupervisor
         var epoch = expectedEpoch;
         var options = Options;
 
+        // The unit a returning device has to be, read once, here (issue #1110). Nothing has
+        // reconnected since the drop — this loop is the only thing that would, and it has not
+        // started — so the device still describes the board that was lost. Read later, by an
+        // attempt, it could describe whichever board an earlier attempt reached instead.
+        var identityAtDrop = ReadCurrentIdentity();
+
         _ = CallerContextFree.Run(async () =>
         {
             var wasCanceled = false;
@@ -205,7 +211,7 @@ internal sealed class ReconnectSupervisor
 
             try
             {
-                await RunReconnectLoopAsync(options, epoch, cts.Token).ConfigureAwait(false);
+                await RunReconnectLoopAsync(options, epoch, identityAtDrop, cts.Token).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -253,10 +259,15 @@ internal sealed class ReconnectSupervisor
     /// does reach it, since the loop holds that same object.
     /// </param>
     /// <param name="epoch">The session epoch at the time of the drop.</param>
+    /// <param name="identityAtDrop">
+    /// The unit the session was on, which a returning device has to match when
+    /// <see cref="ReconnectOptions.RequireSameIdentity"/> is set.
+    /// </param>
     /// <param name="cancellationToken">Cancelled by <see cref="Cancel"/>.</param>
     private async Task RunReconnectLoopAsync(
         ReconnectOptions options,
         int epoch,
+        DeviceIdentity identityAtDrop,
         CancellationToken cancellationToken)
     {
         // Elapsed on the device's clock (issue #637): this is a duration reported to the
@@ -305,6 +316,28 @@ internal sealed class ReconnectSupervisor
                     return;
                 }
 
+                // A USB board that was unplugged takes its serial port with it. With a replug
+                // wait set, an attempt does not try to open a port that is not there; it waits
+                // for the port to come back, on one budget counted from the drop (issue #1110).
+                if (options.ReplugTimeout > TimeSpan.Zero
+                    && !await WaitForEndpointAsync(options.ReplugTimeout, startedAt, epoch, cancellationToken)
+                        .ConfigureAwait(false))
+                {
+                    lastError = new TimeoutException(
+                        $"The serial port of device '{_host.Name}' did not come back within "
+                        + $"{options.ReplugTimeout.TotalSeconds:0.#} s of the drop.");
+
+                    // This attempt only waited, so it is not counted as one made.
+                    ReportReconnectStopped(epoch, attempt - 1, lastError, wasCanceled: false);
+                    return;
+                }
+
+                if (IsSessionStale(epoch))
+                {
+                    ReportReconnectStopped(epoch, attempt, lastError, wasCanceled: true);
+                    return;
+                }
+
                 cancellationToken.ThrowIfCancellationRequested();
 
                 _host.ConnectCore();
@@ -320,6 +353,19 @@ internal sealed class ReconnectSupervisor
                 }
 
                 await _host.InitializeAsync(cancellationToken).ConfigureAwait(false);
+
+                // Before the restore, so a board that is not the lost one never has the lost
+                // session's channels configured or its stream started on it (issue #1110). A
+                // mismatch fails this attempt like any other failure; the next one may find the
+                // right board back on the port.
+                if (options.RequireSameIdentity)
+                {
+                    var reported = _host.IdentityReportedSinceConnect;
+                    if (!identityAtDrop.Matches(reported))
+                    {
+                        throw new DeviceIdentityMismatchException(_host.Name, identityAtDrop, reported);
+                    }
+                }
 
                 var streamingResumed = await _host.RestoreSessionSnapshotAsync(
                     options, cancellationToken).ConfigureAwait(false);
@@ -357,6 +403,83 @@ internal sealed class ReconnectSupervisor
         }
 
         ReportReconnectStopped(epoch, attempt, lastError, wasCanceled: false);
+    }
+
+    /// <summary>
+    /// Waits for the transport's endpoint — a USB serial port — to be present, polling every
+    /// <see cref="EndpointPollInterval"/> on the device's clock, until
+    /// <paramref name="replugTimeout"/> has passed since <paramref name="loopStartedAt"/>.
+    /// </summary>
+    /// <returns>
+    /// <c>true</c> to go on with the attempt: the endpoint is present, cannot be observed (a TCP
+    /// transport, or a probe that fails), or the session went stale while waiting, which the
+    /// caller's own staleness check then reports. <c>false</c> when the budget ran out with the
+    /// endpoint still absent.
+    /// </returns>
+    /// <exception cref="OperationCanceledException">The loop was cancelled while waiting.</exception>
+    private async Task<bool> WaitForEndpointAsync(
+        TimeSpan replugTimeout,
+        long loopStartedAt,
+        int epoch,
+        CancellationToken cancellationToken)
+    {
+        var clock = _host.TimeProvider;
+        var loggedWait = false;
+
+        while (true)
+        {
+            // Only a definite "absent" waits. A probe that cannot answer is no evidence the port
+            // is gone, and treating it as gone would stall a reconnect that could have worked.
+            if (_host.IsEndpointPresent() != false || IsSessionStale(epoch))
+            {
+                return true;
+            }
+
+            var remaining = replugTimeout - clock.GetElapsedTime(loopStartedAt);
+            if (remaining <= TimeSpan.Zero)
+            {
+                return false;
+            }
+
+            if (!loggedWait)
+            {
+                loggedWait = true;
+                SafeLog(() => _host.Logger.LogInformation(
+                    "[Reconnect] The serial port of device '{DeviceName}' is gone; waiting up to {RemainingSeconds:0.#} s for it to come back.",
+                    _host.Name,
+                    remaining.TotalSeconds));
+            }
+
+            var pause = remaining < EndpointPollInterval ? remaining : EndpointPollInterval;
+            await Task.Delay(pause, clock, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// How often <see cref="WaitForEndpointAsync"/> looks for a port that has gone. Four times
+    /// a second puts a board back in use within a quarter-second of the system listing its port
+    /// again, and the probe is a file check on macOS and Linux and a cached enumeration
+    /// elsewhere, so it costs next to nothing.
+    /// </summary>
+    internal static readonly TimeSpan EndpointPollInterval = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// The device's identity at the moment of the call, or <see cref="DeviceIdentity.Empty"/> if
+    /// reading it failed — which <see cref="DeviceIdentity.Matches"/> treats as "cannot confirm",
+    /// so a failure here can only refuse a reconnect, never wave through the wrong board.
+    /// </summary>
+    private DeviceIdentity ReadCurrentIdentity()
+    {
+        try
+        {
+            return _host.CurrentIdentity;
+        }
+        catch (Exception ex)
+        {
+            SafeLog(() => _host.Logger.LogWarning(
+                ex, "[Reconnect] Reading the device's identity after a drop failed; it cannot be confirmed on reconnect."));
+            return DeviceIdentity.Empty;
+        }
     }
 
     /// <summary>

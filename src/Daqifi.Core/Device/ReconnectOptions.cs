@@ -26,6 +26,7 @@ public class ReconnectOptions
     private TimeSpan _initialDelay = TimeSpan.FromSeconds(1);
     private TimeSpan _maxDelay = TimeSpan.FromSeconds(30);
     private double _backoffMultiplier = 2.0;
+    private TimeSpan _replugTimeout = TimeSpan.Zero;
 
     /// <summary>
     /// Gets or sets a value indicating whether a lost connection is reconnected automatically.
@@ -107,6 +108,70 @@ public class ReconnectOptions
     /// after an outage of unknown length.
     /// </remarks>
     public bool ResumeStreaming { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether a reconnect is accepted only when the device that
+    /// answers is the one that was lost (issue #1110). Default is <c>false</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// When <c>true</c>, each attempt compares the <see cref="DeviceIdentity"/> the device reports
+    /// after it is re-initialized with the identity the session had when the connection dropped,
+    /// <em>before</em> the session is restored. A device that is not the same unit — another board
+    /// plugged into the same USB port, say — fails the attempt with a
+    /// <see cref="DeviceIdentityMismatchException"/>: its channels are not configured and no stream
+    /// is started on it. The loop then goes on to its next attempt, so putting the right board
+    /// back still recovers, and if the attempts run out, <see cref="DaqifiDevice.ReconnectFailed"/>
+    /// carries the mismatch as its last error.
+    /// </para>
+    /// <para>
+    /// The comparison follows <see cref="DeviceIdentity.Matches"/>: the serial number decides when
+    /// both sides report one, then the MAC address. It fails closed. If the session's identity was
+    /// never known (the device was not initialized before the drop), or the device that answers
+    /// reports no identity at all, the attempt fails rather than taking an unverified device for
+    /// the lost one.
+    /// </para>
+    /// <para>
+    /// The identity is only known once the device has answered, so a refused board has already
+    /// been through the initialization handshake: until the right board is back,
+    /// <see cref="DaqifiDevice.Metadata"/> and the channel list describe the board that was
+    /// refused.
+    /// </para>
+    /// </remarks>
+    public bool RequireSameIdentity { get; set; }
+
+    /// <summary>
+    /// Gets or sets how long, from the drop, the reconnect loop waits for a USB serial port that
+    /// has disappeared to come back (issue #1110). Default is <see cref="TimeSpan.Zero"/>: no
+    /// waiting, every attempt runs on the backoff ladder as before.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Unplugging a board removes its serial port from the system, and plugging it back in can
+    /// take far longer to bring the port back than the backoff ladder lasts. With a wait set, an
+    /// attempt that finds the port gone does not try to open it and fail: it waits for the port to
+    /// be listed again, then connects. Waiting does not use up attempts, so
+    /// <see cref="MaximumAttempts"/> counts only attempts made on a port that is there.
+    /// </para>
+    /// <para>
+    /// The wait is one budget for the whole loop, counted from the drop. If the port is still gone
+    /// when it runs out, the loop gives up and reports a <see cref="TimeoutException"/> as the last
+    /// error. It has no effect on a transport whose endpoint cannot be observed — a WiFi (TCP)
+    /// connection, or a serial port the system lists under a different name — where attempts run
+    /// as if no wait were set. Pair it with <see cref="RequireSameIdentity"/> so that the board
+    /// that comes back on the port is checked to be the one that left.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when the value is negative.</exception>
+    public TimeSpan ReplugTimeout
+    {
+        get => _replugTimeout;
+        set
+        {
+            RetryPolicyGuard.RequireNonNegativeDelay(value, nameof(ReplugTimeout));
+            _replugTimeout = value;
+        }
+    }
 
     /// <summary>
     /// A policy that never reconnects. Identical to a default-constructed instance; named for

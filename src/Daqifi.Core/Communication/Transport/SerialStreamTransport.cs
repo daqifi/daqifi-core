@@ -736,11 +736,12 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     }
 
     /// <summary>
-    /// Observes whether the port exists, for classifying a failed open. Returns <c>null</c> when
-    /// the probe could not answer — a failure to observe is not evidence of absence, and reporting
-    /// it as absence would turn an unrelated connect failure into a bogus "port was not found".
+    /// Observes whether the port exists, for classifying a failed open and for a reconnect waiting
+    /// for an unplugged port to come back (issue #1110). Returns <c>null</c> when the probe could
+    /// not answer — a failure to observe is not evidence of absence, and reporting it as absence
+    /// would turn an unrelated connect failure into a bogus "port was not found".
     /// </summary>
-    private bool? TryObservePortPresence()
+    internal bool? TryObservePortPresence()
     {
         try
         {

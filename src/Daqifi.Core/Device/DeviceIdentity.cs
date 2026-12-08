@@ -1,5 +1,7 @@
 using System.Globalization;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.Discovery;
+using Daqifi.Core.Device.Network;
 
 namespace Daqifi.Core.Device;
 
@@ -120,6 +122,19 @@ public sealed class DeviceIdentity
         ArgumentNullException.ThrowIfNull(metadata);
         return new DeviceIdentity(metadata.SerialNumber, metadata.MacAddress, locationKey);
     }
+
+    /// <summary>
+    /// Creates an identity from one status message's own fields, with nothing carried over from
+    /// earlier messages the way <see cref="DeviceMetadata"/> carries them. A serial number of zero
+    /// and an absent MAC address are "not reported", as <see cref="DeviceMetadata"/> reads them.
+    /// </summary>
+    /// <param name="message">The status message.</param>
+    /// <returns>The identity the message reports.</returns>
+    internal static DeviceIdentity FromStatus(DaqifiOutMessage message)
+        => new(
+            message.DeviceSn != 0 ? message.DeviceSn.ToString(CultureInfo.InvariantCulture) : null,
+            NetworkAddressHelper.GetMacAddressString(message),
+            locationKey: null);
 
     /// <summary>
     /// Determines whether this identity and <paramref name="other"/> describe the same physical

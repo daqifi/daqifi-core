@@ -3586,8 +3586,34 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <inheritdoc />
     bool IReconnectHost.CallerWantsDisconnected => _callerWantsDisconnected;
 
+    /// <summary>
+    /// What the status messages since the reconnect loop's last connect said about which unit sent
+    /// them, the latest message winning (issue #1110). <see cref="Metadata"/> cannot answer this: a status that reports no serial
+    /// number keeps the one an earlier status set, so a different board that left it out would
+    /// inherit the lost board's serial. Written on the consumer thread by
+    /// <see cref="OnStatusMessageReceived"/>; reset by the reconnect loop's connect and read by
+    /// the loop after that connect's initialization.
+    /// </summary>
+    private DeviceIdentity _identityReportedSinceConnect = DeviceIdentity.Empty;
+
     /// <inheritdoc />
-    void IReconnectHost.ConnectCore() => ConnectCore();
+    DeviceIdentity IReconnectHost.CurrentIdentity => DeviceIdentity.FromMetadata(Metadata);
+
+    /// <inheritdoc />
+    DeviceIdentity IReconnectHost.IdentityReportedSinceConnect => Volatile.Read(ref _identityReportedSinceConnect);
+
+    /// <inheritdoc />
+    bool? IReconnectHost.IsEndpointPresent() =>
+        _transport is SerialStreamTransport serial ? serial.TryObservePortPresence() : null;
+
+    /// <inheritdoc />
+    void IReconnectHost.ConnectCore()
+    {
+        // Before the connect, not after: the new connection's first status can arrive as soon as
+        // the reader is running.
+        Volatile.Write(ref _identityReportedSinceConnect, DeviceIdentity.Empty);
+        ConnectCore();
+    }
 
     /// <inheritdoc />
     void IReconnectHost.DisconnectCore(DeviceState finalState) => DisconnectCore(finalState);
@@ -4789,6 +4815,13 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // answer for them: a status update keeps what an earlier status already set, so a
         // status carrying no identity at all would inherit the identity of the one before it.
         _initialStatusWatcher?.Invoke(message);
+
+        // Which unit this message says it came from, before the metadata merge below can fill a
+        // gap in it from an earlier connection (issue #1110). Merged only with what this
+        // connection has already reported, since the reconnect loop resets it at each connect.
+        Volatile.Write(
+            ref _identityReportedSinceConnect,
+            DeviceIdentity.FromStatus(message).MergeWith(Volatile.Read(ref _identityReportedSinceConnect)));
 
         // Update device metadata
         UpdateMetadata(metadata => metadata.WithStatus(message));
