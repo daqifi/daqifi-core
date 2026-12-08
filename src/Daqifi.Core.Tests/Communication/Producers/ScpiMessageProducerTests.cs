@@ -123,6 +123,7 @@ public class ScpiMessageProducerTests
         { () => ScpiMessageProducer.GetCommandHistory, "SYSTem:LOG:CMDHistory?" },
         { () => ScpiMessageProducer.GetDeviceEcho, "SYSTem:ECHO?" },
         { () => ScpiMessageProducer.TestSystemLog, "SYSTem:LOG:TEST" },
+        { () => ScpiMessageProducer.GetLogLevels, "SYSTem:LOG:LEVel?" },
         { () => ScpiMessageProducer.GetSystemErrorCount, "SYSTem:ERRor:COUNt?" },
         { () => ScpiMessageProducer.GetStreamStats, "SYSTem:STReam:STATS?" },
         { () => ScpiMessageProducer.GetMemoryDiagnostics, "SYSTem:MEMory:FREE?" },

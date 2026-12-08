@@ -29,8 +29,16 @@ Daqifi.Core.Device.SdCard.SdCardLogSession.AnalogChannelNumbers.get -> System.Co
 Daqifi.Core.Device.SdCard.SdCardLogSession.AnalogChannelNumbers.init -> void
 Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.get -> bool
 Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException
+Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.FileName.get -> string!
+Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.SdCardLogStartRefusedException(string! fileName, System.Collections.Generic.IReadOnlyList<string!>! queuedErrors) -> void
 Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
 Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
+Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
+Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.init -> void
+override Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.Message.get -> string!
 static Daqifi.Core.Device.DeviceIdentity.FormatSerialHex(string? decimalSerial) -> string?
 static Daqifi.Core.Device.DeviceIdentity.TryParseSerialHex(string? hexSerial, out string? decimalSerial) -> bool
 static Daqifi.Core.Device.DeviceTypeExtensions.GetProductName(this Daqifi.Core.Device.DeviceType deviceType) -> string?
