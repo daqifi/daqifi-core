@@ -54,6 +54,33 @@ public class ReconnectIdentityEndToEndTests
     }
 
     [Fact]
+    public async Task TheSameBoardComingBackStillStreaming_IsIdentifiedAmongItsFrames_ThenStoppedBeforeTheErrorQueueIsRead()
+    {
+        // A board with its own power keeps streaming through an unplug. The identity question has
+        // to find its status reply among the stream frames, and initialization (issue #1096) still
+        // has to stop the stream before it reads the error queue.
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial));
+        using var device = new BoardDevice(transport) { ReconnectOptions = Policy(maxAttempts: 1) };
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+
+        var reconnected = WaitFor<ReconnectedEventArgs>(h => device.Reconnected += h);
+        transport.BoardOnPort = new Board(LostBoardSerial, StreamingOnOpen: true);
+        transport.SimulateDrop();
+        var result = await reconnected;
+
+        Assert.Equal(1, result.AttemptNumber);
+        Assert.Equal(DeviceState.Ready, device.State);
+
+        var commands = transport.CommandsSinceDrop;
+        var trace = string.Join(" | ", commands);
+        Assert.Equal("SYSTem:SYSInfoPB?", commands[0]);
+        var stop = commands.IndexOf("SYSTem:StopStreamData");
+        Assert.True(stop > 0, trace);
+        Assert.True(stop < commands.IndexOf("SYSTem:ERRor?"), trace);
+    }
+
+    [Fact]
     public async Task AnotherBoardOnThePort_IsOnlyAskedWhoItIs_AndIsRefused()
     {
         using var transport = new SwappableBoardTransport(new Board(LostBoardSerial));
@@ -117,8 +144,21 @@ public class ReconnectIdentityEndToEndTests
     }
 
     /// <summary>What a board on the port reports about itself.</summary>
-    private sealed record Board(ulong SerialNumber, byte[]? MacAddress = null)
+    /// <param name="SerialNumber">The serial number the board reports.</param>
+    /// <param name="MacAddress">The MAC address the board reports, if any.</param>
+    /// <param name="StreamingOnOpen">The board is still streaming when the port is opened, and
+    /// sends a stream frame every 10 ms until it is sent <c>StopStreamData</c>.</param>
+    private sealed record Board(ulong SerialNumber, byte[]? MacAddress = null, bool StreamingOnOpen = false)
     {
+        public static byte[] StreamFrame()
+        {
+            var frame = new DaqifiOutMessage { MsgTimeStamp = 1 };
+            frame.AnalogInData.Add(1234);
+            using var buffer = new MemoryStream();
+            frame.WriteDelimitedTo(buffer);
+            return buffer.ToArray();
+        }
+
         public DaqifiOutMessage Status()
         {
             var status = new DaqifiOutMessage
@@ -266,11 +306,13 @@ public class ReconnectIdentityEndToEndTests
 
     /// <summary>
     /// The board end of the line: answers <c>SYSTem:ERRor?</c> with "no error" and
-    /// <c>SYSTem:SYSInfoPB?</c> with the board's status frame, and records every command.
+    /// <c>SYSTem:SYSInfoPB?</c> with the board's status frame, and records every command. A board
+    /// that is streaming sends a stream frame whenever it has nothing else to send.
     /// </summary>
     private sealed class BoardStream(Board board, Action<string> record) : Stream
     {
         private readonly BlockingCollection<byte[]> _toHost = new();
+        private volatile bool _streaming = board.StreamingOnOpen;
         private readonly StringBuilder _fromHost = new();
         private byte[]? _partial;
         private int _partialOffset;
@@ -281,7 +323,12 @@ public class ReconnectIdentityEndToEndTests
             {
                 if (!_toHost.TryTake(out var next, 10))
                 {
-                    return 0;
+                    if (!_streaming)
+                    {
+                        return 0;
+                    }
+
+                    next = Board.StreamFrame();
                 }
 
                 _partial = next;
@@ -322,11 +369,21 @@ public class ReconnectIdentityEndToEndTests
         {
             switch (command)
             {
+                case "SYSTem:StopStreamData":
+                    _streaming = false;
+                    return null;
                 case "SYSTem:ERRor?":
                     return Encoding.ASCII.GetBytes("0,\"No error\"\r\n");
                 case "SYSTem:SYSInfoPB?":
                     using (var buffer = new MemoryStream())
                     {
+                        if (_streaming)
+                        {
+                            // Frames already in flight arrive ahead of the reply.
+                            buffer.Write(Board.StreamFrame());
+                            buffer.Write(Board.StreamFrame());
+                        }
+
                         board.Status().WriteDelimitedTo(buffer);
                         buffer.Write("\r\n"u8);
                         return buffer.ToArray();
