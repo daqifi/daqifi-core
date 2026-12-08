@@ -3236,6 +3236,132 @@ public partial class SdCardOperationsTests
     }
 
     [Fact]
+    public async Task Disconnect_AfterACancelledDownloadWhoseWorkerIsStillParked_ClosesTheTransportAtOnce()
+    {
+        // #1097: the caller cancels, the download returns at once, and the abandoned worker stays
+        // parked in a read that only the transport close can end, holding the operation lock.
+        // Disconnect used to wait for that lock BEFORE closing the transport, so it sat out its
+        // whole 10 s budget. The transport here ends the park the way a closed serial port ends
+        // a read, so the test also proves the close is what frees the worker.
+        ParkedDownloadDevice? device = null;
+        var transport = new DiscardingTransport(onDisconnect: () => device?.Release());
+        device = new ParkedDownloadDevice(ParkMode.Asynchronous, TimeSpan.FromSeconds(60), transport);
+        device.Connect();
+        using var destinationStream = new MemoryStream();
+        using var cts = new CancellationTokenSource();
+
+        try
+        {
+            var download = device.DownloadSdCardFileAsync("data.bin", destinationStream, null, cts.Token);
+            Assert.True(device.Parked.Wait(TimeSpan.FromSeconds(30)), "the transfer never reached the park.");
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download);
+
+            // On a thread of its own, so a regression fails the bound below instead of
+            // blocking the test thread for the full teardown wait.
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var disconnect = Task.Factory.StartNew(
+                device.Disconnect, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            var winner = await Task.WhenAny(disconnect, Task.Delay(TimeSpan.FromSeconds(30)));
+            sw.Stop();
+
+            Assert.Same(disconnect, winner);
+            await disconnect;
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
+                $"Disconnect took {sw.ElapsedMilliseconds} ms behind an abandoned download.");
+            Assert.Equal(DeviceState.Disconnected, device.State);
+            Assert.False(transport.IsConnected);
+        }
+        finally
+        {
+            device.Release();
+        }
+    }
+
+    [Fact]
+    public async Task DisconnectAsync_AfterACancelledDownloadWhoseWorkerIsStillParked_ClosesTheTransportAtOnce()
+    {
+        // The async disconnect has the same lock wait, only off the caller's thread (#1097).
+        ParkedDownloadDevice? device = null;
+        var transport = new DiscardingTransport(onDisconnect: () => device?.Release());
+        device = new ParkedDownloadDevice(ParkMode.Asynchronous, TimeSpan.FromSeconds(60), transport);
+        device.Connect();
+        using var destinationStream = new MemoryStream();
+        using var cts = new CancellationTokenSource();
+
+        try
+        {
+            var download = device.DownloadSdCardFileAsync("data.bin", destinationStream, null, cts.Token);
+            Assert.True(device.Parked.Wait(TimeSpan.FromSeconds(30)), "the transfer never reached the park.");
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download);
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var disconnect = device.DisconnectAsync();
+            var winner = await Task.WhenAny(disconnect, Task.Delay(TimeSpan.FromSeconds(30)));
+            sw.Stop();
+
+            Assert.Same(disconnect, winner);
+            await disconnect;
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
+                $"DisconnectAsync took {sw.ElapsedMilliseconds} ms behind an abandoned download.");
+            Assert.Equal(DeviceState.Disconnected, device.State);
+        }
+        finally
+        {
+            device.Release();
+        }
+    }
+
+    [Fact]
+    public async Task Disconnect_WhileADownloadIsStillInFlight_StillWaitsForIt()
+    {
+        // The other half of #1097: only an ABANDONED download loses the courtesy wait. One the
+        // caller still awaits keeps it, so a disconnect does not pull the transport out from
+        // under a transfer that is still running.
+        ParkedDownloadDevice? device = null;
+        var transport = new DiscardingTransport();
+        device = new ParkedDownloadDevice(ParkMode.Asynchronous, TimeSpan.FromSeconds(60), transport);
+        device.Connect();
+        using var destinationStream = new MemoryStream();
+
+        try
+        {
+            var download = device.DownloadSdCardFileAsync("data.bin", destinationStream);
+            Assert.True(device.Parked.Wait(TimeSpan.FromSeconds(30)), "the transfer never reached the park.");
+
+            var disconnect = Task.Factory.StartNew(
+                device.Disconnect, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+            // Well past the 25 ms slices the teardown wait is cut into: a wait that wrongly
+            // skipped the live holder would have closed the transport by now.
+            await Task.Delay(TimeSpan.FromMilliseconds(500));
+            Assert.False(disconnect.IsCompleted, "Disconnect did not wait for a download still in flight.");
+            Assert.True(transport.IsConnected, "the transport was closed under a download still in flight.");
+
+            // The transfer ends; the disconnect then gets the lock and finishes.
+            device.Release();
+            var winner = await Task.WhenAny(disconnect, Task.Delay(TimeSpan.FromSeconds(30)));
+            Assert.Same(disconnect, winner);
+            await disconnect;
+            Assert.Equal(DeviceState.Disconnected, device.State);
+
+            try
+            {
+                await download;
+            }
+            catch (Exception)
+            {
+                // Losing the race with teardown is an accepted outcome; only the order matters.
+            }
+        }
+        finally
+        {
+            device.Release();
+        }
+    }
+
+    [Fact]
     public async Task DownloadSdCardFileAsync_SlowButHealthyTransfer_IsNotAborted()
     {
         // The bounding must only end transfers that are stuck. A slow-but-progressing one —
@@ -3610,7 +3736,11 @@ public partial class SdCardOperationsTests
     }
 
     /// <summary>A connected transport whose stream discards writes and has nothing to read.</summary>
-    private sealed class DiscardingTransport : IStreamTransport
+    /// <param name="onDisconnect">
+    /// Run when the transport is closed. Lets a test end a read that, like a real serial read,
+    /// only returns once the port goes away.
+    /// </param>
+    private sealed class DiscardingTransport(Action? onDisconnect = null) : IStreamTransport
     {
         public bool IsUsbConnection => false;
 
@@ -3630,6 +3760,7 @@ public partial class SdCardOperationsTests
         {
             IsConnected = false;
             StatusChanged?.Invoke(this, new TransportStatusEventArgs(false, ConnectionInfo));
+            onDisconnect?.Invoke();
             return Task.CompletedTask;
         }
 
@@ -4057,6 +4188,17 @@ public partial class SdCardOperationsTests
 
         public ParkedDownloadDevice(ParkMode mode, TimeSpan budget)
             : base("TestDevice")
+        {
+            _mode = mode;
+            _budget = budget;
+        }
+
+        /// <summary>
+        /// A parked device on a real transport, so a teardown runs its whole path: the
+        /// operation-lock wait, then the transport close.
+        /// </summary>
+        public ParkedDownloadDevice(ParkMode mode, TimeSpan budget, IStreamTransport transport)
+            : base("TestDevice", transport)
         {
             _mode = mode;
             _budget = budget;

@@ -143,4 +143,17 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     /// "No error". A drain that stopped early may have left an older <c>-256</c> behind.
     /// </remarks>
     Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(int maximumIterations, CancellationToken cancellationToken = default);
+
+    /// <inheritdoc cref="DaqifiDevice.RunAbandonableExclusiveAsync"/>
+    /// <remarks>
+    /// The SD download runs its transfer through this, and cancels the signal when it abandons a
+    /// worker that is still parked on the transport (#399). A disconnect then closes the transport
+    /// at once instead of waiting for that worker to release the lock. A test double that has no
+    /// teardown to speed up runs the operation as an ordinary exclusive one.
+    /// </remarks>
+    Task RunAbandonableExclusiveAsync(
+        Func<CancellationToken, Task> operation,
+        CancellationToken abandonedSignal,
+        CancellationToken cancellationToken)
+        => RunExclusiveAsync(operation, cancellationToken);
 }
