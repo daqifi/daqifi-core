@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Internal;
@@ -96,6 +97,7 @@ internal sealed class WifiModuleUpdater
         string firmwarePath,
         IProgress<FirmwareUpdateProgress>? progress,
         bool skipVersionCheck,
+        string? firmwareVersion,
         CancellationToken cancellationToken)
     {
         const long totalBytes = 100;
@@ -110,12 +112,31 @@ internal sealed class WifiModuleUpdater
         // acting on the apply, because the apply queues that transition rather than performing it.
         var lanUpdateProgress = LanUpdateModeProgress.NotRequested;
 
+        // Set once a failure inside prep's exclusive block has already run the recovery there, so
+        // the failure paths at the bottom do not send the exit a second time.
+        var recoveredInsidePrep = false;
+
+        // Thrown as-is rather than wrapped as a failed update: it is a caller error found before
+        // the device left its normal state, so the update state machine never started.
+        ArgumentException? missingFirmwareVersion = null;
+
         try
         {
             if (!skipVersionCheck
                 && await IsWifiFirmwareUpToDateAsync(device, progress, cancellationToken).ConfigureAwait(false))
             {
                 return;
+            }
+
+            // Checked only once a flash is known to be needed, so a board that is already current
+            // still completes without a version, as it did before {version} existed. Checked
+            // before prep, because the WINC tool exits without programming when it is not told
+            // which release folder to flash (#1113), and putting the board into update mode for
+            // a flash that cannot program only strands it.
+            missingFirmwareVersion = CreateMissingFirmwareVersionError(firmwareVersion);
+            if (missingFirmwareVersion != null)
+            {
+                throw missingFirmwareVersion;
             }
 
             _context.TransitionToState(FirmwareUpdateState.PreparingDevice, "Preparing device for WiFi module update.");
@@ -133,78 +154,110 @@ internal sealed class WifiModuleUpdater
                     // or flip the device into LAN firmware-update mode.
                     stateToken.ThrowIfCancellationRequested();
 
-                    if (device.IsStreaming)
+                    // From the power-on to the disconnect, nothing else may reach the wire. Once
+                    // the apply below has the WINC bridging, any byte on the port goes to the WINC
+                    // as raw data, and one stray GETChipInfo? from another caller's chip-info retry
+                    // corrupts the programming link (#1114). Holding the device's exclusive
+                    // operation makes another caller's text query wait until the disconnect (it
+                    // then fails as not connected) and parks its plain sends, which the disconnect
+                    // discards. A device that offers no exclusive operation runs the steps as is.
+                    await RunDeviceExclusiveAsync(device, async exclusiveToken =>
                     {
-                        device.StopStreaming();
-                    }
-
-                    // The WINC is powered off in standby and right after a PIC32 reflash, and LAN
-                    // commands are rejected (-200) in that state — so LAN:FWUpdate would silently
-                    // fail to take effect and the flash tool would find no bridge. Power it on and
-                    // let it settle first. This is the prep order daqifi-desktop hand-rolls today
-                    // (EnableLanUpdateMode: POWer:STATe 1 → settle → LAN:FWUpdate); owning it here
-                    // is what lets a consumer drop that workaround (part of #269).
-                    if (Options.PowerOnWifiModuleBeforeUpdateMode)
-                    {
-                        device.Send(ScpiMessageProducer.TurnDeviceOn);
-                        if (Options.PowerOnWifiModuleSettleDelay > TimeSpan.Zero)
+                        try
                         {
-                            await Task.Delay(Options.PowerOnWifiModuleSettleDelay, stateToken).ConfigureAwait(false);
+                            await PrepareForBridgeAsync(exclusiveToken).ConfigureAwait(false);
                         }
-                    }
+                        catch when (lanUpdateProgress != LanUpdateModeProgress.NotRequested && device.IsConnected)
+                        {
+                            // A cancel or state timeout during prep's waits lands while the device
+                            // may be entering the bridge. Recover HERE, still holding the exclusive
+                            // operation: released first, a caller already waiting on it (a chip-info
+                            // retry, say) gets the wire between the apply and the exit, and its
+                            // console bytes go straight to a bridging WINC. Recovery never throws.
+                            // Only while still connected: then it sends at once and needs no
+                            // reconnect, and a disconnected device gives a waiting caller nothing
+                            // to write to, so the outer recovery can wait for it unlocked.
+                            recoveredInsidePrep = true;
+                            await TryLeaveLanUpdateModeAfterFailureAsync(device, lanUpdateProgress).ConfigureAwait(false);
+                            throw;
+                        }
+                    }, stateToken).ConfigureAwait(false);
 
-                    // LAN:FWUpdate only REQUESTS WiFi firmware-update mode: the firmware's SCPI
-                    // handler raises a request flag and nothing else. The device keeps answering
-                    // its console and the WINC bridge does not exist yet.
-                    device.Send(ScpiMessageProducer.SetLanFirmwareUpdateMode);
-
-                    // Advanced here rather than before the whole prepare step. Everything above
-                    // this line fails with the update-mode command definitively un-sent, and
-                    // arming for those turns an immediate "device must be connected" failure into
-                    // a full ReconnectingAfterFlash wait for a transport that was never gone.
-                    // Immediately *after* the Send is as early as it can honestly be: Send is
-                    // synchronous and no await separates it from this line, so nothing can
-                    // interleave between them. From here on Core must assume the request took — a
-                    // cancel or state timeout can land while the device is still acting on a
-                    // command it already received.
-                    lanUpdateProgress = LanUpdateModeProgress.UpdateRequested;
-
-                    await Task.Delay(Options.PostWifiFirmwareModeDelay, stateToken).ConfigureAwait(false);
-
-                    // The command that actually enters the bridge. The firmware's WiFi manager
-                    // reads the request flag on its next REINIT, and LAN:APPLY is what queues that
-                    // REINIT: it moves the module into WiFi-firmware-update mode, brings the
-                    // USB-to-WINC serial bridge up and turns USB-transparent mode on. Without it
-                    // the device stays in "requested" forever and the flash tool finds no bridge
-                    // to talk to — the first half of #853. It is also the order the firmware's own
-                    // utility script uses (POWer:STATe 1, LAN:FWUpdate, LAN:APPLY) and the order
-                    // WifiBridgeActivator.ActivateAsync already drives over a raw serial port.
-                    device.Send(ScpiMessageProducer.ApplyNetworkLan);
-
-                    // Same reasoning as above, one state further on — but only as far as the apply
-                    // honestly takes the device. The apply QUEUES the transition: the firmware's
-                    // WiFi manager consumes the request flag on its next REINIT, so right after
-                    // the Send the flag can still be set and the firmware's apply gate is still
-                    // held, which makes a second apply from here a no-op at best. "Bridged" is
-                    // claimed below, once the entry window has actually run out.
-                    lanUpdateProgress = LanUpdateModeProgress.BridgeEntryPending;
-
-                    // Let the bridge come up before the port is handed to the flash tool. See
-                    // PostWifiBridgeEntryDelay: on a board that cannot reach its access point the
-                    // firmware defers this transition by up to its station retry backoff.
-                    if (Options.PostWifiBridgeEntryDelay > TimeSpan.Zero)
+                    async Task PrepareForBridgeAsync(CancellationToken exclusiveToken)
                     {
-                        await Task.Delay(Options.PostWifiBridgeEntryDelay, stateToken).ConfigureAwait(false);
+                        if (device.IsStreaming)
+                        {
+                            device.StopStreaming();
+                        }
+
+                        // The WINC is powered off in standby and right after a PIC32 reflash, and LAN
+                        // commands are rejected (-200) in that state — so LAN:FWUpdate would silently
+                        // fail to take effect and the flash tool would find no bridge. Power it on and
+                        // let it settle first. This is the prep order daqifi-desktop hand-rolls today
+                        // (EnableLanUpdateMode: POWer:STATe 1 → settle → LAN:FWUpdate); owning it here
+                        // is what lets a consumer drop that workaround (part of #269).
+                        if (Options.PowerOnWifiModuleBeforeUpdateMode)
+                        {
+                            device.Send(ScpiMessageProducer.TurnDeviceOn);
+                            if (Options.PowerOnWifiModuleSettleDelay > TimeSpan.Zero)
+                            {
+                                await Task.Delay(Options.PowerOnWifiModuleSettleDelay, exclusiveToken).ConfigureAwait(false);
+                            }
+                        }
+
+                        // LAN:FWUpdate only REQUESTS WiFi firmware-update mode: the firmware's SCPI
+                        // handler raises a request flag and nothing else. The device keeps answering
+                        // its console and the WINC bridge does not exist yet.
+                        device.Send(ScpiMessageProducer.SetLanFirmwareUpdateMode);
+
+                        // Advanced here rather than before the whole prepare step. Everything above
+                        // this line fails with the update-mode command definitively un-sent, and
+                        // arming for those turns an immediate "device must be connected" failure into
+                        // a full ReconnectingAfterFlash wait for a transport that was never gone.
+                        // Immediately *after* the Send is as early as it can honestly be: Send is
+                        // synchronous and no await separates it from this line, so nothing can
+                        // interleave between them. From here on Core must assume the request took — a
+                        // cancel or state timeout can land while the device is still acting on a
+                        // command it already received.
+                        lanUpdateProgress = LanUpdateModeProgress.UpdateRequested;
+
+                        await Task.Delay(Options.PostWifiFirmwareModeDelay, exclusiveToken).ConfigureAwait(false);
+
+                        // The command that actually enters the bridge. The firmware's WiFi manager
+                        // reads the request flag on its next REINIT, and LAN:APPLY is what queues that
+                        // REINIT: it moves the module into WiFi-firmware-update mode, brings the
+                        // USB-to-WINC serial bridge up and turns USB-transparent mode on. Without it
+                        // the device stays in "requested" forever and the flash tool finds no bridge
+                        // to talk to — the first half of #853. It is also the order the firmware's own
+                        // utility script uses (POWer:STATe 1, LAN:FWUpdate, LAN:APPLY) and the order
+                        // WifiBridgeActivator.ActivateAsync already drives over a raw serial port.
+                        device.Send(ScpiMessageProducer.ApplyNetworkLan);
+
+                        // Same reasoning as above, one state further on — but only as far as the apply
+                        // honestly takes the device. The apply QUEUES the transition: the firmware's
+                        // WiFi manager consumes the request flag on its next REINIT, so right after
+                        // the Send the flag can still be set and the firmware's apply gate is still
+                        // held, which makes a second apply from here a no-op at best. "Bridged" is
+                        // claimed below, once the entry window has actually run out.
+                        lanUpdateProgress = LanUpdateModeProgress.BridgeEntryPending;
+
+                        // Let the bridge come up before the port is handed to the flash tool. See
+                        // PostWifiBridgeEntryDelay: on a board that cannot reach its access point the
+                        // firmware defers this transition by up to its station retry backoff.
+                        if (Options.PostWifiBridgeEntryDelay > TimeSpan.Zero)
+                        {
+                            await Task.Delay(Options.PostWifiBridgeEntryDelay, exclusiveToken).ConfigureAwait(false);
+                        }
+
+                        // The entry window has run out, so the device has had all the time this host
+                        // budgets for the queued REINIT. From here a recovery LAN:APPLY leaves the
+                        // bridge instead of entering it. A cancel or state timeout that lands before
+                        // this line leaves the progress at BridgeEntryPending, and recovery waits the
+                        // window out itself rather than applying into a possibly-pending request.
+                        lanUpdateProgress = LanUpdateModeProgress.BridgeEntered;
+
+                        device.Disconnect();
                     }
-
-                    // The entry window has run out, so the device has had all the time this host
-                    // budgets for the queued REINIT. From here a recovery LAN:APPLY leaves the
-                    // bridge instead of entering it. A cancel or state timeout that lands before
-                    // this line leaves the progress at BridgeEntryPending, and recovery waits the
-                    // window out itself rather than applying into a possibly-pending request.
-                    lanUpdateProgress = LanUpdateModeProgress.BridgeEntered;
-
-                    device.Disconnect();
 
                     // The OS does not free the USB-CDC COM handle the instant Disconnect returns.
                     // Wait so the external WINC flash tool can open the port; without this the tool
@@ -225,7 +278,7 @@ internal sealed class WifiModuleUpdater
             // retry would leave the responder already "spent". The factory takes the per-attempt
             // linked token so the prompt-delay wait stays cancellable.
             var processResult = await RunWifiFlashToolWithRetryAsync(
-                ct => BuildWifiProcessRequest(device, firmwarePath, progress, ct),
+                ct => BuildWifiProcessRequest(device, firmwarePath, firmwareVersion, progress, ct),
                 cancellationToken).ConfigureAwait(false);
 
             if (processResult.TimedOut)
@@ -300,7 +353,10 @@ internal sealed class WifiModuleUpdater
             // Before reporting the outcome: a canceled WiFi flash is the single most likely way to
             // leave the module bridged, so the exit runs here too — on its own token, since the
             // caller's is already canceled by definition on this path.
-            await TryLeaveLanUpdateModeAfterFailureAsync(device, lanUpdateProgress).ConfigureAwait(false);
+            if (!recoveredInsidePrep)
+            {
+                await TryLeaveLanUpdateModeAfterFailureAsync(device, lanUpdateProgress).ConfigureAwait(false);
+            }
 
             // A WiFi module update never writes the PIC32 application flash, so every failed end
             // state here reports it as unchanged.
@@ -314,14 +370,17 @@ internal sealed class WifiModuleUpdater
             SafeLog(() => Logger.LogWarning("WiFi module update canceled."));
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReferenceEquals(ex, missingFirmwareVersion))
         {
             var failedState = _context.CurrentState;
             var failedOperation = _context.CurrentOperation;
 
             // Captured above first, so the reported failure names the step that actually failed
             // rather than the recovery attempt that follows it.
-            await TryLeaveLanUpdateModeAfterFailureAsync(device, lanUpdateProgress).ConfigureAwait(false);
+            if (!recoveredInsidePrep)
+            {
+                await TryLeaveLanUpdateModeAfterFailureAsync(device, lanUpdateProgress).ConfigureAwait(false);
+            }
 
             _context.FailOperation(
                 progress,
@@ -354,45 +413,17 @@ internal sealed class WifiModuleUpdater
             };
         }
 
-        // Closes #301: right after a PIC32 reflash the WINC module comes back
-        // powered off, so the first GETChipInfo? probe below would always fail,
-        // report ChipInfoUnavailable, and send the caller into a needless
-        // multi-minute WiFi reflash. Powering it on first (mirroring what
-        // daqifi-desktop's FirmwareUpdateCoordinator does today) closes that gap.
-        // Skipped when the device isn't connected — Send would throw, and a
-        // disconnected device will fail the chip-info probe regardless.
-        if (Options.PowerOnWifiModuleBeforeProbe && device.IsConnected)
-        {
-            // Observe cancellation before this state-changing Send: a
-            // pre-cancelled call must not power on the device before the
-            // cancellation is surfaced to the caller.
-            cancellationToken.ThrowIfCancellationRequested();
-
-            try
-            {
-                device.Send(ScpiMessageProducer.TurnDeviceOn);
-                if (Options.PowerOnWifiModuleSettleDelay > TimeSpan.Zero)
-                {
-                    await Task.Delay(Options.PowerOnWifiModuleSettleDelay, cancellationToken).ConfigureAwait(false);
-                }
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // Best-effort: the chip-info probe below has its own bounded
-                // retry and gracefully degrades to ChipInfoUnavailable, so a
-                // failure to send the power-on command must not abort the
-                // whole status check. Skip the settle delay too — there is
-                // nothing to settle if the send itself failed.
-                Logger.LogDebug(ex, "Failed to send WINC power-on command before chip-info probe; continuing without it.");
-            }
-        }
-
         // Bounded retry for the LAN chip-info probe (closes #144, #203): without it the WiFi
         // version decision short-circuits to ChipInfoUnavailable on a module that is merely
         // still starting up, and flows on to a multi-minute reflash of already-current
         // firmware. The loop itself is public API (issue #269) so consumers share one
         // implementation of it rather than each hand-rolling their own; see
         // GetWifiChipInfoWithRetryAsync for what it does and why.
+        //
+        // It also powers the module on first when PowerOnWifiModuleBeforeProbe is set (closes
+        // #301): right after a PIC32 reflash the WINC comes back powered off, so every
+        // GETChipInfo? would fail and send the caller into a needless multi-minute WiFi reflash.
+        // The power-on lives in the shared probe so consumers get it too (#1113).
         var probe = await wifiChipInfoProvider
             .GetWifiChipInfoWithRetryAsync(BuildWifiChipInfoRetryOptions(), Logger, cancellationToken)
             .ConfigureAwait(false);
@@ -548,11 +579,37 @@ internal sealed class WifiModuleUpdater
         RetryDelay = Options.WifiChipInfoRetryDelay,
         TotalTimeout = Options.WifiChipInfoTotalTimeout,
         KickWifiApplyOnNotInitialized = Options.KickWifiApplyOnNotInitialized,
+        PowerOnWifiModuleFirst = Options.PowerOnWifiModuleBeforeProbe,
+        PowerOnWifiModuleSettleDelay = Options.PowerOnWifiModuleSettleDelay,
     };
+
+    /// <summary>
+    /// The refusal for a flash whose tool arguments need <c>{version}</c> when no version was
+    /// given, or <c>null</c> when the flash can go ahead (#1113).
+    /// </summary>
+    private ArgumentException? CreateMissingFirmwareVersionError(string? firmwareVersion)
+    {
+        var templateNeedsVersion = Options.WifiFlashToolArgumentsTemplate?.Contains(
+            WincFlashCommandLine.VersionPlaceholder, StringComparison.Ordinal) == true;
+        if (!templateNeedsVersion || !string.IsNullOrWhiteSpace(firmwareVersion))
+        {
+            return null;
+        }
+
+        return new ArgumentException(
+            $"The WiFi flash tool arguments ({nameof(FirmwareUpdateServiceOptions)}." +
+            $"{nameof(FirmwareUpdateServiceOptions.WifiFlashToolArgumentsTemplate)}) need the firmware " +
+            $"version for {WincFlashCommandLine.VersionPlaceholder}, and none was given. Set " +
+            $"{nameof(WifiUpdateOptions)}.{nameof(WifiUpdateOptions.FirmwareVersion)} to the version " +
+            $"being flashed, for a downloaded package its {nameof(WifiFirmwareDownloadResult)}." +
+            $"{nameof(WifiFirmwareDownloadResult.Version)}.",
+            "options");
+    }
 
     private ExternalProcessRequest BuildWifiProcessRequest(
         IStreamingDevice device,
         string firmwarePath,
+        string? firmwareVersion,
         IProgress<FirmwareUpdateProgress>? progress,
         CancellationToken cancellationToken)
     {
@@ -573,7 +630,8 @@ internal sealed class WifiModuleUpdater
             Options.WifiFlashToolArgumentsTemplate,
             port,
             firmwarePath,
-            throughWindowsShell);
+            throughWindowsShell,
+            firmwareVersion);
 
         // Tracks the live device-flash phase (write/read/verify) from the tool's block-address
         // output so the bar advances across the multi-minute flash, instead of latching to the
@@ -992,13 +1050,27 @@ internal sealed class WifiModuleUpdater
             // already tunable by a host that knows its re-enumeration is slow. The worst case (the
             // device never returns) costs that budget once, which is the right price for not
             // stranding a bridged module.
+            var recoveryClock = Stopwatch.StartNew();
             using var restoreCts = new CancellationTokenSource(
                 Options.GetStateTimeout(FirmwareUpdateState.ReconnectingAfterFlash));
 
             // Prep disconnects the device, so on almost every failure path the transport has to
             // come back before anything can be sent. Returns immediately when still connected,
             // which is every failure that lands before prep's Disconnect — both states below.
-            await _context.WaitForSerialReconnectAsync(device, restoreCts.Token).ConfigureAwait(false);
+            try
+            {
+                await _context.WaitForSerialReconnectAsync(device, restoreCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (
+                restoreCts.IsCancellationRequested
+                && progress is LanUpdateModeProgress.BridgeEntryPending or LanUpdateModeProgress.BridgeEntered)
+            {
+                // A board in transparent mode answers nothing, so the managed connection cannot
+                // come back — the very state this recovery exists to undo is what stops it
+                // reconnecting. Send the exit on the raw port instead (#1114).
+                await SendRawBridgeExitAsync(device, progress, recoveryClock.Elapsed).ConfigureAwait(false);
+                return;
+            }
 
             // The request is on the wire and the apply that acts on it is not, so the device is
             // still answering its console — but it is holding the request flag, and the firmware
@@ -1090,4 +1162,59 @@ internal sealed class WifiModuleUpdater
                 "USB-transparent bridge mode and need a power cycle.");
         }
     }
+
+    /// <summary>
+    /// The recovery's fallback when the device never reconnected: sends the bridge exit on the
+    /// raw serial port with <see cref="WifiBridgeActivator.DeactivateAsync"/> (#1114).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Reached only from the two bridge states. From <see cref="LanUpdateModeProgress.UpdateRequested"/>
+    /// the same two commands would ENTER the bridge, and that state never disconnects anyway.
+    /// </para>
+    /// <para>
+    /// <see cref="LanUpdateModeProgress.BridgeEntryPending"/> still owes the rest of the entry
+    /// window, for the reason <c>TryLeaveLanUpdateModeAfterFailureAsync</c> gives: an exit sent
+    /// while the firmware's apply gate is held is rejected. The reconnect wait has already used up
+    /// <paramref name="elapsed"/> of it, which with the defaults is all of it.
+    /// </para>
+    /// <para>
+    /// The exit opens the port itself and is bounded by its own hard timeout, so it takes no
+    /// token. The device stays disconnected afterwards: the caller reconnects it.
+    /// </para>
+    /// </remarks>
+    private async Task SendRawBridgeExitAsync(
+        IStreamingDevice device,
+        LanUpdateModeProgress progress,
+        TimeSpan elapsed)
+    {
+        if (progress == LanUpdateModeProgress.BridgeEntryPending)
+        {
+            var remaining = Options.PostWifiBridgeEntryDelay - elapsed;
+            if (remaining > TimeSpan.Zero)
+            {
+                await Task.Delay(remaining).ConfigureAwait(false);
+            }
+        }
+
+        var port = ResolveWifiPort(device);
+        await Options.RawWifiBridgeExit(port, CancellationToken.None).ConfigureAwait(false);
+
+        Logger.LogWarning(
+            "The device did not reconnect after a failed WiFi module update, so the WiFi bridge exit was sent " +
+            "on the raw serial port {Port} instead. Reconnect the device before using it again.",
+            port);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="operation"/> under the device's exclusive operation when it has one,
+    /// so no other caller's command can reach the wire in between (#1114).
+    /// </summary>
+    private static Task RunDeviceExclusiveAsync(
+        IStreamingDevice device,
+        Func<CancellationToken, Task> operation,
+        CancellationToken cancellationToken) =>
+        device is DaqifiDevice daqifiDevice
+            ? daqifiDevice.RunExclusiveAsync(operation, cancellationToken)
+            : operation(cancellationToken);
 }
