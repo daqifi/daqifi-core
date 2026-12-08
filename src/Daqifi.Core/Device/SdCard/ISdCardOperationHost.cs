@@ -109,7 +109,12 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     /// read and dropped with them, before any raw capture starts. The caller decides from the
     /// answer whether echo is off. A test double reports it off.
     /// </summary>
-    Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+    /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
+    /// <param name="beforeEachSend">
+    /// Called ahead of each of the exchange's sends; a throw from it ends the exchange with that
+    /// exception. The download passes its connection check (owner review on #1135).
+    /// </param>
+    Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
         => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
     /// <summary>

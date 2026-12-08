@@ -3413,7 +3413,7 @@ public partial class SdCardOperationsTests
     {
         // These doubles answer text exchanges with canned SD replies; echo is reported off
         // here so a download reaches the commands each test is about (#1083).
-        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
@@ -3558,7 +3558,7 @@ public partial class SdCardOperationsTests
     {
         // These doubles answer text exchanges with canned SD replies; echo is reported off
         // here so a download reaches the commands each test is about (#1083).
-        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         /// <summary>
@@ -3833,7 +3833,7 @@ public partial class SdCardOperationsTests
     {
         // These doubles answer text exchanges with canned SD replies; echo is reported off
         // here so a download reaches the commands each test is about (#1083).
-        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
@@ -4005,7 +4005,7 @@ public partial class SdCardOperationsTests
     {
         // These doubles answer text exchanges with canned SD replies; echo is reported off
         // here so a download reaches the commands each test is about (#1083).
-        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
@@ -4186,7 +4186,7 @@ public partial class SdCardOperationsTests
     {
         // These doubles answer text exchanges with canned SD replies; echo is reported off
         // here so a download reaches the commands each test is about (#1083).
-        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
@@ -4300,7 +4300,7 @@ public partial class SdCardOperationsTests
     {
         // These doubles answer text exchanges with canned SD replies; echo is reported off
         // here so a download reaches the commands each test is about (#1083).
-        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
@@ -4405,7 +4405,7 @@ public partial class SdCardOperationsTests
     {
         // These doubles answer text exchanges with canned SD replies; echo is reported off
         // here so a download reaches the commands each test is about (#1083).
-        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
@@ -4434,7 +4434,7 @@ public partial class SdCardOperationsTests
     {
         // These doubles answer text exchanges with canned SD replies; echo is reported off
         // here so a download reaches the commands each test is about (#1083).
-        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
@@ -4530,7 +4530,7 @@ public partial class SdCardOperationsTests
     {
         // These doubles answer text exchanges with canned SD replies; echo is reported off
         // here so a download reaches the commands each test is about (#1083).
-        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
@@ -4570,7 +4570,7 @@ public partial class SdCardOperationsTests
     {
         // These doubles answer text exchanges with canned SD replies; echo is reported off
         // here so a download reaches the commands each test is about (#1083).
-        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>

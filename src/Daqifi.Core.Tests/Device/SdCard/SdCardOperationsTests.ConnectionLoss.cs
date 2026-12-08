@@ -363,6 +363,54 @@ public partial class SdCardOperationsTests
     }
 
     [Fact]
+    public async Task DownloadSdCardFileAsync_WhenTheBoardReconnectsBetweenTheTwoEchoCommands_SendsTheReplacementNoQuery()
+    {
+        // Owner review on #1135, third round: the device's own echo exchange sends echo-off and
+        // then the echo query. A reconnect after the first used to send the query to the
+        // replacement. Runs the production exchange, not a canned answer.
+        var transport = new DiscardingTransport();
+        var device = new ReconnectingDownloadDevice(transport, "OTHER BOARD__END_OF_FILE__")
+        {
+            UseProductionEchoExchange = true,
+        };
+        device.Connect();
+        device.ReconnectAfterSends = 2; // StopStreamData, then SYSTem:ECHO -1
+        using var destination = new MemoryStream();
+
+        var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
+            () => device.DownloadSdCardFileAsync("data.bin", destination).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.True(device.WasReplaced, "the board never reconnected, so the test proves nothing.");
+        Assert.Contains(device.SentBeforeReconnect, command => command.StartsWith("SYSTem:ECHO -1", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(SdCardTransferStallReason.TransportClosed, ex.Reason);
+        Assert.Equal(0, ex.BytesReceived);
+        Assert.Equal(0, destination.Length);
+        Assert.Empty(device.SentToReplacementSnapshot());
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_WhenTheLinkDropsAsTheCaptureStarts_FailsAsTransportClosedWithTheFileName()
+    {
+        // Owner review on #1135: a link that dropped after the capture began and before the bus
+        // switch's first write surfaced as a bare DeviceNotConnectedException, losing the file
+        // name and byte count a caller handling TransportClosed relies on.
+        var transport = new DiscardingTransport();
+        var device = new ReconnectingDownloadDevice(transport, "OTHER BOARD__END_OF_FILE__");
+        device.Connect();
+        device.DropAtCaptureEntry = true;
+        using var destination = new MemoryStream();
+
+        var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
+            () => device.DownloadSdCardFileAsync("data.bin", destination).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.False(device.IsConnected);
+        Assert.Equal(SdCardTransferStallReason.TransportClosed, ex.Reason);
+        Assert.Equal("data.bin", ex.FileName);
+        Assert.Equal(0, ex.BytesReceived);
+        Assert.Equal(0, destination.Length);
+    }
+
+    [Fact]
     public async Task DownloadSdCardFileAsync_WithAnIdleTimeoutOption_FailsAfterThatWindow()
     {
         // #1102: the idle timeout is the caller's to set. The device's own window is far longer
@@ -453,7 +501,7 @@ public partial class SdCardOperationsTests
         bool reportDrop = true,
         TimeSpan? failDelay = null) : DaqifiStreamingDevice("TestDevice", transport)
     {
-        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
@@ -540,14 +588,22 @@ public partial class SdCardOperationsTests
         private readonly List<string> _sentToReplacement = new();
         private int _capturesOnReplacement;
 
-        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
-            => Task.FromResult<IReadOnlyList<string>>(["-1"]);
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
+            => UseProductionEchoExchange
+                ? base.TurnDeviceEchoOffAsync(cancellationToken, beforeEachSend)
+                : Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
 
         internal override TimeSpan SdNoCardRecheckDelay => TimeSpan.Zero;
 
         public override bool IsUsbConnection => true;
+
+        /// <summary>Runs the device's own echo-off exchange, both sends, instead of a canned answer.</summary>
+        public bool UseProductionEchoExchange { get; set; }
+
+        /// <summary>Drops the link (no reconnect) as the next raw capture starts, before its first write.</summary>
+        public bool DropAtCaptureEntry { get; set; }
 
         /// <summary>Run inside the next send, after it is recorded.</summary>
         public Action? OnNextSend { get; set; }
@@ -617,6 +673,12 @@ public partial class SdCardOperationsTests
             if (WasReplaced)
             {
                 Interlocked.Increment(ref _capturesOnReplacement);
+            }
+
+            if (DropAtCaptureEntry)
+            {
+                DropAtCaptureEntry = false;
+                Disconnect();
             }
 
             using var stream = new MemoryStream(Encoding.ASCII.GetBytes(WasReplaced ? replacementReply : "ORIGINAL__END_OF_FILE__"));

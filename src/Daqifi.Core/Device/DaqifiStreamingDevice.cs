@@ -1850,8 +1850,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     TimeSpan ISdCardOperationHost.SdNoCardRecheckDelay => SdNoCardRecheckDelay;
 
-    Task<IReadOnlyList<string>> ISdCardOperationHost.TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
-        => TurnDeviceEchoOffAsync(cancellationToken);
+    Task<IReadOnlyList<string>> ISdCardOperationHost.TurnDeviceEchoOffAsync(
+        CancellationToken cancellationToken,
+        Action? beforeEachSend)
+        => TurnDeviceEchoOffAsync(cancellationToken, beforeEachSend);
 
     /// <inheritdoc cref="ISdCardOperationHost.TurnDeviceEchoOffAsync"/>
     /// <remarks>
@@ -1859,11 +1861,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// exchange promptly. With echo on, the echo of the first command arrives in the same
     /// exchange and is dropped with it; the query itself is no longer echoed.
     /// </remarks>
-    internal virtual Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+    internal virtual Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(
+        CancellationToken cancellationToken,
+        Action? beforeEachSend = null)
         => ExecuteTextCommandAsync(
             () =>
             {
+                beforeEachSend?.Invoke();
                 Send(ScpiMessageProducer.DisableDeviceEcho);
+                beforeEachSend?.Invoke();
                 Send(ScpiMessageProducer.GetDeviceEcho);
             },
             completionTimeout: EchoOffCompletionTimeout,

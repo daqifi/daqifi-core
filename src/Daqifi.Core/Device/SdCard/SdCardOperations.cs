@@ -403,6 +403,10 @@ internal sealed class SdCardOperations
     /// </summary>
     private void PrepareSdInterfaceGuarded(Action? beforeEachSend)
     {
+        // The download's check comes before the generic one, so a link that dropped before the
+        // switch reads as the download's lost connection, with its file name and byte count,
+        // rather than as a bare DeviceNotConnectedException.
+        beforeEachSend?.Invoke();
         _host.EnsureConnected();
 
         if (_host.IsUsbConnection)
@@ -432,6 +436,7 @@ internal sealed class SdCardOperations
     /// </summary>
     private void PrepareWifiInterfaceGuarded(Action? beforeEachSend)
     {
+        beforeEachSend?.Invoke();
         _host.EnsureConnected();
 
         beforeEachSend?.Invoke();
@@ -2773,11 +2778,13 @@ internal sealed class SdCardOperations
             beforeEachAttempt();
             try
             {
-                lastAnswer = await _host.TurnDeviceEchoOffAsync(cancellationToken).ConfigureAwait(false);
+                // The check goes inside the exchange too, ahead of each of its two sends.
+                lastAnswer = await _host.TurnDeviceEchoOffAsync(cancellationToken, beforeEachAttempt).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException
                 and not DeviceNotConnectedException
-                and not TransportNotConnectedException)
+                and not TransportNotConnectedException
+                and not SdCardTransferStalledException)
             {
                 // A closed link is the caller's to see as it is; anything else this connection can
                 // still recover from is asked again.
