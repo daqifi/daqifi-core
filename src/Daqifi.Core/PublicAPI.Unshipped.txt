@@ -1,4 +1,7 @@
 #nullable enable
+Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
 Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.init -> void
 Daqifi.Core.Device.Discovery.DeviceInfo.HostName.get -> string?
@@ -20,9 +23,17 @@ Daqifi.Core.Device.SdCard.SdCardLogSession.AnalogChannelNumbers.get -> System.Co
 Daqifi.Core.Device.SdCard.SdCardLogSession.AnalogChannelNumbers.init -> void
 Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.get -> bool
 Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException
+Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.FileName.get -> string!
+Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.SdCardLogStartRefusedException(string! fileName, System.Collections.Generic.IReadOnlyList<string!>! queuedErrors) -> void
 Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
 Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.init -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.ConsoleKeepAliveInterval.get -> System.TimeSpan
 Daqifi.Core.Device.DaqifiStreamingDevice.ConsoleKeepAliveInterval.set -> void
 Daqifi.Core.Device.DeviceConnectionOptions.ConsoleKeepAliveInterval.get -> System.TimeSpan?
 Daqifi.Core.Device.DeviceConnectionOptions.ConsoleKeepAliveInterval.set -> void
+Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
+Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
+Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.init -> void
+override Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.Message.get -> string!
