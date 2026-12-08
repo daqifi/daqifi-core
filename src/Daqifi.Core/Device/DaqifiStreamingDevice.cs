@@ -1853,6 +1853,12 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         CancellationToken cancellationToken)
         => DrainErrorQueueUntilEmptyAsync(maximumIterations, cancellationToken);
 
+    Task ISdCardOperationHost.RunAbandonableExclusiveAsync(
+        Func<CancellationToken, Task> operation,
+        CancellationToken abandonedSignal,
+        CancellationToken cancellationToken)
+        => RunAbandonableExclusiveAsync(operation, abandonedSignal, cancellationToken);
+
     void IDeviceOperationHost.RaiseStreamFrameDiscarded(StreamFrameDiscardedEventArgs e)
         => RaiseStreamFrameDiscarded(e);
 

@@ -1486,6 +1486,35 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         return await _operations.RunExclusiveAsync(operation, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// <see cref="RunExclusiveAsync(Func{CancellationToken, Task}, CancellationToken)"/> for an
+    /// operation its starter may give up on while it is still running: once
+    /// <paramref name="abandonedSignal"/> is cancelled, <see cref="Disconnect"/> and
+    /// <see cref="DisconnectAsync"/> no longer wait for this operation to release the lock
+    /// (issue #1097).
+    /// </summary>
+    /// <param name="operation">The sequence to run exclusively.</param>
+    /// <param name="abandonedSignal">Cancelled when the starter gives up on the operation.</param>
+    /// <param name="cancellationToken">Observed while waiting for the lock, then handed to the operation.</param>
+    /// <returns>A task that completes when the operation has finished.</returns>
+    internal async Task RunAbandonableExclusiveAsync(
+        Func<CancellationToken, Task> operation,
+        CancellationToken abandonedSignal,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(operation);
+
+        // Awaited here for the same reason as RunExclusiveAsync<TResult>.
+        await _operations.RunExclusiveAsync<object?>(
+            async ct =>
+            {
+                await operation(ct).ConfigureAwait(false);
+                return null;
+            },
+            cancellationToken,
+            abandonedSignal).ConfigureAwait(false);
+    }
+
     #endregion
 
     /// <summary>
