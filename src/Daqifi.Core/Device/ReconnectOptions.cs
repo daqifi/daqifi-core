@@ -155,10 +155,9 @@ public class ReconnectOptions
     /// <para>
     /// The wait is one budget for the whole loop, counted from the drop. If the port is still gone
     /// when it runs out, the loop gives up and reports a <see cref="TimeoutException"/> as the last
-    /// error. It has no effect where the port cannot be observed — a WiFi (TCP) connection, a serial
-    /// port the system lists under another spelling, or one whose presence check is off
-    /// (<see cref="Communication.Transport.SerialTransportOptions.LivenessCheckInterval"/> zero) —
-    /// and attempts there run as if no wait were set. Pair it with
+    /// error. It has no effect where the port cannot be observed — a WiFi (TCP) connection, or a
+    /// serial port the system did not list under the name it was opened with — and attempts there
+    /// run as if no wait were set. Pair it with
     /// <see cref="RequireSameIdentity"/> so that the board that comes back on the port is checked
     /// to be the one that left.
     /// </para>
