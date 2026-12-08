@@ -75,7 +75,9 @@ public interface IFirmwareUpdateService
     /// <paramref name="firmwarePath"/> is empty, or
     /// <see cref="FirmwareUpdateServiceOptions.WifiFlashToolArgumentsTemplate"/> holds
     /// <c>{version}</c> and <paramref name="options"/> gives no
-    /// <see cref="WifiUpdateOptions.FirmwareVersion"/>. Thrown before the device is touched.
+    /// <see cref="WifiUpdateOptions.FirmwareVersion"/> while a flash is needed. Thrown before the
+    /// device is put into update mode; a board whose WiFi firmware is already current needs no
+    /// version.
     /// </exception>
     Task UpdateWifiModuleAsync(
         IStreamingDevice device,

@@ -2150,7 +2150,9 @@ public class FirmwareUpdateServiceTests
         File.WriteAllText(Path.Combine(firmwareDir, "winc_flash_tool.cmd"), "@echo off");
         try
         {
-            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions);
+            // No options: a board that is already current needs no flash and so no version, as
+            // before {version} existed.
+            await service.UpdateWifiModuleAsync(device, firmwareDir);
         }
         finally
         {
@@ -2158,6 +2160,110 @@ public class FirmwareUpdateServiceTests
         }
 
         Assert.Equal(FirmwareUpdateState.Complete, service.CurrentState);
+    }
+
+    [Fact]
+    public async Task UpdateWifiModuleAsync_WhenAlreadyCurrentWithDefaultOptions_CompletesWithoutAVersion()
+    {
+        // An existing caller passes no options. With the board and the latest release both at
+        // 19.5.4 no flash is needed, so the call completes without entering update mode, exactly
+        // as it did before the default arguments asked for /v {version}.
+        var downloadService = new FakeFirmwareDownloadService
+        {
+            LatestWifiRelease = new FirmwareReleaseInfo
+            {
+                Version = new FirmwareVersion(19, 5, 4, 0, null, 0),
+                TagName = "19.5.4",
+                IsPreRelease = false
+            }
+        };
+        var device = new FakeWifiChipInfoStreamingDevice("COM9", chipInfo: new WifiChipInfo
+        {
+            ChipId = 1234,
+            FirmwareVersion = "19.5.4",
+            BuildDate = "Jan  8 2019"
+        });
+        var externalProcessRunner = new FakeExternalProcessRunner();
+        var service = new FirmwareUpdateService(
+            new FakeHidTransport(),
+            downloadService,
+            externalProcessRunner,
+            NullLogger<FirmwareUpdateService>.Instance,
+            new FakeBootloaderProtocol([[0x10]]),
+            new FakeHidDeviceEnumerator([]),
+            CreateFastOptions());
+
+        var firmwareDir = CreateTempDirectory();
+        File.WriteAllText(Path.Combine(firmwareDir, "winc_flash_tool.cmd"), "@echo off");
+        try
+        {
+            await service.UpdateWifiModuleAsync(device, firmwareDir);
+        }
+        finally
+        {
+            Directory.Delete(firmwareDir, recursive: true);
+        }
+
+        Assert.Equal(FirmwareUpdateState.Complete, service.CurrentState);
+        Assert.DoesNotContain("SYSTem:COMMUnicate:LAN:FWUpdate", device.SentCommands);
+        Assert.True(device.IsConnected);
+        Assert.Equal(0, externalProcessRunner.RunCount);
+    }
+
+    [Fact]
+    public async Task UpdateWifiModuleAsync_WhenAFlashIsNeededButNoVersionGiven_RefusesBeforeUpdateMode()
+    {
+        // The board is behind the latest release, so a flash is needed, and the default
+        // arguments need the version for /v. The call is refused after the version check and
+        // before anything puts the board into update mode.
+        var downloadService = new FakeFirmwareDownloadService
+        {
+            LatestWifiRelease = new FirmwareReleaseInfo
+            {
+                Version = new FirmwareVersion(19, 7, 7, 0, null, 0),
+                TagName = "19.7.7",
+                IsPreRelease = false
+            }
+        };
+        var device = new FakeWifiChipInfoStreamingDevice("COM9", chipInfo: new WifiChipInfo
+        {
+            ChipId = 1234,
+            FirmwareVersion = "19.5.4",
+            BuildDate = "Jan  8 2019"
+        });
+        var externalProcessRunner = new FakeExternalProcessRunner();
+        var options = CreateFastOptions();
+        // Below the board's version would skip the flash on its own, so keep it out of the way.
+        options.MinimumSupportedWifiFirmwareVersion = new FirmwareVersion(19, 9, 0, 0, null, 0);
+        var service = new FirmwareUpdateService(
+            new FakeHidTransport(),
+            downloadService,
+            externalProcessRunner,
+            NullLogger<FirmwareUpdateService>.Instance,
+            new FakeBootloaderProtocol([[0x10]]),
+            new FakeHidDeviceEnumerator([]),
+            options);
+
+        var firmwareDir = CreateTempDirectory();
+        File.WriteAllText(Path.Combine(firmwareDir, "winc_flash_tool.cmd"), "@echo off");
+        try
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(
+                () => service.UpdateWifiModuleAsync(device, firmwareDir));
+
+            Assert.Equal("options", error.ParamName);
+            Assert.Contains(nameof(WifiUpdateOptions.FirmwareVersion), error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(firmwareDir, recursive: true);
+        }
+
+        Assert.DoesNotContain("SYSTem:COMMUnicate:LAN:FWUpdate", device.SentCommands);
+        Assert.DoesNotContain("SYSTem:COMMunicate:LAN:APPLY", device.SentCommands);
+        Assert.True(device.IsConnected);
+        Assert.Equal(0, externalProcessRunner.RunCount);
+        Assert.Equal(FirmwareUpdateState.Idle, service.CurrentState);
     }
 
     [Fact]

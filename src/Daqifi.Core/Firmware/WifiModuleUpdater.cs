@@ -112,12 +112,31 @@ internal sealed class WifiModuleUpdater
         // acting on the apply, because the apply queues that transition rather than performing it.
         var lanUpdateProgress = LanUpdateModeProgress.NotRequested;
 
+        // Set once a failure inside prep's exclusive block has already run the recovery there, so
+        // the failure paths at the bottom do not send the exit a second time.
+        var recoveredInsidePrep = false;
+
+        // Thrown as-is rather than wrapped as a failed update: it is a caller error found before
+        // the device left its normal state, so the update state machine never started.
+        ArgumentException? missingFirmwareVersion = null;
+
         try
         {
             if (!skipVersionCheck
                 && await IsWifiFirmwareUpToDateAsync(device, progress, cancellationToken).ConfigureAwait(false))
             {
                 return;
+            }
+
+            // Checked only once a flash is known to be needed, so a board that is already current
+            // still completes without a version, as it did before {version} existed. Checked
+            // before prep, because the WINC tool exits without programming when it is not told
+            // which release folder to flash (#1113), and putting the board into update mode for
+            // a flash that cannot program only strands it.
+            missingFirmwareVersion = CreateMissingFirmwareVersionError(firmwareVersion);
+            if (missingFirmwareVersion != null)
+            {
+                throw missingFirmwareVersion;
             }
 
             _context.TransitionToState(FirmwareUpdateState.PreparingDevice, "Preparing device for WiFi module update.");
@@ -143,6 +162,28 @@ internal sealed class WifiModuleUpdater
                     // then fails as not connected) and parks its plain sends, which the disconnect
                     // discards. A device that offers no exclusive operation runs the steps as is.
                     await RunDeviceExclusiveAsync(device, async exclusiveToken =>
+                    {
+                        try
+                        {
+                            await PrepareForBridgeAsync(exclusiveToken).ConfigureAwait(false);
+                        }
+                        catch when (lanUpdateProgress != LanUpdateModeProgress.NotRequested && device.IsConnected)
+                        {
+                            // A cancel or state timeout during prep's waits lands while the device
+                            // may be entering the bridge. Recover HERE, still holding the exclusive
+                            // operation: released first, a caller already waiting on it (a chip-info
+                            // retry, say) gets the wire between the apply and the exit, and its
+                            // console bytes go straight to a bridging WINC. Recovery never throws.
+                            // Only while still connected: then it sends at once and needs no
+                            // reconnect, and a disconnected device gives a waiting caller nothing
+                            // to write to, so the outer recovery can wait for it unlocked.
+                            recoveredInsidePrep = true;
+                            await TryLeaveLanUpdateModeAfterFailureAsync(device, lanUpdateProgress).ConfigureAwait(false);
+                            throw;
+                        }
+                    }, stateToken).ConfigureAwait(false);
+
+                    async Task PrepareForBridgeAsync(CancellationToken exclusiveToken)
                     {
                         if (device.IsStreaming)
                         {
@@ -216,7 +257,7 @@ internal sealed class WifiModuleUpdater
                         lanUpdateProgress = LanUpdateModeProgress.BridgeEntered;
 
                         device.Disconnect();
-                    }, stateToken).ConfigureAwait(false);
+                    }
 
                     // The OS does not free the USB-CDC COM handle the instant Disconnect returns.
                     // Wait so the external WINC flash tool can open the port; without this the tool
@@ -312,7 +353,10 @@ internal sealed class WifiModuleUpdater
             // Before reporting the outcome: a canceled WiFi flash is the single most likely way to
             // leave the module bridged, so the exit runs here too — on its own token, since the
             // caller's is already canceled by definition on this path.
-            await TryLeaveLanUpdateModeAfterFailureAsync(device, lanUpdateProgress).ConfigureAwait(false);
+            if (!recoveredInsidePrep)
+            {
+                await TryLeaveLanUpdateModeAfterFailureAsync(device, lanUpdateProgress).ConfigureAwait(false);
+            }
 
             // A WiFi module update never writes the PIC32 application flash, so every failed end
             // state here reports it as unchanged.
@@ -326,14 +370,17 @@ internal sealed class WifiModuleUpdater
             SafeLog(() => Logger.LogWarning("WiFi module update canceled."));
             throw;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ReferenceEquals(ex, missingFirmwareVersion))
         {
             var failedState = _context.CurrentState;
             var failedOperation = _context.CurrentOperation;
 
             // Captured above first, so the reported failure names the step that actually failed
             // rather than the recovery attempt that follows it.
-            await TryLeaveLanUpdateModeAfterFailureAsync(device, lanUpdateProgress).ConfigureAwait(false);
+            if (!recoveredInsidePrep)
+            {
+                await TryLeaveLanUpdateModeAfterFailureAsync(device, lanUpdateProgress).ConfigureAwait(false);
+            }
 
             _context.FailOperation(
                 progress,
@@ -535,6 +582,29 @@ internal sealed class WifiModuleUpdater
         PowerOnWifiModuleFirst = Options.PowerOnWifiModuleBeforeProbe,
         PowerOnWifiModuleSettleDelay = Options.PowerOnWifiModuleSettleDelay,
     };
+
+    /// <summary>
+    /// The refusal for a flash whose tool arguments need <c>{version}</c> when no version was
+    /// given, or <c>null</c> when the flash can go ahead (#1113).
+    /// </summary>
+    private ArgumentException? CreateMissingFirmwareVersionError(string? firmwareVersion)
+    {
+        var templateNeedsVersion = Options.WifiFlashToolArgumentsTemplate?.Contains(
+            WincFlashCommandLine.VersionPlaceholder, StringComparison.Ordinal) == true;
+        if (!templateNeedsVersion || !string.IsNullOrWhiteSpace(firmwareVersion))
+        {
+            return null;
+        }
+
+        return new ArgumentException(
+            $"The WiFi flash tool arguments ({nameof(FirmwareUpdateServiceOptions)}." +
+            $"{nameof(FirmwareUpdateServiceOptions.WifiFlashToolArgumentsTemplate)}) need the firmware " +
+            $"version for {WincFlashCommandLine.VersionPlaceholder}, and none was given. Set " +
+            $"{nameof(WifiUpdateOptions)}.{nameof(WifiUpdateOptions.FirmwareVersion)} to the version " +
+            $"being flashed, for a downloaded package its {nameof(WifiFirmwareDownloadResult)}." +
+            $"{nameof(WifiFirmwareDownloadResult.Version)}.",
+            "options");
+    }
 
     private ExternalProcessRequest BuildWifiProcessRequest(
         IStreamingDevice device,

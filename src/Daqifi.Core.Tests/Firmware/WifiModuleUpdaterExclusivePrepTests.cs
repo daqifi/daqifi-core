@@ -124,6 +124,91 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
         Assert.DoesNotContain(ChipInfoQuery, prep);
     }
 
+    [Fact]
+    public async Task Prep_CanceledDuringTheEntryWindow_KeepsAWaitingChipInfoQueryOutUntilTheBridgeExit()
+    {
+        // A cancel lands after LAN:APPLY, while a chip-info retry loop is waiting on the device.
+        // Before the fix the cancel released the exclusive operation first and the recovery sent
+        // the exit afterwards, so the recorded order was LAN:APPLY, GETChipInfo?, transparent-mode
+        // exit, LAN:APPLY: the query reached a WINC that may already be bridging.
+        const string Apply = "SYSTem:COMMunicate:LAN:APPLY";
+        using var cancel = new CancellationTokenSource();
+        var device = new LockingRecordingDevice
+        {
+            OnSend = command =>
+            {
+                if (command == Apply)
+                {
+                    cancel.CancelAfter(TimeSpan.FromMilliseconds(30));
+                }
+            },
+        };
+        device.Connect();
+
+        var runner = new FakeExternalProcessRunner();
+        var options = new FirmwareUpdateServiceOptions
+        {
+            PollInterval = TimeSpan.FromMilliseconds(5),
+            WifiPortOverride = "COM7",
+            PowerOnWifiModuleSettleDelay = TimeSpan.FromMilliseconds(10),
+            PostWifiFirmwareModeDelay = TimeSpan.FromMilliseconds(10),
+            // Long enough for the cancel to land inside it, and for the loop to be waiting.
+            PostWifiBridgeEntryDelay = TimeSpan.FromMilliseconds(200),
+            PostWifiDisconnectPortReleaseDelay = TimeSpan.Zero,
+            PostWifiReconnectDelay = TimeSpan.FromMilliseconds(1),
+            // A real gap between the two halves of the exit, so a released lock would show.
+            PostUsbTransparentModeExitDelay = TimeSpan.FromMilliseconds(30),
+            WifiBootPromptResponseDelay = TimeSpan.Zero,
+            RawWifiBridgeExit = (_, _) => Task.CompletedTask,
+        };
+        var context = new FirmwareUpdateContext(new object(), NullLogger.Instance, options);
+        var updater = new WifiModuleUpdater(context, runner, new FakeFirmwareDownloadService());
+
+        using var stopLoop = new CancellationTokenSource();
+        var loop = Task.Run(() => device.GetWifiChipInfoWithRetryAsync(
+            new WifiChipInfoRetryOptions
+            {
+                MaximumAttempts = int.MaxValue,
+                RetryDelay = TimeSpan.FromMilliseconds(1),
+                TotalTimeout = Timeout.InfiniteTimeSpan,
+                KickWifiApplyOnNotInitialized = false,
+            },
+            cancellationToken: stopLoop.Token));
+
+        try
+        {
+            await device.ChipInfoQueriesSeen(3).WaitAsync(TimeSpan.FromSeconds(5));
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => updater.RunUpdateAsync(
+                device,
+                _firmwareDirectory,
+                progress: null,
+                skipVersionCheck: true,
+                firmwareVersion: "19.7.7",
+                cancel.Token));
+
+            // The loop is still running, so it gets the wire back once the update lets go.
+            var queriesAtTheEnd = device.SentCommands.Count(c => c == ChipInfoQuery);
+            await device.ChipInfoQueriesSeen(queriesAtTheEnd + 1).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            stopLoop.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loop.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+
+        Assert.Equal(0, runner.RunCount);
+
+        var sent = device.SentCommands.ToList();
+        var entry = sent.IndexOf(Apply);
+        var exit = sent.LastIndexOf(Apply);
+        Assert.True(entry >= 0 && exit > entry, "Expected the entry apply and the recovery's exit apply.");
+
+        Assert.Equal(
+            [Apply, ScpiMessageProducer.SetUsbTransparencyMode(false).Data, Apply],
+            sent.Skip(entry).Take(exit - entry + 1));
+    }
+
     /// <summary>
     /// A streaming device whose text exchange takes the device's real operation lock, as the real
     /// one does, and records every command it sends. Like the real exchange it refuses to run on a
@@ -140,6 +225,9 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
             : base("TestDevice")
         {
         }
+
+        /// <summary>Called with each recorded command, after it is recorded.</summary>
+        public Action<string>? OnSend { get; init; }
 
         public IReadOnlyList<string> SentCommands
         {
@@ -190,6 +278,8 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
                     }
                 }
             }
+
+            OnSend?.Invoke(text.Data);
         }
 
         protected override async Task<IReadOnlyList<string>> ExecuteTextCommandAsync(

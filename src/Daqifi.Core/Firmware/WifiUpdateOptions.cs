@@ -21,9 +21,10 @@ public sealed record WifiUpdateOptions
     /// folder to program.
     /// </summary>
     /// <remarks>
-    /// Required while the template holds <c>{version}</c>, as the default does:
+    /// Required for a flash while the template holds <c>{version}</c>, as the default does:
+    /// when a flash is needed and it is missing,
     /// <see cref="IFirmwareUpdateService.UpdateWifiModuleAsync"/> throws
-    /// <see cref="ArgumentException"/> before it touches the device when it is missing, because
+    /// <see cref="ArgumentException"/> before it puts the device into update mode, because
     /// the tool exits without programming when it is not told which version to flash
     /// (issue #1113). Ignored by a template without the placeholder.
     /// </remarks>

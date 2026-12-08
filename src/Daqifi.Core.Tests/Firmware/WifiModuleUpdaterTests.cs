@@ -944,7 +944,7 @@ public class WifiModuleUpdaterTests : IDisposable
                 CreateFirmwareDirectory(),
                 progress: null,
                 skipVersionCheck: true,
-                firmwareVersion: null,
+                TestFirmwareVersion,
                 cts.Token));
 
         Assert.Equal(
@@ -1002,7 +1002,7 @@ public class WifiModuleUpdaterTests : IDisposable
                 CreateFirmwareDirectory(),
                 progress: null,
                 skipVersionCheck: true,
-                firmwareVersion: null,
+                TestFirmwareVersion,
                 cts.Token));
 
         Assert.Equal(
@@ -1067,7 +1067,7 @@ public class WifiModuleUpdaterTests : IDisposable
                 CreateFirmwareDirectory(),
                 progress: null,
                 skipVersionCheck: true,
-                firmwareVersion: null,
+                TestFirmwareVersion,
                 cts.Token));
 
         // The commands are the bridged set: the entry is queued and will land, so the device has
@@ -1224,7 +1224,7 @@ public class WifiModuleUpdaterTests : IDisposable
                 CreateFirmwareDirectory(),
                 progress: null,
                 skipVersionCheck: true,
-                firmwareVersion: null,
+                TestFirmwareVersion,
                 cts.Token));
 
         Assert.NotNull(elapsedAtRawExit);
@@ -1269,7 +1269,7 @@ public class WifiModuleUpdaterTests : IDisposable
                 CreateFirmwareDirectory(),
                 progress: null,
                 skipVersionCheck: true,
-                firmwareVersion: null,
+                TestFirmwareVersion,
                 cts.Token));
 
         Assert.Empty(rawExits);
