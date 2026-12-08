@@ -2479,6 +2479,15 @@ internal sealed class SdCardOperations
                                 listedFileSizeBytes: listedFileSizeBytes).ConfigureAwait(false);
                             break;
                         }
+                        // A read the link's loss failed is the closed transport it is, with what
+                        // arrived before it, not a bare IOException (#1102). Only the receiver's
+                        // own read failure: a destination write that failed is the caller's to
+                        // see unchanged, and a read failure the receiver absorbed (closure after
+                        // the end-of-file marker) never reaches here.
+                        catch (Exception ex) when (receiver.IsTransportReadFailure(ex))
+                        {
+                            throw SdCardTransferStalledException.ForLostConnection(fileName, received.Bytes, ex);
+                        }
                         // Only the marker-only case is retried. A SHORT transfer
                         // (SdCardTruncatedTransferException, #539) is not, even though it is
                         // the same kind of transient device condition: by then those bytes

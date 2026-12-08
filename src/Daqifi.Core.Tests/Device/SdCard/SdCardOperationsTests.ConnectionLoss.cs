@@ -172,7 +172,7 @@ public partial class SdCardOperationsTests
         // confirming that nothing follows the marker, and the read failed. A closing link answers
         // that question, so the file is complete: the drop must not throw it away.
         var transport = new DiscardingTransport();
-        var device = new DropAfterEndOfFileDevice(transport);
+        var device = new DropAfterFirstReadDevice(transport, "ABCD__END_OF_FILE__");
         device.Connect();
         using var destination = new MemoryStream();
 
@@ -182,6 +182,70 @@ public partial class SdCardOperationsTests
         Assert.Equal(DeviceState.Lost, device.State);
         Assert.Equal(4, result.SizeInBytes);
         Assert.Equal("ABCD"u8.ToArray(), destination.ToArray());
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_WhenTheConnectionIsLostAndTheReadFailsBeforeTheEndOfFileMarker_FailsAsTransportClosed()
+    {
+        // Part of a file arrived, the transport reported the drop, and the pending read failed
+        // 75 ms later, inside the grace the download gives its worker. The read's failure is the
+        // link's loss: the caller gets the typed error, with what arrived, not a bare IOException.
+        var transport = new DiscardingTransport();
+        var device = new DropAfterFirstReadDevice(transport, "ABCDEFGH", failDelay: TimeSpan.FromMilliseconds(75));
+        device.Connect();
+        using var destination = new MemoryStream();
+
+        var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
+            () => device.DownloadSdCardFileAsync("data.bin", destination).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.True(device.Dropped, "the transport never reported the drop, so the test proves nothing.");
+        Assert.Equal(DeviceState.Lost, device.State);
+        Assert.Equal(SdCardTransferStallReason.TransportClosed, ex.Reason);
+        Assert.Equal("data.bin", ex.FileName);
+        Assert.Null(ex.Timeout);
+        Assert.Same(device.ReadFailure, ex.InnerException);
+        Assert.Equal(destination.Length, ex.BytesReceived);
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_WhenAReadFailsBeforeTheEndOfFileMarkerAndNoDropIsReported_FailsAsTransportClosed()
+    {
+        // The same failed read without the transport's report, as when the port fails before the
+        // drop is noticed: the answer does not depend on which of the two came first.
+        var transport = new DiscardingTransport();
+        var device = new DropAfterFirstReadDevice(transport, "ABCDEFGH", reportDrop: false);
+        device.Connect();
+        using var destination = new MemoryStream();
+
+        var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
+            () => device.DownloadSdCardFileAsync("data.bin", destination).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.False(device.Dropped);
+        Assert.Equal(SdCardTransferStallReason.TransportClosed, ex.Reason);
+        Assert.Equal("data.bin", ex.FileName);
+        Assert.Same(device.ReadFailure, ex.InnerException);
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_WhenTheDestinationWriteFailsAsTheConnectionIsLost_PropagatesTheWriteFailure()
+    {
+        // The connection dropped, but what ended the transfer is the caller's own destination
+        // failing. That failure is theirs to see unchanged, not relabelled a lost connection.
+        var transport = new DiscardingTransport();
+        var device = new DropAfterFirstReadDevice(transport, new string('A', 256), failDelay: TimeSpan.FromSeconds(30));
+        device.Connect();
+        var writeFailure = new IOException("The disk is full.");
+        using var destination = new FailingWriteStream(() =>
+        {
+            transport.SimulateDrop();
+            return writeFailure;
+        });
+
+        var ex = await Assert.ThrowsAsync<IOException>(
+            () => device.DownloadSdCardFileAsync("data.bin", destination).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.Same(writeFailure, ex);
+        Assert.Equal(DeviceState.Lost, device.State);
     }
 
     [Fact]
@@ -264,7 +328,16 @@ public partial class SdCardOperationsTests
     /// then, on the read that confirms nothing follows the marker, reports the link dropped and
     /// fails the read a moment later, as a port that goes away does.
     /// </summary>
-    private sealed class DropAfterEndOfFileDevice(DiscardingTransport transport) : DaqifiStreamingDevice("TestDevice", transport)
+    /// <summary>
+    /// A device whose download reads <c>firstRead</c> and then fails its next read with
+    /// <see cref="ReadFailure"/>, after reporting the drop to its transport (unless
+    /// <c>reportDrop</c> is off) and waiting <c>failDelay</c> (100 ms by default).
+    /// </summary>
+    private sealed class DropAfterFirstReadDevice(
+        DiscardingTransport transport,
+        string firstRead,
+        bool reportDrop = true,
+        TimeSpan? failDelay = null) : DaqifiStreamingDevice("TestDevice", transport)
     {
         internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
@@ -275,8 +348,11 @@ public partial class SdCardOperationsTests
 
         public override bool IsUsbConnection => true;
 
-        /// <summary>Whether the confirmation read got as far as reporting the drop.</summary>
+        /// <summary>Whether the second read got as far as reporting the drop.</summary>
         public bool Dropped { get; private set; }
+
+        /// <summary>The exception the second read fails with.</summary>
+        public IOException ReadFailure { get; } = new("The port was closed.");
 
         public override void Send<T>(IOutboundMessage<T> message)
         {
@@ -286,15 +362,22 @@ public partial class SdCardOperationsTests
             Func<Stream, CancellationToken, Task> rawAction,
             CancellationToken cancellationToken = default)
         {
-            using var stream = new DropAfterFirstReadStream(Encoding.ASCII.GetBytes("ABCD__END_OF_FILE__"), () =>
-            {
-                Dropped = true;
-                transport.SimulateDrop();
-            });
+            using var stream = new DropAfterFirstReadStream(
+                Encoding.ASCII.GetBytes(firstRead),
+                () =>
+                {
+                    if (reportDrop)
+                    {
+                        Dropped = true;
+                        transport.SimulateDrop();
+                    }
+                },
+                failDelay ?? TimeSpan.FromMilliseconds(100),
+                ReadFailure);
             await rawAction(stream, cancellationToken);
         }
 
-        private sealed class DropAfterFirstReadStream(byte[] firstRead, Action drop) : Stream
+        private sealed class DropAfterFirstReadStream(byte[] firstRead, Action drop, TimeSpan failDelay, IOException failure) : Stream
         {
             private int _reads;
 
@@ -319,10 +402,10 @@ public partial class SdCardOperationsTests
                 }
 
                 // The drop is reported first and the read fails after it, so the download sees
-                // the loss while the receiver is still confirming the marker.
+                // the loss while the read is still pending.
                 drop();
-                await Task.Delay(TimeSpan.FromMilliseconds(100), CancellationToken.None);
-                throw new IOException("The port was closed.");
+                await Task.Delay(failDelay, CancellationToken.None);
+                throw failure;
             }
 
             public override void Flush() { }
@@ -330,5 +413,17 @@ public partial class SdCardOperationsTests
             public override void SetLength(long value) => throw new NotSupportedException();
             public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
         }
+    }
+
+    /// <summary>A destination whose every write fails with the exception <c>onWrite</c> returns.</summary>
+    private sealed class FailingWriteStream(Func<Exception> onWrite) : MemoryStream
+    {
+        public override void Write(byte[] buffer, int offset, int count) => throw onWrite();
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => Task.FromException(onWrite());
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            => ValueTask.FromException(onWrite());
     }
 }

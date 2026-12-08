@@ -106,15 +106,17 @@ public class SdCardTransferStalledException : SdCardOperationException
             innerException: null);
 
     /// <summary>
-    /// The exception for a download whose device connection ended while it ran (#1102). It is
-    /// given up on after a short grace, like a transfer that outlived its deadline, because nothing more of the
-    /// file can arrive; <see cref="Reason"/> is
+    /// The exception for a download whose device connection ended while it ran (#1102): either
+    /// given up on after a short grace, like a transfer that outlived its deadline, or ended by a
+    /// read the link's loss failed, which is then <paramref name="innerException"/>. Nothing more
+    /// of the file can arrive; <see cref="Reason"/> is
     /// <see cref="SdCardTransferStallReason.TransportClosed"/>, since retrying on the same
     /// connection cannot succeed.
     /// </summary>
     internal static SdCardTransferStalledException ForLostConnection(
         string fileName,
-        long bytesReceived) =>
+        long bytesReceived,
+        Exception? innerException = null) =>
         new(
             string.Format(
                 CultureInfo.InvariantCulture,
@@ -126,7 +128,7 @@ public class SdCardTransferStalledException : SdCardOperationException
             bytesReceived,
             SdCardTransferStallReason.TransportClosed,
             timeout: null,
-            innerException: null);
+            innerException);
 
     private static string BuildMessage(
         string fileName,

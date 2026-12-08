@@ -381,7 +381,10 @@ public interface ISdCardOperations
     /// When the connection to the device is lost or closed during the download, it fails within
     /// about a second with <see cref="SdCardTransferStallReason.TransportClosed"/> instead of
     /// waiting for either limit; the in-flight transfer is abandoned the same way (#1102). A
-    /// transfer that already received the whole file and its end-of-file marker keeps it.
+    /// read that fails with an <see cref="IOException"/> or <see cref="ObjectDisposedException"/>
+    /// before the end-of-file marker is reported the same way, with that failure as the inner
+    /// exception. A transfer that already received the whole file and its end-of-file marker
+    /// keeps it.
     /// </exception>
 #pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
     Task<SdCardDownloadResult> DownloadSdCardFileAsync(
