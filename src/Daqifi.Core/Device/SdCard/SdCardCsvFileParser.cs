@@ -166,6 +166,10 @@ internal sealed class SdCardCsvFileParser
                 SdCardTextFileSource.EmptySamples());
         }
 
+        // An override from another board must not fill this log's gaps with that board's
+        // calibration (issue #1100).
+        SdCardConfigurationMerge.ThrowIfSerialMismatch(header.Config.DeviceSerialNumber, options.ConfigurationOverride);
+
         var config = SdCardConfigurationMerge.Merge(header.Config, options.ConfigurationOverride);
 
         var (timestampFrequency, timestampSource) = SdCardTimestampFrequencyResolver.Resolve(
@@ -174,6 +178,14 @@ internal sealed class SdCardCsvFileParser
             options.FallbackTimestampFrequencyHz);
 
         config = config with { TimestampFrequencyHz = timestampFrequency };
+
+        // The column header names the channels (ain5_val), and wins. The caller's list covers a
+        // file with no column header, which otherwise could only be read by position.
+        var channelNumbers = header.Layout.AnalogChannelIndices.Count > 0
+            ? header.Layout.AnalogChannelIndices
+            : options.AnalogChannelNumbers?.ToArray();
+        var layout = header.Layout with { AnalogChannelIndices = channelNumbers ?? Array.Empty<int>() };
+        var rawAdcCodesScaled = config.FullScaleCount != 0;
 
         if (header.DataStartIndex < 0)
         {
@@ -185,7 +197,9 @@ internal sealed class SdCardCsvFileParser
                 SdCardTextFileSource.EmptySamples())
             {
                 TimestampFrequencyHz = timestampFrequency,
-                TimestampFrequencySource = timestampSource
+                TimestampFrequencySource = timestampSource,
+                AnalogChannelNumbers = channelNumbers,
+                RawAdcCodesScaled = rawAdcCodesScaled
             };
         }
 
@@ -194,7 +208,7 @@ internal sealed class SdCardCsvFileParser
             header.DataStartIndex,
             totalBytes,
             config,
-            header.Layout,
+            layout,
             // Anchored once, here, rather than inside the iterator: a session whose samples can
             // be enumerated more than once must not shift its timestamps between reads when the
             // file name carries no date.
@@ -206,7 +220,9 @@ internal sealed class SdCardCsvFileParser
         return new SdCardLogSession(fileName, fileCreatedDate, config, samples)
         {
             TimestampFrequencyHz = timestampFrequency,
-            TimestampFrequencySource = timestampSource
+            TimestampFrequencySource = timestampSource,
+            AnalogChannelNumbers = channelNumbers,
+            RawAdcCodesScaled = rawAdcCodesScaled
         };
     }
 
@@ -217,7 +233,8 @@ internal sealed class SdCardCsvFileParser
     /// <param name="HasDigitalPair">Whether the last column pair is a digital I/O pair (dio_ts, dio_val).</param>
     /// <param name="AnalogChannelIndices">
     /// The channel number each analog column pair carries, read from the header name
-    /// (<c>ain7_ts</c> is channel 7). Empty when the file states no column header at all.
+    /// (<c>ain7_ts</c> is channel 7), or else the caller's
+    /// <see cref="SdCardParseOptions.AnalogChannelNumbers"/>. Empty when neither names them.
     /// </param>
     private sealed record CsvColumnLayout(
         int AnalogPairCount,
@@ -527,7 +544,7 @@ internal sealed class SdCardCsvFileParser
                 continue;
             }
 
-            var (rowTimestamp, rawAnalogValues, digitalData, perChannelTimestamps, finiteValueCount, decimalFormCount) = parsed.Value;
+            var (rowTimestamp, rawAnalogValues, digitalData, hasDigitalData, perChannelTimestamps, finiteValueCount, decimalFormCount) = parsed.Value;
 
             // Read the row's unit from the file, then convert for that unit. A value the device
             // already calibrated — volts or millivolts — must not go through the ADC-code
@@ -566,7 +583,8 @@ internal sealed class SdCardCsvFileParser
                 DigitalData = digitalData,
                 AnalogTimestamps = perChannelTimestamps,
                 HasDeviceTimestamp = hasDeviceTimestamp,
-                SourceAnalogValueUnit = valueUnit
+                SourceAnalogValueUnit = valueUnit,
+                HasDigitalData = hasDigitalData
             };
 
             // Report progress every 100 lines for efficiency
@@ -705,7 +723,7 @@ internal sealed class SdCardCsvFileParser
     /// they state no unit at all — see <see cref="SdCardAnalogValueUnitRule"/>.
     /// </para>
     /// </summary>
-    private static (uint rowTimestamp, IReadOnlyList<double> analogValues, uint digitalData, IReadOnlyList<uint> perChannelTimestamps, int finiteValueCount, int decimalFormCount)?
+    private static (uint rowTimestamp, IReadOnlyList<double> analogValues, uint digitalData, bool hasDigitalData, IReadOnlyList<uint> perChannelTimestamps, int finiteValueCount, int decimalFormCount)?
         TryParseCsvDataRow(string line, CsvColumnLayout layout)
     {
         try
@@ -763,6 +781,7 @@ internal sealed class SdCardCsvFileParser
 
             // Parse digital I/O pair if present (last pair)
             uint digitalData = 0;
+            var hasDigitalData = false;
             uint dioTimestamp = 0;
             if (layout.HasDigitalPair && totalPairs > analogPairCount)
             {
@@ -773,6 +792,7 @@ internal sealed class SdCardCsvFileParser
                 if (uint.TryParse(dioValCol, NumberStyles.None, CultureInfo.InvariantCulture, out var dioVal))
                 {
                     digitalData = dioVal;
+                    hasDigitalData = true;
                 }
             }
 
@@ -786,7 +806,7 @@ internal sealed class SdCardCsvFileParser
                 return null;
             }
 
-            return (rowTimestamp, analogValues, digitalData, perChannelTimestamps, finiteValueCount, decimalFormCount);
+            return (rowTimestamp, analogValues, digitalData, hasDigitalData, perChannelTimestamps, finiteValueCount, decimalFormCount);
         }
         catch
         {

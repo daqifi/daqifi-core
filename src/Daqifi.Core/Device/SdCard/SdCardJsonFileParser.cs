@@ -136,6 +136,10 @@ internal sealed class SdCardJsonFileParser
                 SdCardTextFileSource.EmptySamples());
         }
 
+        // An override from another board must not fill this log's gaps with that board's
+        // calibration (issue #1100).
+        SdCardConfigurationMerge.ThrowIfSerialMismatch(header.Config.DeviceSerialNumber, options.ConfigurationOverride);
+
         var config = SdCardConfigurationMerge.Merge(header.Config, options.ConfigurationOverride);
 
         var (timestampFrequency, timestampSource) = SdCardTimestampFrequencyResolver.Resolve(
@@ -145,10 +149,15 @@ internal sealed class SdCardJsonFileParser
 
         config = config with { TimestampFrequencyHz = timestampFrequency };
 
+        // Each "ai" entry names its channel in "ch", and that wins, sample by sample. The
+        // caller's list covers the legacy "analog" array, which names none.
+        var optionChannels = options.AnalogChannelNumbers?.ToArray();
+
         var samples = ParseJsonObjects(
             openLines,
             totalBytes,
             config,
+            optionChannels,
             // Anchored once, here, rather than inside the iterator: a session whose samples can
             // be enumerated more than once must not shift its timestamps between reads when the
             // file name carries no date.
@@ -159,7 +168,9 @@ internal sealed class SdCardJsonFileParser
         return new SdCardLogSession(fileName, fileCreatedDate, config, samples)
         {
             TimestampFrequencyHz = timestampFrequency,
-            TimestampFrequencySource = timestampSource
+            TimestampFrequencySource = timestampSource,
+            AnalogChannelNumbers = header.AnalogChannelNumbers ?? optionChannels,
+            RawAdcCodesScaled = config.FullScaleCount != 0
         };
     }
 
@@ -169,7 +180,14 @@ internal sealed class SdCardJsonFileParser
     /// </summary>
     /// <param name="SawAnyObject">Whether the file contained any complete JSON object.</param>
     /// <param name="Config">Device metadata and channel layout stated by the file itself.</param>
-    private sealed record JsonHeader(bool SawAnyObject, SdCardDeviceConfiguration Config);
+    /// <param name="AnalogChannelNumbers">
+    /// The <c>"ch"</c> of each value in the first analog reading, or <c>null</c> when that
+    /// reading names no channels.
+    /// </param>
+    private sealed record JsonHeader(
+        bool SawAnyObject,
+        SdCardDeviceConfiguration Config,
+        IReadOnlyList<int>? AnalogChannelNumbers);
 
     /// <summary>
     /// Reads the metadata header and the first object that carries samples, and stops there.
@@ -188,6 +206,7 @@ internal sealed class SdCardJsonFileParser
         // guess instead of losing to it.
         var timestampFrequency = 0u;
         var analogChannelCount = 0;
+        IReadOnlyList<int>? analogChannelNumbers = null;
         var sawAnyObject = false;
 
         await foreach (var jsonObject in SdCardJsonObjectReader.ReadObjectsAsync(openLines, ct)
@@ -196,7 +215,7 @@ internal sealed class SdCardJsonFileParser
         {
             sawAnyObject = true;
 
-            var parsed = TryReadObject(jsonObject.Text, digitalState: 0u);
+            var parsed = TryReadObject(jsonObject.Text, digitalState: null);
             if (parsed == null)
             {
                 continue;
@@ -217,6 +236,7 @@ internal sealed class SdCardJsonFileParser
                 if (sample.AnalogValues.Count > 0)
                 {
                     analogChannelCount = sample.AnalogValues.Count;
+                    analogChannelNumbers = sample.Channels;
                     break;
                 }
             }
@@ -238,13 +258,14 @@ internal sealed class SdCardJsonFileParser
             CalibrationValues = null
         };
 
-        return new JsonHeader(sawAnyObject, config);
+        return new JsonHeader(sawAnyObject, config, analogChannelNumbers);
     }
 
     private static async IAsyncEnumerable<SdCardLogEntry> ParseJsonObjects(
         Func<CancellationToken, IAsyncEnumerable<SdCardLogLine>> openLines,
         Func<long> totalBytesProvider,
         SdCardDeviceConfiguration config,
+        IReadOnlyList<int>? optionChannels,
         DateTime baseTime,
         IProgress<SdCardParseProgress>? progress,
         [EnumeratorCancellation] CancellationToken ct = default)
@@ -258,8 +279,9 @@ internal sealed class SdCardJsonFileParser
 
         // The firmware writes "di" only when digital samples are queued, so an object can carry
         // analog samples and no digital report at all. A digital line holds its level until the
-        // next report, so the last reported state carries forward.
-        var digitalState = 0u;
+        // next report, so the last reported state carries forward. Null until the log has
+        // reported one, so a log with no digital port is not read as every line low.
+        uint? digitalState = null;
 
         await foreach (var jsonObject in SdCardJsonObjectReader.ReadObjectsAsync(openLines, ct)
                            .WithCancellation(ct)
@@ -280,8 +302,12 @@ internal sealed class SdCardJsonFileParser
 
             foreach (var sample in parsed.Samples)
             {
-                // Scale raw ADC values using device calibration
-                var analogValues = SdCardAnalogScaling.ScaleRawAnalogValues(sample.AnalogValues, config);
+                // Scale raw ADC values with each value's own channel calibration: the "ch" the
+                // file names, not the position in the array (issue #1088).
+                var analogValues = SdCardAnalogScaling.ScaleRawAnalogValues(
+                    sample.AnalogValues,
+                    config,
+                    sample.Channels ?? optionChannels);
 
                 // Reconstruct absolute timestamp
                 var hasDeviceTimestamp = timestampReconstructor.HasDeviceClock;
@@ -293,9 +319,10 @@ internal sealed class SdCardJsonFileParser
                 {
                     Timestamp = absoluteTime,
                     AnalogValues = analogValues,
-                    DigitalData = sample.DigitalData,
+                    DigitalData = sample.DigitalData ?? 0u,
                     AnalogTimestamps = null,
-                    HasDeviceTimestamp = hasDeviceTimestamp
+                    HasDeviceTimestamp = hasDeviceTimestamp,
+                    HasDigitalData = sample.DigitalData.HasValue
                 };
 
                 samplesProduced++;
@@ -336,11 +363,21 @@ internal sealed class SdCardJsonFileParser
     /// <param name="AnalogValues">
     /// The channel readings, in the order the file states them. The firmware writes one entry
     /// per enabled channel, in ascending channel order, and names the channel in each entry's
-    /// <c>"ch"</c> field; looking calibration up by that number instead of by position is
-    /// tracked separately in daqifi-core#849, which covers the CSV path the same way.
+    /// <c>"ch"</c> field.
     /// </param>
-    /// <param name="DigitalData">The digital state in force when this sample was taken.</param>
-    private sealed record JsonSample(uint Timestamp, IReadOnlyList<double> AnalogValues, uint DigitalData);
+    /// <param name="Channels">
+    /// The <c>"ch"</c> of each reading, or <c>null</c> when the reading names no channels — the
+    /// legacy <c>"analog"</c> array, or an <c>"ai"</c> entry without a usable <c>"ch"</c>.
+    /// </param>
+    /// <param name="DigitalData">
+    /// The digital state in force when this sample was taken, or <c>null</c> when the log has
+    /// reported none by then.
+    /// </param>
+    private sealed record JsonSample(
+        uint Timestamp,
+        IReadOnlyList<double> AnalogValues,
+        IReadOnlyList<int>? Channels,
+        uint? DigitalData);
 
     /// <summary>One digital reading: the state a port was left in, and when.</summary>
     /// <param name="Timestamp">The raw device tick the reading was taken on.</param>
@@ -350,11 +387,13 @@ internal sealed class SdCardJsonFileParser
     /// <summary>Everything one JSON object contributed.</summary>
     /// <param name="Meta">The metadata header, when this object was one.</param>
     /// <param name="Samples">The samples the object states, in order.</param>
-    /// <param name="DigitalState">The digital state to carry into the next object.</param>
+    /// <param name="DigitalState">
+    /// The digital state to carry into the next object, or <c>null</c> when none has been reported.
+    /// </param>
     private sealed record JsonObjectContent(
         JsonMeta? Meta,
         IReadOnlyList<JsonSample> Samples,
-        uint DigitalState);
+        uint? DigitalState);
 
     /// <summary>
     /// Reads one complete JSON object.
@@ -380,7 +419,7 @@ internal sealed class SdCardJsonFileParser
     /// trigger stamp with no reading against it is still not a sample.
     /// </para>
     /// </remarks>
-    private static JsonObjectContent? TryReadObject(string objectText, uint digitalState)
+    private static JsonObjectContent? TryReadObject(string objectText, uint? digitalState)
     {
         JsonDocument doc;
         try
@@ -401,7 +440,7 @@ internal sealed class SdCardJsonFileParser
             }
 
             JsonMeta? meta = null;
-            var analogReadings = new List<(uint Timestamp, IReadOnlyList<double> Values)>();
+            var analogReadings = new List<(uint Timestamp, IReadOnlyList<double> Values, IReadOnlyList<int>? Channels)>();
             var digitalReadings = new List<JsonDigitalReading>();
 
             // The legacy "digital" hex string belongs to its own object: that shape puts one
@@ -419,15 +458,17 @@ internal sealed class SdCardJsonFileParser
 
             uint? pendingTimestamp = null;
             IReadOnlyList<double>? pendingAnalog = null;
+            IReadOnlyList<int>? pendingChannels = null;
 
             void CloseReading(bool keepTimestamp)
             {
                 if (pendingTimestamp != null && pendingAnalog != null)
                 {
-                    analogReadings.Add((pendingTimestamp.Value, pendingAnalog));
+                    analogReadings.Add((pendingTimestamp.Value, pendingAnalog, pendingChannels));
                 }
 
                 pendingAnalog = null;
+                pendingChannels = null;
                 if (!keepTimestamp)
                 {
                     pendingTimestamp = null;
@@ -470,7 +511,7 @@ internal sealed class SdCardJsonFileParser
                             CloseReading(keepTimestamp: true);
                         }
 
-                        pendingAnalog = TryReadAnalogObjects(property.Value);
+                        pendingAnalog = TryReadAnalogObjects(property.Value, out pendingChannels);
                         break;
 
                     case "analog":
@@ -480,6 +521,7 @@ internal sealed class SdCardJsonFileParser
                         }
 
                         pendingAnalog = TryReadAnalogNumbers(property.Value);
+                        pendingChannels = null;
                         break;
 
                     case "di":
@@ -527,10 +569,10 @@ internal sealed class SdCardJsonFileParser
     /// objects before it, or stated by a legacy <c>"digital"</c> field.
     /// </param>
     private static IReadOnlyList<JsonSample> BuildSamples(
-        List<(uint Timestamp, IReadOnlyList<double> Values)> analogReadings,
+        List<(uint Timestamp, IReadOnlyList<double> Values, IReadOnlyList<int>? Channels)> analogReadings,
         List<JsonDigitalReading> digitalReadings,
         uint? reference,
-        uint baselineDigital)
+        uint? baselineDigital)
     {
         if (analogReadings.Count == 0 && digitalReadings.Count == 0)
         {
@@ -565,7 +607,7 @@ internal sealed class SdCardJsonFileParser
         var samples = new List<(int Order, int Index, JsonSample Sample)>(
             analogReadings.Count + sortedDigital.Length);
 
-        foreach (var (tick, values) in analogReadings)
+        foreach (var (tick, values, channels) in analogReadings)
         {
             var order = Order(tick);
 
@@ -581,7 +623,7 @@ internal sealed class SdCardJsonFileParser
                 state = digital.State;
             }
 
-            samples.Add((order, samples.Count, new JsonSample(tick, values, state)));
+            samples.Add((order, samples.Count, new JsonSample(tick, values, channels, state)));
         }
 
         foreach (var digital in sortedDigital)
@@ -590,7 +632,7 @@ internal sealed class SdCardJsonFileParser
 
             // A digital reading on an analog sample's tick is already carried by that sample.
             var carried = false;
-            foreach (var (tick, _) in analogReadings)
+            foreach (var (tick, _, _) in analogReadings)
             {
                 if (Order(tick) == order)
                 {
@@ -604,7 +646,7 @@ internal sealed class SdCardJsonFileParser
                 samples.Add((
                     order,
                     samples.Count,
-                    new JsonSample(digital.Timestamp, Array.Empty<double>(), digital.State)));
+                    new JsonSample(digital.Timestamp, Array.Empty<double>(), null, digital.State)));
             }
         }
 
@@ -651,18 +693,29 @@ internal sealed class SdCardJsonFileParser
     /// <summary>
     /// Reads the firmware's <c>"ai":[{"ch":0,"val":...},...]</c> array.
     /// </summary>
+    /// <param name="element">The <c>"ai"</c> value.</param>
+    /// <param name="channels">
+    /// The <c>"ch"</c> of each entry, in the same order as the values, or <c>null</c> when any
+    /// entry names no usable channel number — a partial list could pair a value with the wrong
+    /// channel, so it is all or nothing.
+    /// </param>
     /// <returns>
     /// The values, in the order the array states them, or <c>null</c> when any entry is not a
     /// channel reading — in which case the sample is dropped rather than reported short.
     /// </returns>
-    private static IReadOnlyList<double>? TryReadAnalogObjects(JsonElement element)
+    private static IReadOnlyList<double>? TryReadAnalogObjects(
+        JsonElement element,
+        out IReadOnlyList<int>? channels)
     {
+        channels = null;
+
         if (element.ValueKind != JsonValueKind.Array)
         {
             return null;
         }
 
         var values = new List<double>();
+        List<int>? channelNumbers = new();
         foreach (var item in element.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object
@@ -674,8 +727,22 @@ internal sealed class SdCardJsonFileParser
             }
 
             values.Add(reading);
+
+            if (channelNumbers != null
+                && item.TryGetProperty("ch", out var ch)
+                && ch.ValueKind == JsonValueKind.Number
+                && ch.TryGetInt32(out var channel)
+                && channel >= 0)
+            {
+                channelNumbers.Add(channel);
+            }
+            else
+            {
+                channelNumbers = null;
+            }
         }
 
+        channels = channelNumbers;
         return values;
     }
 
@@ -733,8 +800,8 @@ internal sealed class SdCardJsonFileParser
         JsonElement element,
         uint? trigger,
         List<JsonDigitalReading> readings,
-        ref uint carriedState,
-        ref uint baselineState)
+        ref uint? carriedState,
+        ref uint? baselineState)
     {
         if (element.ValueKind != JsonValueKind.Array)
         {

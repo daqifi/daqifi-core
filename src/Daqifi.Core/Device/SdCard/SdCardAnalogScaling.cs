@@ -62,10 +62,12 @@ internal static class SdCardAnalogScaling
     /// </summary>
     /// <param name="rawValues">The per-channel raw ADC counts for one sample.</param>
     /// <param name="config">Same as the <see cref="IReadOnlyList{Double}"/> overload.</param>
+    /// <param name="channelIndices">Same as the <see cref="IReadOnlyList{Double}"/> overload.</param>
     /// <returns>The scaled values, in volts, or <paramref name="rawValues"/> converted to <c>double</c> unscaled if no config is available.</returns>
     internal static IReadOnlyList<double> ScaleRawAnalogValues(
         IReadOnlyList<int> rawValues,
-        SdCardDeviceConfiguration? config)
+        SdCardDeviceConfiguration? config,
+        IReadOnlyList<int>? channelIndices = null)
     {
         var result = new double[rawValues.Count];
 
@@ -80,9 +82,12 @@ internal static class SdCardAnalogScaling
             return result;
         }
 
-        for (var ch = 0; ch < rawValues.Count; ch++)
+        for (var i = 0; i < rawValues.Count; i++)
         {
-            result[ch] = ScaleChannel(rawValues[ch], ch, config);
+            var channel = channelIndices != null && i < channelIndices.Count
+                ? channelIndices[i]
+                : i;
+            result[i] = ScaleChannel(rawValues[i], channel, config);
         }
 
         return result;

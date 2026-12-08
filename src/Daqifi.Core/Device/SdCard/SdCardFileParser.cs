@@ -159,13 +159,13 @@ internal sealed class SdCardFileParser
             // scan below is skipped entirely in that case, so what the rest of the file says is
             // never consulted and there is nothing left to read for.
             //
-            // It has to have settled the analog width too. A status message that states
-            // AnalogInPortNum settles it; one that does not leaves the width of the data as the
-            // only answer, and that takes one entry carrying values — which a status message
-            // never does. Stopping before that entry is what left an export with no analog
-            // columns and no analog readings in it (issue #902).
-            if (statusConfig is { TimestampFrequencyHz: not 0 } settled
-                && (settled.AnalogPortCount != 0 || scanner.HasAnalogWidth))
+            // Except the width of the data, which takes one entry carrying values — and a status
+            // message never carries any. Stopping before that entry left an export with no analog
+            // columns when the status message stated no port count (issue #902), and left
+            // ObservedAnalogValueCount at 0 when it did (issue #1100): firmware 3.9.1's metadata
+            // message states AnalogInPortNum, which is the board's channel count, not how many
+            // values an entry holds.
+            if (statusConfig is { TimestampFrequencyHz: not 0 } && scanner.HasObservedAnalogValues)
             {
                 break;
             }
@@ -201,6 +201,10 @@ internal sealed class SdCardFileParser
         // two sources stay distinguishable when reporting which one was used.
         var fileTimestampFrequency = config?.TimestampFrequencyHz ?? 0u;
 
+        // An override from another board must not fill this log's gaps with that board's
+        // calibration (issue #1100).
+        SdCardConfigurationMerge.ThrowIfSerialMismatch(config?.DeviceSerialNumber, options.ConfigurationOverride);
+
         // Apply ConfigurationOverride as a fallback for any fields not found in the file.
         // This is useful when the device is connected during download — the device's live
         // status provides calibration, resolution, port range, and timestamp clock values
@@ -215,6 +219,10 @@ internal sealed class SdCardFileParser
             options.ConfigurationOverride?.TimestampFrequencyHz ?? 0u,
             options.FallbackTimestampFrequencyHz);
 
+        // The file's own enabled-channel mask wins; the caller's list covers a log that states
+        // none, which is every log firmware writes today (daqifi/daqifi-nyquist-firmware#1377).
+        var channelNumbers = scanner.AnalogChannelNumbers ?? options.AnalogChannelNumbers?.ToArray();
+
         var samples = ProduceSamples(
             token => openMessages(options.Progress, token),
             // Anchored once, here, rather than inside the iterator: a session whose samples can
@@ -223,13 +231,16 @@ internal sealed class SdCardFileParser
             fileCreatedDate ?? DateTime.UtcNow,
             timestampFrequency,
             config,
+            channelNumbers,
             ct);
 
         return new SdCardLogSession(fileName, fileCreatedDate, config, samples)
         {
             TimestampFrequencyHz = timestampFrequency,
             TimestampFrequencySource = timestampSource,
-            ObservedAnalogValueCount = scanner.MaxAnalogValueCount
+            ObservedAnalogValueCount = scanner.MaxAnalogValueCount,
+            AnalogChannelNumbers = channelNumbers,
+            RawAdcCodesScaled = config is { FullScaleCount: not 0 }
         };
     }
 
@@ -385,6 +396,7 @@ internal sealed class SdCardFileParser
         DateTime baseTime,
         uint timestampFrequency,
         SdCardDeviceConfiguration? config,
+        IReadOnlyList<int>? channelNumbers,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
         var timestampReconstructor =
@@ -466,6 +478,7 @@ internal sealed class SdCardFileParser
 
                 // Extract analog values (prefer float, fall back to scaled raw int)
                 IReadOnlyList<double> analogValues;
+                var valueUnit = SdCardAnalogValueUnit.RawAdcCodes;
                 if (msg.AnalogInDataFloat.Count > 0)
                 {
                     // Hand-rolled rather than LINQ: this runs once per sample in the file.
@@ -477,10 +490,17 @@ internal sealed class SdCardFileParser
                     }
 
                     analogValues = converted;
+
+                    // The device calibrated these itself and they are passed through unchanged,
+                    // so they are volts. Left at the RawAdcCodes default, a caller was told a
+                    // 2.0 V reading was two ADC counts (issue #1089).
+                    valueUnit = SdCardAnalogValueUnit.Volts;
                 }
                 else if (msg.AnalogInData.Count > 0)
                 {
-                    analogValues = SdCardAnalogScaling.ScaleRawAnalogValues(msg.AnalogInData, config);
+                    // Each code with its own channel's coefficients, not those of the channel at
+                    // its position: a log of AI5 alone holds one value per entry (issue #1088).
+                    analogValues = SdCardAnalogScaling.ScaleRawAnalogValues(msg.AnalogInData, config, channelNumbers);
                 }
                 else
                 {
@@ -509,7 +529,9 @@ internal sealed class SdCardFileParser
                     AnalogValues = analogValues,
                     DigitalData = digitalData,
                     AnalogTimestamps = analogTimestamps,
-                    HasDeviceTimestamp = hasDeviceTimestamp
+                    HasDeviceTimestamp = hasDeviceTimestamp,
+                    SourceAnalogValueUnit = valueUnit,
+                    HasDigitalData = msg.DigitalData.Length > 0
                 };
             }
         }
@@ -587,6 +609,7 @@ internal sealed class SdCardFileParser
         private uint _resolution;
         private IReadOnlyList<double>? _portRange;
         private IReadOnlyList<double>? _internalScaleM;
+        private IReadOnlyList<int>? _analogChannelNumbers;
         private int _maxAnalogValueCount;
 
         /// <summary>
@@ -596,17 +619,25 @@ internal sealed class SdCardFileParser
         public int MaxAnalogValueCount => _maxAnalogValueCount;
 
         /// <summary>
-        /// Gets a value indicating whether the analog width is settled: a stated port count, or
-        /// one message seen carrying values. Until it is, neither the file nor the data has said
-        /// how wide the log is.
+        /// Gets a value indicating whether a message carrying analog values has been seen, so
+        /// <see cref="MaxAnalogValueCount"/> measures the data. A stated port count does not
+        /// settle this: it is the board's channel count, not how many values an entry holds.
         /// </summary>
-        public bool HasAnalogWidth => _analogPortNum != 0 || _maxAnalogValueCount != 0;
+        public bool HasObservedAnalogValues => _maxAnalogValueCount != 0;
+
+        /// <summary>
+        /// Gets the channel numbers of the enabled analog channels, in ascending order, from the
+        /// first message whose <c>analog_in_port_enabled</c> mask names at least one, or
+        /// <c>null</c> when none did.
+        /// </summary>
+        public IReadOnlyList<int>? AnalogChannelNumbers => _analogChannelNumbers;
 
         /// <summary>
         /// Gets a value indicating whether every field has been found, so no further message
         /// can change the result.
         /// </summary>
         public bool IsComplete =>
+            HasObservedAnalogValues &&
             _timestampFreq != 0 && _analogPortNum != 0 && _digitalPortNum != 0 &&
             _deviceSn != 0 && _devicePn != null && _fwRev != null && _calibration != null &&
             _resolution != 0 && _portRange != null && _internalScaleM != null;
@@ -684,6 +715,28 @@ internal sealed class SdCardFileParser
             if (_internalScaleM == null && msg.AnalogInIntScaleM.Count > 0)
             {
                 _internalScaleM = msg.AnalogInIntScaleM.Select(v => (double)v).ToArray();
+            }
+
+            if (_analogChannelNumbers == null && msg.AnalogInPortEnabled.Length > 0)
+            {
+                // Bit N of the mask is channel N, least significant bit of the first byte first —
+                // the encoding the live status message uses (StatusChannelPopulator). Values are
+                // written in ascending channel order, so the set bits in order are the channel of
+                // each value. A mask with no bit set names nothing and is not taken.
+                var mask = msg.AnalogInPortEnabled;
+                var channels = new List<int>();
+                for (var bit = 0; bit < mask.Length * 8; bit++)
+                {
+                    if ((mask[bit / 8] & (1 << (bit % 8))) != 0)
+                    {
+                        channels.Add(bit);
+                    }
+                }
+
+                if (channels.Count > 0)
+                {
+                    _analogChannelNumbers = channels.ToArray();
+                }
             }
         }
 
