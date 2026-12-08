@@ -300,6 +300,54 @@ public class WifiDeviceFinderTests
     }
 
     [Fact]
+    public async Task DiscoverAsync_CancelledDuringInterfaceLookup_SendsNoUnicastQuery()
+    {
+        using var responder = new DiscoveryResponder(BuildDiscoveryReply(9760, "DAQiFi-95AC"));
+        using var cts = new CancellationTokenSource();
+        using var finder = new WifiDeviceFinder(0)
+        {
+            InterfaceProvider = () =>
+            {
+                cts.Cancel();
+                return [];
+            },
+            UnicastPort = responder.EndPoint.Port,
+            UnicastTargets = [IPAddress.Loopback]
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => finder.DiscoverAsync(TimeSpan.FromSeconds(30), cts.Token));
+
+        // A query sent on loopback arrives within this window; none was sent.
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        Assert.Equal(0, responder.Queries);
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_DeadlinePassesDuringInterfaceLookup_SendsNoQueryAndReportsPartial()
+    {
+        // A board that was given no time to reply must not read as a board that is gone, or
+        // continuous discovery counts the pass as a miss.
+        using var responder = new DiscoveryResponder(BuildDiscoveryReply(9760, "DAQiFi-95AC"));
+        using var finder = new WifiDeviceFinder(0)
+        {
+            InterfaceProvider = () =>
+            {
+                Thread.Sleep(TimeSpan.FromSeconds(1)); // well past the 25 ms deadline, even on a busy CI box
+                return [];
+            },
+            UnicastPort = responder.EndPoint.Port,
+            UnicastTargets = [IPAddress.Loopback]
+        };
+
+        Assert.Empty(await finder.DiscoverAsync(TimeSpan.FromMilliseconds(25)));
+        Assert.True(((IPartialResultReporter)finder).TakeResultsWerePartialFromLastPass());
+
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        Assert.Equal(0, responder.Queries);
+    }
+
+    [Fact]
     public void UnicastTargets_DefaultsToEmpty()
     {
         using var finder = new WifiDeviceFinder();

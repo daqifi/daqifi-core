@@ -335,6 +335,12 @@ public class WifiDeviceFinder : DeviceFinderBase
 
             foreach (var target in unicastTargets)
             {
+                // A pass that ended while it was being set up (its deadline passed during interface
+                // lookup, or the caller cancelled) asks no board. The cancellation goes to
+                // DeviceFinderBase, which reports a deadline as a partial result: the board had no
+                // time to reply, so an empty answer must not read as "the board is gone".
+                passToken.ThrowIfCancellationRequested();
+
                 UdpClient? udp = null;
                 var added = false;
                 try
@@ -345,11 +351,11 @@ public class WifiDeviceFinder : DeviceFinderBase
                     // and the reply cannot land on another socket.
                     udp = new UdpClient(target.AddressFamily);
                     udp.Connect(target, UnicastPort ?? _discoveryPort);
-                    await udp.SendAsync(_queryCommandBytes, _queryCommandBytes.Length).ConfigureAwait(false);
+                    await udp.SendAsync(_queryCommandBytes, passToken).ConfigureAwait(false);
                     unicastClients.Add((udp, (udp.Client.LocalEndPoint as IPEndPoint)?.Address));
                     added = true;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     // An address that cannot be asked is an address that did not answer.
                     unicastSetupFailure ??= ex;
