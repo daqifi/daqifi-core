@@ -95,6 +95,111 @@ public class AcquisitionStatisticsTests
         Assert.Equal(15.0, Assert.Single(stats.Snapshot().Channels).MeanValue, 9);
     }
 
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Record_ANonFiniteValue_IsCountedButKeptOutOfTheValueFigures(double nonFinite)
+    {
+        // Issue #1109: one NaN added to the running sum made the mean NaN for the rest of the
+        // window, while the extremes kept working -- so the display looked broken.
+        var clock = new TestClock(Epoch);
+        using var stats = new AcquisitionStatistics(null, clock.Read);
+        var channel = new AnalogChannel(0);
+
+        foreach (var value in new[] { 1.0, nonFinite, 3.0 })
+        {
+            stats.Record(channel, Sample(clock.Now, value));
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+        }
+
+        var snapshot = stats.Snapshot();
+        var ai0 = Assert.Single(snapshot.Channels);
+        Assert.Equal(2.0, ai0.MeanValue, 9);
+        Assert.Equal(1.0, ai0.MinimumValue);
+        Assert.Equal(3.0, ai0.MaximumValue);
+        Assert.Equal(2, ai0.ValueSampleCount);
+        Assert.Equal(1, ai0.NonFiniteSampleCount);
+
+        // It still arrived: counts, intervals and rates include it.
+        Assert.Equal(3, ai0.SampleCount);
+        Assert.Equal(3, snapshot.TotalSampleCount);
+        Assert.Equal(TimeSpan.FromMilliseconds(1), ai0.MaximumSampleInterval);
+        Assert.Equal(1000.0, ai0.MeasuredSampleRateHz, 6);
+    }
+
+    [Fact]
+    public void Record_ANonFiniteFirstValue_DoesNotSeedTheExtremes()
+    {
+        // As a seed, NaN would freeze the extremes for the whole window: every comparison
+        // against it is false, so no later value could ever replace it.
+        var clock = new TestClock(Epoch);
+        using var stats = new AcquisitionStatistics(null, clock.Read);
+        var channel = new AnalogChannel(0);
+
+        foreach (var value in new[] { double.NaN, 4.0, 2.0 })
+        {
+            stats.Record(channel, Sample(clock.Now, value));
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+        }
+
+        var ai0 = Assert.Single(stats.Snapshot().Channels);
+        Assert.Equal(2.0, ai0.MinimumValue);
+        Assert.Equal(4.0, ai0.MaximumValue);
+        Assert.Equal(3.0, ai0.MeanValue, 9);
+        Assert.Equal(1, ai0.NonFiniteSampleCount);
+    }
+
+    [Fact]
+    public void Record_OnlyNonFiniteValues_ReportsNoValueRatherThanZero()
+    {
+        // Nothing finite arrived, so there is no extreme and no mean. Zero would read as a real
+        // reading; NaN with a ValueSampleCount of 0 says there is none and why.
+        var clock = new TestClock(Epoch);
+        using var stats = new AcquisitionStatistics(null, clock.Read);
+        var channel = new AnalogChannel(0);
+
+        stats.Record(channel, Sample(clock.Now, double.NaN));
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        stats.Record(channel, Sample(clock.Now, double.PositiveInfinity));
+
+        var ai0 = Assert.Single(stats.Snapshot().Channels);
+        Assert.Equal(2, ai0.SampleCount);
+        Assert.Equal(0, ai0.ValueSampleCount);
+        Assert.Equal(2, ai0.NonFiniteSampleCount);
+        Assert.True(double.IsNaN(ai0.MinimumValue));
+        Assert.True(double.IsNaN(ai0.MaximumValue));
+        Assert.True(double.IsNaN(ai0.MeanValue));
+    }
+
+    [Fact]
+    public void Record_ANonFiniteValueUnderANewScaling_DoesNotRestartTheValueFigures()
+    {
+        // The value figures restart when the scaling changes, and Unit names the scaling they
+        // were taken under. A non-finite sample contributes no value, so it must not trigger
+        // that restart or relabel figures it is not part of.
+        var clock = new TestClock(Epoch);
+        using var stats = new AcquisitionStatistics(null, clock.Read);
+        var channel = new AnalogChannel(0);
+        var psi = new ChannelScaling(2.0, 10.0, "PSI");
+        var bar = new ChannelScaling(1.0, 0.0, "Bar");
+
+        stats.Record(channel, Sample(clock.Now, 1.0, psi));          // 12 PSI
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        stats.Record(channel, Sample(clock.Now, 3.0, psi));          // 16 PSI
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        stats.Record(channel, Sample(clock.Now, double.NaN, bar));
+
+        var ai0 = Assert.Single(stats.Snapshot().Channels);
+        Assert.Equal("PSI", ai0.Unit);
+        Assert.Equal(12.0, ai0.MinimumValue);
+        Assert.Equal(16.0, ai0.MaximumValue);
+        Assert.Equal(14.0, ai0.MeanValue, 9);
+        Assert.Equal(2, ai0.ValueSampleCount);
+        Assert.Equal(1, ai0.NonFiniteSampleCount);
+        Assert.Equal(3, ai0.SampleCount);
+    }
+
     #endregion
 
     #region Rate and jitter
@@ -401,6 +506,68 @@ public class AcquisitionStatisticsTests
         Assert.Equal(2, channels[0].SampleCount);
         Assert.Equal(4.0, channels[0].MeanValue, 9);
         Assert.Equal(5, stats.Snapshot().TotalSampleCount);
+    }
+
+    [Fact]
+    public void Snapshot_MeasuredSampleRate_SumsTheChannelRates()
+    {
+        // Issue #1109: two channels at 100 Hz for 10 s is 200 Hz across the device.
+        // (TotalSampleCount - 1) / Duration gives 200.1 here, because the one-fewer-intervals
+        // correction belongs to each channel rather than to the device.
+        var clock = new TestClock(Epoch);
+        using var stats = new AcquisitionStatistics(null, clock.Read);
+        var ai0 = new AnalogChannel(0);
+        var ai1 = new AnalogChannel(1);
+
+        for (var i = 0; i <= 1000; i++)
+        {
+            stats.Record(ai0, Sample(clock.Now, 1.0));
+            stats.Record(ai1, Sample(clock.Now, 2.0));
+            clock.Advance(TimeSpan.FromMilliseconds(10));
+        }
+
+        var snapshot = stats.Snapshot();
+        Assert.Equal(TimeSpan.FromSeconds(10), snapshot.Duration);
+        Assert.Equal(200.0, snapshot.MeasuredSampleRateHz, 6);
+        Assert.NotEqual(
+            Math.Round((snapshot.TotalSampleCount - 1) / snapshot.Duration.TotalSeconds, 6),
+            Math.Round(snapshot.MeasuredSampleRateHz, 6));
+    }
+
+    [Fact]
+    public void Snapshot_MeasuredSampleRate_MeasuresAChannelAddedPartWayOverItsOwnSpan()
+    {
+        // AI1 joins for the last 5 s of a 10 s window. Spread over the whole window it would
+        // look like 50 Hz; it really streamed at 100 Hz.
+        var clock = new TestClock(Epoch);
+        using var stats = new AcquisitionStatistics(null, clock.Read);
+        var ai0 = new AnalogChannel(0);
+        var ai1 = new AnalogChannel(1);
+
+        for (var i = 0; i <= 1000; i++)
+        {
+            stats.Record(ai0, Sample(clock.Now, 1.0));
+            if (i >= 500)
+            {
+                stats.Record(ai1, Sample(clock.Now, 1.0));
+            }
+
+            clock.Advance(TimeSpan.FromMilliseconds(10));
+        }
+
+        Assert.Equal(200.0, stats.Snapshot().MeasuredSampleRateHz, 6);
+    }
+
+    [Fact]
+    public void Snapshot_MeasuredSampleRate_IsZeroWithNoRateToReport()
+    {
+        var clock = new TestClock(Epoch);
+        using var stats = new AcquisitionStatistics(null, clock.Read);
+
+        Assert.Equal(0.0, stats.Snapshot().MeasuredSampleRateHz);
+
+        stats.Record(new AnalogChannel(0), Sample(clock.Now, 1.0));
+        Assert.Equal(0.0, stats.Snapshot().MeasuredSampleRateHz);
     }
 
     [Fact]

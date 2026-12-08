@@ -2,6 +2,9 @@
 const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MaximumWifiPassphraseLength = 63 -> int
 const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MaximumWifiSsidLength = 32 -> int
 const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MinimumWifiPassphraseLength = 8 -> int
+Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.GetActiveIpAddressAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Net.IPAddress?>!
 Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.init -> void
