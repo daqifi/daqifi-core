@@ -115,6 +115,14 @@ internal sealed class SdCardOperations
     private const string NoSdCardMarker = "No SD Card Detected";
 
     /// <summary>
+    /// libscpi's <c>SCPI_ERROR_HARDWARE_MISSING</c>: the code strict-SCPI firmware queues for a
+    /// missing card (daqifi-nyquist-firmware#1274), in place of today's
+    /// <see cref="NoSdCardMarker"/> text and its <c>-200</c>. A bare <c>-200</c> is not read as
+    /// "no card": it stays a generic failure (issue #1145).
+    /// </summary>
+    private const int ScpiErrorCodeHardwareMissing = -241;
+
+    /// <summary>
     /// Firmware status text for a directory the walk could not open. Single-sourced for the
     /// same reason as <see cref="NoSdCardMarker"/>; note the line carries a bracketed
     /// <c>[Error:n]</c> prefix rather than an <c>ERROR</c> token, so the SCPI classifiers do
@@ -458,10 +466,11 @@ internal sealed class SdCardOperations
     /// internal gap for a stale reply to slip into.
     /// </para>
     /// <para>
-    /// The terminator's error code is used only as a liveness marker, never for classification:
-    /// the queue it pops can hold entries left by earlier commands, so attributing the code to
-    /// this listing would misreport stale failures. SD errors continue to be classified from the
-    /// listing lines themselves. Note the side effect this implies — each listing consumes one
+    /// The terminator's error code classifies a reply only when the listing carries no entries
+    /// and no in-band error: <c>-241</c> is no card, any other code a failed listing (issue
+    /// #1145; strict-SCPI firmware says nothing else). The queue it pops can hold entries left by
+    /// earlier commands, so the code is never held against a listing that has entries, and a
+    /// failed listing is read again before it is reported. Note the side effect this implies — each listing consumes one
     /// entry from the device's SCPI error queue, so a
     /// <see cref="DaqifiDevice.DrainErrorQueueAsync"/> run afterwards will not see the entry
     /// this listing generated.
@@ -963,6 +972,28 @@ internal sealed class SdCardOperations
         // What the device said in words comes next, because it is the more specific answer:
         // "no card" beats "incomplete".
         var deviceError = GetSdCardListError(listing);
+
+        // Strict-SCPI firmware (daqifi-nyquist-firmware#1274) says none of that in words: a
+        // refused listing is an empty one, and the refusal is only in the queue reply that ends
+        // the exchange. So a reply with no entries is judged by that reply: -241 is no card, any
+        // other code a failed listing (issue #1145). A reply WITH entries is not, because the
+        // queue can still hold an entry from an earlier command, and the entries prove the walk
+        // ran. Flagged as a SCPI error so the generic case is read again, like its in-band twin.
+        if (deviceError == null && !HasListingContent(listing))
+        {
+            var queueVerdict = ErrorQueueVerdict.Read(lines);
+            if (queueVerdict.IsRefusal)
+            {
+                hasScpiError = true;
+                deviceError = queueVerdict.ErrorCode == ScpiErrorCodeHardwareMissing
+                    ? new SdCardNotPresentException(lines, queueVerdict.ErrorLine)
+                    : new SdCardOperationException(
+                        "The SD card list operation failed: " + queueVerdict.ErrorLine,
+                        lines,
+                        queueVerdict.ErrorLine);
+            }
+        }
+
         if (deviceError != null)
         {
             var kind = deviceError switch
@@ -1069,8 +1100,16 @@ internal sealed class SdCardOperations
                     await Task.Delay(delay, Clock, cancellationToken).ConfigureAwait(false);
                 }
 
+                // SYSTem:ERRor? after the query carries the device's verdict: strict-SCPI firmware
+                // (daqifi-nyquist-firmware#1274) answers a refused query with nothing at all and
+                // queues the error, so without it a missing card read as an unparseable reply
+                // (issue #1145).
                 lines = await _host.ExecuteTextCommandAsync(
-                    () => _host.Send(ScpiMessageProducer.GetSdSpace),
+                    () =>
+                    {
+                        _host.Send(ScpiMessageProducer.GetSdSpace);
+                        _host.Send(ScpiMessageProducer.GetSystemError);
+                    },
                     responseTimeout: TimeSpan.FromSeconds(3),
                     cancellationToken: cancellationToken,
                     prepareAsync: PrepareSdInterfaceAndSettleAsync,
@@ -1081,7 +1120,7 @@ internal sealed class SdCardOperations
                 // schedule SD_NO_CARD_MAX_RECHECKS describes. A card that is really absent still
                 // reports absent, after the last recheck (#896). This is its own schedule, not the
                 // transient one below: 100 ms is too soon to outlast a poll that backs off to 5 s.
-                if (ContainsNoSdCardMarker(lines))
+                if (ReportsNoCard(lines))
                 {
                     if (noCardRechecks++ < SD_NO_CARD_MAX_RECHECKS)
                     {
@@ -1092,8 +1131,13 @@ internal sealed class SdCardOperations
                     break;
                 }
 
-                // Any other SCPI error is retried as a transient timing failure.
-                if (!ScpiResponseClassifier.ContainsScpiError(lines)
+                // Any other SCPI error is retried as a transient timing failure: a volunteered
+                // **ERROR line, or a queued refusal when no storage figures came back. A queued
+                // refusal next to figures that parse is not held against them, because the queue
+                // can still hold an entry from an earlier command.
+                var refused = ScpiResponseClassifier.ContainsScpiError(lines)
+                    || (ErrorQueueVerdict.Read(lines).IsRefusal && !SdCardSpaceParser.TryParseLines(lines, out _));
+                if (!refused
                     || transientRetries++ >= SD_LIST_MAX_RETRIES)
                 {
                     break;
@@ -1107,10 +1151,13 @@ internal sealed class SdCardOperations
                 return storage;
             }
 
-            // Parser failed — translate the firmware response into a typed exception.
-            var lastScpiError = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
+            // Parser failed — translate the firmware response into a typed exception. The
+            // volunteered **ERROR line is preferred while the firmware still prints one; the
+            // queue's reply stands in for it once it does not (issue #1145).
+            var queueVerdict = ErrorQueueVerdict.Read(lines);
+            var lastScpiError = ScpiResponseClassifier.GetLastScpiErrorLine(lines) ?? queueVerdict.ErrorLine;
 
-            if (ContainsNoSdCardMarker(lines))
+            if (ReportsNoCard(lines))
             {
                 throw new SdCardNotPresentException(lines, lastScpiError);
             }
@@ -1120,9 +1167,10 @@ internal sealed class SdCardOperations
             // it gets the typed feature-gating exception instead of a generic operation error.
             // The device's answer is authoritative here, so this throws on the wire response
             // rather than on Supports(); the seam only supplies the required version and board.
-            if (lastScpiError != null
-                && ScpiResponseClassifier.TryExtractErrorCode(lastScpiError, out var scpiErrorCode)
-                && scpiErrorCode == ScpiErrorCodeUndefinedHeader)
+            if (queueVerdict.ErrorCode == ScpiErrorCodeUndefinedHeader
+                || (lastScpiError != null
+                    && ScpiResponseClassifier.TryExtractErrorCode(lastScpiError, out var scpiErrorCode)
+                    && scpiErrorCode == ScpiErrorCodeUndefinedHeader))
             {
                 throw _host.CreateFeatureNotSupportedException(DeviceFeature.SdStorageQuery, lines);
             }
@@ -1144,6 +1192,17 @@ internal sealed class SdCardOperations
     {
         return lines.Any(l => l.IndexOf("No SD Card Detected", StringComparison.OrdinalIgnoreCase) >= 0);
     }
+
+    /// <summary>
+    /// True when an SD exchange that ended with <c>SYSTem:ERRor?</c> says there is no card:
+    /// today's <see cref="NoSdCardMarker"/> text, or the error queue's
+    /// <see cref="ScpiErrorCodeHardwareMissing"/>, which is all strict-SCPI firmware sends
+    /// (issue #1145). A stale <c>-241</c> left by an earlier command costs only a recheck: each
+    /// recheck pops the next entry, so the last one is the device's current answer.
+    /// </summary>
+    private static bool ReportsNoCard(IReadOnlyList<string> lines) =>
+        ContainsNoSdCardMarker(lines)
+        || ErrorQueueVerdict.Read(lines).ErrorCode == ScpiErrorCodeHardwareMissing;
 
     /// <inheritdoc />
     internal async Task<SdCardSpaceCheckResult> CheckSdCardSpaceAsync(
@@ -2034,6 +2093,7 @@ internal sealed class SdCardOperations
     /// <exception cref="SdCardBusyException">Thrown when the device is currently logging to SD card.</exception>
     /// <exception cref="ArgumentException">Thrown when the filename is null, empty, or contains invalid characters.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
+    /// <exception cref="SdCardNotPresentException">Thrown when the device reports no SD card.</exception>
     /// <exception cref="SdCardListIncompleteException">
     /// Thrown when the listing that follows the delete cannot be trusted as complete, by the
     /// same rules <see cref="GetSdCardFilesAsync"/> applies. <see cref="SdCardFiles"/> keeps the
@@ -2093,7 +2153,7 @@ internal sealed class SdCardOperations
                 prepareAsync: PrepareSdInterfaceAndSettleAsync,
                 finalizeAsync: RestoreLanInterfaceAsync).ConfigureAwait(false);
 
-            if (ScpiResponseClassifier.ContainsScpiError(lines))
+            if (GetDeleteExchangeError(lines) != null)
             {
                 for (var retry = 0; retry < SD_LIST_MAX_RETRIES; retry++)
                 {
@@ -2118,7 +2178,7 @@ internal sealed class SdCardOperations
                         prepareAsync: PrepareSdInterfaceAndSettleAsync,
                         finalizeAsync: RestoreLanInterfaceAsync).ConfigureAwait(false);
 
-                    if (!ScpiResponseClassifier.ContainsScpiError(lines))
+                    if (GetDeleteExchangeError(lines) == null)
                     {
                         break;
                     }
@@ -2132,13 +2192,19 @@ internal sealed class SdCardOperations
             // settling, the -200 this file documents elsewhere -- was reported
             // as "the delete operation failed" for a delete that had already
             // succeeded and was never re-sent.
-            var deleteExchangeError = ScpiResponseClassifier.ContainsScpiError(lines)
-                ? ScpiResponseClassifier.GetLastScpiErrorLine(lines)
-                : null;
+            var deleteExchangeError = GetDeleteExchangeError(lines);
 
             // The verdict on the listing that came back with the delete, from the
             // same method the read path uses (#942).
             var verdict = ClassifySdListReply(lines);
+
+            // No card is the answer, whichever way the device said it: today's
+            // text, or the queue's -241 (issue #1145). Ahead of the delete's own
+            // error, which is the same refusal and says less.
+            if (verdict.Kind == SdListVerdictKind.NoCard)
+            {
+                throw verdict.Error!;
+            }
 
             if (deleteExchangeError == null)
             {
@@ -3290,11 +3356,7 @@ internal sealed class SdCardOperations
         // TrySplitAtSdListTerminator warns about -- vouch for a reply whose
         // only other line is this request's SCPI error, and the caller would
         // be handed a confidently empty card.
-        var hasContentLine = lines.Any(line =>
-            !string.IsNullOrWhiteSpace(line)
-            && !ScpiResponseClassifier.IsErrorResponseLine(line)
-            && !SdCardFileListParser.IsListEndMarker(line, out _));
-        if (hasContentLine)
+        if (HasListingContent(lines))
         {
             return null;
         }
@@ -3326,4 +3388,24 @@ internal sealed class SdCardOperations
         // this point once the device has answered the end-of-listing terminator (#396).
         return null;
     }
+
+    /// <summary>
+    /// The refusal in a delete exchange (<c>DELETE</c>, <c>LIST</c>, <c>SYSTem:ERRor?</c>), or
+    /// null when there is none: the volunteered <c>**ERROR</c> line while the firmware still
+    /// prints one, otherwise the queue's reply, which is all strict-SCPI firmware sends
+    /// (issue #1145). The queue is FIFO, so its reply is the delete's own error ahead of the
+    /// listing's.
+    /// </summary>
+    private static string? GetDeleteExchangeError(IReadOnlyList<string> lines) =>
+        ScpiResponseClassifier.GetLastScpiErrorLine(lines) ?? ErrorQueueVerdict.Read(lines).ErrorLine;
+
+    /// <summary>
+    /// True when a listing holds a line that looks like a real result: not blank, not an error
+    /// or firmware status line, and not the end-of-listing marker.
+    /// </summary>
+    private static bool HasListingContent(IReadOnlyList<string> listing) =>
+        listing.Any(line =>
+            !string.IsNullOrWhiteSpace(line)
+            && !ScpiResponseClassifier.IsErrorResponseLine(line)
+            && !SdCardFileListParser.IsListEndMarker(line, out _));
 }

@@ -2053,7 +2053,8 @@ public partial class SdCardOperationsTests
     public async Task GetSdCardStorageAsync_OverUsb_SendsTheQueryBetweenTheBusSwitchAndItsRestore()
     {
         // The defensive stop even though nothing is streaming (#118), the bus switch, one space
-        // query, and the restore, in that order — and the answer parsed into the result.
+        // query with the error-queue read that carries its verdict (#1145), and the restore, in
+        // that order — and the answer parsed into the result.
         var device = new TestableSdCardStreamingDevice("TestDevice");
         device.CannedTextResponse = new List<string> { "1048576000,2097152000" };
         device.Connect();
@@ -2068,6 +2069,7 @@ public partial class SdCardOperationsTests
                 "SYSTem:COMMunicate:LAN:ENAbled 0",
                 "SYSTem:STORage:SD:ENAble 1",
                 "SYSTem:STORage:SD:SPACe?",
+                "SYSTem:ERRor?",
                 "SYSTem:STORage:SD:ENAble 0",
                 "SYSTem:COMMunicate:LAN:ENAbled 1",
             },
@@ -2130,7 +2132,7 @@ public partial class SdCardOperationsTests
         Assert.Equal(DaqifiStreamingDevice.MinimumSupportedFirmware, ex.RequiredVersion);
         Assert.Equal("3.4.3", ex.ActualVersion);
         Assert.Equal(DeviceType.Nyquist1, ex.Board);
-        Assert.Equal(new[] { "**ERROR: -113, \"Undefined header\"" }, ex.RawDeviceResponse);
+        Assert.Equal(new[] { "**ERROR: -113, \"Undefined header\"", "0,\"No error\"" }, ex.RawDeviceResponse);
     }
 
     [Fact]
@@ -3603,7 +3605,11 @@ public partial class SdCardOperationsTests
                 }
             }
 
-            if (!askedForError)
+            // A canned reply that already ends with its own queue reply (a strict-SCPI refusal such
+            // as -241, issue #1145) is the device's whole answer. One that only leads with one is
+            // a stale reply ahead of the listing, and still gets this exchange's terminator.
+            if (!askedForError
+                || (response.Count > 0 && ScpiResponseClassifier.IsSystemErrorReplyLine(response[^1])))
             {
                 return response;
             }
