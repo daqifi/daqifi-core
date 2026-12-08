@@ -19,8 +19,10 @@ public enum StreamFrameDiscardReason
     /// Firmware up to and including 3.7.2 can emit a leading frame at stream start whose analog
     /// payload is short (daqifi-core #351, daqifi-nyquist-firmware #707). Consumers that infer
     /// channel width from the first sample would silently truncate the whole capture, so the
-    /// malformed analog payload is withheld. Any digital payload in the same frame is still
-    /// delivered, and the frame's timestamp still anchors the session clock.
+    /// malformed analog payload is withheld. Any digital payload in the same frame is withheld
+    /// too, so the first time point of a session with analog and digital channels has both
+    /// (daqifi-core #1093); the same digital state arrives one sample period later in the first
+    /// full frame. The frame's timestamp still anchors the session clock.
     /// </para>
     /// <para>
     /// How short it is depends on the enabled channel <em>mask</em>, not on how many channels
