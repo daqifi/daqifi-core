@@ -252,6 +252,7 @@ public class DeviceIdentityTests
     [InlineData("0", "0000000000000000")]
     [InlineData("12345678901234567890", "AB54A98CEB1F0AD2")]
     [InlineData("18446744073709551615", "FFFFFFFFFFFFFFFF")]
+    [InlineData("9090539562006014104", "7E2815916200E898")] // the bench Nq1 (FW 3.9.1), its capability-document serial
     public void FormatSerialHex_DecimalSerial_GivesTheSixteenDigitUpperCaseHexTheDevicePrints(string decimalSerial, string expected)
     {
         Assert.Equal(expected, DeviceIdentity.FormatSerialHex(decimalSerial));
@@ -284,6 +285,7 @@ public class DeviceIdentityTests
     [InlineData("ab54a98ceb1f0ad2", "12345678901234567890")]
     [InlineData("  AB54A98CEB1F0AD2  ", "12345678901234567890")]
     [InlineData("FFFFFFFFFFFFFFFF", "18446744073709551615")]
+    [InlineData("7E2815916200E898", "9090539562006014104")] // the bench Nq1
     public void TryParseSerialHex_HexSerial_GivesTheDecimalCoreStores(string hexSerial, string expected)
     {
         Assert.True(DeviceIdentity.TryParseSerialHex(hexSerial, out var decimalSerial));
