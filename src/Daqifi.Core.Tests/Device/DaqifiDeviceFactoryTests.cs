@@ -591,6 +591,121 @@ public class DaqifiDeviceFactoryTests
 
     #endregion
 
+    #region Console keep-alive (issue #1105)
+
+    [Fact]
+    public async Task ConnectTcpAsync_KeepAliveLeftUnset_UsesTheTcpDefault()
+    {
+        await WithLoopbackListenerAsync(async port =>
+        {
+            await using var device = await DaqifiDeviceFactory.ConnectTcpAsync(IPAddress.Loopback, port, BareConnect);
+
+            Assert.Equal(TimeSpan.FromSeconds(60), device.ConsoleKeepAliveInterval);
+            Assert.True(device.ConsoleKeepAlive.IsRunning);
+        });
+    }
+
+    [Fact]
+    public async Task ConnectTcpAsync_KeepAliveTurnedOff_RunsNone()
+    {
+        await WithLoopbackListenerAsync(async port =>
+        {
+            var options = new DeviceConnectionOptions
+            {
+                ConnectionRetry = BareConnect.ConnectionRetry,
+                InitializeDevice = false,
+                ConsoleKeepAliveInterval = TimeSpan.Zero
+            };
+
+            await using var device = await DaqifiDeviceFactory.ConnectTcpAsync(IPAddress.Loopback, port, options);
+
+            Assert.Equal(TimeSpan.Zero, device.ConsoleKeepAliveInterval);
+            Assert.False(device.ConsoleKeepAlive.IsRunning);
+        });
+    }
+
+    [Fact]
+    public async Task ConnectFromDeviceInfoAsync_WiFi_CarriesTheKeepAliveInterval()
+    {
+        // Discovery connect is the path that copies the options, so it is the one that can drop it.
+        await WithLoopbackListenerAsync(async port =>
+        {
+            var deviceInfo = new TestDeviceInfo
+            {
+                ConnectionType = ConnectionType.Wifi,
+                IpAddress = IPAddress.Loopback,
+                Port = port
+            };
+            var options = new DeviceConnectionOptions
+            {
+                ConnectionRetry = BareConnect.ConnectionRetry,
+                InitializeDevice = false,
+                ConsoleKeepAliveInterval = TimeSpan.FromSeconds(15)
+            };
+
+            await using var device = await DaqifiDeviceFactory.ConnectFromDeviceInfoAsync(deviceInfo, options);
+
+            Assert.Equal(TimeSpan.FromSeconds(15), device.ConsoleKeepAliveInterval);
+        });
+    }
+
+    [Fact]
+    public async Task AnUnresponsiveConsole_OverTcp_IsReportedLostLikeADrop()
+    {
+        // The keep-alive's verdict goes through the transport's drop path: the socket is closed and
+        // the device reports Lost, so the reconnect policy applies.
+        await WithLoopbackListenerAsync(async port =>
+        {
+            await using var device = await DaqifiDeviceFactory.ConnectTcpAsync(IPAddress.Loopback, port, BareConnect);
+            Assert.True(device.ConsoleKeepAlive.IsRunning);
+
+            var host = (Daqifi.Core.Device.Internal.IConsoleKeepAliveHost)device;
+            host.ReportUnresponsive(2, host.KeepAliveSession!);
+
+            Assert.Equal(DeviceState.Lost, device.State);
+            Assert.False(device.IsConnected);
+            Assert.False(device.ConsoleKeepAlive.IsRunning);
+        });
+    }
+
+    [Fact]
+    public async Task AnUnresponsiveConsole_ReportedForAConnectionSinceReplaced_LeavesTheCurrentOneUp()
+    {
+        // Owner review on #1140: the report names the connection the keep-alives went to. One
+        // delivered after that connection was replaced must not close the healthy replacement.
+        await WithLoopbackListenerAsync(async port =>
+        {
+            await using var device = await DaqifiDeviceFactory.ConnectTcpAsync(IPAddress.Loopback, port, BareConnect);
+            var host = (Daqifi.Core.Device.Internal.IConsoleKeepAliveHost)device;
+            Assert.NotNull(host.KeepAliveSession);
+
+            host.ReportUnresponsive(2, new object());
+
+            Assert.Equal(DeviceState.Connected, device.State);
+            Assert.True(device.IsConnected);
+            Assert.True(device.ConsoleKeepAlive.IsRunning);
+        });
+    }
+
+    [Fact]
+    public async Task ConnectTcpAsync_NegativeKeepAliveInterval_Throws()
+    {
+        await WithLoopbackListenerAsync(async port =>
+        {
+            var options = new DeviceConnectionOptions
+            {
+                ConnectionRetry = BareConnect.ConnectionRetry,
+                InitializeDevice = false,
+                ConsoleKeepAliveInterval = TimeSpan.FromSeconds(-1)
+            };
+
+            await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+                () => DaqifiDeviceFactory.ConnectTcpAsync(IPAddress.Loopback, port, options));
+        });
+    }
+
+    #endregion
+
     #region Test Helpers
 
     /// <summary>

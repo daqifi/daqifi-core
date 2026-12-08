@@ -27,7 +27,7 @@ namespace Daqifi.Core.Device;
 /// Represents a DAQiFi device that supports data streaming functionality.
 /// Extends the base DaqifiDevice with streaming-specific operations.
 /// </summary>
-public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IStreamingSessionHost
+public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IStreamingSessionHost, IConsoleKeepAliveHost
 {
     /// <summary>
     /// Shortest time <see cref="StartStreamingAsync"/> gives the device to send its first stream
@@ -345,6 +345,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         _session.SetDefaultFrequency(StreamingSessionController.CoreDefaultFrequencyHz);
 
+        _consoleKeepAlive = new ConsoleKeepAlive(this);
+        _consoleKeepAliveInterval = Transport is TcpStreamTransport
+            ? DefaultTcpConsoleKeepAliveInterval
+            : TimeSpan.Zero;
     }
 
     /// <summary>
@@ -1131,6 +1135,26 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         _liveSampleStream.OnStateChanged(current);
 
+        // The console keep-alive belongs to one session (issue #1105): a connect that brings one up
+        // starts it, and anything that ends the session — a disconnect, a drop, a new connect, a
+        // dispose — stops it before the session's transport is touched.
+        lock (_consoleKeepAliveGate)
+        {
+            if (!DeviceLifecycleTable.IsLive(current))
+            {
+                _consoleKeepAlive.Stop();
+            }
+            else if (current == DeviceState.Connected
+                && previous == DeviceState.Connecting
+                && DeviceLifecycleTable.IsLive(State))
+            {
+                // State is read again because changes made on two threads can be announced out of
+                // order: a drop that a watchdog reported before this connect was announced has
+                // already stopped a loop that this would otherwise start for a dead session.
+                _consoleKeepAlive.Start(_consoleKeepAliveInterval);
+            }
+        }
+
         if (current.IsConnected())
         {
             return;
@@ -1156,6 +1180,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     {
         base.ReleaseDerivedResources();
         _liveSampleStream?.OnDeviceReleased();
+        _consoleKeepAlive?.Stop();
     }
 
     /// <summary>
@@ -1175,8 +1200,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <see cref="StreamFrameDiscarded"/>.
     /// </remarks>
     /// <param name="message">The streaming message from the device.</param>
-    protected override void OnStreamMessageReceived(DaqifiOutMessage message) =>
+    protected override void OnStreamMessageReceived(DaqifiOutMessage message)
+    {
+        // Frames arrive on the one reader thread, so a plain increment is enough; the keep-alive
+        // only asks whether the count moved (issue #1105).
+        _inboundFrameCount++;
         _frameDecoder.ProcessFrame(message);
+    }
 
     /// <summary>
     /// Raises <see cref="StreamFrameDiscarded"/> for a frame the decoder withheld. Subscriber
@@ -1741,6 +1771,161 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <inheritdoc />
     public Task<MemoryDiagnostics> GetMemoryDiagnosticsAsync(CancellationToken cancellationToken = default)
         => _diagnosticsOperations.GetMemoryDiagnosticsAsync(cancellationToken);
+
+    #endregion
+
+    #region Console keep-alive (issue #1105)
+
+    /// <summary>
+    /// The keep-alive interval a device on a <see cref="TcpStreamTransport"/> starts with.
+    /// </summary>
+    /// <remarks>
+    /// The firmware closes a quiet TCP console after 300 s (measured on FW 3.9.x). A minute leaves
+    /// room for four missed keep-alives, and costs one short query a minute on an idle link.
+    /// </remarks>
+    internal static readonly TimeSpan DefaultTcpConsoleKeepAliveInterval = TimeSpan.FromSeconds(60);
+
+    /// <summary>How long a keep-alive waits for its answer.</summary>
+    private static readonly TimeSpan ConsoleKeepAliveResponseTimeout = TimeSpan.FromSeconds(2);
+
+    private readonly Lock _consoleKeepAliveGate = new();
+    private ConsoleKeepAlive _consoleKeepAlive = null!;
+    private TimeSpan _consoleKeepAliveInterval;
+    private long _inboundFrameCount;
+
+    /// <summary>
+    /// Gets or sets how long the link must be quiet before the device sends a keep-alive query, so
+    /// the firmware does not close the console for inactivity. <see cref="TimeSpan.Zero"/> turns
+    /// the keep-alive off.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The firmware closes a TCP console that has received nothing for 300 s, and the OS TCP
+    /// keep-alive does not reset that timer. While this is on, a link that Core has sent nothing
+    /// on for this long gets a <c>SYSTem:ERRor:COUNt?</c>, which only reads the device's error
+    /// count. Any command a caller sends resets the wait, so a busy link gets no keep-alives.
+    /// </para>
+    /// <para>
+    /// The default is 60 seconds on a TCP (WiFi) transport and off on any other. A serial console
+    /// has no idle timeout.
+    /// </para>
+    /// <para>
+    /// The keep-alive runs under the same lock as <see cref="DaqifiDevice.RunExclusiveAsync(Func{CancellationToken, Task}, CancellationToken)"/>,
+    /// so it never runs during a stream start, an SD card transfer, another text query or an
+    /// exclusive block; one that falls due during any of these waits for it to end. None is sent
+    /// while streaming (the stream keeps the console alive), while frames arrive, or while the
+    /// device is being initialized. A keep-alive that gets no answer is logged; two in a row on a
+    /// TCP transport mean the console is gone, and the session is reported as
+    /// <see cref="DeviceState.Lost"/> the way a transport drop is, so <see cref="DaqifiDevice.ReconnectOptions"/>
+    /// applies.
+    /// </para>
+    /// <para>
+    /// Each session has its own keep-alive. It stops when the session ends, by
+    /// <see cref="DaqifiDevice.Disconnect"/>, a drop or a dispose, and a reconnect starts a new
+    /// one. A change takes effect at once on a session that is up.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when the value is negative, or longer than <see cref="int.MaxValue"/> milliseconds.
+    /// </exception>
+    public TimeSpan ConsoleKeepAliveInterval
+    {
+        get
+        {
+            lock (_consoleKeepAliveGate)
+            {
+                return _consoleKeepAliveInterval;
+            }
+        }
+
+        set
+        {
+            if (value < TimeSpan.Zero || value.TotalMilliseconds > int.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "The console keep-alive interval must be zero (off) or positive, and no longer than int.MaxValue milliseconds.");
+            }
+
+            lock (_consoleKeepAliveGate)
+            {
+                if (_consoleKeepAliveInterval == value)
+                {
+                    return;
+                }
+
+                _consoleKeepAliveInterval = value;
+
+                // Restarted rather than left to pick the value up: the running loop may be part-way
+                // through a wait sized by the old one.
+                if (DeviceLifecycleTable.IsLive(State))
+                {
+                    _consoleKeepAlive.Start(value);
+                }
+            }
+        }
+    }
+
+    /// <summary>The keep-alive itself, for tests.</summary>
+    internal ConsoleKeepAlive ConsoleKeepAlive => _consoleKeepAlive;
+
+    TimeProvider IConsoleKeepAliveHost.Clock => Clock;
+
+    ILogger IConsoleKeepAliveHost.Logger => DiagnosticsLogger;
+
+    string IConsoleKeepAliveHost.Name => Name;
+
+    long IConsoleKeepAliveHost.LastSendTimestamp => LastSendTimestamp;
+
+    long IConsoleKeepAliveHost.InboundFrameCount => Volatile.Read(ref _inboundFrameCount);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// <see cref="DeviceState.Initializing"/> is left out: initialization runs its own exchanges,
+    /// and a query of the keep-alive's between two of them is not what it expects.
+    /// </remarks>
+    bool IConsoleKeepAliveHost.KeepAliveAllowed =>
+        (State is DeviceState.Connected or DeviceState.Ready or DeviceState.InitializationFailed)
+        && !IsStreaming;
+
+    Task IConsoleKeepAliveHost.RunExclusiveAsync(
+        Func<CancellationToken, Task> operation,
+        CancellationToken cancellationToken) => RunExclusiveAsync(operation, cancellationToken);
+
+    async Task<bool> IConsoleKeepAliveHost.SendKeepAliveQueryAsync(CancellationToken cancellationToken)
+    {
+        var lines = await ExecuteTextCommandAsync(
+            () =>
+            {
+                // Looked at once more right before the write: the session this keep-alive belongs
+                // to cancels it as it ends, and nothing of it may reach the session after it.
+                cancellationToken.ThrowIfCancellationRequested();
+                Send(ScpiMessageProducer.GetSystemErrorCount);
+            },
+            responseTimeout: ConsoleKeepAliveResponseTimeout,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        return lines.Count > 0;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Handed to the transport rather than applied to the device's state here, so the loss takes the
+    /// path every other detected drop takes: once per connection, never applied to a connection
+    /// that replaced it, the socket closed, then <see cref="DeviceState.Lost"/> and the reconnect
+    /// policy. Only a TCP transport has a console that times out; on any other this does nothing.
+    /// </remarks>
+    void IConsoleKeepAliveHost.ReportUnresponsive(int missedReplies, object session)
+    {
+        if (Transport is TcpStreamTransport tcp)
+        {
+            tcp.ReportUnresponsive($"the device did not answer {missedReplies} console keep-alives in a row", session);
+        }
+    }
+
+    /// <inheritdoc />
+    object? IConsoleKeepAliveHost.KeepAliveSession => (Transport as TcpStreamTransport)?.DropDetectionSession;
 
     #endregion
 
