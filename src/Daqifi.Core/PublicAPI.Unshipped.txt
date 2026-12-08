@@ -49,6 +49,12 @@ Daqifi.Core.Device.ReconnectOptions.ReplugTimeout.get -> System.TimeSpan
 Daqifi.Core.Device.ReconnectOptions.ReplugTimeout.set -> void
 Daqifi.Core.Device.ReconnectOptions.RequireSameIdentity.get -> bool
 Daqifi.Core.Device.ReconnectOptions.RequireSameIdentity.set -> void
+Daqifi.Core.Firmware.Pic32BootloaderHold
+Daqifi.Core.Firmware.Pic32BootloaderHold.DevicePath.get -> string!
+Daqifi.Core.Firmware.Pic32BootloaderHold.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Daqifi.Core.Firmware.Pic32BootloaderHold.IsHolding.get -> bool
+static Daqifi.Core.Communication.Transport.HidTransport.ForPic32Bootloader() -> Daqifi.Core.Communication.Transport.HidTransport!
+static Daqifi.Core.Firmware.Pic32BootloaderHold.StartAsync(string! devicePath, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Firmware.Pic32BootloaderHold!>!
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleFirst.get -> bool
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleFirst.init -> void
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleSettleDelay.get -> System.TimeSpan

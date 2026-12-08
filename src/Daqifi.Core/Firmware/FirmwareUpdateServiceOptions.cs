@@ -59,9 +59,13 @@ public sealed class FirmwareUpdateServiceOptions
     public TimeSpan JumpingToApplicationTimeout { get; set; } = TimeSpan.FromSeconds(45);
 
     /// <summary>
-    /// Timeout used for individual bootloader read operations.
+    /// Timeout used for individual bootloader read operations. Defaults to 30 s: the PIC32
+    /// bootloader can take more than 10 s to answer a late erase or a bank finalize. Writes use the
+    /// transport's own <see cref="Communication.Transport.IHidTransport.WriteTimeout"/>, so build the
+    /// transport with <see cref="Communication.Transport.HidTransport.ForPic32Bootloader()"/> to give
+    /// writes the same window.
     /// </summary>
-    public TimeSpan BootloaderResponseTimeout { get; set; } = TimeSpan.FromSeconds(10);
+    public TimeSpan BootloaderResponseTimeout { get; set; } = Communication.Transport.HidTransport.Pic32BootloaderTimeout;
 
     /// <summary>
     /// Delay after sending SCPI FORCEBOOT before disconnecting serial.
