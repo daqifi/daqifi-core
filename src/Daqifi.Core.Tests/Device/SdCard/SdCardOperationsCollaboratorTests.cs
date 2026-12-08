@@ -3346,6 +3346,13 @@ public partial class SdCardOperationsCollaboratorTests
         /// </summary>
         public HashSet<int> DrainsThatStopEarly { get; } = new();
 
+        /// <summary>
+        /// The drains (1-based, in order) the device answers but whose reply is lost: the device
+        /// takes everything off the queue, and the drain reads nothing and reports that it did not
+        /// reach "No error".
+        /// </summary>
+        public HashSet<int> DrainsThatEmptyTheQueueAndLoseTheReply { get; } = new();
+
         /// <summary>The read cap each drain asked for, in order.</summary>
         public List<int> DrainCaps { get; } = new();
 
@@ -3368,6 +3375,12 @@ public partial class SdCardOperationsCollaboratorTests
 
             if (DrainsThatStopEarly.Contains(DrainCaps.Count))
             {
+                return Task.FromResult(new ErrorQueueDrainResult(Array.Empty<string>(), ReachedEmpty: false));
+            }
+
+            if (DrainsThatEmptyTheQueueAndLoseTheReply.Contains(DrainCaps.Count))
+            {
+                QueuedErrors.Clear();
                 return Task.FromResult(new ErrorQueueDrainResult(Array.Empty<string>(), ReachedEmpty: false));
             }
 

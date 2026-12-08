@@ -100,7 +100,7 @@ internal sealed class SdCardOperations
     private static readonly TimeSpan SdLogStartErrorReplyTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
-    /// How many times an SD log start reads the error queue, before and after the start, when a
+    /// How many times an SD log start reads the error queue to empty it before the start, when a
     /// read gets no reply or stops before "No error".
     /// </summary>
     private const int SdLogStartQueueReadAttempts = 2;
@@ -1705,14 +1705,10 @@ internal sealed class SdCardOperations
             }
 
             // Empty the error queue, so what it holds after the start came from the start and not
-            // from an earlier command (issue #1086). Asked again when a reply goes missing.
-            for (var attempt = 0; attempt < SdLogStartQueueReadAttempts; attempt++)
-            {
-                if (await ReadErrorQueueAsync(cancellationToken).ConfigureAwait(false) is { ReachedEmpty: true })
-                {
-                    break;
-                }
-            }
+            // from an earlier command (issue #1086). Asked again when a reply goes missing; if no
+            // read reaches "No error", nothing is sent, since an earlier error left there would
+            // be read after the start and taken for its refusal.
+            await EmptyErrorQueueBeforeLogStartAsync(cancellationToken).ConfigureAwait(false);
 
             // SD card and LAN share the SPI bus on the hardware, so LAN must be
             // disabled before the SD card can be used.
@@ -1799,37 +1795,71 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// Reads the error queue after an SD log start and throws unless it confirms the start: it
-    /// reached "No error" with nothing queued (issue #1086).
+    /// Reads the error queue to "No error" before an SD log start sends anything, and throws,
+    /// with nothing sent, when no read gets there (issue #1086).
     /// </summary>
     /// <remarks>
-    /// None of the start's commands is answered, so a refusal shows only in the queue. The device
-    /// holds the reply until it has finished the start, which waits for the card, hence the long
-    /// wait for each first reply. A read that gets no reply, or stops before "No error", is asked
-    /// again; a start that still cannot be confirmed is not reported as a recording.
+    /// The read after the start blames anything it finds on the start, so an earlier error must be
+    /// off the queue first. A read that gets no reply, or stops before "No error", is asked again.
+    /// An entry the reads find is an earlier command's and is dropped.
     /// </remarks>
-    /// <exception cref="SdCardLogStartRefusedException">The device queued an error.</exception>
-    /// <exception cref="DeviceCommandFailedException">The queue could not be read to "No error".</exception>
-    private async Task ConfirmLogStartAsync(string logFileName, string startCommand, CancellationToken cancellationToken)
+    /// <exception cref="DeviceCommandFailedException">The queue could not be read to "No error"; the start was not sent.</exception>
+    private async Task EmptyErrorQueueBeforeLogStartAsync(CancellationToken cancellationToken)
     {
         for (var attempt = 0; attempt < SdLogStartQueueReadAttempts; attempt++)
         {
-            var drain = await ReadErrorQueueAsync(SdLogStartErrorReplyTimeout, cancellationToken)
-                .ConfigureAwait(false);
-            if (drain is not { } read)
-            {
-                continue;
-            }
-
-            if (read.Entries.Count > 0)
-            {
-                throw new SdCardLogStartRefusedException(logFileName, read.Entries);
-            }
-
-            if (read.ReachedEmpty)
+            if (await ReadErrorQueueAsync(cancellationToken).ConfigureAwait(false) is { ReachedEmpty: true })
             {
                 return;
             }
+        }
+
+        throw DeviceCommandFailedException.NotSent(
+            ScpiMessageProducer.StartStreaming(_host.SampleRateHz).Data,
+            new TimeoutException(
+                "The device's error queue could not be read to \"No error\" before the SD log start, " +
+                "so a refusal of the start could not be told from an error an earlier command left " +
+                "there. Check the connection and retry."));
+    }
+
+    /// <summary>
+    /// Reads the error queue after an SD log start and throws unless it confirms the start: its
+    /// first read reached "No error" with nothing queued (issue #1086).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// None of the start's commands is answered, so a refusal shows only in the queue. The device
+    /// holds the reply until it has finished the start, which waits for the card, hence the long
+    /// wait for each first reply.
+    /// </para>
+    /// <para>
+    /// Only the first read can confirm the start. When its reply goes missing or stops short, the
+    /// device may already have handed that read the refusal and taken it off the queue, so an empty
+    /// queue on a second read proves nothing. The second read is still made, to report a refusal it
+    /// does find; otherwise the start is reported unconfirmed and not as a recording.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="SdCardLogStartRefusedException">The device queued an error.</exception>
+    /// <exception cref="DeviceCommandFailedException">The first read did not reach "No error", and a second read found no error.</exception>
+    private async Task ConfirmLogStartAsync(string logFileName, string startCommand, CancellationToken cancellationToken)
+    {
+        if (await ReadErrorQueueAsync(SdLogStartErrorReplyTimeout, cancellationToken).ConfigureAwait(false) is { } first)
+        {
+            if (first.Entries.Count > 0)
+            {
+                throw new SdCardLogStartRefusedException(logFileName, first.Entries);
+            }
+
+            if (first.ReachedEmpty)
+            {
+                return;
+            }
+        }
+
+        if (await ReadErrorQueueAsync(SdLogStartErrorReplyTimeout, cancellationToken).ConfigureAwait(false)
+            is { Entries.Count: > 0 } retry)
+        {
+            throw new SdCardLogStartRefusedException(logFileName, retry.Entries);
         }
 
         throw DeviceCommandFailedException.Unconfirmed(startCommand, null);

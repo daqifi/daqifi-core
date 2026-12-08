@@ -246,12 +246,14 @@ public interface ISdCardOperations
     /// one of them is.
     /// </para>
     /// <para>
-    /// The device does not answer the commands that start a log, so Core reads the device's error
-    /// queue once the start has gone out. When the device refused the start, the start throws
-    /// <see cref="SdCardLogStartRefusedException"/>, puts the device back as it was, and leaves
+    /// The device does not answer the commands that start a log, so Core empties the device's
+    /// error queue before the first command and reads it again once the start has gone out. When
+    /// the device refused the start, the start throws <see cref="SdCardLogStartRefusedException"/>,
+    /// puts the device back as it was, and leaves
     /// <see cref="DaqifiStreamingDevice.IsLoggingToSdCard"/> <c>false</c>. A start the queue cannot
-    /// confirm (the device does not answer the read) is ended the same way and throws
-    /// <see cref="DeviceCommandFailedException"/>. A successful start therefore returns only once
+    /// confirm (the reply to the first read after it goes missing or stops short, and a second read
+    /// finds no error) is ended the same way and throws <see cref="DeviceCommandFailedException"/>;
+    /// so is a start whose queue cannot be emptied beforehand, in which case no start is sent. A successful start therefore returns only once
     /// the device has finished starting, which waits for the card. A live stream running when the
     /// start is called is stopped first; a start that fails resumes it.
     /// </para>
@@ -286,8 +288,9 @@ public interface ISdCardOperations
     /// recorded.
     /// </exception>
     /// <exception cref="DeviceCommandFailedException">
-    /// Thrown when the device did not answer the error-queue read after the start, so the start
-    /// could not be confirmed. Core stops the log, so nothing is recorded.
+    /// Thrown when the start could not be confirmed: the error queue could not be read to "No
+    /// error" before the start (no start is sent), or the first read after the start got no
+    /// complete reply (Core stops the log). Either way nothing is recorded.
     /// </exception>
     Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default);
 

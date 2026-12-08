@@ -133,11 +133,13 @@ public partial class SdCardOperationsCollaboratorTests
     {
         // A start that cannot be confirmed is not reported as a recording: the caller would show
         // an active log while the card may record nothing.
-        var host = new FakeHost
+        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
+        host.AfterSend = data =>
         {
-            IsUsbConnection = true,
-            TimeProvider = new NoWaitTimeProvider(),
-            ThrowOnDrain = new IOException("no reply"),
+            if (data == StartAt100Hz)
+            {
+                host.ThrowOnDrain = new IOException("no reply");
+            }
         };
         var ops = new SdCardOperations(host);
 
@@ -145,7 +147,54 @@ public partial class SdCardOperationsCollaboratorTests
             () => ops.StartSdCardLoggingAsync("data.bin"));
 
         Assert.Equal(StartAt100Hz, unconfirmed.Command);
+        Assert.Contains("send:" + StartAt100Hz, host.Calls);
         Assert.Equal(StopSequence, host.Calls.Skip(host.Calls.Count - StopSequence.Length));
+        Assert.False(host.IsLoggingToSdCard);
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_DeviceTakesTheRefusalButItsReplyIsLost_FailsUnconfirmed()
+    {
+        // The device answers the first read after the start, taking its only entry, the refusal,
+        // off the queue; the reply is lost. The second read finds the queue empty, which proves
+        // nothing about the first, so the start is not reported as a recording.
+        var host = HostThatRefusesTheStart();
+        host.DrainsThatEmptyTheQueueAndLoseTheReply.Add(2);
+        var ops = new SdCardOperations(host);
+
+        var unconfirmed = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => ops.StartSdCardLoggingAsync("data.bin"));
+
+        Assert.IsNotType<SdCardLogStartRefusedException>(unconfirmed);
+        Assert.Equal(StartAt100Hz, unconfirmed.Command);
+        Assert.Equal(3, host.DrainCaps.Count);
+        Assert.Equal(StopSequence, host.Calls.Skip(host.Calls.Count - StopSequence.Length));
+        Assert.False(host.IsLoggingToSdCard);
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_QueueCannotBeEmptiedBeforeTheStart_SendsNoStartAndResumesTheLiveStream()
+    {
+        // An earlier error the reads before the start never get past would be read after the start
+        // and blamed on it, stopping a valid recording. So no SD command goes out at all.
+        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider(), IsStreaming = true };
+        host.QueuedErrors.Add("-113,\"Undefined header\"");
+        host.DrainsThatStopEarly.Add(1);
+        host.DrainsThatStopEarly.Add(2);
+        var ops = new SdCardOperations(host);
+
+        var unconfirmed = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => ops.StartSdCardLoggingAsync("data.bin"));
+
+        Assert.Equal(StartAt100Hz, unconfirmed.Command);
+
+        // The live stream is stopped, the two reads fail, the stop sequence puts the device back,
+        // and the live stream is resumed: no SD configuration and no SD start in between.
+        var expected = new[] { "send:" + StopStreaming, "drain", "drain" }
+            .Concat(StopSequence)
+            .Append("send:" + StartAt100Hz);
+        Assert.Equal(expected, host.Calls);
+        Assert.Equal(1, host.StartStreamingCallCount);
         Assert.False(host.IsLoggingToSdCard);
     }
 
