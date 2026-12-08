@@ -38,6 +38,12 @@ Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
 Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleFirst.get -> bool
+Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleFirst.init -> void
+Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleSettleDelay.get -> System.TimeSpan
+Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleSettleDelay.init -> void
+Daqifi.Core.Firmware.WifiUpdateOptions.FirmwareVersion.get -> string?
+Daqifi.Core.Firmware.WifiUpdateOptions.FirmwareVersion.init -> void
 Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException
 Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.FileSerialNumber.get -> string!
 Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.OverrideSerialNumber.get -> string!
