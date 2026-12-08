@@ -1,4 +1,5 @@
 #nullable enable
+Daqifi.Core.Device.DaqifiStreamingDevice.StreamFrameDecoded -> System.EventHandler<Daqifi.Core.Device.StreamFrameDecodedEventArgs!>?
 Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.init -> void
 Daqifi.Core.Device.Discovery.DeviceInfo.HostName.get -> string?
@@ -8,3 +9,9 @@ Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
 Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Device.StreamFrameDecodedEventArgs
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.DeviceTimestamp.get -> uint
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.Health.get -> Daqifi.Core.Device.DeviceHealth!
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.Samples.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.LiveSample!>!
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.StreamFrameDecodedEventArgs(System.DateTime timestamp, uint deviceTimestamp, System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.LiveSample!>! samples, Daqifi.Core.Device.DeviceHealth! health) -> void
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.Timestamp.get -> System.DateTime

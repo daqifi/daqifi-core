@@ -1148,6 +1148,94 @@ public class DaqifiStreamingDeviceDecodeTests
 
     #endregion
 
+    #region Frame decoded (#1107)
+
+    [Fact]
+    public void StreamFrameDecoded_IsRaisedByTheDevice_AfterTheFramesSamples()
+    {
+        var device = CreateStreamingDevice(analogCount: 3, digitalCount: 2);
+        var ai0 = AnalogChannel(device, 0);
+        var ai2 = AnalogChannel(device, 2);
+        var dio1 = DigitalChannel(device, 1);
+        ai0.SetEnabled(true);
+        ai2.SetEnabled(true);
+        dio1.SetEnabled(true);
+        device.StartStreaming();
+
+        var order = new List<string>();
+        foreach (var channel in new IChannel[] { ai0, ai2, dio1 })
+        {
+            channel.SampleReceived += (_, e) => order.Add(e.Channel.Name);
+        }
+
+        object? sender = null;
+        StreamFrameDecodedEventArgs? decoded = null;
+        device.StreamFrameDecoded += (s, e) =>
+        {
+            order.Add("frame");
+            sender = s;
+            decoded = e;
+        };
+
+        var frame = new DaqifiOutMessage { MsgTimeStamp = 1000, DigitalData = ByteString.CopyFrom(0x02) };
+        frame.AnalogInDataFloat.Add(0.25f);
+        frame.AnalogInDataFloat.Add(0.75f);
+        device.InvokeStreamMessage(frame);
+
+        Assert.Equal(new[] { ai0.Name, ai2.Name, dio1.Name, "frame" }, order);
+        Assert.Same(device, sender);
+        Assert.Equal(new IChannel[] { ai0, ai2, dio1 }, decoded!.Samples.Select(s => s.Channel));
+        Assert.Same(device.Metadata.Health, decoded.Health);
+    }
+
+    [Fact]
+    public void StreamFrameDecoded_OneFramePerDecodedFrame_AcrossASession()
+    {
+        // The count a consumer reconciles against: one event per frame that reached the decoded
+        // path, the withheld warmup frame excluded.
+        var device = CreateStreamingDevice(analogCount: 2);
+        AnalogChannel(device, 0).SetEnabled(true);
+        AnalogChannel(device, 1).SetEnabled(true);
+        device.StartStreaming();
+
+        var frames = new List<uint>();
+        device.StreamFrameDecoded += (_, e) => frames.Add(e.DeviceTimestamp);
+
+        device.InvokeStreamMessage(AnalogFrame(1000, 1.0f)); // warmup: one value for two channels
+        for (uint ts = 2000; ts <= 6000; ts += 1000)
+        {
+            var frame = new DaqifiOutMessage { MsgTimeStamp = ts };
+            frame.AnalogInDataFloat.Add(1.0f);
+            frame.AnalogInDataFloat.Add(2.0f);
+            device.InvokeStreamMessage(frame);
+        }
+
+        Assert.Equal(new uint[] { 2000, 3000, 4000, 5000, 6000 }, frames);
+        Assert.Equal(1, device.DiscardedStreamFrameCount);
+    }
+
+    [Fact]
+    public void StreamFrameDecoded_ThrowingSubscriber_CostsNeitherTheOthersNorTheNextFrame()
+    {
+        var device = CreateStreamingDevice(analogCount: 1);
+        var ai0 = AnalogChannel(device, 0);
+        ai0.SetEnabled(true);
+        device.StartStreaming();
+
+        var seen = new List<uint>();
+        device.StreamFrameDecoded += (_, _) => throw new UnrenderableException();
+        device.StreamFrameDecoded += (_, e) => seen.Add(e.DeviceTimestamp);
+
+        device.InvokeStreamMessage(AnalogFrame(1000, 1.0f));
+        device.InvokeStreamMessage(AnalogFrame(2000, 2.5f));
+
+        Assert.Equal(new uint[] { 1000, 2000 }, seen);
+        Assert.Equal(2.5, ai0.ActiveSample!.Value);
+        Assert.Equal(0, device.DecodeFailureCount);
+    }
+
+    #endregion
+
     #region Helpers
 
     private static DecodableStreamingDevice CreateStreamingDevice(

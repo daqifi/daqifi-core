@@ -22,13 +22,20 @@ public class EventArgsShapeTests
     [Fact]
     public void OnlySampleTime_IsADateTime()
     {
-        // TimestampGapEventArgs.Timestamp is a position on the stream's own timeline, so it has the
-        // type every sample timestamp has. Everything else says when something was observed.
+        // TimestampGapEventArgs.Timestamp and StreamFrameDecodedEventArgs.Timestamp are positions on
+        // the stream's own timeline, so they have the type every sample timestamp has (the second is
+        // the very time its samples carry). Everything else says when something was observed.
         var dateTimes = PublicEventArgs
             .SelectMany(type => type.GetProperties())
             .Where(property => property.PropertyType == typeof(DateTime))
-            .Select(property => $"{property.DeclaringType!.Name}.{property.Name}");
+            .Select(property => $"{property.DeclaringType!.Name}.{property.Name}")
+            .Order(StringComparer.Ordinal);
 
-        Assert.Equal([$"{nameof(TimestampGapEventArgs)}.{nameof(TimestampGapEventArgs.Timestamp)}"], dateTimes);
+        Assert.Equal(
+            [
+                $"{nameof(StreamFrameDecodedEventArgs)}.{nameof(StreamFrameDecodedEventArgs.Timestamp)}",
+                $"{nameof(TimestampGapEventArgs)}.{nameof(TimestampGapEventArgs.Timestamp)}",
+            ],
+            dateTimes);
     }
 }

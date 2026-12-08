@@ -388,9 +388,10 @@ internal sealed class StreamFrameDecoder
             _host.RaiseRawStreamFrame(message);
         }
 
+        StreamFrameDecodedEventArgs? decoded = null;
         try
         {
-            DecodeStreamFrame(message, suppressAnalog);
+            decoded = DecodeStreamFrame(message, suppressAnalog);
         }
         catch (Exception ex)
         {
@@ -403,6 +404,14 @@ internal sealed class StreamFrameDecoder
             // this frame or the next one.
             Interlocked.Increment(ref _decodeFailureCount);
             _host.RaiseStreamDecodeFailure(ex);
+        }
+
+        // Outside the try: the frame is done, and what a subscriber does with it is not a decode
+        // failure. The device isolates subscriber exceptions, so nothing here can reach the
+        // consumer loop. A frame whose decode threw raises nothing: not all of it was published.
+        if (decoded != null)
+        {
+            _host.RaiseStreamFrameDecoded(decoded);
         }
     }
 
@@ -509,7 +518,12 @@ internal sealed class StreamFrameDecoder
     /// one sample period later in the first full frame. The frame's (normal one-period)
     /// timestamp still anchors the session clock and still feeds gap detection.
     /// </param>
-    private void DecodeStreamFrame(DaqifiOutMessage message, bool isWarmupFrame)
+    /// <returns>
+    /// The frame to report through <see cref="DaqifiStreamingDevice.StreamFrameDecoded"/>, or
+    /// <c>null</c> when there is none to report: no subscriber, a warmup frame, or a frame with no
+    /// analog or digital payload.
+    /// </returns>
+    private StreamFrameDecodedEventArgs? DecodeStreamFrame(DaqifiOutMessage message, bool isWarmupFrame)
     {
         var hasFloat = message.AnalogInDataFloat.Count > 0;
         var hasRawAnalog = message.AnalogInData.Count > 0;
@@ -517,7 +531,7 @@ internal sealed class StreamFrameDecoder
 
         if (!hasFloat && !hasRawAnalog && !hasDigital)
         {
-            return;
+            return null;
         }
 
         // Snapshot channels once: the consumer thread that repopulates channels is the same
@@ -549,18 +563,26 @@ internal sealed class StreamFrameDecoder
         // a digital-only time point (issue #1093).
         if (isWarmupFrame)
         {
-            return;
+            return null;
         }
+
+        // Collected only for a subscriber: it costs a list and a pair per sample, on every frame.
+        var published = _host.HasStreamFrameDecodedSubscribers ? new List<LiveSample>() : null;
 
         if (hasFloat || hasRawAnalog)
         {
-            DecodeAnalog(message, activeAnalog, hostTimestamp, deviceTimestamp, hasFloat);
+            DecodeAnalog(message, activeAnalog, hostTimestamp, deviceTimestamp, hasFloat, published);
         }
 
         if (hasDigital)
         {
-            DecodeDigital(message, channels, hostTimestamp, deviceTimestamp);
+            DecodeDigital(message, channels, hostTimestamp, deviceTimestamp, published);
         }
+
+        return published == null
+            ? null
+            : new StreamFrameDecodedEventArgs(
+                hostTimestamp, deviceTimestamp, published.AsReadOnly(), _host.Metadata.Health);
     }
 
     /// <summary>
@@ -666,12 +688,14 @@ internal sealed class StreamFrameDecoder
     /// Whether the frame carries pre-scaled floats rather than raw counts. False for every frame
     /// supported firmware sends; kept because the protocol still defines the float payload.
     /// </param>
+    /// <param name="published">Collects each sample once it is published; <c>null</c> for none.</param>
     private static void DecodeAnalog(
         DaqifiOutMessage message,
         AnalogChannel[] activeAnalog,
         DateTime hostTimestamp,
         uint deviceTimestamp,
-        bool hasFloat)
+        bool hasFloat,
+        List<LiveSample>? published)
     {
         var dataCount = hasFloat ? message.AnalogInDataFloat.Count : message.AnalogInData.Count;
         var count = Math.Min(dataCount, activeAnalog.Length);
@@ -702,8 +726,9 @@ internal sealed class StreamFrameDecoder
             // converted reading, and nothing about the sample is mutated after the fact. Read
             // per sample because scaling can change at any time without a channel-state version
             // bump, which is what the cached channel array keys off (#501).
-            channel.SetActiveSample(
-                new DataSample(hostTimestamp, scaled, raw, deviceTimestamp) { Scaling = channel.Scaling });
+            var sample = new DataSample(hostTimestamp, scaled, raw, deviceTimestamp) { Scaling = channel.Scaling };
+            channel.SetActiveSample(sample);
+            published?.Add(new LiveSample(channel, sample));
         }
     }
 
@@ -723,7 +748,8 @@ internal sealed class StreamFrameDecoder
         DaqifiOutMessage message,
         IReadOnlyList<IChannel> channels,
         DateTime hostTimestamp,
-        uint deviceTimestamp)
+        uint deviceTimestamp,
+        List<LiveSample>? published)
     {
         var digitalData = message.DigitalData;
         var bitCount = digitalData.Length * 8;
@@ -743,8 +769,9 @@ internal sealed class StreamFrameDecoder
 
             var bit = (digitalData[bitIndex / 8] & (1 << (bitIndex % 8))) != 0;
 
-            digital.SetActiveSample(
-                new DataSample(hostTimestamp, bit ? 1.0 : 0.0, bit ? 1 : 0, deviceTimestamp));
+            var sample = new DataSample(hostTimestamp, bit ? 1.0 : 0.0, bit ? 1 : 0, deviceTimestamp);
+            digital.SetActiveSample(sample);
+            published?.Add(new LiveSample(digital, sample));
         }
     }
 }
