@@ -279,14 +279,50 @@ public partial class SdCardOperationsTests
         await device.StartSdCardLoggingAsync("mylog.bin");
 
         // Assert
+        // The error queue is read before the sequence and again after it (#1086). This device
+        // has described no channels, so there is no digital port enable to send (#1100).
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
-        Assert.Equal(6, sentCommands.Count);
-        Assert.Equal("SYSTem:COMMunicate:LAN:ENAbled 0", sentCommands[0]);
-        Assert.Equal("SYSTem:STORage:SD:ENAble 1", sentCommands[1]);
-        Assert.Equal("SYSTem:STReam:INTerface 2", sentCommands[2]);
-        Assert.Equal("SYSTem:STORage:SD:FILE \"mylog.bin\"", sentCommands[3]);
-        Assert.Equal("SYSTem:STReam:FORmat 0", sentCommands[4]);
-        Assert.Equal("SYSTem:StartStreamData 100", sentCommands[5]);
+        Assert.Equal(
+            new[]
+            {
+                "SYSTem:ERRor?",
+                "SYSTem:COMMunicate:LAN:ENAbled 0",
+                "SYSTem:STORage:SD:ENAble 1",
+                "SYSTem:STReam:INTerface 2",
+                "SYSTem:STORage:SD:FILE \"mylog.bin\"",
+                "SYSTem:STReam:FORmat 0",
+                "SYSTem:StartStreamData 100",
+                "SYSTem:ERRor?",
+            },
+            sentCommands);
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_DeviceRefusesTheStart_ThrowsAndIsNotLogging()
+    {
+        // #1086, through the device's own error-queue drain and session: the refusal reaches the
+        // caller as a typed exception, and the device does not report a recording.
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.AfterSend = data =>
+        {
+            if (data.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal))
+            {
+                device.QueuedErrors.Enqueue("-200,\"Execution error\"");
+            }
+        };
+        device.Connect();
+
+        var refused = await Assert.ThrowsAsync<SdCardLogStartRefusedException>(
+            () => device.StartSdCardLoggingAsync("exists.bin"));
+
+        Assert.Equal("exists.bin", refused.FileName);
+        Assert.Equal(new[] { "-200,\"Execution error\"" }, refused.RawDeviceResponse);
+        Assert.False(device.IsLoggingToSdCard);
+        Assert.False(device.IsStreaming);
+        Assert.Contains("SYSTem:StopStreamData", device.SentMessages.Select(m => m.Data));
+
+        // The first query after the start waits out the device's own wait for the card.
+        Assert.Equal(TimeSpan.FromSeconds(15), device.ErrorQueryResponseTimeouts[1]);
     }
 
     [Fact]
@@ -792,14 +828,22 @@ public partial class SdCardOperationsTests
         await device.StartSdCardLoggingAsync("mylog.json", format: SdCardLogFormat.Json);
 
         // Assert
+        // The error queue is read before the sequence and again after it (#1086). This device
+        // has described no channels, so there is no digital port enable to send (#1100).
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
-        Assert.Equal(6, sentCommands.Count);
-        Assert.Equal("SYSTem:COMMunicate:LAN:ENAbled 0", sentCommands[0]);
-        Assert.Equal("SYSTem:STORage:SD:ENAble 1", sentCommands[1]);
-        Assert.Equal("SYSTem:STReam:INTerface 2", sentCommands[2]);
-        Assert.Equal("SYSTem:STORage:SD:FILE \"mylog.json\"", sentCommands[3]);
-        Assert.Equal("SYSTem:STReam:FORmat 1", sentCommands[4]);
-        Assert.Equal("SYSTem:StartStreamData 100", sentCommands[5]);
+        Assert.Equal(
+            new[]
+            {
+                "SYSTem:ERRor?",
+                "SYSTem:COMMunicate:LAN:ENAbled 0",
+                "SYSTem:STORage:SD:ENAble 1",
+                "SYSTem:STReam:INTerface 2",
+                "SYSTem:STORage:SD:FILE \"mylog.json\"",
+                "SYSTem:STReam:FORmat 1",
+                "SYSTem:StartStreamData 100",
+                "SYSTem:ERRor?",
+            },
+            sentCommands);
     }
 
     [Fact]
@@ -813,14 +857,22 @@ public partial class SdCardOperationsTests
         await device.StartSdCardLoggingAsync("mylog.csv", format: SdCardLogFormat.Csv);
 
         // Assert
+        // The error queue is read before the sequence and again after it (#1086). This device
+        // has described no channels, so there is no digital port enable to send (#1100).
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
-        Assert.Equal(6, sentCommands.Count);
-        Assert.Equal("SYSTem:COMMunicate:LAN:ENAbled 0", sentCommands[0]);
-        Assert.Equal("SYSTem:STORage:SD:ENAble 1", sentCommands[1]);
-        Assert.Equal("SYSTem:STReam:INTerface 2", sentCommands[2]);
-        Assert.Equal("SYSTem:STORage:SD:FILE \"mylog.csv\"", sentCommands[3]);
-        Assert.Equal("SYSTem:STReam:FORmat 2", sentCommands[4]);
-        Assert.Equal("SYSTem:StartStreamData 100", sentCommands[5]);
+        Assert.Equal(
+            new[]
+            {
+                "SYSTem:ERRor?",
+                "SYSTem:COMMunicate:LAN:ENAbled 0",
+                "SYSTem:STORage:SD:ENAble 1",
+                "SYSTem:STReam:INTerface 2",
+                "SYSTem:STORage:SD:FILE \"mylog.csv\"",
+                "SYSTem:STReam:FORmat 2",
+                "SYSTem:StartStreamData 100",
+                "SYSTem:ERRor?",
+            },
+            sentCommands);
     }
 
     [Fact]
@@ -2278,11 +2330,12 @@ public partial class SdCardOperationsTests
     [Fact]
     public async Task DownloadSdCardFileAsync_OverWifi_BelowMinFirmware_ThrowsFeatureNotSupported()
     {
-        // Over WiFi (non-USB), SD file transfer requires firmware >= v3.7.0 (#598/#599).
-        // A below-minimum reported version gets the typed, actionable feature exception —
+        // Over WiFi (non-USB), SD file transfer requires firmware newer than v3.9.1 (#598/#599,
+        // then firmware#1380: a WiFi SD transfer on v3.9.1 and older can leave the board refusing
+        // TCP). A below-minimum reported version gets the typed, actionable feature exception —
         // superseding the old blanket "only supported over USB" InvalidOperationException.
         var device = new TestableNonUsbStreamingDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.6.3" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.1" });
         device.Connect();
         using var stream = new MemoryStream();
 
@@ -2290,7 +2343,7 @@ public partial class SdCardOperationsTests
         var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(
             () => device.DownloadSdCardFileAsync("test.bin", stream));
         Assert.Equal(DeviceFeature.SdFileTransferOverWifi, ex.Feature);
-        Assert.Equal(new FirmwareVersion(3, 7, 0, 0, null, 0), ex.RequiredVersion);
+        Assert.Equal(new FirmwareVersion(3, 9, 2, 0, null, 0), ex.RequiredVersion);
     }
 
     [Fact]
@@ -2306,19 +2359,17 @@ public partial class SdCardOperationsTests
         Assert.Equal(DeviceFeature.SdFileTransferOverWifi, ex.Feature);
     }
 
-    #region SD-over-WiFi firmware gate (#598/#599 — requires firmware >= v3.7.0)
+    #region SD-over-WiFi firmware gate (#598/#599 and firmware#1380 — requires firmware newer than v3.9.1)
 
     [Theory]
-    [InlineData("3.7.0")]
-    [InlineData("3.7.2")]
-    [InlineData("3.8.0")]
+    [InlineData("3.9.2")]
+    [InlineData("3.10.0")]
+    [InlineData("4.0.0")]
     public async Task GetSdCardFilesAsync_OverWifi_AtOrAboveMinFirmware_Succeeds(string firmware)
     {
         var device = new TestableNonUsbSdCardStreamingDevice("TestDevice");
         device.UpdateMetadata(metadata => metadata with { FirmwareVersion = firmware });
-        // The marker is what v3.8.0 firmware actually appends (#794/#796); on the two older
-        // versions it is simply absent from the real reply and harmless in this one, since the
-        // parser treats it as framing either way.
+        // Every version above the gate appends the end-of-listing marker (#794/#796, v3.8.0+).
         device.CannedTextResponse = new List<string> { "Daqifi/log.bin", "__END_OF_LIST__ OK" };
         device.Connect();
 
@@ -2371,6 +2422,10 @@ public partial class SdCardOperationsTests
     }
 
     [Theory]
+    [InlineData("3.9.1")] // the newest release with the firmware#1380 TCP wedge
+    [InlineData("3.9.2b1")] // a pre-release of the gate version precedes it
+    [InlineData("3.8.0")]
+    [InlineData("3.7.0")]
     [InlineData("3.6.3")]
     [InlineData("3.5.0")]
     [InlineData("")]
@@ -2385,22 +2440,27 @@ public partial class SdCardOperationsTests
         var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(
             () => device.GetSdCardFilesAsync());
         Assert.Equal(DeviceFeature.SdFileTransferOverWifi, ex.Feature);
-        Assert.Equal(new FirmwareVersion(3, 7, 0, 0, null, 0), ex.RequiredVersion);
-        // The gate short-circuits up front — no SD command should have been dispatched over
-        // a transport the firmware can't service (else it would stall on the shared SPI bus).
-        Assert.DoesNotContain("SYSTem:STORage:SD:LIST?", device.SentMessages.Select(m => m.Data));
+        Assert.Equal(new FirmwareVersion(3, 9, 2, 0, null, 0), ex.RequiredVersion);
+        // The gate short-circuits up front — no SD command at all (not even SD:ENAble) may be
+        // dispatched over a transport the firmware can't service: below v3.7.0 it stalls on the
+        // shared SPI bus, and through v3.9.1 a WiFi listing can wedge the board's TCP stack.
+        Assert.DoesNotContain(
+            device.SentMessages.Select(m => m.Data),
+            command => command.StartsWith("SYSTem:STORage:SD", StringComparison.Ordinal));
     }
 
     [Theory]
     [InlineData("3.4.3")]
     [InlineData("3.0.0b0")]
+    [InlineData("3.9.1")] // the WiFi-wedging release reads its SD card fine over USB
     public async Task GetSdCardFilesAsync_OverUsb_IsNotFirmwareGated(string oldFirmware)
     {
         // Over USB the SD file ops are available on all SD-capable firmware — the WiFi gate
-        // must NOT apply, even for firmware far below v3.7.0.
+        // must NOT apply, even for firmware far below the WiFi minimum.
         var device = new TestableSdCardStreamingDevice("TestDevice");
         device.UpdateMetadata(metadata => metadata with { FirmwareVersion = oldFirmware });
-        device.CannedTextResponse = new List<string> { "Daqifi/log.bin" };
+        // The marker is framing to the parser on every version, and v3.8.0+ firmware sends it.
+        device.CannedTextResponse = new List<string> { "Daqifi/log.bin", "__END_OF_LIST__ OK" };
         device.Connect();
 
         var files = await device.GetSdCardFilesAsync();
@@ -2412,7 +2472,7 @@ public partial class SdCardOperationsTests
     public async Task DownloadSdCardFileAsync_OverWifi_AtMinFirmware_Succeeds()
     {
         var device = new TestableNonUsbSdCardStreamingDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.0" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
         device.CannedFileData = Encoding.ASCII.GetBytes("hello");
         device.Connect();
         using var stream = new MemoryStream();
@@ -2426,7 +2486,7 @@ public partial class SdCardOperationsTests
     public async Task DeleteSdCardFileAsync_OverWifi_BelowMinFirmware_ThrowsFeatureNotSupported()
     {
         var device = new TestableNonUsbSdCardStreamingDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.6.3" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.1" });
         device.Connect();
 
         var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(
@@ -2438,7 +2498,9 @@ public partial class SdCardOperationsTests
     public async Task DeleteSdCardFileAsync_OverWifi_AtMinFirmware_Succeeds()
     {
         var device = new TestableNonUsbSdCardStreamingDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
+        // The delete confirms itself with a listing, which v3.8.0+ firmware ends with the marker.
+        device.CannedTextResponse = new List<string> { "__END_OF_LIST__ OK" };
         device.Connect();
 
         // Passes the gate and completes (no FeatureNotSupportedException).
@@ -2448,6 +2510,7 @@ public partial class SdCardOperationsTests
     }
 
     [Theory]
+    [InlineData("3.9.1")]
     [InlineData("3.6.3")]
     [InlineData("")]
     public async Task GetSdCardStorageAsync_OverWifi_BelowMinFirmware_ThrowsFeatureNotSupported(string firmware)
@@ -2475,7 +2538,7 @@ public partial class SdCardOperationsTests
         new Random(599).NextBytes(fileData);
 
         var device = new ChunkedWifiDownloadDevice("TestDevice", fileData, chunkSize: 1024);
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
         device.Connect();
         using var destination = new MemoryStream();
 
@@ -2495,7 +2558,7 @@ public partial class SdCardOperationsTests
         {
             IdleTimeoutOverride = TimeSpan.FromMilliseconds(200)
         };
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
         device.Connect();
         using var destination = new MemoryStream();
 
@@ -3648,6 +3711,15 @@ public partial class SdCardOperationsTests
         /// <summary>Runs after a command was sent.</summary>
         public Action<string>? AfterSend { get; set; }
 
+        /// <summary>
+        /// The device's SCPI error queue, oldest first. A lone <c>SYSTem:ERRor?</c> exchange pops
+        /// the oldest entry; once it is empty the exchange answers "No error" as before.
+        /// </summary>
+        public Queue<string> QueuedErrors { get; } = new();
+
+        /// <summary>The response timeout each exchange that asked <c>SYSTem:ERRor?</c> passed, in order.</summary>
+        public List<TimeSpan?> ErrorQueryResponseTimeouts { get; } = new();
+
         protected override async Task<IReadOnlyList<string>> ExecuteTextCommandAsync(
             Action setupAction,
             TimeSpan? responseTimeout = null,
@@ -3671,6 +3743,17 @@ public partial class SdCardOperationsTests
                 // Execute the setup action so we can capture the SCPI commands
                 setupAction();
                 _executeTextCommandCallCount++;
+
+                var sentNow = SentMessages.Skip(sentBefore).Select(m => m.Data).ToList();
+                if (sentNow.Contains(ScpiMessageProducer.GetSystemError.Data))
+                {
+                    ErrorQueryResponseTimeouts.Add(responseTimeout);
+                    if (QueuedErrors.Count > 0)
+                    {
+                        return new[] { QueuedErrors.Dequeue() };
+                    }
+                }
+
                 return SdCardTestResponses.AnswerErrorQuery(
                     CannedTextResponse, SentMessages, sentBefore, _executeTextCommandCallCount, UnterminatedAttempts);
             }
