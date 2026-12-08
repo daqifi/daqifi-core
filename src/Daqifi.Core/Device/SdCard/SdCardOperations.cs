@@ -2402,6 +2402,10 @@ internal sealed class SdCardOperations
             return;
         }
 
+        // The connection this check asks on. A reply that arrives after it was replaced is not
+        // taken as an answer, and the hand-back only goes to this connection (owner review on
+        // #1138): the card stays claimed, and the next SD operation asks the board then up.
+        var queriedOn = Volatile.Read(ref _connectionGeneration);
         var formatOver = false;
         try
         {
@@ -2409,20 +2413,20 @@ internal sealed class SdCardOperations
                 () => _host.Send(ScpiMessageProducer.GetSdFormatStatus),
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 
-            formatOver = TryReadFormatStatus(reply, out var status)
-                ? status != SdFormatStatusRunning
-                : IsUndefinedHeaderReply(reply);
+            formatOver = IsCurrentConnection(queriedOn)
+                && (TryReadFormatStatus(reply, out var status)
+                    ? status != SdFormatStatusRunning
+                    : IsUndefinedHeaderReply(reply));
         }
         finally
         {
             if (formatOver || !_host.IsConnected)
             {
                 var pausedOn = Interlocked.Exchange(ref _unfinishedFormatPausedStreamOn, 0);
-                var current = Volatile.Read(ref _connectionGeneration);
                 var resume = pausedOn != 0
-                    && pausedOn == current
+                    && pausedOn == queriedOn
                     && !_host.IsStreaming;
-                ReleaseBusAfterFormat(resume, current);
+                ReleaseBusAfterFormat(resume, queriedOn);
             }
             else
             {

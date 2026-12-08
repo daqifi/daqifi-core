@@ -2262,6 +2262,51 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
+    public async Task FormatSdCardAsync_RetryAfterCancel_ConnectionReplacedDuringTheUnfinishedFormatCheck_SendsTheReplacementNoHandBack()
+    {
+        // Owner review on #1138: a retry after a cancelled format asked FORmat?, the connection
+        // was replaced while it was out, and the original board's "2,100" was taken as the answer:
+        // SD:ENAble 0 and LAN:ENAbled 1 went to the replacement before the retry was refused.
+        using var cts = new CancellationTokenSource();
+        var host = FormatHost();
+        host.IsStreaming = true;
+        host.TimeProvider = new FakeTimeProvider();
+        host.EnqueueResponse("1,0");
+        host.AfterExchangeSetup = _ => cts.Cancel();
+        var ops = new SdCardOperations(host);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ops.FormatSdCardAsync(cts.Token).WaitAsync(ParkedTestBudget));
+
+        host.TimeProvider = new SkippingTimeProvider();
+        host.AfterExchangeSetup = _ =>
+        {
+            host.AfterExchangeSetup = null;
+            ops.OnConnectionEnded();
+        };
+        host.EnqueueResponse("2,100");
+        var before = host.Calls.Count;
+
+        await Assert.ThrowsAsync<SdCardBusyException>(() => ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget));
+
+        Assert.Equal(FormatStatusCheck, host.Calls.Skip(before));
+        Assert.Equal(0, host.StartStreamingCallCount);
+        Assert.False(host.IsStreaming);
+
+        // The card stays claimed until the board now up is asked; its answer then hands the bus
+        // back on this connection, and the stream paused on the old one stays stopped. The second
+        // reply is the new format's own.
+        host.EnqueueResponse("2,100");
+        host.EnqueueResponse("2,100");
+        before = host.Calls.Count;
+        await ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget);
+        Assert.Equal(
+            FormatStatusCheck.Concat(FormatHandBack),
+            host.Calls.Skip(before).Take(FormatStatusCheck.Length + FormatHandBack.Length));
+        Assert.Equal(0, host.StartStreamingCallCount);
+    }
+
+    [Fact]
     public async Task FormatSdCardAsync_RefusalAndIdleStatusInSeparateReplies_ThrowsWithTheRefusal()
     {
         // Owner review on #1138: the status that proves the format never started can arrive a
