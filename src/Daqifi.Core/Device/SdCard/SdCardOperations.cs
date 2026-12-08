@@ -293,8 +293,9 @@ internal sealed class SdCardOperations
     /// Moves the bus from <see cref="SdBusMode.LanActive"/> or <see cref="SdBusMode.SdBorrowed"/>
     /// to <paramref name="claim"/>, or refuses when a log or a format already has it.
     /// </summary>
+    /// <returns>The mode the bus was claimed from, for a claim that has to be given back.</returns>
     /// <exception cref="SdCardBusyException">A log or a format has the bus.</exception>
-    private void ClaimBus(SdBusMode claim)
+    private SdBusMode ClaimBus(SdBusMode claim)
     {
         while (true)
         {
@@ -309,7 +310,7 @@ internal sealed class SdCardOperations
             if (current is SdBusMode.LanActive or SdBusMode.SdBorrowed
                 && MoveBusMode(current, claim))
             {
-                return;
+                return current;
             }
         }
     }
@@ -320,6 +321,59 @@ internal sealed class SdCardOperations
     /// </summary>
     private bool IsBusHeld() =>
         IsBusHeldByLog() || BusMode is SdBusMode.Formatting or SdBusMode.FormatUnfinished;
+
+    /// <summary>
+    /// How many file operations (list, delete, download, storage query, CRC change) are between
+    /// their guard and their end. A format refuses while any is, so an operation already past its
+    /// guard (a list waiting out a "no card" recheck, say) cannot switch the bus away from a format
+    /// that started during it, or resume a stream under it (owner review on #1138).
+    /// </summary>
+    private int _fileOperationsInFlight;
+
+    /// <summary>
+    /// The guard of a file operation: counts it in flight, then refuses if a log or a format holds
+    /// the bus. Counted first and checked second, while a format claims first and checks the count
+    /// second, both with full fences, so of a file operation and a format that race, at least one
+    /// sees the other and refuses.
+    /// </summary>
+    /// <returns>The lease to dispose when the operation is over, its stream resume included.</returns>
+    /// <exception cref="SdCardBusyException">A log or a format has the bus.</exception>
+    private FileOperationLease EnterFileOperation()
+    {
+        Interlocked.Increment(ref _fileOperationsInFlight);
+
+        if (IsBusHeld())
+        {
+            Interlocked.Decrement(ref _fileOperationsInFlight);
+            throw new SdCardBusyException(Array.Empty<string>());
+        }
+
+        return new FileOperationLease(this);
+    }
+
+    /// <summary>Ends what <see cref="EnterFileOperation"/> counted.</summary>
+    private readonly struct FileOperationLease : IDisposable
+    {
+        private readonly SdCardOperations _owner;
+
+        internal FileOperationLease(SdCardOperations owner) => _owner = owner;
+
+        public void Dispose() => Interlocked.Decrement(ref _owner._fileOperationsInFlight);
+    }
+
+    /// <summary>
+    /// Counts the connections this object has outlived: moved on each time the device's connection
+    /// ends. A stream a format paused on one connection is resumed only on that connection, never
+    /// on a later one that nothing asked to stream from (owner review on #1138).
+    /// </summary>
+    private int _connectionGeneration = 1;
+
+    /// <summary>
+    /// Called by the device when its connection ends. A format left
+    /// <see cref="SdBusMode.FormatUnfinished"/> stays so, and the next SD operation still asks
+    /// whether it is over, but the stream it paused belonged to the connection that ended.
+    /// </summary>
+    internal void OnConnectionEnded() => Interlocked.Increment(ref _connectionGeneration);
 
     /// <summary>
     /// True while an SD log owns the bus: starting, recording or stopping. Every other SD
@@ -550,10 +604,7 @@ internal sealed class SdCardOperations
         // A format that is still running holds the card the same way (#941).
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
 
-        if (IsBusHeld())
-        {
-            throw new SdCardBusyException(Array.Empty<string>());
-        }
+        using var fileOperation = EnterFileOperation();
 
         EnsureSdFileTransferSupportedOnTransport();
 
@@ -1072,10 +1123,7 @@ internal sealed class SdCardOperations
 
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
 
-        if (IsBusHeld())
-        {
-            throw new SdCardBusyException(Array.Empty<string>());
-        }
+        using var fileOperation = EnterFileOperation();
 
         // The storage-space query drives the SD card through the same transport-aware
         // PrepareSdInterface() as LIST/GET/DELETE, so it carries the identical SD-over-WiFi
@@ -1336,10 +1384,7 @@ internal sealed class SdCardOperations
         // A running format has SD storage on as well.
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
 
-        if (IsBusHeld())
-        {
-            throw new SdCardBusyException(Array.Empty<string>());
-        }
+        using var fileOperation = EnterFileOperation();
 
         await _sdProtectGate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
@@ -1945,10 +1990,7 @@ internal sealed class SdCardOperations
 
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
 
-        if (IsBusHeld())
-        {
-            throw new SdCardBusyException(Array.Empty<string>());
-        }
+        using var fileOperation = EnterFileOperation();
 
         EnsureSdFileTransferSupportedOnTransport();
 
@@ -2207,6 +2249,10 @@ internal sealed class SdCardOperations
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
     internal async Task FormatSdCardAsync(CancellationToken cancellationToken = default)
     {
+        // Read before the connection check, so a connection that ends anywhere after it shows as
+        // a newer generation and a stream paused below is never resumed on its successor.
+        var connection = Volatile.Read(ref _connectionGeneration);
+
         _host.EnsureConnected();
 
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
@@ -2216,7 +2262,17 @@ internal sealed class SdCardOperations
         // Claimed for the whole format, the gaps between status polls included: the text-exchange
         // lock is free during a poll delay, and a list or delete that got in there would switch
         // SD storage off and the LAN on under the running format.
-        ClaimBus(SdBusMode.Formatting);
+        var claimedFrom = ClaimBus(SdBusMode.Formatting);
+
+        // And the other order: a file operation already past its guard (a list between its
+        // "no card" rechecks, a download, an abandoned transfer still holding its gate) would go
+        // on switching the bus and resume its stream under the format, so the format refuses.
+        // The claim above comes first, so an operation arriving from here on is refused instead.
+        if (Volatile.Read(ref _fileOperationsInFlight) > 0 || _sdDownloadGate.CurrentCount == 0)
+        {
+            MoveBusMode(SdBusMode.Formatting, claimedFrom);
+            throw new SdCardBusyException(Array.Empty<string>());
+        }
 
         var wasStreaming = false;
         var formatSent = false;
@@ -2263,8 +2319,9 @@ internal sealed class SdCardOperations
             if (!formatSent || formatOver || !_host.IsConnected)
             {
                 // Nothing is formatting (or the link is gone): hand the bus back, then, in a
-                // finally so it also follows a failure, resume a stream the stop above silenced.
-                ReleaseBusAfterFormat(wasStreaming);
+                // finally so it also follows a failure, resume a stream the stop above silenced,
+                // if the connection it was silenced on is still the one up.
+                ReleaseBusAfterFormat(wasStreaming && connection == Volatile.Read(ref _connectionGeneration));
             }
             else
             {
@@ -2272,7 +2329,7 @@ internal sealed class SdCardOperations
                 // It refuses SD:ENAble 0 until it is done, and a stream restarted now would run
                 // while the card formats, so the card stays claimed and the stream stays stopped
                 // until a later SD operation sees the format over (ResolveUnfinishedFormatAsync).
-                Volatile.Write(ref _unfinishedFormatPausedStream, wasStreaming);
+                Volatile.Write(ref _unfinishedFormatPausedStreamOn, wasStreaming ? connection : 0);
                 MoveBusMode(SdBusMode.Formatting, SdBusMode.FormatUnfinished);
             }
         }
@@ -2301,11 +2358,12 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// Whether the format a cancelled or timed-out <see cref="FormatSdCardAsync"/> left
-    /// <see cref="SdBusMode.FormatUnfinished"/> had silenced a live stream, so the stream comes
-    /// back once the format is seen over.
+    /// The connection (<see cref="_connectionGeneration"/>) on which the format a cancelled or
+    /// timed-out <see cref="FormatSdCardAsync"/> left <see cref="SdBusMode.FormatUnfinished"/>
+    /// silenced a live stream, or 0 when it silenced none. The stream comes back once the format
+    /// is seen over, and only if that connection is still the one up.
     /// </summary>
-    private bool _unfinishedFormatPausedStream;
+    private int _unfinishedFormatPausedStreamOn;
 
     /// <summary>
     /// When a format call ended with the device possibly still formatting
@@ -2337,8 +2395,10 @@ internal sealed class SdCardOperations
         {
             if (formatOver || !_host.IsConnected)
             {
-                var resume = Volatile.Read(ref _unfinishedFormatPausedStream) && !_host.IsStreaming;
-                Volatile.Write(ref _unfinishedFormatPausedStream, false);
+                var pausedOn = Interlocked.Exchange(ref _unfinishedFormatPausedStreamOn, 0);
+                var resume = pausedOn != 0
+                    && pausedOn == Volatile.Read(ref _connectionGeneration)
+                    && !_host.IsStreaming;
                 ReleaseBusAfterFormat(resume);
             }
             else
@@ -2597,10 +2657,7 @@ internal sealed class SdCardOperations
 
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
 
-        if (IsBusHeld())
-        {
-            throw new SdCardBusyException(Array.Empty<string>());
-        }
+        using var fileOperation = EnterFileOperation();
 
         var wasStreaming = PauseStreamingForSdOperation();
 

@@ -2030,6 +2030,59 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
+    public async Task FormatSdCardAsync_StartedWhileAListWaitsOutANoCardRecheck_IsRefusedAndTheListSendsNoBusCommandsUnderIt()
+    {
+        // Owner review on #1138, the other start order: a list already past its guard, waiting
+        // out a "no card" recheck, let a format in, and its retry then sent LIST, SD:ENAble 0 and
+        // LAN 1 under the running format. The format now refuses while the list is in flight.
+        var clock = new FakeTimeProvider();
+        var host = FormatHost();
+        host.TimeProvider = clock;
+        host.IsStreaming = true;
+        host.SdNoCardRecheckDelay = TimeSpan.FromSeconds(1);
+        host.EnqueueResponse("Error !! No SD Card Detected", "**ERROR: -200,\"Execution error\"", NoErrorTerminator);
+        host.EnqueueResponse("Daqifi/a.bin 10", NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+
+        var list = ops.GetSdCardFilesAsync();
+        Assert.False(list.IsCompleted);
+        var before = host.Calls.Count;
+
+        await Assert.ThrowsAsync<SdCardBusyException>(() => ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget));
+        Assert.Equal(before, host.Calls.Count);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var files = await list.WaitAsync(ParkedTestBudget);
+
+        Assert.Equal(new[] { "a.bin" }, files.Select(f => f.FileName));
+        Assert.DoesNotContain("send:" + FormatCard, host.Calls);
+        Assert.True(host.IsStreaming);
+
+        // The list is over, so the card is free for a format again.
+        host.EnqueueResponse("2,100");
+        await ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget);
+        Assert.Contains("send:" + FormatCard, host.Calls);
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_ConnectionReplacedWhileTheFormatRuns_DoesNotResumeTheStreamOnTheNewConnection()
+    {
+        // Owner review on #1138: a stream the format paused belongs to the connection it was
+        // paused on. A drop and reconnect while the format polls leaves the new connection idle.
+        var host = FormatHost();
+        host.IsStreaming = true;
+        host.EnqueueResponse("2,100");
+        var ops = new SdCardOperations(host);
+        host.AfterExchangeSetup = _ => ops.OnConnectionEnded();
+
+        await ops.FormatSdCardAsync().WaitAsync(ParkedTestBudget);
+
+        Assert.Equal(FormatHandBack, host.Calls.Where(c => c.StartsWith("send:", StringComparison.Ordinal)).TakeLast(2));
+        Assert.Equal(0, host.StartStreamingCallCount);
+        Assert.False(host.IsStreaming);
+    }
+
+    [Fact]
     public async Task FormatSdCardAsync_RefusalAndIdleStatusInSeparateReplies_ThrowsWithTheRefusal()
     {
         // Owner review on #1138: the status that proves the format never started can arrive a

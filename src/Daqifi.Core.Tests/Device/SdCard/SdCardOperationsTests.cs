@@ -2004,6 +2004,44 @@ public partial class SdCardOperationsTests
             device.SentMessages.Select(m => m.Data));
     }
 
+    [Fact]
+    public async Task FormatSdCardAsync_CancelledThenReconnected_AListOnTheNewConnectionLeavesItIdle()
+    {
+        // Owner review on #1138: a format cancelled while it ran kept the paused stream to resume
+        // once the format was seen over, and the device keeps this collaborator across a
+        // reconnect. A list on the new, idle connection then started acquisition from the old one.
+        using var cts = new CancellationTokenSource();
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.Connect();
+        device.StartStreaming();
+        Assert.True(device.IsStreaming);
+        device.CannedTextResponse = new List<string> { "1,0" };
+        device.AfterSend = data =>
+        {
+            if (data == "SYSTem:STORage:SD:FORmat")
+            {
+                cts.Cancel();
+            }
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => device.FormatSdCardAsync(cts.Token));
+        Assert.False(device.IsStreaming);
+
+        device.AfterSend = null;
+        device.Disconnect();
+        device.Connect();
+        device.SentMessages.Clear();
+        device.CannedTextResponse = new List<string> { "2,100" };
+
+        // The listing's own result does not matter here, only what it did to the connection.
+        await Record.ExceptionAsync(() => device.GetSdCardFilesAsync());
+
+        // The status check is kept: the card was still claimed by the unfinished format.
+        Assert.Equal("SYSTem:STORage:SD:FORmat?", Sent(device)[0]);
+        Assert.DoesNotContain(Sent(device), m => m.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal));
+        Assert.False(device.IsStreaming);
+    }
+
     #region GetSdCardStorageAsync Tests
 
     [Fact]
