@@ -173,6 +173,12 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     internal Action<SerialPort>? PortOpener { get; set; }
 
     /// <summary>
+    /// Test seam: replaces <see cref="ApplyOperationalTimeouts"/> on a freshly opened port, so a
+    /// driver that rejects the timeout change can be reproduced without one. Never set in production.
+    /// </summary>
+    internal Action<SerialPort>? OperationalTimeoutsApplier { get; set; }
+
+    /// <summary>
     /// Initializes a new instance of the SerialStreamTransport class.
     /// </summary>
     /// <param name="portName">The name of the serial port (e.g., "COM1", "/dev/ttyUSB0").</param>
@@ -410,8 +416,9 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
                 try
                 {
                     // After a successful open, swap the connect timeouts for the (shorter)
-                    // operational ones — both directions, not just reads (#399).
-                    ApplyOperationalTimeouts(port);
+                    // operational ones — both directions, not just reads (#399). On Windows the
+                    // setters reach the driver and can throw; the finally below then closes the port.
+                    (OperationalTimeoutsApplier ?? ApplyOperationalTimeouts)(port);
 
                     // Published and armed in one step, before the executor announces the connection:
                     // a StatusChanged(true) subscriber may disconnect (which disarms) or reconnect
@@ -428,13 +435,18 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
                     if (!ReferenceEquals(published, port))
                     {
-                        DisposeQuietly(port);
                         attemptToken.ThrowIfCancellationRequested();
                     }
                 }
                 finally
                 {
-                    // Published or closed: from here a teardown, not this attempt, owns the port.
+                    // An unpublished port is still this attempt's, whatever threw (#1154), and is
+                    // closed before the next open may start. A published one belongs to a teardown.
+                    if (!ReferenceEquals(published, port))
+                    {
+                        DisposeQuietly(port);
+                    }
+
                     released.TrySetResult();
                 }
 
