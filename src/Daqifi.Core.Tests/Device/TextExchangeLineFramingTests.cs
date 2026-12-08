@@ -2,7 +2,6 @@ using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Tests.TestSupport;
 using Microsoft.Extensions.Time.Testing;
-using System.Diagnostics;
 using System.Text;
 
 namespace Daqifi.Core.Tests.Device;
@@ -30,55 +29,46 @@ public class TextExchangeLineFramingTests
     private const int CompletionTimeoutMs = 150;
 
     /// <summary>
-    /// Completion timeout for the fragmented-reply test, and the two constants below it are sized
-    /// against it. Two things have to be true at once there, and they pull in opposite directions:
+    /// Completion timeout for the fragmented-reply test, on the device's stepped clock. The two
+    /// constants below it are sized against it, and two things have to be true at once:
     /// </summary>
     /// <remarks>
     /// <para>
-    /// One fragment gap must stay well inside this window, or a wait loop that DOES restart its
-    /// window still looks like one that cut the reply short. That is the side this test kept
-    /// failing on. The gap used to be counted in the reader thread's own idle reads —
-    /// five <see cref="IdleReadSleepMs"/> sleeps — which made the gap the SUM of five scheduling
-    /// delays rather than one. On the macOS runner each 10 ms sleep came back at roughly 100 ms
-    /// under the load of the rest of the suite, so the nominal 50 ms gap arrived at ~500 ms, ate
-    /// the whole window, and the exchange returned six of the twelve lines. Widening the window
-    /// (300 ms -> 500 ms) did not fix it, because the stretch scales with the window.
+    /// One fragment gap must stay inside this window, or a wait loop that DOES restart its window
+    /// looks like one that cut the reply short. And the fragments must span longer than the window
+    /// in total, or the test passes for a loop that never restarts anything:
+    /// (<see cref="StagedFragmentCount"/> - 1) x <see cref="StageGapMs"/> = 15 x 400 ms = 6 s,
+    /// against a 500 ms window.
     /// </para>
     /// <para>
-    /// The gap is now measured on the stream's own clock — the next fragment is handed over on the
-    /// first read that finds <see cref="StageGapMs"/> elapsed since the previous one drained — so a
-    /// stretched sleep no longer accumulates. The gap is <see cref="StageGapMs"/> plus at most ONE
-    /// late read, which means a single scheduling stall of 450 ms has to land inside one gap before
-    /// the test lies about the exchange, instead of five stalls of 90 ms.
-    /// </para>
-    /// <para>
-    /// The fragments must ALSO span longer than this window in total, or the test passes for a loop
-    /// that never restarts anything. That needs
-    /// (<see cref="StagedFragmentCount"/> - 1) x <see cref="StageGapMs"/> &gt; the window:
-    /// 15 x 50 ms = 750 ms nominal, and more on a slow machine, since delay can only lengthen a
-    /// gap. Both sides therefore hold in the direction a loaded runner pushes them — but the span
-    /// is asserted from the stream's record of it rather than left to this arithmetic, so pacing
-    /// that collapses fails instead of going vacuous.
+    /// Both used to be wall-clock quantities, and the first kept failing on the macOS runner: the
+    /// gap was paced by a stopwatch in the stream, so a single scheduling stall of ~450 ms inside one
+    /// 50 ms gap was a reply that really did go quiet for longer than the window, and the exchange
+    /// correctly returned what it had (issues #666, #702, #1128). Every widening of the margin only
+    /// moved the stall it took. Now the test owns the device's clock and moves it exactly
+    /// <see cref="StageGapMs"/> between fragments, and only after the reader has delivered the
+    /// previous one, so a stall on the runner costs real time and no device time at all. That is
+    /// why the gap can sit at 80% of the window: nothing can stretch it.
     /// </para>
     /// </remarks>
     private const int StagedCompletionTimeoutMs = 500;
 
     /// <summary>
-    /// Nominal gap between fragments, measured on the stream's clock rather than counted in idle
-    /// reads; see <see cref="StagedCompletionTimeoutMs"/>.
+    /// Device time the test steps the clock between fragments; see
+    /// <see cref="StagedCompletionTimeoutMs"/>.
     /// </summary>
-    private const int StageGapMs = 50;
+    private const int StageGapMs = 400;
 
     /// <summary>
     /// How many fragments the staged reply is dribbled out in. Enough that the fragments outlast
-    /// one completion window even though each gap is a small fraction of it.
+    /// one completion window many times over, even though each gap is inside it.
     /// </summary>
     private const int StagedFragmentCount = 16;
 
     /// <summary>
-    /// How long an idle read parks the consumer thread for. Only the polling interval now: it sets
-    /// how soon after <see cref="StageGapMs"/> elapses the next fragment is noticed, and no longer
-    /// multiplies into the gap itself.
+    /// How long an idle read parks the consumer thread for, in real time. Only the polling
+    /// interval: it decides how soon the reader notices a fragment the test has handed over, and
+    /// plays no part in the gaps the exchange measures.
     /// </summary>
     private const int IdleReadSleepMs = 10;
 
@@ -242,25 +232,57 @@ public class TextExchangeLineFramingTests
         // off part-way. A loop that instead measured its deadline from when it started waiting
         // would return the first few lines here and drop the rest.
         //
-        // The fragments are paced on the stream's own clock — the next one is handed over on the
-        // first read that finds StageGapMs elapsed since the previous one drained — rather than by
-        // a delay on the test thread or by counting the reader thread's sleeps. A sleep is a floor,
-        // not a promise, and a loaded runner stretches one; timing the gap instead of counting
-        // sleeps keeps one stretched sleep from being multiplied into the whole gap. The margin
-        // between a gap and the completion window is what keeps this honest, and it is sized in the
-        // note on StagedCompletionTimeoutMs.
+        // Paced on a stepped clock (issue #1128). The test hands each fragment over, waits until
+        // the reader has delivered it, and only then moves the device's clock on by StageGapMs, so
+        // every gap the exchange can measure is exactly StageGapMs whatever the runner is doing.
+        // The races left are all lenient: an exchange that notices a line late restarts its window
+        // later, never earlier. The sizing is in the note on StagedCompletionTimeoutMs.
         var expected = Enumerable.Range(1, StagedFragmentCount).Select(i => $"line{i}").ToArray();
 
+        var clock = new FakeTimeProvider();
         using var transport = new ScriptedReplyTransport(
-            stageGapMs: StageGapMs,
+            clock,
             expected.Select(line => $"{line}\r\n").ToArray());
         using var device = new LineFramingTestableDevice("Fragmented Device", transport);
+        device.SetTimeProviderForTesting(clock);
 
         device.Connect();
 
-        var lines = await device.CallAsync(
-            () => transport.Release(),
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var call = device.CallAsync(
+            () =>
+            {
+                transport.Release();
+                released.TrySetResult();
+            },
             completionTimeoutMs: StagedCompletionTimeoutMs);
+
+        // The exchange lets the reader settle on the device clock before it sends anything. Still
+        // in the first-response phase, so stepping past that costs the reply nothing.
+        await FakeClockPump.UntilAsync(
+            clock,
+            released.Task,
+            TimeSpan.FromMilliseconds(10),
+            "the exchange never reached its setup action.");
+
+        for (var i = 0; i < expected.Length; i++)
+        {
+            if (i > 0)
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(StageGapMs));
+            }
+
+            await transport.HandOverNextFragmentAsync().WaitAsync(FakeClockPump.DefaultRealTimeBound);
+        }
+
+        // Only now can the reply go quiet for a whole window.
+        await FakeClockPump.UntilAsync(
+            clock,
+            call,
+            TimeSpan.FromMilliseconds(50),
+            "the exchange never finished after the last fragment.");
+
+        var lines = await call;
 
         Assert.Equal(expected, lines);
         AssertRecognisedTheReply(device);
@@ -270,11 +292,10 @@ public class TextExchangeLineFramingTests
         // its window would look correct. Asserting the reply really did outlast one window is what
         // makes the collection assertion above evidence for the property in the comment.
         //
-        // Asked of the stream rather than of a stopwatch around the call: the call cannot return
-        // until a whole completion window has passed with no new line, so its own elapsed time is
-        // greater than the window whatever the pacing did, and asserting on it proves nothing. The
-        // span between the first and last fragment reaching the reader is the quantity that has to
-        // outlast the window, and only the stream can measure it.
+        // Asked of the stream, on the device's clock, rather than worked out from the constants:
+        // the call cannot return until a whole completion window has passed with no new line, so
+        // its own elapsed time proves nothing. The span between the first and last fragment
+        // reaching the reader is the quantity that has to outlast the window.
         var stagedSpanMs = transport.StagedSpan.TotalMilliseconds;
         Assert.True(stagedSpanMs > StagedCompletionTimeoutMs,
             $"The staged reply was handed over across {stagedSpanMs:F0} ms, which is inside one " +
@@ -382,28 +403,34 @@ public class TextExchangeLineFramingTests
         private bool _disposed;
 
         public ScriptedReplyTransport(string reply)
-            : this(stageGapMs: int.MaxValue, reply)
         {
+            _stream = new ScriptedReplyStream(new[] { reply }, TimeProvider.System, handOverOnRequest: false);
         }
 
         /// <summary>
-        /// A reply the device sends in fragments: each stage is handed over on the first read that
-        /// finds <paramref name="stageGapMs"/> elapsed since the previous stage drained, so the gap
-        /// between fragments is measured on the stream's clock rather than counted in the reader
-        /// thread's sleeps — one late read can lengthen a gap, but it cannot be multiplied into it.
+        /// A reply the device sends in fragments, each handed over only when the test asks for it
+        /// with <see cref="HandOverNextFragmentAsync"/>. <paramref name="clock"/> is the device's,
+        /// and is what <see cref="StagedSpan"/> is measured on.
         /// </summary>
-        public ScriptedReplyTransport(int stageGapMs, params string[] stages)
+        public ScriptedReplyTransport(TimeProvider clock, params string[] stages)
         {
-            _stream = new ScriptedReplyStream(stages, stageGapMs);
+            _stream = new ScriptedReplyStream(stages, clock, handOverOnRequest: true);
         }
 
         /// <summary>
-        /// How long the stream took to hand over every stage: the elapsed time from the first
-        /// fragment draining to the last one draining, or <see cref="TimeSpan.Zero"/> if fewer than
-        /// two fragments were ever handed over. This is what the fragmented-reply test asserts is
-        /// longer than one completion window.
+        /// How long the stream took to hand over every stage, on the clock it was given: from the
+        /// first fragment draining to the last one draining, or <see cref="TimeSpan.Zero"/> if
+        /// fewer than two fragments were ever handed over. This is what the fragmented-reply test
+        /// asserts is longer than one completion window.
         /// </summary>
         public TimeSpan StagedSpan => _stream.StagedSpan;
+
+        /// <summary>
+        /// Lets the next fragment reach the reader, and completes once the reader has come back for
+        /// more after draining it. The reader parses and delivers what it read before it reads
+        /// again, so by then the fragment's line has reached the exchange.
+        /// </summary>
+        public Task HandOverNextFragmentAsync() => _stream.HandOverNextStageAsync();
 
         public Stream Stream => _disposed
             ? throw new ObjectDisposedException(nameof(ScriptedReplyTransport))
@@ -443,18 +470,17 @@ public class TextExchangeLineFramingTests
         private sealed class ScriptedReplyStream : Stream
         {
             private readonly byte[][] _stages;
-            private readonly TimeSpan _stageGap;
-            private readonly Stopwatch _clock = Stopwatch.StartNew();
+            private readonly TimeProvider _clock;
             private readonly object _gate = new();
             private bool _released;
-            private int _stage;
+            private int _permitted;
+            private int _handedOver;
             private int _position;
-            private TimeSpan _stageDrainedAt;
-            private TimeSpan _firstStageDrainedAt;
-            private TimeSpan _lastStageDrainedAt;
-            private bool _anyStageDrained;
+            private TaskCompletionSource? _readerCameBack;
+            private long _firstStageDrainedAt;
+            private long _lastStageDrainedAt;
 
-            public ScriptedReplyStream(string[] stages, int stageGapMs)
+            public ScriptedReplyStream(string[] stages, TimeProvider clock, bool handOverOnRequest)
             {
                 _stages = new byte[stages.Length][];
                 for (var i = 0; i < stages.Length; i++)
@@ -462,7 +488,8 @@ public class TextExchangeLineFramingTests
                     _stages[i] = Encoding.ASCII.GetBytes(stages[i]);
                 }
 
-                _stageGap = TimeSpan.FromMilliseconds(stageGapMs);
+                _clock = clock;
+                _permitted = handOverOnRequest ? 0 : _stages.Length;
             }
 
             /// <summary>See <see cref="ScriptedReplyTransport.StagedSpan"/>.</summary>
@@ -472,8 +499,26 @@ public class TextExchangeLineFramingTests
                 {
                     lock (_gate)
                     {
-                        return _lastStageDrainedAt - _firstStageDrainedAt;
+                        return _handedOver < 2
+                            ? TimeSpan.Zero
+                            : _clock.GetElapsedTime(_firstStageDrainedAt, _lastStageDrainedAt);
                     }
+                }
+            }
+
+            /// <summary>See <see cref="ScriptedReplyTransport.HandOverNextFragmentAsync"/>.</summary>
+            public Task HandOverNextStageAsync()
+            {
+                lock (_gate)
+                {
+                    if (_permitted >= _stages.Length)
+                    {
+                        throw new InvalidOperationException("Every fragment has already been handed over.");
+                    }
+
+                    _permitted++;
+                    _readerCameBack = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    return _readerCameBack.Task;
                 }
             }
 
@@ -497,42 +542,36 @@ public class TextExchangeLineFramingTests
             {
                 lock (_gate)
                 {
-                    if (_released && _stage < _stages.Length)
+                    // Everything handed over so far is drained and the reader is asking for more:
+                    // it parses and delivers what it read before it reads again, so the last
+                    // fragment's line has reached the exchange by now.
+                    if (_readerCameBack != null && _handedOver == _permitted)
                     {
-                        var current = _stages[_stage];
-                        if (_position < current.Length)
+                        _readerCameBack.TrySetResult();
+                        _readerCameBack = null;
+                    }
+
+                    if (_released && _handedOver < _permitted)
+                    {
+                        var current = _stages[_handedOver];
+                        var toCopy = Math.Min(count, current.Length - _position);
+                        Array.Copy(current, _position, buffer, offset, toCopy);
+                        _position += toCopy;
+
+                        if (_position == current.Length)
                         {
-                            var toCopy = Math.Min(count, current.Length - _position);
-                            Array.Copy(current, _position, buffer, offset, toCopy);
-                            _position += toCopy;
-
-                            if (_position == current.Length)
+                            var drainedAt = _clock.GetTimestamp();
+                            if (_handedOver == 0)
                             {
-                                // Handed over in full, so the gap to the next one starts here. The
-                                // same instant is the one the reader turns into a line, which is
-                                // what makes this the right clock to pace against.
-                                _stageDrainedAt = _clock.Elapsed;
-                                if (!_anyStageDrained)
-                                {
-                                    _anyStageDrained = true;
-                                    _firstStageDrainedAt = _stageDrainedAt;
-                                }
-
-                                _lastStageDrainedAt = _stageDrainedAt;
+                                _firstStageDrainedAt = drainedAt;
                             }
 
-                            return toCopy;
-                        }
-
-                        // This stage is drained. The next one is due once the gap has really
-                        // elapsed on this clock — not once some number of sleeps have returned, a
-                        // count that turns each stretched sleep on a loaded runner into a
-                        // proportionally stretched gap.
-                        if (_clock.Elapsed - _stageDrainedAt >= _stageGap)
-                        {
-                            _stage++;
+                            _lastStageDrainedAt = drainedAt;
+                            _handedOver++;
                             _position = 0;
                         }
+
+                        return toCopy;
                     }
                 }
 
