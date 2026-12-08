@@ -144,6 +144,30 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
     }
 
     [Fact]
+    public async Task Entry_WhenTheRetryPauseOutlastsTheBudget_FailsWithoutASecondApply()
+    {
+        // The first apply is refused and the pause before the next one is longer than what is
+        // left of the budget. The deadline must end the step: no second apply, no flash.
+        var device = new BridgeConsoleDevice { EntryRefusals = 1, AnsweredReadsBeforeBridge = 0 };
+        var runner = SucceedingRunner();
+        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(80));
+        options.PostWifiBridgeEntryDelay = TimeSpan.FromMilliseconds(450);
+
+        var clock = Stopwatch.StartNew();
+        var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(CreateUpdater(options, runner), device));
+        clock.Stop();
+
+        Assert.Equal(FirmwareUpdateState.PreparingDevice, ex.FailedState);
+        var timeout = Assert.IsType<TimeoutException>(ex.InnerException);
+        Assert.Contains("-200", timeout.Message);
+        Assert.Equal(0, runner.RunCount);
+        Assert.Equal(1, device.SentCommands.Count(c => c == Apply));
+        Assert.Equal(0, device.EntriesAccepted);
+        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(400), $"Took {clock.Elapsed}.");
+    }
+
+    [Fact]
     public async Task Entry_WhenTheConsoleIsQuietBeforeTheApply_NeverSendsItAndFails()
     {
         // Silence after the apply only means "bridged" if the console answered before it. A
@@ -270,15 +294,11 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
     }
 
     [Fact]
-    public async Task Exit_WhenTheSettleOutlastsTheBudget_SendsOneWholeExitAndNothingAfterTheDeadline()
+    public async Task Exit_WhenTheSettleOutlastsTheBudget_SendsNothingAfterTheDeadline()
     {
-        // The console never comes back, and the transparent-mode settle is longer than the whole
-        // budget. The first exit still goes out whole; no second attempt starts past the deadline.
-        var device = new BridgeConsoleDevice
-        {
-            AnsweredReadsBeforeBridge = 0,
-            TransparentExitRestoresConsole = false,
-        };
+        // The transparent-mode settle is longer than the whole budget, so no exit attempt can
+        // finish in time: none starts, and recovery reports the exit unconfirmed at once.
+        var device = new BridgeConsoleDevice { AnsweredReadsBeforeBridge = 0 };
         var logger = new ListLogger();
         var sentBeforeTheTool = -1;
         var runner = FailingRunner(() => sentBeforeTheTool = device.SentCommands.Count);
@@ -290,13 +310,40 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
             () => RunUpdateAsync(CreateUpdater(options, runner, logger), device));
         clock.Stop();
 
-        var recovery = device.SentCommands.Skip(sentBeforeTheTool).Where(c => c != ErrorQuery).ToList();
-        Assert.Equal([TransparentOff, Apply], recovery);
+        Assert.Empty(device.SentCommands.Skip(sentBeforeTheTool));
         Assert.Contains(
             logger.Entries,
             entry => entry.Level == LogLevel.Warning
-                     && entry.Message.Contains("Could not confirm the WiFi bridge exit", StringComparison.Ordinal));
-        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(300 * 2), $"Took {clock.Elapsed}.");
+                     && entry.Message.Contains("Could not confirm the WiFi bridge exit", StringComparison.Ordinal)
+                     && entry.Message.Contains("power cycle", StringComparison.Ordinal));
+        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(300), $"Took {clock.Elapsed}.");
+    }
+
+    [Fact]
+    public async Task Exit_StartsNoAttemptWhoseSettleWouldRunPastTheDeadline()
+    {
+        // The console never comes back. After the first attempt there is not enough budget left
+        // for a second settle, so the second attempt never starts.
+        var device = new BridgeConsoleDevice
+        {
+            AnsweredReadsBeforeBridge = 0,
+            TransparentExitRestoresConsole = false,
+        };
+        var sentBeforeTheTool = -1;
+        var runner = FailingRunner(() => sentBeforeTheTool = device.SentCommands.Count);
+        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(500));
+        options.PostUsbTransparentModeExitDelay = TimeSpan.FromMilliseconds(300);
+
+        var clock = Stopwatch.StartNew();
+        await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(CreateUpdater(options, runner), device));
+        clock.Stop();
+
+        // One transparent-mode exit; no apply, because the console never reported an empty queue.
+        Assert.Equal(
+            [TransparentOff],
+            device.SentCommands.Skip(sentBeforeTheTool).Where(c => c != ErrorQuery));
+        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(900), $"Took {clock.Elapsed}.");
     }
 
     [Fact]
