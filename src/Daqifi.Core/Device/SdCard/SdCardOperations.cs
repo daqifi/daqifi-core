@@ -2308,9 +2308,12 @@ internal sealed class SdCardOperations
         {
             await RunWithHardDeadlineAsync(
                 // One operation from echo-off to the end of the capture on both paths, so no other
-                // caller's command (an echo-on among them) lands in between (#1083).
-                token => _host.RunExclusiveAsync(
-                    readsOpenFailure ? DownloadReadingOpenFailureAsync : DownloadAsync, token),
+                // caller's command (an echo-on among them) lands in between (#1083). Abandonable,
+                // so a disconnect after the worker is given up on does not wait for it (#1097).
+                (token, abandonedSignal) => _host.RunAbandonableExclusiveAsync(
+                    readsOpenFailure ? DownloadReadingOpenFailureAsync : DownloadAsync,
+                    abandonedSignal,
+                    token),
                 budget,
                 fileName,
                 () => received.Bytes,
@@ -2821,7 +2824,12 @@ internal sealed class SdCardOperations
     /// the deadline nor the caller's cancellation depends on the transfer being somewhere it
     /// can observe a token (#399). On expiry the worker is abandoned rather than awaited.
     /// </summary>
-    /// <param name="operation">The transfer. Receives a token cancelled by caller cancellation or the deadline, whichever comes first.</param>
+    /// <param name="operation">
+    /// The transfer. Receives a token cancelled by caller cancellation or the deadline, whichever
+    /// comes first, and a second one cancelled only when the worker is abandoned. The second is
+    /// for the operation lock: while it is cancelled, a teardown does not wait for this worker
+    /// (#1097).
+    /// </param>
     /// <param name="budget">The cooperative budget; the hard deadline is <see cref="HardDeadlineFor"/> of it.</param>
     /// <param name="fileName">Used only in the <see cref="SdCardTransferStalledException"/>.</param>
     /// <param name="bytesReceived">How much of the file has arrived so far, for the same exception.</param>
@@ -2836,7 +2844,7 @@ internal sealed class SdCardOperations
     /// genuinely in flight or was abandoned and is still parked on the transport.
     /// </exception>
     private async Task RunWithHardDeadlineAsync(
-        Func<CancellationToken, Task> operation,
+        Func<CancellationToken, CancellationToken, Task> operation,
         TimeSpan budget,
         string fileName,
         Func<long> bytesReceived,
@@ -2896,6 +2904,10 @@ internal sealed class SdCardOperations
         // that finishes in a second would leave a 30-minute timer registered behind it.
         var raceCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
+        // Cancelled only on the abandon path below, never by the deadline timer or the caller
+        // alone: a worker that is still unwinding on its own keeps the teardown courtesy wait.
+        var abandonedCts = new CancellationTokenSource();
+
         // LongRunning (a dedicated thread, not a pooled one): the transfer's synchronous
         // prefix — the consumer stop-and-join, PrepareSdInterface's blocking writes — otherwise
         // runs on the CALLING thread up to the first await, which on a UI thread means a
@@ -2905,7 +2917,7 @@ internal sealed class SdCardOperations
         // the worker's own token still cancels its waits, and "cancelled before start" must
         // not surface as an operation fault. (Mirrors WifiBridgeActivator, #294/#295/#326.)
         var workerTask = Task.Factory.StartNew(
-            () => operation(linkedCts.Token),
+            () => operation(linkedCts.Token, abandonedCts.Token),
             CancellationToken.None,
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default).Unwrap();
@@ -2925,6 +2937,10 @@ internal sealed class SdCardOperations
                 // transport, so any cleanup that would write to it has to be skipped.
                 onWorkerAbandoned?.Invoke();
 
+                // And tell a disconnect not to wait for the operation lock this worker holds:
+                // the transport close that ends its parked read comes after that wait (#1097).
+                abandonedCts.Cancel();
+
                 // Cancel explicitly instead of relying on the deadline timer having fired: the
                 // delay above and hardDeadlineCts are two separate timers of the same duration,
                 // so the delay can win by a hair and leave a late-returning worker running one
@@ -2942,6 +2958,7 @@ internal sealed class SdCardOperations
                         _ = t.Exception;
                         linkedCts.Dispose();
                         hardDeadlineCts.Dispose();
+                        abandonedCts.Dispose();
 
                         // Only now is the transport genuinely free for another download.
                         ReleaseGate();
@@ -2970,6 +2987,7 @@ internal sealed class SdCardOperations
             {
                 linkedCts.Dispose();
                 hardDeadlineCts.Dispose();
+                abandonedCts.Dispose();
                 ReleaseGate();
             }
         }

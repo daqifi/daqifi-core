@@ -328,6 +328,26 @@ public class DaqifiDeviceInitializeTests
     }
 
     [Fact]
+    public async Task InitializeAsync_StopsTheStreamBeforeItReadsTheErrorQueue()
+    {
+        // Issue #1096. A board still streaming from an earlier session buries the drain's reply
+        // in stream frames, and the frames hold the exchange open to its 5 s ceiling. So the stop
+        // goes out first, and goes out once.
+        var device = new TestableDaqifiDevice("TestDevice");
+        device.Connect();
+
+        await device.InitializeAsync();
+
+        var sent = device.DirectSentMessages.Select(m => m.Data).ToList();
+        var stop = sent.FindIndex(d => d.Contains("SYSTem:StopStreamData"));
+        var firstErrorQuery = sent.FindIndex(d => d.Contains("SYSTem:ERRor?"));
+
+        Assert.Equal(0, stop);
+        Assert.True(stop < firstErrorQuery, "The stream must be stopped before the error queue is read.");
+        Assert.Single(sent, d => d.Contains("SYSTem:StopStreamData"));
+    }
+
+    [Fact]
     public async Task InitializeAsync_WhenTheQueueNeverReportsNoError_StopsReadingIt()
     {
         // A device that answers the drain with something that is not an error-queue reply at
@@ -461,12 +481,14 @@ public class DaqifiDeviceInitializeTests
 
     /// <summary>
     /// The init SCPI setup sequence, in the order it is sent. Cancelling as any one of these
-    /// goes out must stop the sequence there, leaving every later command unsent.
+    /// goes out must stop the sequence there, leaving every later command unsent. The stop comes
+    /// first, ahead of the error-queue drain, so the wait for a streaming board's frames to end
+    /// is cancellable too (issue #1096).
     /// </summary>
     public static TheoryData<string, string[]> InitScpiSequenceCancellationPoints => new()
     {
-        { "SYSTem:ECHO", new[] { "StopStreamData", "SYSTem:POWer:STATe", "SYSTem:STReam:FORmat" } },
-        { "StopStreamData", new[] { "SYSTem:POWer:STATe", "SYSTem:STReam:FORmat" } },
+        { "StopStreamData", new[] { "SYSTem:ERRor?", "SYSTem:ECHO", "SYSTem:POWer:STATe", "SYSTem:STReam:FORmat" } },
+        { "SYSTem:ECHO", new[] { "SYSTem:POWer:STATe", "SYSTem:STReam:FORmat" } },
         { "SYSTem:POWer:STATe", new[] { "SYSTem:STReam:FORmat" } },
     };
 

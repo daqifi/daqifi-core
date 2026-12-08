@@ -634,11 +634,12 @@ public class DaqifiStreamingDeviceDecodeTests
     }
 
     [Fact]
-    public void Decode_CombinedWarmupFrame_SuppressesAnalogButKeepsDigital()
+    public void Decode_CombinedWarmupFrame_WithholdsAnalogAndDigital()
     {
         // The firmware's fast encoder packs analog+digital into one frame, so the warmup frame
-        // carries a valid digital payload alongside its partial analog values (issue #351 evidence:
-        // "analog=[1] digital=00-04"). Only the malformed analog is dropped; digital is preserved.
+        // carries a digital payload alongside its partial analog values (issue #351 evidence:
+        // "analog=[1] digital=00-04"). Both are withheld (issue #1093): decoding the digital
+        // payload alone gave every analog+digital session a digital-only first time point.
         var device = CreateStreamingDevice(analogCount: 2, digitalCount: 2);
         var ai0 = AnalogChannel(device, 0);
         var ai1 = AnalogChannel(device, 1);
@@ -656,12 +657,58 @@ public class DaqifiStreamingDeviceDecodeTests
 
         device.InvokeStreamMessage(warmup);
 
-        // Analog values suppressed...
         Assert.Null(ai0.ActiveSample);
         Assert.Null(ai1.ActiveSample);
-        // ...but the digital payload in the same frame is still decoded.
-        Assert.Equal(0.0, dio0.ActiveSample!.Value);
-        Assert.Equal(1.0, dio1.ActiveSample!.Value);
+        Assert.Null(dio0.ActiveSample);
+        Assert.Null(dio1.ActiveSample);
+    }
+
+    [Fact]
+    public void Decode_AnalogAndDigitalSession_WithWarmupFrame_GivesEqualSampleCountsPerChannel()
+    {
+        // Issue #1093, the bench shape: AI0 + AI1 + DIO0, a short first frame, then full frames.
+        // Every channel must get the same number of samples, and the first time point must carry
+        // both analog and digital samples at the same device timestamp.
+        var device = CreateStreamingDevice(analogCount: 2, digitalCount: 1);
+        var ai0 = AnalogChannel(device, 0);
+        var ai1 = AnalogChannel(device, 1);
+        var dio0 = DigitalChannel(device, 0);
+        ai0.SetEnabled(true);
+        ai1.SetEnabled(true);
+        dio0.SetEnabled(true);
+        device.StartStreaming();
+
+        var received = new Dictionary<string, List<uint>>
+        {
+            ["AI0"] = new(), ["AI1"] = new(), ["DIO0"] = new(),
+        };
+        ai0.SampleReceived += (_, e) => received["AI0"].Add(e.Sample.DeviceTimestamp!.Value);
+        ai1.SampleReceived += (_, e) => received["AI1"].Add(e.Sample.DeviceTimestamp!.Value);
+        dio0.SampleReceived += (_, e) => received["DIO0"].Add(e.Sample.DeviceTimestamp!.Value);
+        var gaps = new List<TimestampGapEventArgs>();
+        device.GapDetected += (_, e) => gaps.Add(e);
+
+        var warmup = new DaqifiOutMessage { MsgTimeStamp = 1000 };
+        warmup.AnalogInDataFloat.Add(0.1f);
+        warmup.DigitalData = ByteString.CopyFrom(new byte[] { 0b1 });
+        device.InvokeStreamMessage(warmup);
+
+        const int fullFrames = 10;
+        for (uint i = 1; i <= fullFrames; i++)
+        {
+            var frame = new DaqifiOutMessage { MsgTimeStamp = 1000 + (i * 1000) };
+            frame.AnalogInDataFloat.Add(1f);
+            frame.AnalogInDataFloat.Add(2f);
+            frame.DigitalData = ByteString.CopyFrom(new byte[] { 0b1 });
+            device.InvokeStreamMessage(frame);
+        }
+
+        Assert.All(received.Values, timestamps => Assert.Equal(fullFrames, timestamps.Count));
+        Assert.Equal(received["AI0"], received["DIO0"]);
+        Assert.Equal(received["AI1"], received["DIO0"]);
+        Assert.Equal(2000u, received["DIO0"][0]); // the first full frame, not the warmup frame
+        Assert.Equal(1, device.DiscardedStreamFrameCount);
+        Assert.Empty(gaps); // the warmup frame still anchors the clock: no false gap after it
     }
 
     [Fact]
@@ -857,6 +904,7 @@ public class DaqifiStreamingDeviceDecodeTests
 
         Assert.Equal(0.0, dio[0].ActiveSample!.Value);
         Assert.Equal(1.0, dio[1].ActiveSample!.Value);
+        Assert.Equal(0, device.DiscardedStreamFrameCount);
     }
 
     [Fact]
