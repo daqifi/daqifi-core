@@ -1148,6 +1148,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // The stream session ends with the connection too, for the same reason: nothing stopped
         // it, and what the device does from here is unknown. See #940.
         _session.EndSessionOnConnectionEnd();
+
+        // And an SD download in flight fails now rather than at its idle timeout or deadline:
+        // nothing more of the file can arrive (#1102). Only a signal here; the download does the
+        // rest on its own thread.
+        _sdCardOperations?.OnConnectionEnded();
     }
 
     /// <inheritdoc />
@@ -1597,19 +1602,46 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => _sdCardOperations.FormatSdCardAsync(cancellationToken);
 
     /// <inheritdoc />
+#pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
     public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
         Stream destinationStream,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default)
+#pragma warning restore RS0027
         => _sdCardOperations.DownloadSdCardFileAsync(fileName, destinationStream, progress, cancellationToken);
 
     /// <inheritdoc />
     public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
+        Stream destinationStream,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return _sdCardOperations.DownloadSdCardFileAsync(fileName, destinationStream, progress, options, cancellationToken);
+    }
+
+    /// <inheritdoc />
+#pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
+    public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default)
+#pragma warning restore RS0027
         => _sdCardOperations.DownloadSdCardFileAsync(fileName, progress, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return _sdCardOperations.DownloadSdCardFileAsync(fileName, progress, options, cancellationToken);
+    }
 
     /// <inheritdoc />
     public void PrepareSdInterface() => _sdCardOperations.PrepareSdInterface();

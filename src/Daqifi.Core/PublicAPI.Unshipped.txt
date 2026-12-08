@@ -8,3 +8,18 @@ Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
 Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Device.DaqifiStreamingDevice.DownloadSdCardFileAsync(string! fileName, System.IO.Stream! destinationStream, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress, Daqifi.Core.Device.SdCard.SdCardDownloadOptions! options, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
+Daqifi.Core.Device.DaqifiStreamingDevice.DownloadSdCardFileAsync(string! fileName, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress, Daqifi.Core.Device.SdCard.SdCardDownloadOptions! options, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
+Daqifi.Core.Device.SdCard.ISdCardOperations.DownloadSdCardFileAsync(string! fileName, System.IO.Stream! destinationStream, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress, Daqifi.Core.Device.SdCard.SdCardDownloadOptions! options, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
+Daqifi.Core.Device.SdCard.ISdCardOperations.DownloadSdCardFileAsync(string! fileName, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress, Daqifi.Core.Device.SdCard.SdCardDownloadOptions! options, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
+Daqifi.Core.Device.SdCard.SdCardDownloadOptions
+Daqifi.Core.Device.SdCard.SdCardDownloadOptions.<Clone>$() -> Daqifi.Core.Device.SdCard.SdCardDownloadOptions!
+Daqifi.Core.Device.SdCard.SdCardDownloadOptions.Equals(Daqifi.Core.Device.SdCard.SdCardDownloadOptions? other) -> bool
+Daqifi.Core.Device.SdCard.SdCardDownloadOptions.IdleTimeout.get -> System.TimeSpan?
+Daqifi.Core.Device.SdCard.SdCardDownloadOptions.IdleTimeout.init -> void
+Daqifi.Core.Device.SdCard.SdCardDownloadOptions.SdCardDownloadOptions() -> void
+override Daqifi.Core.Device.SdCard.SdCardDownloadOptions.Equals(object? obj) -> bool
+override Daqifi.Core.Device.SdCard.SdCardDownloadOptions.GetHashCode() -> int
+override Daqifi.Core.Device.SdCard.SdCardDownloadOptions.ToString() -> string!
+static Daqifi.Core.Device.SdCard.SdCardDownloadOptions.operator !=(Daqifi.Core.Device.SdCard.SdCardDownloadOptions? left, Daqifi.Core.Device.SdCard.SdCardDownloadOptions? right) -> bool
+static Daqifi.Core.Device.SdCard.SdCardDownloadOptions.operator ==(Daqifi.Core.Device.SdCard.SdCardDownloadOptions? left, Daqifi.Core.Device.SdCard.SdCardDownloadOptions? right) -> bool

@@ -172,6 +172,29 @@ internal sealed class SdCardOperations
     private readonly SemaphoreSlim _sdDownloadGate = new(1, 1);
 
     /// <summary>
+    /// Completed by <see cref="OnConnectionEnded"/> when the device's connection ends, for the
+    /// download that holds <see cref="_sdDownloadGate"/> right now; <c>null</c> when none does
+    /// (#1102).
+    /// </summary>
+    /// <remarks>
+    /// Published and cleared only by <see cref="RunWithHardDeadlineAsync"/>, inside its hold on
+    /// the gate, so there is at most one. Written and read with full fences on both sides: the
+    /// download publishes it and then reads the connection state, the device writes the state and
+    /// then reads this, so at least one of them sees the other and a drop in between is never
+    /// missed. Its continuations run asynchronously, because it is completed on whatever thread
+    /// reported the drop, inside the device's state change.
+    /// </remarks>
+    private TaskCompletionSource? _downloadConnectionEnded;
+
+    /// <summary>
+    /// Tells a download in flight that the device's connection has ended, so it fails at once
+    /// instead of at its idle timeout or deadline (#1102). Called by the device on every move to a
+    /// state without a session. Cheap and non-blocking: it only completes a signal.
+    /// </summary>
+    internal void OnConnectionEnded()
+        => Interlocked.CompareExchange(ref _downloadConnectionEnded, null, null)?.TrySetResult();
+
+    /// <summary>
     /// Runs one <see cref="SetSdCardCrcProtectionAsync"/> at a time, from the set to the end of
     /// its confirmation. The device keeps one setting, so an opposite call that got in while this
     /// one waited for the card would leave the card in the other mode, and this call's mount
@@ -2209,6 +2232,9 @@ internal sealed class SdCardOperations
     /// (<see cref="SdCardTransferStallReason.TransferTimeout"/>).
     /// That deadline is enforced by this method itself, so it still applies when the transfer
     /// is parked in a call that cannot observe a cancellation token (#399).
+    /// Also thrown, with <see cref="SdCardTransferStallReason.TransportClosed"/>, as soon as the
+    /// device's connection ends while the download runs (#1102): the transfer is then abandoned
+    /// as on a timeout, without waiting for either limit.
     /// </exception>
     /// <exception cref="SdCardBusyException">
     /// Thrown when the device is logging to the SD card, or an earlier download is still in
@@ -2256,11 +2282,25 @@ internal sealed class SdCardOperations
     /// growing pile of blocked threads.
     /// </para>
     /// </remarks>
-    internal async Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+    internal Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
         Stream destinationStream,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default)
+        => DownloadSdCardFileAsync(fileName, destinationStream, progress, options: null, cancellationToken);
+
+    /// <inheritdoc cref="DownloadSdCardFileAsync(string, Stream, IProgress{SdCardTransferProgress}?, CancellationToken)"/>
+    /// <param name="fileName">The name of the file to download.</param>
+    /// <param name="destinationStream">The stream to write file contents to.</param>
+    /// <param name="progress">Optional progress reporting.</param>
+    /// <param name="options">The download's options, or <c>null</c> for the defaults.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    internal async Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
+        Stream destinationStream,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions? options,
+        CancellationToken cancellationToken)
     {
         _host.EnsureConnected();
 
@@ -2417,7 +2457,7 @@ internal sealed class SdCardOperations
                     var receiver = new SdCardFileReceiver(
                         stream,
                         zeroLengthReadMeansClosed: !_host.IsUsbConnection,
-                        idleTimeout: _host.SdCardTransferIdleTimeout);
+                        idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout);
                     var listedFileSizeBytes = TryGetListedFileSize(fileName);
                     long bytesReceived;
                     var retries = 0;
@@ -2745,10 +2785,22 @@ internal sealed class SdCardOperations
     /// <exception cref="FeatureNotSupportedException">Thrown over a WiFi/TCP transport when the firmware predates SD-over-WiFi file transfer.</exception>
     /// <exception cref="ArgumentException">Thrown when the filename is null, empty, or contains invalid characters.</exception>
     /// <exception cref="SdCardBusyException">Thrown when the device is currently logging to SD card.</exception>
-    internal async Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+    internal Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default)
+        => DownloadSdCardFileAsync(fileName, progress, options: null, cancellationToken);
+
+    /// <inheritdoc cref="DownloadSdCardFileAsync(string, IProgress{SdCardTransferProgress}?, CancellationToken)"/>
+    /// <param name="fileName">The name of the file to download.</param>
+    /// <param name="progress">Optional progress reporting.</param>
+    /// <param name="options">The download's options, or <c>null</c> for the defaults.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    internal async Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions? options,
+        CancellationToken cancellationToken)
     {
         var ext = Path.GetExtension(fileName);
         if (string.IsNullOrEmpty(ext)) ext = ".bin";
@@ -2765,7 +2817,7 @@ internal sealed class SdCardOperations
 
             await using (fileStream.ConfigureAwait(false))
             {
-                var result = await DownloadSdCardFileAsync(fileName, fileStream, progress, cancellationToken)
+                var result = await DownloadSdCardFileAsync(fileName, fileStream, progress, options, cancellationToken)
                     .ConfigureAwait(false);
 
                 return result with { FilePath = tempPath };
@@ -2822,7 +2874,9 @@ internal sealed class SdCardOperations
     /// <summary>
     /// Runs an SD download on a worker task and races it against a hard deadline, so neither
     /// the deadline nor the caller's cancellation depends on the transfer being somewhere it
-    /// can observe a token (#399). On expiry the worker is abandoned rather than awaited.
+    /// can observe a token (#399). On expiry the worker is abandoned rather than awaited. The
+    /// device's connection ending is a third contender, and abandons the worker the same way
+    /// (#1102).
     /// </summary>
     /// <param name="operation">
     /// The transfer. Receives a token cancelled by caller cancellation or the deadline, whichever
@@ -2892,6 +2946,16 @@ internal sealed class SdCardOperations
             }
         }
 
+        // Published while this download holds the gate, so a drop from here on reaches it (#1102).
+        // The fence of the exchange comes before the state read below; a drop that the device
+        // reported before the publish is caught by that read instead.
+        var connectionEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Interlocked.Exchange(ref _downloadConnectionEnded, connectionEnded);
+        if (!_host.IsConnected)
+        {
+            connectionEnded.TrySetResult();
+        }
+
         var hardDeadline = HardDeadlineFor(budget);
 
         // hardDeadlineCts runs on its own timer, independent of the Task.Delay race below, so
@@ -2924,9 +2988,12 @@ internal sealed class SdCardOperations
 
         try
         {
+            // The worker first: when it has already finished, its own outcome wins even if the
+            // connection ended at the same moment.
             var winner = await Task.WhenAny(
                 workerTask,
-                Task.Delay(hardDeadline, Clock, raceCts.Token)).ConfigureAwait(false);
+                Task.Delay(hardDeadline, Clock, raceCts.Token),
+                connectionEnded.Task).ConfigureAwait(false);
 
             // Only abandon when the worker is genuinely still running: WhenAny can hand back
             // the delay even though the worker completed at that same boundary, and awaiting
@@ -2944,7 +3011,8 @@ internal sealed class SdCardOperations
                 // Cancel explicitly instead of relying on the deadline timer having fired: the
                 // delay above and hardDeadlineCts are two separate timers of the same duration,
                 // so the delay can win by a hair and leave a late-returning worker running one
-                // more state-changing step after the caller already threw. Idempotent.
+                // more state-changing step after the caller already threw. Idempotent. It is
+                // also what stops the worker when the connection ended, which no timer reports.
                 hardDeadlineCts.Cancel();
 
                 // The worker may be parked in native serial I/O that no token can interrupt, so
@@ -2970,7 +3038,11 @@ internal sealed class SdCardOperations
                 // Prefer surfacing caller cancellation over a generic timeout when both raced.
                 cancellationToken.ThrowIfCancellationRequested();
 
-                throw SdCardTransferStalledException.ForAbandonedTransfer(fileName, bytesReceived(), hardDeadline);
+                // A connection that ended is the truer answer than the deadline: nothing more of
+                // the file could arrive, and the caller needs to reconnect either way.
+                throw connectionEnded.Task.IsCompleted
+                    ? SdCardTransferStalledException.ForLostConnection(fileName, bytesReceived())
+                    : SdCardTransferStalledException.ForAbandonedTransfer(fileName, bytesReceived(), hardDeadline);
             }
 
             // Propagate success or the transfer's own exception unchanged.
@@ -2978,6 +3050,10 @@ internal sealed class SdCardOperations
         }
         finally
         {
+            // Before the gate can be released below, so a later download never finds this one's
+            // signal. A drop reported after this is not this download's to see.
+            Interlocked.CompareExchange(ref _downloadConnectionEnded, null, connectionEnded);
+
             raceCts.Cancel();
             raceCts.Dispose();
 

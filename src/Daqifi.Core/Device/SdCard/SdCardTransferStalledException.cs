@@ -105,6 +105,29 @@ public class SdCardTransferStalledException : SdCardOperationException
             deadline,
             innerException: null);
 
+    /// <summary>
+    /// The exception for a download whose device connection ended while it ran (#1102). It is
+    /// given up on at once, like a transfer that outlived its deadline, because nothing more of the
+    /// file can arrive; <see cref="Reason"/> is
+    /// <see cref="SdCardTransferStallReason.TransportClosed"/>, since retrying on the same
+    /// connection cannot succeed.
+    /// </summary>
+    internal static SdCardTransferStalledException ForLostConnection(
+        string fileName,
+        long bytesReceived) =>
+        new(
+            string.Format(
+                CultureInfo.InvariantCulture,
+                "The connection to the device ended during the SD card download of '{0}', after "
+                + "receiving {1} bytes. Reconnect before retrying.",
+                fileName,
+                bytesReceived),
+            fileName,
+            bytesReceived,
+            SdCardTransferStallReason.TransportClosed,
+            timeout: null,
+            innerException: null);
+
     private static string BuildMessage(
         string fileName,
         long bytesReceived,
