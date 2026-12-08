@@ -388,7 +388,7 @@ public class WifiDeviceFinder : DeviceFinderBase
     /// <param name="data">The raw protobuf data.</param>
     /// <param name="remoteEndPoint">The remote endpoint that sent the response.</param>
     /// <param name="localInterfaceAddress">The local interface address that discovered this device.</param>
-    private static IDeviceInfo? ParseDeviceInfo(byte[] data, IPEndPoint remoteEndPoint, IPAddress? localInterfaceAddress)
+    internal static IDeviceInfo? ParseDeviceInfo(byte[] data, IPEndPoint remoteEndPoint, IPAddress? localInterfaceAddress)
     {
         try
         {
@@ -398,6 +398,9 @@ public class WifiDeviceFinder : DeviceFinderBase
             var deviceInfo = new DeviceInfo
             {
                 Name = message.HostName ?? "Unknown",
+                FriendlyName = DeviceInfo.Reported(message.FriendlyDeviceName),
+                PartNumber = DeviceInfo.Reported(message.DevicePn),
+                HostName = DeviceInfo.Reported(message.HostName),
                 SerialNumber = message.DeviceSn.ToString(CultureInfo.InvariantCulture),
                 FirmwareVersion = message.DeviceFwRev ?? string.Empty,
                 IpAddress = remoteEndPoint.Address,

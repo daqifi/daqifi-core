@@ -277,6 +277,27 @@ logged and skipped, so the other transports still return. Deduplication reuses
 both WiFi and USB appears as two connection options; pass a custom `identitySelector` (e.g.
 by serial number) to collapse them.
 
+### Naming a Discovered Device
+
+`IDeviceInfo.Name` is kept for compatibility, but its source depends on the finder: the part
+number over USB, the WiFi module's host name over the UDP broadcast, and the friendly name over
+mDNS. To show one name for one board on every transport, use the explicit fields
+([#1092](https://github.com/daqifi/daqifi-core/issues/1092)):
+
+| Property | Serial | WiFi broadcast | mDNS |
+|---|---|---|---|
+| `FriendlyName` | `friendly_device_name` | `friendly_device_name` | TXT `friendly` |
+| `PartNumber` | `device_pn` | `device_pn` | TXT `pn` |
+| `HostName` | `host_name` | `host_name` | SRV target, first label |
+
+Each one is null when the device did not report it. `FriendlyName` is the value that
+`DeviceMetadata.FriendlyName` has after connect, so a renamed board can show one name before and
+after connect. Compare `HostName` without case: the mDNS advertisement can use a different case.
+
+```csharp
+var label = info.FriendlyName ?? $"{info.Type} {info.SerialNumber}";
+```
+
 ### Network Discovery Notes
 
 The short mDNS + broadcast recipe is in the README. These are the notes that page does not

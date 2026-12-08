@@ -192,6 +192,119 @@ public class DaqifiDeviceOperationSerializationTests
         await operation.WaitAsync(DeadlockBudget);
     }
 
+    [Fact]
+    public async Task Disconnect_WhileAnExclusiveOperationRuns_WaitsForItToFinish()
+    {
+        // The courtesy wait itself: an operation nobody gave up on keeps the transport until it
+        // releases the lock. #1097 shortened the wait only for an abandoned holder.
+        using var transport = new RecordingTransport();
+        using var device = new DaqifiDevice("Waiting Device", transport);
+        device.Connect();
+
+        var entered = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var operation = Task.Run(() => device.RunExclusiveAsync(async _ =>
+        {
+            entered.SetResult();
+            await release.Task;
+        }));
+        await entered.Task.WaitAsync(DeadlockBudget);
+
+        var disconnect = StartDisconnectOnItsOwnThread(device);
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        Assert.False(disconnect.IsCompleted, "Disconnect did not wait for a running exclusive operation.");
+
+        release.SetResult();
+        await operation.WaitAsync(DeadlockBudget);
+        await disconnect.WaitAsync(DeadlockBudget);
+        Assert.False(device.IsConnected);
+    }
+
+    [Fact]
+    public async Task Disconnect_WhenTheOperationHoldingTheLockIsAbandonedDuringTheWait_StopsWaiting()
+    {
+        // #1097: the disconnect can start first and the abandonment come while it waits — a
+        // download whose caller cancels only after starting the teardown. The wait must notice.
+        using var transport = new RecordingTransport();
+        using var device = new DaqifiDevice("Abandoning Device", transport);
+        device.Connect();
+
+        var entered = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        using var abandoned = new CancellationTokenSource();
+        var operation = Task.Run(() => device.RunAbandonableExclusiveAsync(
+            async _ =>
+            {
+                entered.SetResult();
+                await release.Task;
+            },
+            abandoned.Token,
+            CancellationToken.None));
+        await entered.Task.WaitAsync(DeadlockBudget);
+
+        var disconnect = StartDisconnectOnItsOwnThread(device);
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        Assert.False(disconnect.IsCompleted, "Disconnect skipped the wait before the operation was abandoned.");
+
+        var sw = Stopwatch.StartNew();
+        await abandoned.CancelAsync();
+        await disconnect.WaitAsync(DeadlockBudget);
+        sw.Stop();
+
+        Assert.False(device.IsConnected);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
+            $"Disconnect took {sw.ElapsedMilliseconds} ms to notice the abandonment.");
+
+        release.SetResult();
+        await operation.WaitAsync(DeadlockBudget);
+    }
+
+    [Fact]
+    public async Task Disconnect_AfterAnAbandonedOperationReleasedTheLock_StillWaitsForTheNextHolder()
+    {
+        // The abandonment belongs to the operation that took the lock with it, not to the lock:
+        // once that operation has let go, an abandonment signalled late must not cost the next
+        // holder its courtesy wait. The next holder is a text exchange, which takes the lock
+        // without an abandonment signal of its own, so nothing but the release can clear it.
+        using var transport = new RecordingTransport();
+        using var device = new TextExchangeDevice("Next-holder Device", transport);
+        device.Connect();
+
+        using var abandoned = new CancellationTokenSource();
+        await device.RunAbandonableExclusiveAsync(_ => Task.CompletedTask, abandoned.Token, CancellationToken.None)
+            .WaitAsync(DeadlockBudget);
+        await abandoned.CancelAsync();
+
+        var entered = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var operation = Task.Run(() => device.RunTextExchangeAsync(async _ =>
+        {
+            entered.SetResult();
+            await release.Task;
+        }));
+        await entered.Task.WaitAsync(DeadlockBudget);
+
+        var disconnect = StartDisconnectOnItsOwnThread(device);
+        await Task.Delay(TimeSpan.FromMilliseconds(300));
+        Assert.False(disconnect.IsCompleted, "Disconnect judged the next holder by an earlier holder's abandonment.");
+
+        release.SetResult();
+        await operation.WaitAsync(DeadlockBudget);
+        await disconnect.WaitAsync(DeadlockBudget);
+        Assert.False(device.IsConnected);
+    }
+
+    /// <summary>
+    /// Runs the synchronous <see cref="DaqifiDevice.Disconnect"/> on a dedicated thread, so a wait
+    /// inside it shows up as an incomplete task instead of blocking the test thread.
+    /// </summary>
+    private static Task StartDisconnectOnItsOwnThread(DaqifiDevice device) =>
+        Task.Factory.StartNew(
+            device.Disconnect,
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
     // ── Send deferral ───────────────────────────────────────────────────────────────────────
 
     [Fact]
