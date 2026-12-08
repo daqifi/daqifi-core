@@ -663,6 +663,9 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
         }
 
         return !string.Equals(previous.Name, current.Name, StringComparison.Ordinal)
+            || !string.Equals(previous.FriendlyName, current.FriendlyName, StringComparison.Ordinal)
+            || !string.Equals(previous.PartNumber, current.PartNumber, StringComparison.Ordinal)
+            || !string.Equals(previous.HostName, current.HostName, StringComparison.Ordinal)
             || !string.Equals(previous.SerialNumber, current.SerialNumber, StringComparison.Ordinal)
             || !string.Equals(previous.FirmwareVersion, current.FirmwareVersion, StringComparison.Ordinal)
             || !string.Equals(previous.MacAddress, current.MacAddress, StringComparison.Ordinal)

@@ -1199,6 +1199,9 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             Name = !string.IsNullOrWhiteSpace(statusMessage.DevicePn)
                 ? statusMessage.DevicePn
                 : portName,
+            FriendlyName = DeviceInfo.Reported(statusMessage.FriendlyDeviceName),
+            PartNumber = DeviceInfo.Reported(statusMessage.DevicePn),
+            HostName = DeviceInfo.Reported(statusMessage.HostName),
             SerialNumber = statusMessage.DeviceSn.ToString(),
             FirmwareVersion = statusMessage.DeviceFwRev ?? "Unknown",
             ConnectionType = ConnectionType.Serial,

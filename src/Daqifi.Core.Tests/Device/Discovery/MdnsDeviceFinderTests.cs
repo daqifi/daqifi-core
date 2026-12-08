@@ -37,6 +37,9 @@ public class MdnsDeviceFinderTests
         var device = Assert.Single(MapAdvertisement(MdnsResponseBuilder.DeviceAdvertisement()));
 
         Assert.Equal("Bench Nyquist", device.Name);                  // TXT friendly=
+        Assert.Equal("Bench Nyquist", device.FriendlyName);          // TXT friendly= (#1092)
+        Assert.Equal("Nq1", device.PartNumber);                      // TXT pn=
+        Assert.Equal("daqifi-95a7", device.HostName);                // SRV target, first label
         Assert.Equal("9090539562006014104", device.SerialNumber);    // TXT sn= (hex, normalized)
         Assert.Equal("3.7.3", device.FirmwareVersion);               // TXT fw=
         Assert.Equal(DeviceType.Nyquist1, device.Type);              // TXT pn=Nq1
@@ -62,6 +65,7 @@ public class MdnsDeviceFinderTests
         var device = Assert.Single(MapAdvertisement(packet));
 
         Assert.Equal("DAQiFi-95A7", device.Name);
+        Assert.Null(device.FriendlyName);
         Assert.Equal(DeviceType.Nyquist2, device.Type);
     }
 

@@ -26,3 +26,12 @@ static Daqifi.Core.Device.Discovery.SerialPortHolder.operator !=(Daqifi.Core.Dev
 static Daqifi.Core.Device.Discovery.SerialPortHolder.operator ==(Daqifi.Core.Device.Discovery.SerialPortHolder left, Daqifi.Core.Device.Discovery.SerialPortHolder right) -> bool
 ~override Daqifi.Core.Device.Discovery.SerialPortHolder.Equals(object obj) -> bool
 ~override Daqifi.Core.Device.Discovery.SerialPortHolder.ToString() -> string
+Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.get -> string?
+Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.init -> void
+Daqifi.Core.Device.Discovery.DeviceInfo.HostName.get -> string?
+Daqifi.Core.Device.Discovery.DeviceInfo.HostName.init -> void
+Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
+Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
+Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
+Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?
