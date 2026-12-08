@@ -370,7 +370,7 @@ if (device.Supports(DeviceFeature.WifiLinkStatus))
 `IFirmwareUpdateService` orchestrates both PIC32 and WiFi-module flashing with explicit state transitions and `IProgress<FirmwareUpdateProgress>` for UI / CLI reporting.
 
 - `UpdateFirmwareAsync(...)` — PIC32 firmware flashing from a local Intel HEX file. Pass a `FirmwareUpdateTarget` to name the board when more than one is in its bootloader.
-- `UpdateWifiModuleAsync(...)` — WiFi module flashing via an external tool runner. Automatically checks the device's current WiFi-chip firmware against the latest GitHub release and skips the flash if already up to date; `WifiUpdateOptions.SkipVersionCheck` flashes regardless.
+- `UpdateWifiModuleAsync(...)` — WiFi module flashing via an external tool runner. Automatically checks the device's current WiFi-chip firmware against the latest GitHub release and skips the flash if already up to date; `WifiUpdateOptions.SkipVersionCheck` flashes regardless. Pass the version being flashed as `WifiUpdateOptions.FirmwareVersion` (for a package from `DownloadWifiFirmwareAsync`, its `WifiFirmwareDownloadResult.Version`): the default tool arguments hand it to the tool as `/v {version}`, and the call refuses to start without it.
 
 **Safe failure cleanup (PIC32).** If a PIC32 update fails — or is canceled — after the erase command has been sent (in `ErasingFlash`, `Programming`, or `Verifying`) and the HID bootloader is still connected, the service automatically re-erases the application flash so the device is never abandoned half-flashed: a half-flashed image would otherwise boot into garbage on the next power cycle, recoverable only by the physical button-hold procedure. A failure or cancel in `ErasingFlash` *before* the erase command is sent leaves the existing firmware untouched: nothing is re-erased, and the update ends in `Failed` with `Pic32FlashCondition.NotChanged`. The flow surfaces two extra states:
 
@@ -379,7 +379,7 @@ if (device.Supports(DeviceFeature.WifiLinkStatus))
 
 `FirmwareUpdateException.RecoveryGuidance` tells the operator whether to just re-run the update (`Recovered`) or power-cycle into bootloader mode first (cleanup couldn't run — the device may be half-flashed). `FirmwareUpdateException.FailedState` always reports where the original failure occurred, independent of cleanup outcome.
 
-> **Note:** The default WiFi flash tool config uses `winc_flash_tool.cmd` conventions. On macOS / Linux, supply a compatible executable and argument template via `FirmwareUpdateServiceOptions`.
+> **Note:** The default WiFi flash tool config uses `winc_flash_tool.cmd` conventions, a Windows program. On macOS / Linux `WifiFlashToolLocator.IsAvailable` reports a Windows-only tool as unavailable; supply a compatible executable and argument template via `FirmwareUpdateServiceOptions`.
 
 ## Supported devices
 

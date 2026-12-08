@@ -1,6 +1,7 @@
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Discovery;
+using Daqifi.Core.Firmware.Wifi;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -185,6 +186,23 @@ public sealed class FirmwareUpdateService : IFirmwareUpdateService, IPic32Bootlo
             throw new ArgumentException("WiFi firmware path cannot be empty.", nameof(firmwarePath));
         }
 
+        // The default template passes the version as /v {version}, and the WINC tool exits without
+        // programming when it is not told which release folder to flash (#1113). Refuse here,
+        // before the device is touched, rather than put the board into update mode for a flash
+        // that cannot program.
+        if (_context.Options.WifiFlashToolArgumentsTemplate?.Contains(WincFlashCommandLine.VersionPlaceholder, StringComparison.Ordinal) == true
+            && string.IsNullOrWhiteSpace(options?.FirmwareVersion))
+        {
+            throw new ArgumentException(
+                $"The WiFi flash tool arguments ({nameof(FirmwareUpdateServiceOptions)}." +
+                $"{nameof(FirmwareUpdateServiceOptions.WifiFlashToolArgumentsTemplate)}) need the firmware " +
+                $"version for {WincFlashCommandLine.VersionPlaceholder}, and none was given. Set " +
+                $"{nameof(WifiUpdateOptions)}.{nameof(WifiUpdateOptions.FirmwareVersion)} to the version " +
+                $"being flashed, for a downloaded package its {nameof(WifiFirmwareDownloadResult)}." +
+                $"{nameof(WifiFirmwareDownloadResult.Version)}.",
+                nameof(options));
+        }
+
         var pathExists = File.Exists(firmwarePath) || Directory.Exists(firmwarePath);
         if (!pathExists)
         {
@@ -192,7 +210,13 @@ public sealed class FirmwareUpdateService : IFirmwareUpdateService, IPic32Bootlo
         }
 
         await RunExclusiveAsync(
-            ct => _wifiUpdater.RunUpdateAsync(device, firmwarePath, progress, options?.SkipVersionCheck ?? false, ct),
+            ct => _wifiUpdater.RunUpdateAsync(
+                device,
+                firmwarePath,
+                progress,
+                options?.SkipVersionCheck ?? false,
+                options?.FirmwareVersion,
+                ct),
             cancellationToken).ConfigureAwait(false);
     }
 

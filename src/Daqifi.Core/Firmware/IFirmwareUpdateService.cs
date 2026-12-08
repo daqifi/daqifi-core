@@ -63,9 +63,20 @@ public interface IFirmwareUpdateService
     /// </summary>
     /// <param name="device">The connected streaming device to update.</param>
     /// <param name="firmwarePath">Path to a WiFi tool executable/script or directory containing it.</param>
-    /// <param name="options">Options for the update. Null uses the defaults.</param>
+    /// <param name="options">
+    /// Options for the update. Null uses the defaults. Set
+    /// <see cref="WifiUpdateOptions.FirmwareVersion"/> to the version being flashed (for a
+    /// downloaded package, <see cref="WifiFirmwareDownloadResult.Version"/>): the default flash
+    /// tool arguments pass it as <c>/v {version}</c>.
+    /// </param>
     /// <param name="progress">Optional progress reporter.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="firmwarePath"/> is empty, or
+    /// <see cref="FirmwareUpdateServiceOptions.WifiFlashToolArgumentsTemplate"/> holds
+    /// <c>{version}</c> and <paramref name="options"/> gives no
+    /// <see cref="WifiUpdateOptions.FirmwareVersion"/>. Thrown before the device is touched.
+    /// </exception>
     Task UpdateWifiModuleAsync(
         IStreamingDevice device,
         string firmwarePath,

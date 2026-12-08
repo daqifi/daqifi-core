@@ -46,8 +46,15 @@ public sealed record WifiChipInfoRetryOptions
     /// cancellation surfaces as <see cref="OperationCanceledException"/>.
     /// A non-positive value leaves no budget at all, so no attempt is made — with the single
     /// exception of <see cref="Timeout.InfiniteTimeSpan"/>, which means the opposite: no ceiling.
+    /// <para>
+    /// The default covers the default attempts with room to spare: three queries at the device's
+    /// 2 s response timeout plus two 2 s pauses is about 10 s before the text exchange's own
+    /// overhead. It used to be 8 s, which cut the third attempt short, so a module that would
+    /// have answered it was reported as unreadable (issue #1113). A probe that runs out of
+    /// attempts ends there, so the extra headroom costs nothing when the module never answers.
+    /// </para>
     /// </remarks>
-    public TimeSpan TotalTimeout { get; init; } = TimeSpan.FromSeconds(8);
+    public TimeSpan TotalTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
     /// <summary>
     /// Gets a value indicating whether to send a single <c>LAN:APPLY</c> when the device reports
@@ -60,6 +67,29 @@ public sealed record WifiChipInfoRetryOptions
     /// <see cref="IStreamingDevice"/> — there is nothing to send the command through otherwise.
     /// </remarks>
     public bool KickWifiApplyOnNotInitialized { get; init; } = true;
+
+    /// <summary>
+    /// Gets a value indicating whether to send <c>SYSTem:POWer:STATe 1</c> and wait
+    /// <see cref="PowerOnWifiModuleSettleDelay"/> before the first query. The default is
+    /// <see langword="false"/>.
+    /// </summary>
+    /// <remarks>
+    /// Right after a PIC32 restart the WiFi module is powered off, so every query fails until
+    /// something powers it on (#301, #1113). Core's own
+    /// <see cref="IFirmwareUpdateService.CheckWifiFirmwareStatusAsync"/> turns this on through
+    /// <see cref="FirmwareUpdateServiceOptions.PowerOnWifiModuleBeforeProbe"/>. Only possible when
+    /// the provider is also a connected <see cref="IStreamingDevice"/>, and best-effort: a power-on
+    /// that cannot be sent is logged and the probe goes on without it. The power-on and its settle
+    /// run before <see cref="TotalTimeout"/> starts counting.
+    /// </remarks>
+    public bool PowerOnWifiModuleFirst { get; init; }
+
+    /// <summary>
+    /// Gets the pause after the power-on that <see cref="PowerOnWifiModuleFirst"/> sends, so the
+    /// module can start before the first query. Negative values are treated as no pause. The
+    /// default, 1 s, matches <see cref="FirmwareUpdateServiceOptions.PowerOnWifiModuleSettleDelay"/>.
+    /// </summary>
+    public TimeSpan PowerOnWifiModuleSettleDelay { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// Gets an optional sink that receives one <see cref="WifiChipInfoProbeProgress"/> for every
@@ -223,6 +253,12 @@ public static class WifiChipInfoProviderExtensions
         var lastFailureWasWifiNotInitialized = false;
         var hasSentLanApply = false;
 
+        if (effectiveOptions.PowerOnWifiModuleFirst && device is { IsConnected: true })
+        {
+            await PowerOnWifiModuleAsync(device, effectiveOptions.PowerOnWifiModuleSettleDelay, log, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         // Linking the caller's token preserves cancellation semantics; the timeout CTS just adds a
         // deadline, and the `when` filters below tell the two apart so only the caller's
         // cancellation is allowed to escape.
@@ -356,6 +392,37 @@ public static class WifiChipInfoProviderExtensions
             maxAttempts,
             lastFailureWasWifiNotInitialized);
         return new WifiChipInfoProbeResult { ChipInfo = null, WasWifiNotInitialized = lastFailureWasWifiNotInitialized };
+    }
+
+    /// <summary>
+    /// Powers the WiFi module on and lets it settle before the first query.
+    /// </summary>
+    /// <remarks>
+    /// Best-effort: the retry below degrades to an unavailable result on its own, so a power-on
+    /// that cannot be sent must not abort the probe, and there is nothing to settle after a failed
+    /// send. Only the caller's cancellation escapes — observed before the send, so a cancelled
+    /// probe does not still power the device on.
+    /// </remarks>
+    private static async Task PowerOnWifiModuleAsync(
+        IStreamingDevice device,
+        TimeSpan settleDelay,
+        ILogger log,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        try
+        {
+            device.Send(ScpiMessageProducer.TurnDeviceOn);
+            if (settleDelay > TimeSpan.Zero)
+            {
+                await Task.Delay(settleDelay, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogDebug(ex, "Failed to send WINC power-on command before chip-info probe; continuing without it.");
+        }
     }
 
     /// <summary>

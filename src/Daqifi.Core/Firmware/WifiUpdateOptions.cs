@@ -11,4 +11,21 @@ public sealed record WifiUpdateOptions
     /// device isn't queried twice (issue #143). The default is <c>false</c>.
     /// </summary>
     public bool SkipVersionCheck { get; init; }
+
+    /// <summary>
+    /// The version of the WiFi firmware package being flashed — for a package Core downloaded,
+    /// its <see cref="WifiFirmwareDownloadResult.Version"/> (for example <c>19.7.7</c>). It fills
+    /// the <c>{version}</c> placeholder of
+    /// <see cref="FirmwareUpdateServiceOptions.WifiFlashToolArgumentsTemplate"/>, which the
+    /// default template passes to the flash tool as <c>/v {version}</c> to select the release
+    /// folder to program.
+    /// </summary>
+    /// <remarks>
+    /// Required while the template holds <c>{version}</c>, as the default does:
+    /// <see cref="IFirmwareUpdateService.UpdateWifiModuleAsync"/> throws
+    /// <see cref="ArgumentException"/> before it touches the device when it is missing, because
+    /// the tool exits without programming when it is not told which version to flash
+    /// (issue #1113). Ignored by a template without the placeholder.
+    /// </remarks>
+    public string? FirmwareVersion { get; init; }
 }
