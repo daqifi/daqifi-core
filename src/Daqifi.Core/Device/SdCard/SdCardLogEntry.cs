@@ -19,6 +19,20 @@ public sealed record SdCardLogEntry
     public required IReadOnlyList<double> AnalogValues { get; init; }
 
     /// <summary>
+    /// The analog channel number of each value in <see cref="AnalogValues"/>, position for
+    /// position, or <c>null</c> when the values were taken as AI0, AI1, AI2… by position.
+    /// </summary>
+    /// <remarks>
+    /// Each raw ADC code was scaled with the coefficients of the channel this list names for its
+    /// position. A JSON log names the channels reading by reading (its <c>"ch"</c> field), so two
+    /// entries of one JSON log can carry different lists, and only this list says which channel a
+    /// value belongs to; <see cref="SdCardLogSession.AnalogChannelNumbers"/> describes the first
+    /// reading only. A <c>.bin</c> or CSV log states one layout for the whole file, and every entry
+    /// carries the session's list.
+    /// </remarks>
+    public IReadOnlyList<int>? AnalogChannelNumbers { get; init; }
+
+    /// <summary>
     /// Digital port state. Read <see cref="HasDigitalData"/> first: <c>0</c> is both "every line
     /// low" and "the log stated no digital state for this entry".
     /// </summary>

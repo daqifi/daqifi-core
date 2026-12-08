@@ -70,11 +70,13 @@ internal static class SdCardConfigurationMerge
     /// A blank on either side is a gap, not a statement, so it cannot mismatch — the same test
     /// <see cref="Merge"/> applies.
     /// <para>
-    /// The test errs towards "same board", because a false refusal stops a legitimate parse
-    /// outright. Two decimal serials compare by value, so a leading zero cannot make the same
-    /// board look like another. And either side may be the firmware's 16-digit hex form of the
-    /// other's decimal: the record documents decimal, but a caller that copied the serial from
-    /// a log header or an mDNS record holds hex, and it still names the same board.
+    /// Both sides are canonical decimal, as <see cref="SdCardDeviceConfiguration.DeviceSerialNumber"/>
+    /// documents: each text parser converts the firmware's hex at the boundary that knows the
+    /// text is hex, the binary log carries the serial as a number, and a connected device
+    /// reports decimal. So nothing is reinterpreted here. A decimal serial written only with
+    /// the digits 0-9 is also valid hex, and reading it as hex can turn one board's serial into
+    /// another's — the very mismatch this check exists to catch. Two decimal serials compare by
+    /// value, so a leading zero cannot make the same board look like another.
     /// </para>
     /// </remarks>
     public static void ThrowIfSerialMismatch(
@@ -88,9 +90,7 @@ internal static class SdCardConfigurationMerge
             return;
         }
 
-        if (!SameSerial(fromFile, fromOverride)
-            && !SameSerial(FirmwareSerialNumber.ToDecimal(fromFile), fromOverride)
-            && !SameSerial(fromFile, FirmwareSerialNumber.ToDecimal(fromOverride)))
+        if (!SameSerial(fromFile, fromOverride))
         {
             throw new SdCardConfigurationMismatchException(fromFile, fromOverride);
         }

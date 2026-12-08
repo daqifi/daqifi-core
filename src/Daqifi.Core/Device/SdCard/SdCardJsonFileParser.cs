@@ -303,11 +303,13 @@ internal sealed class SdCardJsonFileParser
             foreach (var sample in parsed.Samples)
             {
                 // Scale raw ADC values with each value's own channel calibration: the "ch" the
-                // file names, not the position in the array (issue #1088).
+                // file names, not the position in the array (issue #1088). Each reading names
+                // its own channels, so the entry carries them: two readings need not share one.
+                var channelNumbers = sample.Channels ?? optionChannels;
                 var analogValues = SdCardAnalogScaling.ScaleRawAnalogValues(
                     sample.AnalogValues,
                     config,
-                    sample.Channels ?? optionChannels);
+                    channelNumbers);
 
                 // Reconstruct absolute timestamp
                 var hasDeviceTimestamp = timestampReconstructor.HasDeviceClock;
@@ -322,7 +324,8 @@ internal sealed class SdCardJsonFileParser
                     DigitalData = sample.DigitalData ?? 0u,
                     AnalogTimestamps = null,
                     HasDeviceTimestamp = hasDeviceTimestamp,
-                    HasDigitalData = sample.DigitalData.HasValue
+                    HasDigitalData = sample.DigitalData.HasValue,
+                    AnalogChannelNumbers = channelNumbers
                 };
 
                 samplesProduced++;

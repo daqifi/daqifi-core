@@ -155,6 +155,7 @@ public sealed class SdCardLogChannelIdentityTests
         var entries = await ReadAllAsync(session);
 
         Assert.Equal([5], session.AnalogChannelNumbers);
+        Assert.All(entries, entry => Assert.Equal([5], entry.AnalogChannelNumbers));
         Assert.Equal(VoltsFor(5, 400), entries[0].AnalogValues[0], 9);
         Assert.Equal(VoltsFor(5, 600), entries[1].AnalogValues[0], 9);
         Assert.NotEqual(VoltsFor(0, 400), entries[0].AnalogValues[0], 9);
@@ -172,6 +173,7 @@ public sealed class SdCardLogChannelIdentityTests
         var entry = Assert.Single(await ReadAllAsync(session));
 
         Assert.Null(session.AnalogChannelNumbers);
+        Assert.Null(entry.AnalogChannelNumbers);
         Assert.Equal(VoltsFor(0, 400), entry.AnalogValues[0], 9);
         Assert.Equal(VoltsFor(1, 500), entry.AnalogValues[1], 9);
     }
@@ -190,6 +192,7 @@ public sealed class SdCardLogChannelIdentityTests
         var entry = Assert.Single(await ReadAllAsync(session));
 
         Assert.Equal([2, 5], session.AnalogChannelNumbers);
+        Assert.Equal([2, 5], entry.AnalogChannelNumbers);
         Assert.Equal(VoltsFor(2, 400), entry.AnalogValues[0], 9);
         Assert.Equal(VoltsFor(5, 600), entry.AnalogValues[1], 9);
     }
@@ -235,6 +238,7 @@ public sealed class SdCardLogChannelIdentityTests
         var entry = Assert.Single(await ReadAllAsync(session));
 
         Assert.Equal([5, 7], session.AnalogChannelNumbers);
+        Assert.Equal([5, 7], entry.AnalogChannelNumbers);
         Assert.Equal(VoltsFor(5, 400), entry.AnalogValues[0], 9);
         Assert.Equal(VoltsFor(7, 600), entry.AnalogValues[1], 9);
     }
@@ -252,6 +256,7 @@ public sealed class SdCardLogChannelIdentityTests
         var entry = Assert.Single(await ReadAllAsync(session));
 
         Assert.Equal([5], session.AnalogChannelNumbers);
+        Assert.Equal([5], entry.AnalogChannelNumbers);
         Assert.Equal(VoltsFor(5, 400), entry.AnalogValues[0], 9);
     }
 
@@ -273,7 +278,32 @@ public sealed class SdCardLogChannelIdentityTests
         var entry = Assert.Single(await ReadAllAsync(session));
 
         Assert.Equal([5], session.AnalogChannelNumbers);
+        Assert.Equal([5], entry.AnalogChannelNumbers);
         Assert.Equal(VoltsFor(5, 400), entry.AnalogValues[0], 9);
+    }
+
+    [Fact]
+    public async Task Json_ReadingsNamingDifferentChannels_EachEntryCarriesItsOwn()
+    {
+        // Each JSON reading names its channels, so two readings of one log can name different
+        // ones. The session can state only one list; each entry must carry its own, or an
+        // importer labels the AI7 value as AI5.
+        using var stream = TextStream(
+            "{\"meta\":{\"dev\":\"Nyquist 1\",\"tick_hz\":1000}}",
+            "{\"ts\":1000,\"ai\":[{\"ch\":5,\"val\":400}]}",
+            "{\"ts\":2000,\"ai\":[{\"ch\":7,\"val\":600}]}");
+
+        var session = await new SdCardJsonFileParser().ParseAsync(stream, "log.json", new SdCardParseOptions
+        {
+            ConfigurationOverride = EightChannelConfig()
+        });
+        var entries = await ReadAllAsync(session);
+
+        Assert.Equal(2, entries.Count);
+        Assert.Equal([5], entries[0].AnalogChannelNumbers);
+        Assert.Equal(VoltsFor(5, 400), entries[0].AnalogValues[0], 9);
+        Assert.Equal([7], entries[1].AnalogChannelNumbers);
+        Assert.Equal(VoltsFor(7, 600), entries[1].AnalogValues[0], 9);
     }
 
     [Fact]
@@ -289,6 +319,7 @@ public sealed class SdCardLogChannelIdentityTests
         var entry = Assert.Single(await ReadAllAsync(session));
 
         Assert.Equal([5], session.AnalogChannelNumbers);
+        Assert.Equal([5], entry.AnalogChannelNumbers);
         Assert.Equal(VoltsFor(5, 400), entry.AnalogValues[0], 9);
     }
 
@@ -305,6 +336,7 @@ public sealed class SdCardLogChannelIdentityTests
 
         // A partial list could pair a value with the wrong channel, so none is taken.
         Assert.Null(session.AnalogChannelNumbers);
+        Assert.Null(entry.AnalogChannelNumbers);
         Assert.Equal(VoltsFor(0, 400), entry.AnalogValues[0], 9);
     }
 
@@ -426,9 +458,40 @@ public sealed class SdCardLogChannelIdentityTests
             }));
     }
 
+    [Fact]
+    public async Task Bin_OverrideWhoseSerialIsTheLogSerialReadAsHex_Throws()
+    {
+        // 1000000000000000 is a decimal serial that is also valid 16-digit hex, and read as hex
+        // it is 1152921504606846976 — another board. Both sides are canonical decimal, so the
+        // check must not reinterpret either.
+        using var stream = BinLog([[400]], serialNumber: 1000000000000000UL);
+
+        var ex = await Assert.ThrowsAsync<SdCardConfigurationMismatchException>(() =>
+            new SdCardFileParser().ParseAsync(stream, "log.bin", new SdCardParseOptions
+            {
+                ConfigurationOverride = EightChannelConfig(serial: "1152921504606846976")
+            }));
+
+        Assert.Equal("1000000000000000", ex.FileSerialNumber);
+        Assert.Equal("1152921504606846976", ex.OverrideSerialNumber);
+    }
+
+    [Fact]
+    public async Task Csv_OverrideStatingTheSerialInHex_Throws()
+    {
+        // The override is documented as decimal, as a connected device reports it. Hex in the
+        // override would have to be reinterpreted to match, and a decimal serial can be valid hex.
+        using var stream = TextStream($"# Serial Number: {SerialHex}", "ain0_ts,ain0_val", "1000,400");
+
+        await Assert.ThrowsAsync<SdCardConfigurationMismatchException>(() =>
+            new SdCardCsvFileParser().ParseAsync(stream, "log.csv", new SdCardParseOptions
+            {
+                ConfigurationOverride = EightChannelConfig(serial: SerialHex)
+            }));
+    }
+
     [Theory]
     [InlineData(SerialDecimal)]          // the form the record documents
-    [InlineData(SerialHex)]              // the firmware's own form, copied from a log header
     [InlineData("09090539562006014104")] // a leading zero names the same board
     [InlineData(null)]                   // an override that states no serial cannot mismatch
     [InlineData("  ")]                   // nor can a blank one

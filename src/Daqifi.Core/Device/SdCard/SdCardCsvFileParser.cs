@@ -493,6 +493,11 @@ internal sealed class SdCardCsvFileParser
         var expectedColumnCount =
             (columnLayout.AnalogPairCount + (columnLayout.HasDigitalPair ? 1 : 0)) * 2;
 
+        // Every row has the header's layout, so every entry shares one channel list.
+        IReadOnlyList<int>? entryChannelNumbers = columnLayout.AnalogChannelIndices.Count > 0
+            ? columnLayout.AnalogChannelIndices
+            : null;
+
         // A row whose field count did not match, held back until the next row says what it was. A
         // held row at the end of the file is the truncated tail; a held row with another row after
         // it was short in the middle of the file, which is a parse problem instead.
@@ -584,7 +589,8 @@ internal sealed class SdCardCsvFileParser
                 AnalogTimestamps = perChannelTimestamps,
                 HasDeviceTimestamp = hasDeviceTimestamp,
                 SourceAnalogValueUnit = valueUnit,
-                HasDigitalData = hasDigitalData
+                HasDigitalData = hasDigitalData,
+                AnalogChannelNumbers = entryChannelNumbers
             };
 
             // Report progress every 100 lines for efficiency

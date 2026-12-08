@@ -531,7 +531,8 @@ internal sealed class SdCardFileParser
                     AnalogTimestamps = analogTimestamps,
                     HasDeviceTimestamp = hasDeviceTimestamp,
                     SourceAnalogValueUnit = valueUnit,
-                    HasDigitalData = msg.DigitalData.Length > 0
+                    HasDigitalData = msg.DigitalData.Length > 0,
+                    AnalogChannelNumbers = channelNumbers
                 };
             }
         }

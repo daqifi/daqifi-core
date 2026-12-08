@@ -104,6 +104,12 @@ public sealed class SdCardLogSession
     /// <c>null</c> means the values were taken as AI0, AI1, AI2… by position, for naming and for
     /// scaling. That is right only for a log whose enabled channels start at AI0 with no gaps.
     /// </para>
+    /// <para>
+    /// For a JSON log this is the layout of the first analog reading only, because a JSON log
+    /// names the channels reading by reading and a later reading can name different ones. Read
+    /// <see cref="SdCardLogEntry.AnalogChannelNumbers"/> to label each entry's values; it is
+    /// exact for every format.
+    /// </para>
     /// </remarks>
     public IReadOnlyList<int>? AnalogChannelNumbers { get; init; }
 
