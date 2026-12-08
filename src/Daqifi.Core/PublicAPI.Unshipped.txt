@@ -61,6 +61,10 @@ Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.FileName.get -> string!
 Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.SdCardLogStartRefusedException(string! fileName, System.Collections.Generic.IReadOnlyList<string!>! queuedErrors) -> void
 Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
 Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.DaqifiStreamingDevice.ConsoleKeepAliveInterval.get -> System.TimeSpan
+Daqifi.Core.Device.DaqifiStreamingDevice.ConsoleKeepAliveInterval.set -> void
+Daqifi.Core.Device.DeviceConnectionOptions.ConsoleKeepAliveInterval.get -> System.TimeSpan?
+Daqifi.Core.Device.DeviceConnectionOptions.ConsoleKeepAliveInterval.set -> void
 Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
 Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.init -> void
 Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
