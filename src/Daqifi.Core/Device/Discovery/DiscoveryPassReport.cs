@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace Daqifi.Core.Device.Discovery;
 
@@ -116,4 +117,25 @@ public readonly record struct DiscoveryPassReport
     /// stopping it, and the reports then end.
     /// </summary>
     public required TimeSpan NextPassDelay { get; init; }
+
+    private readonly IReadOnlyList<BusySerialPort>? _busyPorts;
+
+    /// <summary>
+    /// Gets the serial ports this pass found but did not probe, because another program had them
+    /// open, with the holding processes when the platform can tell (issue #1098). Empty when no
+    /// port was busy, or when the finder cannot report busy ports.
+    /// </summary>
+    /// <remarks>
+    /// A device behind a busy port does not appear in <see cref="DevicesSeen"/>, but a device the
+    /// live set already holds on that port can keep its place. Use this list to tell the user why a
+    /// device is not found, for example "cat (PID 4242) has /dev/cu.usbmodem1101 open". A pass
+    /// that did not reach reconciliation reports an empty list.
+    /// </remarks>
+    public IReadOnlyList<BusySerialPort> BusyPorts
+    {
+        get => _busyPorts ?? Array.Empty<BusySerialPort>();
+        // An empty list is stored as null, so a report with no busy port equals one that never
+        // set this property: record equality compares the list by reference.
+        init => _busyPorts = value is { Count: > 0 } ? value : null;
+    }
 }

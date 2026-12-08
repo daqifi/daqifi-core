@@ -1298,6 +1298,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     internal TimeProvider Clock => _timeProvider;
 
     /// <summary>
+    /// The logger this device's diagnostics go to, for the collaborators a derived device owns.
+    /// </summary>
+    internal ILogger DiagnosticsLogger => _logger;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="DaqifiDevice"/> class with no transport.
     /// </summary>
     /// <remarks>
@@ -2368,12 +2373,28 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private readonly Lock _directWriteGate = new();
 
     /// <summary>
+    /// Timestamp on <see cref="_timeProvider"/> of the last message <see cref="SendNow{T}"/> put on
+    /// its way to the device, or 0 before the first.
+    /// </summary>
+    private long _lastSendTimestamp;
+
+    /// <summary>
+    /// Timestamp on <see cref="Clock"/> of the last message sent to the device, or 0 before the
+    /// first. Read by the console keep-alive (issue #1105) to tell how long the link has been quiet.
+    /// </summary>
+    internal long LastSendTimestamp => Volatile.Read(ref _lastSendTimestamp);
+
+    /// <summary>
     /// Puts a message on its way to the device immediately — the body <see cref="Send{T}"/> runs
     /// once it knows nothing else owns the device, and the body a deferred send is replayed
     /// through afterwards.
     /// </summary>
     private void SendNow<T>(IOutboundMessage<T> message)
     {
+        // The console keep-alive measures the link's quiet from here (issue #1105). Stamped before
+        // the write, so a write that throws still counts: something was attempted on the link.
+        Volatile.Write(ref _lastSendTimestamp, _timeProvider.GetTimestamp());
+
         // Snapshotted once, for the reason TextExchangeEngine.SuspendInboundConsumer snapshots
         // the consumer: the field behind it is mutable and teardown nulls it
         // (StopMessagePumps) from another thread, under no lock this path takes. Null-checking
