@@ -3690,6 +3690,71 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     bool IReconnectHost.CallerWantsDisconnected => _callerWantsDisconnected;
 
     /// <inheritdoc />
+    DeviceIdentity IReconnectHost.CurrentIdentity => DeviceIdentity.ForReconnectCheck(Metadata);
+
+    /// <inheritdoc />
+    async Task<DeviceIdentity> IReconnectHost.ReadIdentityAsync(CancellationToken cancellationToken)
+    {
+        // Issue #1110. The board has to say which unit it is before InitializeAsync runs, because
+        // initialization stops a running stream, sets the power state and the stream format, and
+        // rewrites the metadata and channels — none of which belongs on a board that turns out to
+        // be a different one. SYSInfoPB? only reads, in any power state.
+        //
+        // The handler sees status frames only and touches nothing but this wait. Teardown left
+        // the field null, so the board's frames were being dropped before this, and are again
+        // after: InitializeAsync builds its own handler. Cleared only if still ours, so a handler
+        // installed by anything that overtook this probe is never taken away.
+        var reported = new TaskCompletionSource<DeviceIdentity>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = new ProtobufProtocolHandler(
+            statusMessageHandler: message => reported.TrySetResult(DeviceIdentity.FromStatus(message)));
+
+        _protocolHandler = probe;
+        try
+        {
+            var clock = _timeProvider;
+            var startedAt = clock.GetTimestamp();
+
+            while (true)
+            {
+                var remaining = DefaultChannelPopulationTimeout - clock.GetElapsedTime(startedAt);
+                if (remaining <= TimeSpan.Zero)
+                {
+                    break;
+                }
+
+                // Re-sent each round: a serial port that has just come back can miss the first.
+                Send(ScpiMessageProducer.GetDeviceInfo);
+
+                var pause = remaining < ChannelPopulationPollInterval ? remaining : ChannelPopulationPollInterval;
+                await Task.WhenAny(reported.Task, Task.Delay(pause, clock, cancellationToken)).ConfigureAwait(false);
+                if (reported.Task.IsCompleted)
+                {
+                    return await reported.Task.ConfigureAwait(false);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            if (reported.Task.IsCompleted)
+            {
+                return await reported.Task.ConfigureAwait(false);
+            }
+
+            throw new TimeoutException(
+                $"Device '{Name}' sent no status within {DefaultChannelPopulationTimeout.TotalSeconds:0.#} s, "
+                + "so it could not be identified.");
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _protocolHandler, null, probe);
+        }
+    }
+
+    /// <inheritdoc />
+    bool? IReconnectHost.IsEndpointPresent() =>
+        _transport is SerialStreamTransport serial ? serial.TryObserveReturningPort() : null;
+
+    /// <inheritdoc />
     void IReconnectHost.ConnectCore() => ConnectCore();
 
     /// <inheritdoc />

@@ -416,7 +416,10 @@ Don't have one yet? **[See the DAQiFi lineup →](https://daqifi.com)**
 - **Serial** — USB-connected, enumerated as serial ports
 - **HID** — used during firmware updates; HidSharp on Windows and Linux, native IOKit on macOS
   (HidSharp enumerates no HID devices there —
-  [#262](https://github.com/daqifi/daqifi-core/issues/262))
+  [#262](https://github.com/daqifi/daqifi-core/issues/262)). Give `FirmwareUpdateService` a
+  transport from `HidTransport.ForPic32Bootloader()` (30 s timeouts, exclusive open). To keep a
+  board that waits in its bootloader awake on Windows, hold it with
+  `Pic32BootloaderHold.StartAsync(devicePath)` and dispose the hold before you flash.
 
 ## Requirements
 
