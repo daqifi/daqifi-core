@@ -187,8 +187,8 @@ internal sealed class SdCardOperations
     private TaskCompletionSource? _downloadConnectionEnded;
 
     /// <summary>
-    /// Tells a download in flight that the device's connection has ended, so it fails at once
-    /// instead of at its idle timeout or deadline (#1102). Called by the device on every move to a
+    /// Tells a download in flight that the device's connection has ended, so it fails within
+    /// about a second instead of at its idle timeout or deadline (#1102). Called by the device on every move to a
     /// state without a session. Cheap and non-blocking: it only completes a signal.
     /// </summary>
     internal void OnConnectionEnded()
@@ -2233,8 +2233,9 @@ internal sealed class SdCardOperations
     /// That deadline is enforced by this method itself, so it still applies when the transfer
     /// is parked in a call that cannot observe a cancellation token (#399).
     /// Also thrown, with <see cref="SdCardTransferStallReason.TransportClosed"/>, as soon as the
-    /// device's connection ends while the download runs (#1102): the transfer is then abandoned
-    /// as on a timeout, without waiting for either limit.
+    /// device's connection ends while the download runs (#1102): after a grace of about a second,
+    /// in which a transfer that already has its end-of-file marker can finish, the transfer is
+    /// abandoned as on a timeout, without waiting for either limit.
     /// </exception>
     /// <exception cref="SdCardBusyException">
     /// Thrown when the device is logging to the SD card, or an earlier download is still in
@@ -2872,6 +2873,14 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
+    /// How long a download waits for its worker after the device's connection ends, before it
+    /// gives the worker up (#1102). Twice the receiver's end-of-file confirmation window, so a
+    /// transfer that already has the marker finishes that confirmation, which a closing link
+    /// answers at once, and keeps the file.
+    /// </summary>
+    private static readonly TimeSpan ConnectionEndedGrace = SdCardFileReceiver.EndOfFileConfirmationWindow * 2;
+
+    /// <summary>
     /// Runs an SD download on a worker task and races it against a hard deadline, so neither
     /// the deadline nor the caller's cancellation depends on the transfer being somewhere it
     /// can observe a token (#399). On expiry the worker is abandoned rather than awaited. The
@@ -2990,10 +2999,21 @@ internal sealed class SdCardOperations
         {
             // The worker first: when it has already finished, its own outcome wins even if the
             // connection ended at the same moment.
-            var winner = await Task.WhenAny(
-                workerTask,
-                Task.Delay(hardDeadline, Clock, raceCts.Token),
-                connectionEnded.Task).ConfigureAwait(false);
+            var deadlineTask = Task.Delay(hardDeadline, Clock, raceCts.Token);
+            var winner = await Task.WhenAny(workerTask, deadlineTask, connectionEnded.Task).ConfigureAwait(false);
+
+            // A connection that ended gives the worker a short grace before it is given up on. A
+            // transfer that already has the end-of-file marker is only confirming nothing follows
+            // it, and the closing link is what answers that: given the moment, it completes with
+            // the whole file instead of losing it to the drop. A read parked on the dead link
+            // never returns, and the grace bounds the wait for it.
+            if (winner == connectionEnded.Task && !workerTask.IsCompleted)
+            {
+                winner = await Task.WhenAny(
+                    workerTask,
+                    deadlineTask,
+                    Task.Delay(ConnectionEndedGrace, Clock, raceCts.Token)).ConfigureAwait(false);
+            }
 
             // Only abandon when the worker is genuinely still running: WhenAny can hand back
             // the delay even though the worker completed at that same boundary, and awaiting

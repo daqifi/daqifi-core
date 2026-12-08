@@ -1149,7 +1149,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // it, and what the device does from here is unknown. See #940.
         _session.EndSessionOnConnectionEnd();
 
-        // And an SD download in flight fails now rather than at its idle timeout or deadline:
+        // And an SD download in flight fails within about a second rather than at its idle timeout or deadline:
         // nothing more of the file can arrive (#1102). Only a signal here; the download does the
         // rest on its own thread.
         _sdCardOperations?.OnConnectionEnded();

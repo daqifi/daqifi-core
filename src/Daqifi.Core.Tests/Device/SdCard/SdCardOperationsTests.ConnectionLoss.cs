@@ -1,8 +1,11 @@
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -163,6 +166,25 @@ public partial class SdCardOperationsTests
     }
 
     [Fact]
+    public async Task DownloadSdCardFileAsync_WhenTheConnectionClosesRightAfterTheEndOfFileMarker_KeepsTheFile()
+    {
+        // The whole file and its marker arrived; the link then dropped while the receiver was
+        // confirming that nothing follows the marker, and the read failed. A closing link answers
+        // that question, so the file is complete: the drop must not throw it away.
+        var transport = new DiscardingTransport();
+        var device = new DropAfterEndOfFileDevice(transport);
+        device.Connect();
+        using var destination = new MemoryStream();
+
+        var result = await device.DownloadSdCardFileAsync("data.bin", destination).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(device.Dropped, "the transport never reported the drop, so the test proves nothing.");
+        Assert.Equal(DeviceState.Lost, device.State);
+        Assert.Equal(4, result.SizeInBytes);
+        Assert.Equal("ABCD"u8.ToArray(), destination.ToArray());
+    }
+
+    [Fact]
     public async Task DownloadSdCardFileAsync_WithAnIdleTimeoutOption_FailsAfterThatWindow()
     {
         // #1102: the idle timeout is the caller's to set. The device's own window is far longer
@@ -235,5 +257,78 @@ public partial class SdCardOperationsTests
         var tempFile = await Assert.ThrowsAsync<ArgumentNullException>(
             () => device.DownloadSdCardFileAsync("data.bin", (IProgress<SdCardTransferProgress>?)null, null!, CancellationToken.None));
         Assert.Equal("options", tempFile.ParamName);
+    }
+
+    /// <summary>
+    /// A USB device on a real transport that sends a four-byte file and its end-of-file marker,
+    /// then, on the read that confirms nothing follows the marker, reports the link dropped and
+    /// fails the read a moment later, as a port that goes away does.
+    /// </summary>
+    private sealed class DropAfterEndOfFileDevice(DiscardingTransport transport) : DaqifiStreamingDevice("TestDevice", transport)
+    {
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+            => Task.FromResult<IReadOnlyList<string>>(["-1"]);
+
+        internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
+
+        internal override TimeSpan SdNoCardRecheckDelay => TimeSpan.Zero;
+
+        public override bool IsUsbConnection => true;
+
+        /// <summary>Whether the confirmation read got as far as reporting the drop.</summary>
+        public bool Dropped { get; private set; }
+
+        public override void Send<T>(IOutboundMessage<T> message)
+        {
+        }
+
+        protected override async Task ExecuteRawCaptureAsync(
+            Func<Stream, CancellationToken, Task> rawAction,
+            CancellationToken cancellationToken = default)
+        {
+            using var stream = new DropAfterFirstReadStream(Encoding.ASCII.GetBytes("ABCD__END_OF_FILE__"), () =>
+            {
+                Dropped = true;
+                transport.SimulateDrop();
+            });
+            await rawAction(stream, cancellationToken);
+        }
+
+        private sealed class DropAfterFirstReadStream(byte[] firstRead, Action drop) : Stream
+        {
+            private int _reads;
+
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position
+            {
+                get => throw new NotSupportedException();
+                set => throw new NotSupportedException();
+            }
+
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            {
+                if (_reads++ == 0)
+                {
+                    firstRead.CopyTo(buffer, offset);
+                    return firstRead.Length;
+                }
+
+                // The drop is reported first and the read fails after it, so the download sees
+                // the loss while the receiver is still confirming the marker.
+                drop();
+                await Task.Delay(TimeSpan.FromMilliseconds(100), CancellationToken.None);
+                throw new IOException("The port was closed.");
+            }
+
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        }
     }
 }
