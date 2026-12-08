@@ -526,6 +526,17 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink
     }
 
     /// <summary>
+    /// Takes the connection down as lost because the device's console stopped answering, through
+    /// the same path as any other detected drop (issue #1105). A no-op when no connection is up.
+    /// </summary>
+    /// <param name="reason">What went unanswered, for the exception attached to the loss.</param>
+    internal void ReportUnresponsive(string reason)
+    {
+        _watchdog.DeclareLost(new TransportNotConnectedException(
+            $"TCP transport ({ConnectionInfo}): {reason}; the connection is treated as lost."));
+    }
+
+    /// <summary>
     /// Tears down a connection that was detected as dropped and reports it as a loss.
     /// </summary>
     /// <param name="error">The condition that identified the drop.</param>

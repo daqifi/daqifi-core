@@ -226,6 +226,24 @@ internal sealed class TransportConnectionWatchdog : IDisposable
     }
 
     /// <summary>
+    /// Declares the armed connection lost at once, for a signal that is already conclusive on its
+    /// own: the device's console stopped answering its keep-alive (issue #1105).
+    /// </summary>
+    /// <param name="error">Why the connection is treated as lost.</param>
+    public void DeclareLost(Exception error)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+
+        var session = Volatile.Read(ref _armedSession);
+        if (session is null)
+        {
+            return;
+        }
+
+        SignalConnectionLost(session, error);
+    }
+
+    /// <summary>
     /// Records a successful read or write, clearing the current failure run.
     /// </summary>
     public void RecordSuccess()

@@ -46,6 +46,15 @@ internal interface IConsoleKeepAliveHost
     /// </summary>
     /// <returns><c>true</c> when the device answered.</returns>
     Task<bool> SendKeepAliveQueryAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Reports that the console stopped answering: <paramref name="missedReplies"/> keep-alives in
+    /// a row went out and got nothing back. The host takes the session down as lost, through the
+    /// path a transport drop takes, so the reconnect policy applies. Called without the operation
+    /// lock held.
+    /// </summary>
+    /// <param name="missedReplies">How many keep-alives in a row went unanswered.</param>
+    void ReportUnresponsive(int missedReplies);
 }
 
 /// <summary>
@@ -67,7 +76,12 @@ internal interface IConsoleKeepAliveHost
 /// The keep-alive takes the device's operation lock, so it never overlaps a stream start, an SD
 /// transfer, another text query or a <see cref="DaqifiDevice.RunExclusiveAsync(Func{CancellationToken, Task}, CancellationToken)"/>
 /// block. Under the lock it looks again, because the wait for the lock can have outlasted the
-/// quiet: a stream that started, or a command that went out, while it waited.
+/// quiet: a stream that started, a command that went out, or frames that arrived while it waited.
+/// </para>
+/// <para>
+/// <see cref="MissedRepliesBeforeLost"/> keep-alives in a row that go out and get no answer mean
+/// the console is gone even though the transport still accepts writes, and the session is
+/// reported lost through the path a transport drop takes.
 /// </para>
 /// </remarks>
 internal sealed class ConsoleKeepAlive
@@ -116,6 +130,15 @@ internal sealed class ConsoleKeepAlive
     }
 
     /// <summary>
+    /// How many keep-alives in a row may go unanswered before the session is reported lost.
+    /// </summary>
+    /// <remarks>
+    /// Two, not one: a single reply lost on a WiFi link is not a dead console, and at the default
+    /// 60 s interval two misses still report the loss well inside the firmware's 300 s window.
+    /// </remarks>
+    internal const int MissedRepliesBeforeLost = 2;
+
+    /// <summary>
     /// Starts a loop for the session that is up now, ending any loop that is still running.
     /// </summary>
     /// <param name="interval">
@@ -135,7 +158,11 @@ internal sealed class ConsoleKeepAlive
 
             var session = new CancellationTokenSource();
             _session = session;
-            _loop = RunAsync(interval, session.Token);
+
+            // On the default scheduler, whatever context the caller is on: Start runs inside a state
+            // change or a property setter, possibly on a UI thread, and a loop whose first step is
+            // posted back to a busy context would not start its timer until that context is free.
+            _loop = Task.Run(() => RunAsync(interval, session.Token), CancellationToken.None);
         }
     }
 
@@ -151,14 +178,12 @@ internal sealed class ConsoleKeepAlive
 
     private async Task RunAsync(TimeSpan interval, CancellationToken cancellationToken)
     {
-        // Off the caller's thread: Start runs inside a state change.
-        await Task.Yield();
-
         var clock = _host.Clock;
 
         // The start of the session counts as traffic: the connect itself just used the link.
         var quietSince = clock.GetTimestamp();
         var framesSeen = _host.InboundFrameCount;
+        var missedReplies = 0;
 
         try
         {
@@ -190,7 +215,19 @@ internal sealed class ConsoleKeepAlive
                     continue;
                 }
 
-                await SendOnceAsync(decidedAt, cancellationToken).ConfigureAwait(false);
+                var answered = await SendOnceAsync(decidedAt, framesSeen, cancellationToken).ConfigureAwait(false);
+                if (answered == true)
+                {
+                    missedReplies = 0;
+                }
+                else if (answered == false && ++missedReplies >= MissedRepliesBeforeLost)
+                {
+                    // Outside the lock: the loss runs the device's drop handling, and the
+                    // reconnect it starts tears the session down, which waits for that lock.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    ReportUnresponsive(missedReplies);
+                    missedReplies = 0;
+                }
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -199,22 +236,34 @@ internal sealed class ConsoleKeepAlive
         }
     }
 
-    private async Task SendOnceAsync(long decidedAt, CancellationToken cancellationToken)
+    /// <summary>
+    /// Sends one keep-alive under the operation lock, unless what made it due stopped being true
+    /// while it waited for the lock.
+    /// </summary>
+    /// <returns>
+    /// <c>true</c> when the device answered, <c>false</c> when it went out and got nothing back, and
+    /// <c>null</c> when it was not sent or failed in a way that says nothing about the console.
+    /// </returns>
+    private async Task<bool?> SendOnceAsync(long decidedAt, long framesSeen, CancellationToken cancellationToken)
     {
+        bool? answered = null;
         try
         {
             await _host.RunExclusiveAsync(
                 async ct =>
                 {
                     // The wait for the lock can be long — an SD download holds it for minutes —
-                    // and what was true when this was decided may not be now.
-                    if (!_host.KeepAliveAllowed || _host.LastSendTimestamp > decidedAt)
+                    // and what was true when this was decided may not be now: a stream started, a
+                    // command went out, or a stream another session runs sent frames.
+                    if (!_host.KeepAliveAllowed
+                        || _host.LastSendTimestamp > decidedAt
+                        || _host.InboundFrameCount != framesSeen)
                     {
                         return;
                     }
 
-                    var answered = await _host.SendKeepAliveQueryAsync(ct).ConfigureAwait(false);
-                    if (!answered)
+                    answered = await _host.SendKeepAliveQueryAsync(ct).ConfigureAwait(false);
+                    if (answered == false)
                     {
                         SafeLog(() => _host.Logger.LogWarning(
                             "[KeepAlive] Device '{DeviceName}' did not answer the console keep-alive.",
@@ -236,6 +285,31 @@ internal sealed class ConsoleKeepAlive
             SafeLog(() => _host.Logger.LogDebug(
                 ex,
                 "[KeepAlive] Console keep-alive for device '{DeviceName}' failed.",
+                _host.Name));
+            return null;
+        }
+
+        return answered;
+    }
+
+    private void ReportUnresponsive(int missedReplies)
+    {
+        SafeLog(() => _host.Logger.LogWarning(
+            "[KeepAlive] Device '{DeviceName}' did not answer {MissedReplies} console keep-alives in a row; reporting the connection lost.",
+            _host.Name,
+            missedReplies));
+
+        try
+        {
+            _host.ReportUnresponsive(missedReplies);
+        }
+        catch (Exception ex)
+        {
+            // The drop handling isolates its own subscribers; anything else that escapes it must
+            // not end the loop, which the state change it caused stops anyway.
+            SafeLog(() => _host.Logger.LogDebug(
+                ex,
+                "[KeepAlive] Reporting device '{DeviceName}' unresponsive failed.",
                 _host.Name));
         }
     }

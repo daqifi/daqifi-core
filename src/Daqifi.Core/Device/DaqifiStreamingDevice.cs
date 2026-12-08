@@ -1789,8 +1789,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// so it never runs during a stream start, an SD card transfer, another text query or an
     /// exclusive block; one that falls due during any of these waits for it to end. None is sent
     /// while streaming (the stream keeps the console alive), while frames arrive, or while the
-    /// device is being initialized. A keep-alive that gets no answer is logged and nothing else;
-    /// a link that is really gone is reported by the transport, on <see cref="DeviceState.Lost"/>.
+    /// device is being initialized. A keep-alive that gets no answer is logged; two in a row on a
+    /// TCP transport mean the console is gone, and the session is reported as
+    /// <see cref="DeviceState.Lost"/> the way a transport drop is, so <see cref="DaqifiDevice.ReconnectOptions"/>
+    /// applies.
     /// </para>
     /// <para>
     /// Each session has its own keep-alive. It stops when the session ends, by
@@ -1880,6 +1882,21 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
         return lines.Count > 0;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Handed to the transport rather than applied to the device's state here, so the loss takes the
+    /// path every other detected drop takes: once per connection, never applied to a connection
+    /// that replaced it, the socket closed, then <see cref="DeviceState.Lost"/> and the reconnect
+    /// policy. Only a TCP transport has a console that times out; on any other this does nothing.
+    /// </remarks>
+    void IConsoleKeepAliveHost.ReportUnresponsive(int missedReplies)
+    {
+        if (Transport is TcpStreamTransport tcp)
+        {
+            tcp.ReportUnresponsive($"the device did not answer {missedReplies} console keep-alives in a row");
+        }
     }
 
     #endregion

@@ -201,6 +201,19 @@ public class DaqifiStreamingDeviceKeepAliveTests
     }
 
     [Fact]
+    public async Task AnUnresponsiveConsole_OnATransportWithNoConsoleTimeout_LeavesTheSessionUp()
+    {
+        var (device, _, _) = await ConnectedAsync();
+        using (device)
+        {
+            ((Daqifi.Core.Device.Internal.IConsoleKeepAliveHost)device).ReportUnresponsive(2);
+
+            Assert.Equal(DeviceState.Connected, device.State);
+            Assert.True(device.ConsoleKeepAlive.IsRunning);
+        }
+    }
+
+    [Fact]
     public async Task OnAnUnconnectedDevice_SettingTheIntervalStartsNothing()
     {
         using var device = new KeepAliveDevice(new Wire());

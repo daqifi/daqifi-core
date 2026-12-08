@@ -280,18 +280,155 @@ public class ConsoleKeepAliveTests
     }
 
     [Fact]
-    public async Task AnUnansweredKeepAlive_IsLoggedAndTheLoopCarriesOn()
+    public async Task OneMissedReply_IsLoggedOnly_AndAnAnswerResetsTheCount()
     {
-        var host = new FakeHost { Answered = false };
+        // Misses at 1, 3 and 5, answers between them: never two in a row.
+        var host = new FakeHost { Answers = number => number % 2 == 0 };
         var keepAlive = new ConsoleKeepAlive(host);
 
         keepAlive.Start(Interval);
         await host.LoopHasLooked;
 
+        await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(6), Slice);
+        await FakeClockPump.ForAsync(host.Clock, Interval, Slice);
+
+        Assert.Contains(host.Logger.Warnings, w => w.Contains("did not answer the console keep-alive", StringComparison.Ordinal));
+        Assert.Empty(host.Reports);
+        Assert.True(keepAlive.IsRunning);
+        keepAlive.Stop();
+    }
+
+    [Fact]
+    public async Task MissedRepliesInARow_ReportTheConsoleUnresponsive_OutsideTheLock()
+    {
+        var host = new FakeHost { Answers = _ => false };
+        var keepAlive = new ConsoleKeepAlive(host);
+
+        keepAlive.Start(Interval);
+        await host.LoopHasLooked;
+
+        await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(1), Slice);
+        await WaitUntil.ThatAsync(() => host.ExclusiveRuns == 1 && host.Lock.CurrentCount == 1, "the first keep-alive to finish");
+        Assert.Empty(host.Reports);
+
+        await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(2), Slice);
+        await WaitUntil.ThatAsync(() => !host.Reports.IsEmpty, "the second miss in a row to be reported");
+
+        Assert.Equal([ConsoleKeepAlive.MissedRepliesBeforeLost], host.Reports);
+        Assert.False(host.ReportedUnderTheLock);
+        keepAlive.Stop();
+    }
+
+    [Fact]
+    public async Task AFailedKeepAlive_IsNotCountedAsAMissedReply()
+    {
+        // A query that throws (the session going away) says nothing about the console.
+        var host = new FakeHost { QueryFailure = new InvalidOperationException("shutting down") };
+        var keepAlive = new ConsoleKeepAlive(host);
+
+        keepAlive.Start(Interval);
+        await host.LoopHasLooked;
+
+        try
+        {
+            await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(3), Slice);
+            await FakeClockPump.ForAsync(host.Clock, Slice * 5, Slice);
+
+            Assert.Empty(host.Reports);
+        }
+        finally
+        {
+            keepAlive.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task AStoppedLoop_DoesNotReportItsLastMiss()
+    {
+        // The session ended while the second unanswered keep-alive was out: it is not this loop's to
+        // report, and the session that follows must not be taken down for it.
+        ConsoleKeepAlive? keepAlive = null;
+        var host = new FakeHost
+        {
+            Answers = number =>
+            {
+                if (number == 2)
+                {
+                    keepAlive!.Stop();
+                }
+
+                return false;
+            }
+        };
+        keepAlive = new ConsoleKeepAlive(host);
+
+        keepAlive.Start(Interval);
+        await host.LoopHasLooked;
         await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(2), Slice);
 
-        Assert.Contains(host.Logger.Warnings, w => w.Contains("did not answer", StringComparison.Ordinal));
+        await keepAlive.Loop.WaitAsync(FakeClockPump.DefaultRealTimeBound);
+        Assert.Empty(host.Reports);
+    }
+
+    [Fact]
+    public async Task FramesThatArriveWhileTheKeepAliveWaitsForTheLock_DropIt()
+    {
+        // An observe session's frames arrive with IsStreaming false. The keep-alive was due before
+        // they started, but by the time it gets the lock a stream is flowing.
+        var host = new FakeHost();
+        var keepAlive = new ConsoleKeepAlive(host);
+        await host.Lock.WaitAsync();
+
+        keepAlive.Start(Interval);
+        await host.LoopHasLooked;
+        await FakeClockPump.ForAsync(host.Clock, Interval + Slice, Slice);
+        await WaitUntil.ThatAsync(() => host.ExclusiveRequests == 1, "the keep-alive to ask for the lock");
+
+        Interlocked.Increment(ref host.Frames);
+        host.Lock.Release();
+        await WaitUntil.ThatAsync(() => host.ExclusiveRuns == 1, "the keep-alive to get the lock");
+
+        Assert.Empty(host.Queries);
         keepAlive.Stop();
+    }
+
+    [Fact]
+    public async Task Start_FromABlockedSynchronizationContext_StillSendsTheKeepAlive()
+    {
+        // Start runs from a state change or the interval setter, possibly on a UI thread. Nothing
+        // the loop needs may be posted back to that thread's context.
+        var host = new FakeHost();
+        var keepAlive = new ConsoleKeepAlive(host);
+        var blocked = new NeverRunsContext();
+
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(blocked);
+        try
+        {
+            keepAlive.Start(Interval);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+
+        await host.LoopHasLooked.WaitAsync(FakeClockPump.DefaultRealTimeBound);
+        await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(1), Slice);
+
+        Assert.Equal(0, blocked.Posts);
+        keepAlive.Stop();
+    }
+
+    /// <summary>A context that queues everything posted to it and never runs any of it.</summary>
+    private sealed class NeverRunsContext : SynchronizationContext
+    {
+        private int _posts;
+
+        public int Posts => Volatile.Read(ref _posts);
+
+        public override void Post(SendOrPostCallback d, object? state) => Interlocked.Increment(ref _posts);
+
+        public override void Send(SendOrPostCallback d, object? state) => Interlocked.Increment(ref _posts);
     }
 
     [Theory]
@@ -357,7 +494,10 @@ public class ConsoleKeepAliveTests
 
         public volatile bool Allowed = true;
 
-        public bool Answered { get; init; } = true;
+        /// <summary>Whether the query with this number (from 1) is answered.</summary>
+        public Func<int, bool> Answers { get; init; } = _ => true;
+
+        public ConcurrentQueue<int> Reports { get; } = new();
 
         public bool QueryBlocksUntilCancelled { get; init; }
 
@@ -428,6 +568,18 @@ public class ConsoleKeepAliveTests
             }
         }
 
+        void IConsoleKeepAliveHost.ReportUnresponsive(int missedReplies)
+        {
+            if (Lock.CurrentCount == 0)
+            {
+                ReportedUnderTheLock = true;
+            }
+
+            Reports.Enqueue(missedReplies);
+        }
+
+        public volatile bool ReportedUnderTheLock;
+
         async Task IConsoleKeepAliveHost.RunExclusiveAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _exclusiveRequests);
@@ -475,7 +627,7 @@ public class ConsoleKeepAliveTests
                 }
             }
 
-            return Answered;
+            return Answers(count);
         }
     }
 

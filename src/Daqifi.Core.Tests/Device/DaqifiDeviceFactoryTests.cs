@@ -650,6 +650,24 @@ public class DaqifiDeviceFactoryTests
     }
 
     [Fact]
+    public async Task AnUnresponsiveConsole_OverTcp_IsReportedLostLikeADrop()
+    {
+        // The keep-alive's verdict goes through the transport's drop path: the socket is closed and
+        // the device reports Lost, so the reconnect policy applies.
+        await WithLoopbackListenerAsync(async port =>
+        {
+            await using var device = await DaqifiDeviceFactory.ConnectTcpAsync(IPAddress.Loopback, port, BareConnect);
+            Assert.True(device.ConsoleKeepAlive.IsRunning);
+
+            ((Daqifi.Core.Device.Internal.IConsoleKeepAliveHost)device).ReportUnresponsive(2);
+
+            Assert.Equal(DeviceState.Lost, device.State);
+            Assert.False(device.IsConnected);
+            Assert.False(device.ConsoleKeepAlive.IsRunning);
+        });
+    }
+
+    [Fact]
     public async Task ConnectTcpAsync_NegativeKeepAliveInterval_Throws()
     {
         await WithLoopbackListenerAsync(async port =>
