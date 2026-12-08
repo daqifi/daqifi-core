@@ -989,9 +989,12 @@ public partial class SdCardOperationsCollaboratorTests
         var start = ops.StartSdCardLoggingAsync("session.bin", cancellationToken: cts.Token);
         host.EnqueueResponse("1024");
 
+        // The start stops the live stream itself before it reads the error queue (#1086); what
+        // matters is that this call adds no stop of its own.
+        var sentByStart = host.Calls.Count;
         await ops.SetSdCardMinimumFreeSpaceAsync(1024);
 
-        Assert.DoesNotContain("send:SYSTem:StopStreamData", host.Calls);
+        Assert.DoesNotContain("send:SYSTem:StopStreamData", host.Calls.Skip(sentByStart));
 
         await cts.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start);
@@ -1660,8 +1663,11 @@ public partial class SdCardOperationsCollaboratorTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => ops.StartSdCardLoggingAsync("data.bin", cancellationToken: cts.Token));
 
+        // The start stops the live stream itself before it reads the error queue (#1086).
         Assert.Equal(
-            new[] { "send:" + DisableLan }.Concat(StopSequence).Append("send:SYSTem:StartStreamData 100"),
+            new[] { "send:" + StopStreaming, "drain", "send:" + DisableLan }
+                .Concat(StopSequence)
+                .Append("send:SYSTem:StartStreamData 100"),
             host.Calls);
         Assert.Equal(1, host.StartStreamingCallCount);
         Assert.True(host.IsStreaming);

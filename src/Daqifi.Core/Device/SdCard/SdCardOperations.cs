@@ -100,6 +100,12 @@ internal sealed class SdCardOperations
     private static readonly TimeSpan SdLogStartErrorReplyTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
+    /// How many times an SD log start reads the error queue, before and after the start, when a
+    /// read gets no reply or stops before "No error".
+    /// </summary>
+    private const int SdLogStartQueueReadAttempts = 2;
+
+    /// <summary>
     /// Firmware status text for a missing card. Not SCPI-shaped, so
     /// <see cref="ScpiResponseClassifier.IsErrorResponseLine"/> is what classifies it and this
     /// is the substring both <see cref="GetSdCardListError"/> and
@@ -1615,9 +1621,9 @@ internal sealed class SdCardOperations
     /// <remarks>
     /// <para>
     /// The device answers none of the commands that start a log, so whether it refused is read
-    /// from its error queue: emptied before the first command, read again once the start has gone
-    /// out (issue #1086). Any entry there fails the start, through the same cleanup as a failed
-    /// send.
+    /// from its error queue: emptied before the first command (after stopping a live stream), read
+    /// again once the start has gone out (issue #1086). Any entry there, or a queue that cannot be
+    /// read to "No error", fails the start through the same cleanup as a failed send.
     /// </para>
     /// <para>
     /// The digital port enable is set from Core's record of the digital channels before the start
@@ -1628,6 +1634,7 @@ internal sealed class SdCardOperations
     /// <exception cref="SdCardRequiresUsbException">Thrown when the device is not connected over USB/serial.</exception>
     /// <exception cref="SdCardBusyException">Thrown when an SD log is already starting, recording or stopping.</exception>
     /// <exception cref="SdCardLogStartRefusedException">Thrown when the device queued an error for the start.</exception>
+    /// <exception cref="DeviceCommandFailedException">Thrown when the start could not be confirmed from the error queue.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
     internal async Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default)
     {
@@ -1689,12 +1696,22 @@ internal sealed class SdCardOperations
         SdCardRecording recording;
         try
         {
-            // Empty the error queue first, so what it holds after the start came from the start
-            // and not from an earlier command (issue #1086). Not while a live stream runs: a text
-            // exchange would misframe its frames. Best effort, like the reads around an SD:GET.
-            if (!wasLiveStreaming)
+            // A live stream is stopped first, so the queue can be read: a text exchange during
+            // it would misframe its frames. The SD start would stop it anyway, and a start that
+            // fails resumes it (RestoreStreamingIfNeeded below).
+            if (wasLiveStreaming)
             {
-                await ReadErrorQueueAsync(cancellationToken).ConfigureAwait(false);
+                _host.SendStreamStop();
+            }
+
+            // Empty the error queue, so what it holds after the start came from the start and not
+            // from an earlier command (issue #1086). Asked again when a reply goes missing.
+            for (var attempt = 0; attempt < SdLogStartQueueReadAttempts; attempt++)
+            {
+                if (await ReadErrorQueueAsync(cancellationToken).ConfigureAwait(false) is { ReachedEmpty: true })
+                {
+                    break;
+                }
             }
 
             // SD card and LAN share the SPI bus on the hardware, so LAN must be
@@ -1719,7 +1736,7 @@ internal sealed class SdCardOperations
             // port when the port enable is on, and keeps that enable from whatever session set it
             // last, so it is set here from Core's own record (issue #1100). Not when the device
             // has described no digital channel: there is nothing to set it from.
-            var (analogChannels, digitalChannels, hasDigitalChannels) = RecordedChannels();
+            var (_, digitalChannels, hasDigitalChannels) = RecordedChannels();
             if (hasDigitalChannels)
             {
                 _host.Send(digitalChannels.Length > 0
@@ -1728,29 +1745,25 @@ internal sealed class SdCardOperations
                 await Task.Delay(SdLogStartCommandSpacing, Clock, cancellationToken).ConfigureAwait(false);
             }
 
-            recording = new SdCardRecording(logFileName, format)
-            {
-                AnalogChannelNumbers = analogChannels,
-                DigitalChannelNumbers = digitalChannels,
-            };
-
             // Checked here, once the stream is routed to the card in its format and channel set:
             // that is the configuration the device checks the rate against. A rate inherited
             // from a faster USB stream would otherwise be refused, and nothing recorded.
             await _host.LowerInheritedStreamingFrequencyAsync(cancellationToken).ConfigureAwait(false);
 
+            var startCommand = ScpiMessageProducer.StartStreaming(_host.SampleRateHz).Data;
             _host.StartSdCardLogStream(_host.SampleRateHz);
 
-            // None of the commands above is answered, so a refusal shows only in the error queue.
-            // The device holds the reply until it has finished the start, which waits for the card,
-            // hence the long first wait. A read that fails or gets no reply cannot tell either way
-            // and leaves the start standing, as it stood before this check existed.
-            var drain = await ReadErrorQueueAsync(SdLogStartErrorReplyTimeout, cancellationToken)
-                .ConfigureAwait(false);
-            if (drain is { } read && read.Entries.Count > 0)
+            // Read once the start is recorded: from here a channel change is refused, so this is
+            // the set the device started with, including any change that went out before the start
+            // (issue #1100).
+            var (analogChannels, recordedDigital, _) = RecordedChannels();
+            recording = new SdCardRecording(logFileName, format)
             {
-                throw new SdCardLogStartRefusedException(logFileName, read.Entries);
-            }
+                AnalogChannelNumbers = analogChannels,
+                DigitalChannelNumbers = recordedDigital,
+            };
+
+            await ConfirmLogStartAsync(logFileName, startCommand, cancellationToken).ConfigureAwait(false);
 
             // From the mode this start claimed. Nothing else leaves LogStarting — a stop is refused
             // on it and the cleanup below is this start's own — so this cannot miss.
@@ -1783,6 +1796,43 @@ internal sealed class SdCardOperations
         }
 
         return recording;
+    }
+
+    /// <summary>
+    /// Reads the error queue after an SD log start and throws unless it confirms the start: it
+    /// reached "No error" with nothing queued (issue #1086).
+    /// </summary>
+    /// <remarks>
+    /// None of the start's commands is answered, so a refusal shows only in the queue. The device
+    /// holds the reply until it has finished the start, which waits for the card, hence the long
+    /// wait for each first reply. A read that gets no reply, or stops before "No error", is asked
+    /// again; a start that still cannot be confirmed is not reported as a recording.
+    /// </remarks>
+    /// <exception cref="SdCardLogStartRefusedException">The device queued an error.</exception>
+    /// <exception cref="DeviceCommandFailedException">The queue could not be read to "No error".</exception>
+    private async Task ConfirmLogStartAsync(string logFileName, string startCommand, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; attempt < SdLogStartQueueReadAttempts; attempt++)
+        {
+            var drain = await ReadErrorQueueAsync(SdLogStartErrorReplyTimeout, cancellationToken)
+                .ConfigureAwait(false);
+            if (drain is not { } read)
+            {
+                continue;
+            }
+
+            if (read.Entries.Count > 0)
+            {
+                throw new SdCardLogStartRefusedException(logFileName, read.Entries);
+            }
+
+            if (read.ReachedEmpty)
+            {
+                return;
+            }
+        }
+
+        throw DeviceCommandFailedException.Unconfirmed(startCommand, null);
     }
 
     /// <summary>

@@ -249,8 +249,11 @@ public interface ISdCardOperations
     /// The device does not answer the commands that start a log, so Core reads the device's error
     /// queue once the start has gone out. When the device refused the start, the start throws
     /// <see cref="SdCardLogStartRefusedException"/>, puts the device back as it was, and leaves
-    /// <see cref="DaqifiStreamingDevice.IsLoggingToSdCard"/> <c>false</c>. A successful start
-    /// therefore returns only once the device has finished starting, which waits for the card.
+    /// <see cref="DaqifiStreamingDevice.IsLoggingToSdCard"/> <c>false</c>. A start the queue cannot
+    /// confirm (the device does not answer the read) is ended the same way and throws
+    /// <see cref="DeviceCommandFailedException"/>. A successful start therefore returns only once
+    /// the device has finished starting, which waits for the card. A live stream running when the
+    /// start is called is stopped first; a start that fails resumes it.
     /// </para>
     /// <para>
     /// This method does not perform a free-space pre-flight. To warn the user about a near-full card
@@ -281,6 +284,10 @@ public interface ISdCardOperations
     /// Thrown when the device refused the start, for example because no card is ready, the sample
     /// rate is more than the card can take, or the file name is already on the card. Nothing is
     /// recorded.
+    /// </exception>
+    /// <exception cref="DeviceCommandFailedException">
+    /// Thrown when the device did not answer the error-queue read after the start, so the start
+    /// could not be confirmed. Core stops the log, so nothing is recorded.
     /// </exception>
     Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default);
 

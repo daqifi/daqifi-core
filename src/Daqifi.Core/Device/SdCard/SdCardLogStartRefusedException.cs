@@ -26,10 +26,10 @@ namespace Daqifi.Core.Device.SdCard;
 /// <para>
 /// <see cref="DaqifiDeviceException.RawDeviceResponse"/> holds every entry read from the queue
 /// after the start, oldest first, and <see cref="SdCardOperationException.LastScpiError"/> the
-/// newest of them. When Core could not empty the queue before the start (a live stream was
-/// running, or the device did not answer), an entry left from an earlier command can be among
-/// them. The start is refused all the same: a start that may have failed is not reported as a
-/// recording.
+/// newest of them. Core empties the queue before the start (stopping a live stream first), so
+/// they come from the start. Only when the device twice failed to answer that first read can an
+/// entry left from an earlier command be among them; the start is refused all the same, since a
+/// start that may have failed is not reported as a recording.
 /// </para>
 /// </remarks>
 public class SdCardLogStartRefusedException : SdCardOperationException
