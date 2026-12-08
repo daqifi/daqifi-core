@@ -167,7 +167,8 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
     /// Answers a text exchange the way the firmware would: the query still goes into
     /// <see cref="Sent"/> (so the tests can assert what reached the wire), and the reply comes from
     /// <see cref="AnalogOutputReadbacks"/>. A channel with no canned answer replies with nothing,
-    /// which is a device that ignored the query rather than one that answered zero.
+    /// which is a device that ignored the query rather than one that answered zero. A
+    /// <c>SYSTem:ERRor?</c> sent with the readback (#991) gets an empty queue's reply.
     /// </summary>
     protected override Task<IReadOnlyList<string>> ExecuteTextCommandAsync(
         Action setupAction,
@@ -179,15 +180,20 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var sentBefore = _sent.Count;
         setupAction();
 
-        var query = Sent.LastOrDefault() ?? string.Empty;
+        // What this exchange sent, not just its last command: the readback goes out followed by
+        // the SYSTem:ERRor? that confirms it.
+        var exchange = Sent.Skip(sentBefore).ToList();
         const string readbackPrefix = "SOURce:VOLTage:LEVel? ";
-        if (query.StartsWith(readbackPrefix, StringComparison.Ordinal)
+        var query = exchange.FirstOrDefault(q => q.StartsWith(readbackPrefix, StringComparison.Ordinal));
+        if (query != null
             && int.TryParse(query[readbackPrefix.Length..], out var channel)
             && AnalogOutputReadbacks.TryGetValue(channel, out var answer))
         {
-            return Task.FromResult<IReadOnlyList<string>>(new[] { answer });
+            return Task.FromResult<IReadOnlyList<string>>(
+                exchange.Contains("SYSTem:ERRor?") ? new[] { answer, "0,\"No error\"" } : new[] { answer });
         }
 
         return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());

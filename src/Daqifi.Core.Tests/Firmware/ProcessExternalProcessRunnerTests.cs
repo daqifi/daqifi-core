@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Threading.Channels;
@@ -273,15 +274,15 @@ public class ProcessExternalProcessRunnerTests
             return;
         }
 
-        // The real Windows family from issue #845: a launcher starts a worker, publishes its
-        // process id and exits, and the worker keeps the inherited output pipes open. The run
-        // cannot drain them, so it times out, kills the job object, and the worker must die with
-        // it - even though the process the runner started is long gone.
+        // The real Windows family from issue #845: a .cmd launcher starts a worker and exits,
+        // and the worker keeps the inherited output pipes open. The run cannot drain them, so it
+        // times out, kills the job object, and the worker must die with it - even though the
+        // process the runner started is long gone.
         using var family = new ScriptedWindowsProcessFamily(RealProcessSetUpBound, RealProcessLifetime);
 
         var result = await new ProcessExternalProcessRunner(family).RunAsync(new ExternalProcessRequest
         {
-            FileName = "powershell.exe",
+            FileName = "cmd.exe",
             Arguments = family.LauncherArguments,
 
             // Only the drain of the pipes the worker holds has to fit inside this, because the
@@ -292,7 +293,7 @@ public class ProcessExternalProcessRunnerTests
 
         Assert.Equal(0, result.ExitCode);
         Assert.True(result.TimedOut, "the surviving worker holds the pipes, so the run cannot drain them");
-        await family.AssertTheWorkerWasTerminatedAsync();
+        family.AssertTheWorkerWasTerminated();
     }
 
     private static ProcessExternalProcessRunner NewRunner(IProcessHandle handle) =>
@@ -440,74 +441,67 @@ public class ProcessExternalProcessRunnerTests
     }
 
     /// <summary>
-    /// A real Windows process family for the launcher-exits-first case: a <c>powershell.exe</c>
-    /// launcher that starts a <c>cmd.exe</c> worker, publishes the worker's process id and
-    /// exits, leaving the worker holding the output pipes it inherited.
+    /// A real Windows process family for the launcher-exits-first case: a <c>.cmd</c> launcher
+    /// that starts a worker with <c>start /b</c> and exits, leaving the worker holding the output
+    /// pipes it inherited - the shape of the WiFi flash tool itself.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// It is also the runner's process factory, which is what makes the case deterministic. The
-    /// runner arms the request timeout only once <see cref="Start"/> has returned, so holding
-    /// Start until the family is in position charges none of powershell's startup, and none of
-    /// <c>Start-Process</c>, to that timeout.
+    /// It is also the runner's process factory, which is what keeps the request timeout out of
+    /// the set-up. The runner arms that timeout only once <see cref="Start"/> has returned, so
+    /// holding Start until the family is in position charges none of the family's startup to it.
     /// </para>
     /// <para>
-    /// The earlier version of this case read the worker's id from the launcher's stdout inside a
-    /// five-second timeout, and failed roughly one Windows run in three: startup plus
-    /// <c>Start-Process</c> can exceed five seconds on a loaded runner, so the launcher was
-    /// killed before it ever reported the id and the assertion saw an empty collection. Nothing
-    /// here races a timeout: the id travels through a file this class polls, and the launcher's
-    /// exit is observed on the handle.
+    /// The family is built from <c>cmd.exe</c> alone. It used to be a <c>powershell.exe</c>
+    /// launcher, and on a loaded runner that cold start was the only multi-second step in the
+    /// case: measured on windows-latest (4 logical processors, 24 busy threads), the first
+    /// <c>powershell.exe</c> took 3.4-4.6 s to run an empty script, while this whole family -
+    /// launcher exited, worker running and holding its lock - was in position in 0.15-0.19 s.
+    /// Under the full suite one such start ran past the 30 s set-up bound (issue #1125).
+    /// </para>
+    /// <para>
+    /// <c>cmd.exe</c> cannot report a child's process id, so the worker is tracked through a
+    /// lock file instead: it holds the file open for as long as it runs. A file nobody else can
+    /// open exclusively means the worker is alive; one that opens means every process that held
+    /// it is gone. That is also a stricter end check than a single process id was, because both
+    /// the worker shell and the <c>ping</c> it runs hold the file.
     /// </para>
     /// <para>
     /// Holding Start is safe because nothing in this family writes to the redirected output -
-    /// the launcher prints nothing and the worker's own output goes to <c>nul</c> - so no pipe
-    /// can fill while the runner's readers have not started yet.
+    /// every line of the scripts is <c>@</c>-prefixed and <c>ping</c>'s output goes to the lock
+    /// file - so no pipe can fill while the runner's readers have not started yet.
     /// </para>
     /// </remarks>
     private sealed class ScriptedWindowsProcessFamily : IProcessHandleFactory, IDisposable
     {
-        private readonly string _script = NewTempFilePath("ps1");
-        private readonly string _workerIdFile = NewTempFilePath("pid");
-        private readonly string _failureFile = NewTempFilePath("err");
+        private readonly string _launcher = NewTempFilePath("cmd");
+        private readonly string _worker = NewTempFilePath("cmd");
+        private readonly string _lock = NewTempFilePath("lock");
         private readonly TimeSpan _bound;
-        private int? _workerId;
+        private bool _started;
 
         internal ScriptedWindowsProcessFamily(TimeSpan bound, TimeSpan workerLifetime)
         {
             _bound = bound;
-            var staging = _workerIdFile + ".staging";
             File.WriteAllText(
-                _script,
-                $$"""
-                  $ErrorActionPreference = 'Stop'
-                  try {
-                      $worker = Start-Process -FilePath cmd.exe -NoNewWindow -PassThru `
-                          -ArgumentList '/d /c ping -n {{workerLifetime.TotalSeconds:F0}} 127.0.0.1 > nul'
-                      Set-Content -LiteralPath '{{staging}}' -Value $worker.Id -Encoding ascii
-                      Move-Item -LiteralPath '{{staging}}' -Destination '{{_workerIdFile}}'
-                  }
-                  catch {
-                      Set-Content -LiteralPath '{{_failureFile}}' -Value $_.Exception.ToString() -Encoding ascii
-                      exit 1
-                  }
-                  """);
+                _worker,
+                $"@ping -n {workerLifetime.TotalSeconds:F0} 127.0.0.1 > \"{_lock}\"\r\n");
+            File.WriteAllText(_launcher, $"@start \"\" /b cmd.exe /d /c \"{_worker}\"\r\n");
         }
 
-        /// <summary>Gets the arguments that run the launcher script.</summary>
-        internal string LauncherArguments =>
-            $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{_script}\"";
+        /// <summary>Gets the <c>cmd.exe</c> arguments that run the launcher.</summary>
+        internal string LauncherArguments => $"/d /c \"{_launcher}\"";
 
         /// <summary>
-        /// Starts the launcher and returns only once it has published its worker's process id
-        /// and exited, with the worker still running.
+        /// Starts the launcher and returns only once it has exited with its worker still running.
         /// </summary>
         public IProcessHandle Start(ExternalProcessRequest request)
         {
             var launcher = SystemProcessHandleFactory.Instance.Start(request);
             try
             {
-                _workerId = WaitUntilTheWorkerOutlivesItsLauncher(launcher);
+                WaitUntilTheWorkerOutlivesItsLauncher(launcher);
+                _started = true;
                 return launcher;
             }
             catch
@@ -518,96 +512,123 @@ public class ProcessExternalProcessRunnerTests
         }
 
         /// <summary>Asserts that the worker did not survive the run.</summary>
-        internal async Task AssertTheWorkerWasTerminatedAsync()
+        internal void AssertTheWorkerWasTerminated()
         {
-            var id = _workerId ?? throw new InvalidOperationException("The launcher was never started.");
+            if (!_started)
+            {
+                throw new InvalidOperationException("The launcher was never started.");
+            }
 
-            try
+            // Terminating a job does not wait for its processes to be gone, so give the
+            // operating system a moment to close their handles. The state is read before the
+            // deadline is, so a slow poll can only ever pass late, never fail early.
+            var waited = Stopwatch.StartNew();
+            while (IsTheWorkerRunning())
             {
-                using var worker = Process.GetProcessById(id);
-                await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            }
-            catch (ArgumentException)
-            {
-                // The terminated worker has already left the process table.
-            }
-            catch (TimeoutException)
-            {
-                Assert.Fail(
-                    $"worker {id} outlived the run. A worker whose launcher has already exited " +
-                    "is exactly what the job object is there to kill.");
+                if (waited.Elapsed > TimeSpan.FromSeconds(10))
+                {
+                    Assert.Fail(
+                        "the worker outlived the run - its lock file is still held. A worker whose " +
+                        "launcher has already exited is exactly what the job object is there to kill.");
+                }
+
+                Thread.Sleep(25);
             }
         }
 
         public void Dispose()
         {
-            if (_workerId is { } id)
-            {
-                try
-                {
-                    using var worker = Process.GetProcessById(id);
-                    if (!worker.HasExited)
-                    {
-                        worker.Kill(entireProcessTree: true);
-                    }
-                }
-                catch (ArgumentException)
-                {
-                    // Already gone, which is the expected outcome.
-                }
-                catch (InvalidOperationException)
-                {
-                    // Exited between the test and this check.
-                }
-            }
-
-            Delete(_script);
-            Delete(_workerIdFile);
-            Delete(_workerIdFile + ".staging");
-            Delete(_failureFile);
+            // No process is killed here: the runner's handle terminates the job when it is
+            // disposed, on every path, and a worker that survives that is the failure the case
+            // reports. A survivor only holds the lock file, and ends on its own after its lifetime.
+            Delete(_launcher);
+            Delete(_worker);
+            Delete(_lock);
         }
 
-        private int WaitUntilTheWorkerOutlivesItsLauncher(IProcessHandle launcher)
+        private void WaitUntilTheWorkerOutlivesItsLauncher(IProcessHandle launcher)
         {
             var waited = Stopwatch.StartNew();
-            int? workerId = null;
+            TimeSpan? launcherExited = null;
+            TimeSpan? workerRunning = null;
 
-            while (waited.Elapsed < _bound)
+            while (true)
             {
-                workerId ??= ReadWorkerId();
-                if (workerId is { } id && launcher.HasExited)
-                {
-                    Assert.False(
-                        HasExited(id),
-                        $"worker {id} did not outlive its launcher, so the case would prove nothing");
+                launcherExited ??= launcher.HasExited ? waited.Elapsed : null;
+                workerRunning ??= IsTheWorkerRunning() ? waited.Elapsed : null;
 
-                    return id;
+                if (launcherExited is not null && File.Exists(_lock))
+                {
+                    // The worker creates the file by opening it, and holds it from then on, so a
+                    // file that exists but is not held belongs to a worker that is already gone.
+                    if (!IsTheWorkerRunning())
+                    {
+                        Assert.Fail(
+                            "the worker did not outlive its launcher, so the case would prove nothing. " +
+                            Describe(launcher, launcherExited, workerRunning));
+                    }
+
+                    return;
+                }
+
+                if (waited.Elapsed >= _bound)
+                {
+                    throw new TimeoutException(
+                        $"The launcher did not start a worker and exit within {_bound.TotalSeconds:F0} s. " +
+                        Describe(launcher, launcherExited, workerRunning));
                 }
 
                 Thread.Sleep(25);
             }
-
-            throw new TimeoutException(
-                $"The launcher did not start a worker and exit within {_bound.TotalSeconds:F0} s. " +
-                $"Worker id: {workerId?.ToString(CultureInfo.InvariantCulture) ?? "never reported"}; " +
-                $"launcher exited: {launcher.HasExited}; script error: {Read(_failureFile) ?? "none"}.");
         }
 
         /// <summary>
-        /// Reads the published worker id, or <c>null</c> while there is none. The launcher writes
-        /// the id to a staging path and renames it, so a poll never sees a half-written number.
+        /// Says how far the family got, and what the launcher wrote. Kills the family to read
+        /// its output, so it is only for a case that is about to fail.
         /// </summary>
-        private int? ReadWorkerId() =>
-            int.TryParse(Read(_workerIdFile)?.Trim(), CultureInfo.InvariantCulture, out var id) ? id : null;
-
-        private static bool HasExited(int processId)
+        private string Describe(IProcessHandle launcher, TimeSpan? launcherExited, TimeSpan? workerRunning)
         {
             try
             {
-                using var process = Process.GetProcessById(processId);
-                return process.HasExited;
+                launcher.KillProcessTree();
             }
-            catch (ArgumentException)
+            catch (Win32Exception)
+            {
+                // Nothing left in the job to terminate.
+            }
+
+            var output = ReadAllWithin(launcher.StandardOutput);
+            var error = ReadAllWithin(launcher.StandardError);
+            return $"Launcher exited: {At(launcherExited)}; worker running: {At(workerRunning)}; " +
+                   $"lock file exists: {File.Exists(_lock)}; launcher stdout: [{output}]; " +
+                   $"launcher stderr: [{error}]; logical processors: {Environment.ProcessorCount}.";
+        }
+
+        private static string ReadAllWithin(TextReader reader)
+        {
+            var read = Task.Run(() => reader.ReadToEnd());
+            return read.Wait(TimeSpan.FromSeconds(5)) ? read.Result.Trim() : "<not closed within 5 s>";
+        }
+
+        private static string At(TimeSpan? elapsed) =>
+            elapsed is { } e ? $"after {e.TotalSeconds.ToString("F2", CultureInfo.InvariantCulture)} s" : "never";
+
+        /// <summary>
+        /// Whether some process still holds the worker's lock file. Opens an existing file only,
+        /// so a probe can never create the file ahead of the worker and lock it out.
+        /// </summary>
+        private bool IsTheWorkerRunning()
+        {
+            try
+            {
+                using var probe = new FileStream(_lock, FileMode.Open, FileAccess.Read, FileShare.None);
+                return false;
+            }
+            catch (FileNotFoundException)
+            {
+                return false;
+            }
+            catch (IOException)
             {
                 return true;
             }
@@ -615,22 +636,6 @@ public class ProcessExternalProcessRunnerTests
 
         private static string NewTempFilePath(string extension) =>
             Path.Combine(Path.GetTempPath(), $"daqifi-worker-{Guid.NewGuid():N}.{extension}");
-
-        private static string? Read(string path)
-        {
-            try
-            {
-                return File.ReadAllText(path);
-            }
-            catch (IOException)
-            {
-                return null;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return null;
-            }
-        }
 
         private static void Delete(string path)
         {
