@@ -249,6 +249,54 @@ public partial class SdCardOperationsTests
     }
 
     [Fact]
+    public async Task DownloadSdCardFileAsync_WhenTheBoardReconnectsAfterTheDefensiveStop_SendsNothingToTheReplacement()
+    {
+        // Owner review on #1135: the connection ends and a board comes back right after the
+        // download's defensive stream stop, before the download watches for a drop. The
+        // replacement has a file of the same name with other contents. The download used to send
+        // its GET there and hand the caller the other board's file as a success.
+        var transport = new DiscardingTransport();
+        var device = new ReconnectingDownloadDevice(transport, "OTHER BOARD__END_OF_FILE__");
+        device.Connect();
+        device.OnNextSend = device.Reconnect;
+        using var destination = new MemoryStream();
+
+        var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
+            () => device.DownloadSdCardFileAsync("data.bin", destination).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.True(device.WasReplaced, "the board never reconnected, so the test proves nothing.");
+        Assert.Equal(DeviceState.Connected, device.State);
+        Assert.Contains(device.SentBeforeReconnect, command => command.Contains("StopStreamData", StringComparison.Ordinal));
+        Assert.Equal(SdCardTransferStallReason.TransportClosed, ex.Reason);
+        Assert.Equal("data.bin", ex.FileName);
+        Assert.Equal(0, ex.BytesReceived);
+        Assert.Equal(0, destination.Length);
+        Assert.Equal(0, device.CapturesOnReplacement);
+        Assert.Empty(device.SentToReplacementSnapshot());
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_WhenTheBoardReconnectsAfterTheDefensiveStop_DoesNotResumeTheStreamOnTheReplacement()
+    {
+        // The stream the download paused belonged to the board that went away. The board that
+        // replaced it was never asked to stream, so the download's restore must not start it.
+        var transport = new DiscardingTransport();
+        var device = new ReconnectingDownloadDevice(transport, "OTHER BOARD__END_OF_FILE__");
+        device.Connect();
+        device.StartStreaming();
+        Assert.True(device.IsStreaming);
+        device.OnNextSend = device.Reconnect;
+        using var destination = new MemoryStream();
+
+        await Assert.ThrowsAsync<SdCardTransferStalledException>(
+            () => device.DownloadSdCardFileAsync("data.bin", destination).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.True(device.WasReplaced, "the board never reconnected, so the test proves nothing.");
+        Assert.False(device.IsStreaming);
+        Assert.Empty(device.SentToReplacementSnapshot());
+    }
+
+    [Fact]
     public async Task DownloadSdCardFileAsync_WithAnIdleTimeoutOption_FailsAfterThatWindow()
     {
         // #1102: the idle timeout is the caller's to set. The device's own window is far longer
@@ -412,6 +460,91 @@ public partial class SdCardOperationsTests
             public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
             public override void SetLength(long value) => throw new NotSupportedException();
             public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        }
+    }
+
+    /// <summary>
+    /// A USB device on a real transport that can disconnect and reconnect from inside a send, as a
+    /// board replaced mid-call does. It records what was sent to each connection, and a capture on
+    /// the replacement returns <c>replacementReply</c>, the other board's file.
+    /// </summary>
+    private sealed class ReconnectingDownloadDevice(DiscardingTransport transport, string replacementReply)
+        : DaqifiStreamingDevice("TestDevice", transport)
+    {
+        private readonly List<string> _sentToReplacement = new();
+        private int _capturesOnReplacement;
+
+        internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+            => Task.FromResult<IReadOnlyList<string>>(["-1"]);
+
+        internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
+
+        internal override TimeSpan SdNoCardRecheckDelay => TimeSpan.Zero;
+
+        public override bool IsUsbConnection => true;
+
+        /// <summary>Run inside the next send, after it is recorded.</summary>
+        public Action? OnNextSend { get; set; }
+
+        /// <summary>Whether <see cref="Reconnect"/> ran.</summary>
+        public bool WasReplaced { get; private set; }
+
+        /// <summary>Commands sent on the original connection.</summary>
+        public List<string> SentBeforeReconnect { get; } = new();
+
+        /// <summary>Raw captures (file transfers) started on the replacement.</summary>
+        public int CapturesOnReplacement => Volatile.Read(ref _capturesOnReplacement);
+
+        /// <summary>Ends the connection and opens a new one, as a board unplugged and replaced does.</summary>
+        public void Reconnect()
+        {
+            Disconnect();
+            Connect();
+            WasReplaced = true;
+        }
+
+        /// <summary>Commands sent on the replacement connection.</summary>
+        public IReadOnlyList<string> SentToReplacementSnapshot()
+        {
+            lock (_sentToReplacement)
+            {
+                return _sentToReplacement.ToList();
+            }
+        }
+
+        public override void Send<T>(IOutboundMessage<T> message)
+        {
+            if (message is IOutboundMessage<string> stringMessage)
+            {
+                if (WasReplaced)
+                {
+                    lock (_sentToReplacement)
+                    {
+                        _sentToReplacement.Add(stringMessage.Data);
+                    }
+                }
+                else
+                {
+                    SentBeforeReconnect.Add(stringMessage.Data);
+                }
+            }
+
+            var onSend = OnNextSend;
+            OnNextSend = null;
+            onSend?.Invoke();
+        }
+
+        protected override async Task ExecuteRawCaptureAsync(
+            Func<Stream, CancellationToken, Task> rawAction,
+            CancellationToken cancellationToken = default)
+        {
+            if (WasReplaced)
+            {
+                Interlocked.Increment(ref _capturesOnReplacement);
+            }
+
+            using var stream = new MemoryStream(Encoding.ASCII.GetBytes(WasReplaced ? replacementReply : "ORIGINAL__END_OF_FILE__"));
+            await rawAction(stream, cancellationToken);
         }
     }
 
