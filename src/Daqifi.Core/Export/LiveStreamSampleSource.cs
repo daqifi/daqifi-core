@@ -287,7 +287,8 @@ public sealed class LiveStreamSampleSource : ISampleSource
                 continue;
             }
 
-            var ticks = live.Sample.Timestamp.Ticks;
+            var row = SampleRow.At(live.Sample.Timestamp, key, live.Sample.ScaledValue);
+            var ticks = row.TimestampTicks;
 
             // Mirrors the exporter's own flush rule — a new line whenever the timestamp changes —
             // so the count matches the file line for line.
@@ -303,7 +304,7 @@ public sealed class LiveStreamSampleSource : ISampleSource
 
             previousTicks = ticks;
 
-            yield return new SampleRow(ticks, key, live.Sample.ScaledValue);
+            yield return row;
         }
     }
 }

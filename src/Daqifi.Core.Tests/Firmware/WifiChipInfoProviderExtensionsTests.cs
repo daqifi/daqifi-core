@@ -396,7 +396,7 @@ public class WifiChipInfoProviderExtensionsTests
 
         Assert.Equal(3, defaults.MaximumAttempts);
         Assert.Equal(TimeSpan.FromSeconds(2), defaults.RetryDelay);
-        Assert.Equal(TimeSpan.FromSeconds(8), defaults.TotalTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(15), defaults.TotalTimeout);
         Assert.True(defaults.KickWifiApplyOnNotInitialized);
     }
 
@@ -672,6 +672,116 @@ public class WifiChipInfoProviderExtensionsTests
         Assert.Equal(
             [AttemptFailed(1, 1, false, TimeSpan.Zero)],
             progress.Reports);
+    }
+
+    [Fact]
+    public void TotalTimeout_Default_CoversEveryDefaultAttemptAtTheDevicesQueryTimeout()
+    {
+        // The worst case the defaults allow: every attempt waits out the device's own response
+        // timeout, with a pause between attempts. The 8 s default this used to have was shorter
+        // than that (~10 s), so it cut the third attempt short and reported a module that would
+        // have answered as unreadable (#1113). Both default sets are checked, because Core's own
+        // status check projects FirmwareUpdateServiceOptions onto the probe.
+        var probe = new WifiChipInfoRetryOptions();
+        var service = new FirmwareUpdateServiceOptions();
+        var perQuery = WifiChipInfoOperations.QueryResponseTimeout;
+
+        var probeWorstCase = (perQuery * probe.MaximumAttempts) + (probe.RetryDelay * (probe.MaximumAttempts - 1));
+        var serviceWorstCase = (perQuery * service.WifiChipInfoMaximumAttempts)
+            + (service.WifiChipInfoRetryDelay * (service.WifiChipInfoMaximumAttempts - 1));
+
+        Assert.True(
+            probe.TotalTimeout > probeWorstCase,
+            $"TotalTimeout {probe.TotalTimeout} does not cover {probe.MaximumAttempts} attempts ({probeWorstCase}).");
+        Assert.True(
+            service.WifiChipInfoTotalTimeout > serviceWorstCase,
+            $"WifiChipInfoTotalTimeout {service.WifiChipInfoTotalTimeout} does not cover {service.WifiChipInfoMaximumAttempts} attempts ({serviceWorstCase}).");
+        Assert.Equal(probe.TotalTimeout, service.WifiChipInfoTotalTimeout);
+    }
+
+    [Fact]
+    public async Task GetWifiChipInfoWithRetryAsync_WithPowerOnFirst_PowersTheModuleOnBeforeTheFirstQuery()
+    {
+        // After a PIC32 restart the WiFi module is off and every query fails until something powers
+        // it on. Core's status check always did this; the shared probe now offers it too (#1113).
+        var device = new ScriptedWifiChipInfoDevice(SampleChipInfo);
+        var sentBeforeFirstQuery = new List<string>();
+        device.OnGetWifiChipInfo = () =>
+        {
+            if (sentBeforeFirstQuery.Count == 0)
+            {
+                sentBeforeFirstQuery.AddRange(device.SentCommands);
+                sentBeforeFirstQuery.Add("<query>");
+            }
+        };
+
+        var result = await device.GetWifiChipInfoWithRetryAsync(new WifiChipInfoRetryOptions
+        {
+            PowerOnWifiModuleFirst = true,
+            PowerOnWifiModuleSettleDelay = TimeSpan.Zero,
+        });
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(["SYSTem:POWer:STATe 1", "<query>"], sentBeforeFirstQuery);
+        Assert.Equal(["SYSTem:POWer:STATe 1"], device.SentCommands);
+    }
+
+    [Fact]
+    public async Task GetWifiChipInfoWithRetryAsync_ByDefault_DoesNotPowerTheModuleOn()
+    {
+        var device = new ScriptedWifiChipInfoDevice(SampleChipInfo);
+
+        await device.GetWifiChipInfoWithRetryAsync();
+
+        Assert.False(new WifiChipInfoRetryOptions().PowerOnWifiModuleFirst);
+        Assert.Empty(device.SentCommands);
+    }
+
+    [Fact]
+    public async Task GetWifiChipInfoWithRetryAsync_WithPowerOnFirst_SkipsItForADisconnectedDevice()
+    {
+        // Send would throw, and a disconnected device fails every query regardless.
+        var device = new ScriptedWifiChipInfoDevice(SampleChipInfo) { IsConnected = false };
+
+        await device.GetWifiChipInfoWithRetryAsync(new WifiChipInfoRetryOptions
+        {
+            PowerOnWifiModuleFirst = true,
+            PowerOnWifiModuleSettleDelay = TimeSpan.Zero,
+        });
+
+        Assert.Empty(device.SentCommands);
+    }
+
+    [Fact]
+    public async Task GetWifiChipInfoWithRetryAsync_WithPowerOnFirst_GoesOnWhenThePowerOnCannotBeSent()
+    {
+        // Best-effort, like the status check's own power-on: the probe still runs and reads.
+        var device = new ScriptedWifiChipInfoDevice(SampleChipInfo) { ThrowOnSend = true };
+
+        var result = await device.GetWifiChipInfoWithRetryAsync(new WifiChipInfoRetryOptions
+        {
+            PowerOnWifiModuleFirst = true,
+            PowerOnWifiModuleSettleDelay = TimeSpan.FromSeconds(30),
+        });
+
+        // Read, and without sitting out the settle: there is nothing to settle after a failed send.
+        Assert.True(result.Succeeded);
+        Assert.Equal(1, device.GetWifiChipInfoCallCount);
+    }
+
+    [Fact]
+    public async Task GetWifiChipInfoWithRetryAsync_WithPowerOnFirst_PreCancelled_SendsNothing()
+    {
+        var device = new ScriptedWifiChipInfoDevice(SampleChipInfo);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => device.GetWifiChipInfoWithRetryAsync(
+            new WifiChipInfoRetryOptions { PowerOnWifiModuleFirst = true },
+            cancellationToken: cts.Token));
+
+        Assert.Empty(device.SentCommands);
+        Assert.Equal(0, device.GetWifiChipInfoCallCount);
     }
 
     /// <summary>
