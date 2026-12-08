@@ -66,6 +66,9 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
         }
     }
 
+    /// <inheritdoc cref="IChannel.PhysicalName" />
+    public string PhysicalName => Internal.ChannelNaming.PhysicalName(ChannelType.AnalogOutput, ChannelNumber);
+
     /// <summary>
     /// Gets whether the channel is enabled for acquisition. Always <c>false</c>: an analog output
     /// is driven by writing a voltage to it, and is never acquired.

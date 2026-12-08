@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Daqifi.Core.Channel;
+using Daqifi.Core.Channel.Internal;
 using Daqifi.Core.Device;
 
 namespace Daqifi.Core.Export;
@@ -176,7 +177,7 @@ public sealed class LiveStreamSampleSource : ISampleSource
                 continue;
             }
 
-            var candidate = $"{channelName} ({CanonicalLabel(type, number)})";
+            var candidate = $"{channelName} ({ChannelNaming.PhysicalName(type, number)})";
             var unique = candidate;
             for (var suffix = 2; !taken.Add(unique); suffix++)
             {
@@ -188,18 +189,6 @@ public sealed class LiveStreamSampleSource : ISampleSource
 
         return result;
     }
-
-    /// <summary>
-    /// The name a device gives a channel before anyone renames it — <c>AI3</c>, <c>DIO5</c> — which
-    /// is what the device's own status message populates a channel's name with.
-    /// </summary>
-    private static string CanonicalLabel(ChannelType type, int number) => type switch
-    {
-        ChannelType.Analog => $"AI{number}",
-        ChannelType.Digital => $"DIO{number}",
-        ChannelType.AnalogOutput => $"AO{number}",
-        _ => $"{type}{number}",
-    };
 
     /// <summary>
     /// Gets the number of live samples read off the stream, including any counted in

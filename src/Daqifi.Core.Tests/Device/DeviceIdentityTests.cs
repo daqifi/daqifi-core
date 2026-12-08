@@ -245,6 +245,91 @@ public class DeviceIdentityTests
 
     #endregion
 
+    #region Hex serial (issue #1104)
+
+    [Theory]
+    [InlineData("1024", "0000000000000400")]
+    [InlineData("0", "0000000000000000")]
+    [InlineData("12345678901234567890", "AB54A98CEB1F0AD2")]
+    [InlineData("18446744073709551615", "FFFFFFFFFFFFFFFF")]
+    public void FormatSerialHex_DecimalSerial_GivesTheSixteenDigitUpperCaseHexTheDevicePrints(string decimalSerial, string expected)
+    {
+        Assert.Equal(expected, DeviceIdentity.FormatSerialHex(decimalSerial));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    [InlineData(" 1024")]
+    [InlineData("1024 ")]
+    [InlineData("+1024")]
+    [InlineData("-1")]
+    [InlineData("1,024")]
+    [InlineData("01024")]
+    [InlineData("0000000000000400")] // a hex serial already: read as decimal it would name board 400
+    [InlineData("18446744073709551616")] // one more than 64 bits
+    [InlineData("AB54A98CEB1F0AD2")]
+    [InlineData("SN123")]
+    public void FormatSerialHex_TextThatIsNotADecimalSerialAsCoreWritesOne_IsNull(string? text)
+    {
+        Assert.Null(DeviceIdentity.FormatSerialHex(text));
+    }
+
+    [Theory]
+    [InlineData("0000000000000400", "1024")]
+    [InlineData("400", "1024")]
+    [InlineData("0000000000000000", "0")]
+    [InlineData("AB54A98CEB1F0AD2", "12345678901234567890")]
+    [InlineData("ab54a98ceb1f0ad2", "12345678901234567890")]
+    [InlineData("  AB54A98CEB1F0AD2  ", "12345678901234567890")]
+    [InlineData("FFFFFFFFFFFFFFFF", "18446744073709551615")]
+    public void TryParseSerialHex_HexSerial_GivesTheDecimalCoreStores(string hexSerial, string expected)
+    {
+        Assert.True(DeviceIdentity.TryParseSerialHex(hexSerial, out var decimalSerial));
+        Assert.Equal(expected, decimalSerial);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("0x400")]
+    [InlineData("-400")]
+    [InlineData("G00")]
+    [InlineData("4 00")]
+    [InlineData("1FFFFFFFFFFFFFFFF")] // 65 bits
+    public void TryParseSerialHex_TextThatIsNotAHexSerial_ReturnsFalseAndNull(string? text)
+    {
+        Assert.False(DeviceIdentity.TryParseSerialHex(text, out var decimalSerial));
+        Assert.Null(decimalSerial);
+    }
+
+    [Theory]
+    [InlineData("1024")]
+    [InlineData("0")]
+    [InlineData("400")]
+    [InlineData("12345678901234567890")]
+    [InlineData("18446744073709551615")]
+    public void FormatSerialHex_ThenTryParseSerialHex_GivesTheSameDecimalSerialBack(string decimalSerial)
+    {
+        var hex = DeviceIdentity.FormatSerialHex(decimalSerial);
+
+        Assert.True(DeviceIdentity.TryParseSerialHex(hex, out var roundTripped));
+        Assert.Equal(decimalSerial, roundTripped);
+    }
+
+    [Fact]
+    public void FormatSerialHex_TheHexForm_MatchesTheDecimalIdentity()
+    {
+        // The formatted text is the capability-document form that Matches already reads as hex.
+        var hex = DeviceIdentity.FormatSerialHex("12345678901234567890");
+
+        Assert.True(DeviceIdentity.Create(hex).Matches(DeviceIdentity.Create("12345678901234567890")));
+    }
+
+    #endregion
+
     [Fact]
     public void ToString_ListsPopulatedDiscriminators()
     {

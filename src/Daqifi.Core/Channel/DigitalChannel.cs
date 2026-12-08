@@ -55,6 +55,9 @@ public class DigitalChannel : IDigitalChannel, IChannelEnablementNotifier
         }
     }
 
+    /// <inheritdoc cref="IChannel.PhysicalName" />
+    public string PhysicalName => Internal.ChannelNaming.PhysicalName(ChannelType.Digital, ChannelNumber);
+
     /// <inheritdoc />
     event Action? IChannelEnablementNotifier.EnablementChanged
     {
