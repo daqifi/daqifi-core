@@ -48,13 +48,24 @@ internal interface IConsoleKeepAliveHost
     Task<bool> SendKeepAliveQueryAsync(CancellationToken cancellationToken);
 
     /// <summary>
+    /// The identity of the connection a keep-alive sent now would go to, or <c>null</c> when there
+    /// is no connection whose console can time out. Read under the operation lock, right before the
+    /// query goes out.
+    /// </summary>
+    object? KeepAliveSession { get; }
+
+    /// <summary>
     /// Reports that the console stopped answering: <paramref name="missedReplies"/> keep-alives in
     /// a row went out and got nothing back. The host takes the session down as lost, through the
     /// path a transport drop takes, so the reconnect policy applies. Called without the operation
     /// lock held.
     /// </summary>
     /// <param name="missedReplies">How many keep-alives in a row went unanswered.</param>
-    void ReportUnresponsive(int missedReplies);
+    /// <param name="session">
+    /// The connection (<see cref="KeepAliveSession"/>) those keep-alives went to. The host does
+    /// nothing when it has been replaced since: the report is about the old connection.
+    /// </param>
+    void ReportUnresponsive(int missedReplies, object session);
 }
 
 /// <summary>
@@ -184,6 +195,7 @@ internal sealed class ConsoleKeepAlive
         var quietSince = clock.GetTimestamp();
         var framesSeen = _host.InboundFrameCount;
         var missedReplies = 0;
+        object? missedOn = null;
 
         try
         {
@@ -215,18 +227,32 @@ internal sealed class ConsoleKeepAlive
                     continue;
                 }
 
-                var answered = await SendOnceAsync(decidedAt, framesSeen, cancellationToken).ConfigureAwait(false);
+                var (answered, sentOn) = await SendOnceAsync(decidedAt, framesSeen, cancellationToken).ConfigureAwait(false);
                 if (answered == true)
                 {
                     missedReplies = 0;
                 }
-                else if (answered == false && ++missedReplies >= MissedRepliesBeforeLost)
+                else if (answered == false)
                 {
-                    // Outside the lock: the loss runs the device's drop handling, and the
-                    // reconnect it starts tears the session down, which waits for that lock.
-                    cancellationToken.ThrowIfCancellationRequested();
-                    ReportUnresponsive(missedReplies);
-                    missedReplies = 0;
+                    // Misses count in a row only on one connection: a miss on a connection that
+                    // replaced the one the last miss went to starts the count again.
+                    if (sentOn is null || !ReferenceEquals(sentOn, missedOn))
+                    {
+                        missedReplies = 0;
+                        missedOn = sentOn;
+                    }
+
+                    if (++missedReplies >= MissedRepliesBeforeLost && sentOn is not null)
+                    {
+                        // Outside the lock: the loss runs the device's drop handling, and the
+                        // reconnect it starts tears the session down, which waits for that lock.
+                        // The report carries the connection the misses went to, so one that
+                        // replaced it after this check is not the one taken down.
+                        cancellationToken.ThrowIfCancellationRequested();
+                        ReportUnresponsive(missedReplies, sentOn);
+                        missedReplies = 0;
+                        missedOn = null;
+                    }
                 }
             }
         }
@@ -242,11 +268,13 @@ internal sealed class ConsoleKeepAlive
     /// </summary>
     /// <returns>
     /// <c>true</c> when the device answered, <c>false</c> when it went out and got nothing back, and
-    /// <c>null</c> when it was not sent or failed in a way that says nothing about the console.
+    /// <c>null</c> when it was not sent or failed in a way that says nothing about the console; and
+    /// the connection (<see cref="IConsoleKeepAliveHost.KeepAliveSession"/>) it went to.
     /// </returns>
-    private async Task<bool?> SendOnceAsync(long decidedAt, long framesSeen, CancellationToken cancellationToken)
+    private async Task<(bool? Answered, object? Session)> SendOnceAsync(long decidedAt, long framesSeen, CancellationToken cancellationToken)
     {
         bool? answered = null;
+        object? session = null;
         try
         {
             await _host.RunExclusiveAsync(
@@ -262,6 +290,8 @@ internal sealed class ConsoleKeepAlive
                         return;
                     }
 
+                    // Read under the lock, right before the query: the connection it goes to.
+                    session = _host.KeepAliveSession;
                     answered = await _host.SendKeepAliveQueryAsync(ct).ConfigureAwait(false);
                     if (answered == false)
                     {
@@ -286,13 +316,13 @@ internal sealed class ConsoleKeepAlive
                 ex,
                 "[KeepAlive] Console keep-alive for device '{DeviceName}' failed.",
                 _host.Name));
-            return null;
+            return (null, null);
         }
 
-        return answered;
+        return (answered, session);
     }
 
-    private void ReportUnresponsive(int missedReplies)
+    private void ReportUnresponsive(int missedReplies, object session)
     {
         SafeLog(() => _host.Logger.LogWarning(
             "[KeepAlive] Device '{DeviceName}' did not answer {MissedReplies} console keep-alives in a row; reporting the connection lost.",
@@ -301,7 +331,7 @@ internal sealed class ConsoleKeepAlive
 
         try
         {
-            _host.ReportUnresponsive(missedReplies);
+            _host.ReportUnresponsive(missedReplies, session);
         }
         catch (Exception ex)
         {

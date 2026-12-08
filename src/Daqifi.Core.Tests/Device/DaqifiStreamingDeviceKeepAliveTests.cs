@@ -206,7 +206,7 @@ public class DaqifiStreamingDeviceKeepAliveTests
         var (device, _, _) = await ConnectedAsync();
         using (device)
         {
-            ((Daqifi.Core.Device.Internal.IConsoleKeepAliveHost)device).ReportUnresponsive(2);
+            ((Daqifi.Core.Device.Internal.IConsoleKeepAliveHost)device).ReportUnresponsive(2, new object());
 
             Assert.Equal(DeviceState.Connected, device.State);
             Assert.True(device.ConsoleKeepAlive.IsRunning);

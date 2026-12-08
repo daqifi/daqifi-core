@@ -530,11 +530,24 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink
     /// the same path as any other detected drop (issue #1105). A no-op when no connection is up.
     /// </summary>
     /// <param name="reason">What went unanswered, for the exception attached to the loss.</param>
-    internal void ReportUnresponsive(string reason)
+    /// <param name="session">
+    /// The connection (<see cref="DropDetectionSession"/>) the unanswered queries went to. A report
+    /// for a connection that has since been replaced does nothing.
+    /// </param>
+    internal void ReportUnresponsive(string reason, object session)
     {
-        _watchdog.DeclareLost(new TransportNotConnectedException(
-            $"TCP transport ({ConnectionInfo}): {reason}; the connection is treated as lost."));
+        _watchdog.DeclareLost(
+            new TransportNotConnectedException(
+                $"TCP transport ({ConnectionInfo}): {reason}; the connection is treated as lost."),
+            session);
     }
+
+    /// <summary>
+    /// The identity of the connection that is up now, or <c>null</c> when none is. Handed back to
+    /// <see cref="ReportUnresponsive"/>, so a verdict reached on one connection can never close the
+    /// connection that replaced it.
+    /// </summary>
+    internal object? DropDetectionSession => _watchdog.ArmedSession;
 
     /// <summary>
     /// Tears down a connection that was detected as dropped and reports it as a loss.

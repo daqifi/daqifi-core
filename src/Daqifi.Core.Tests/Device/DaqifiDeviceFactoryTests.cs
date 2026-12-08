@@ -659,11 +659,31 @@ public class DaqifiDeviceFactoryTests
             await using var device = await DaqifiDeviceFactory.ConnectTcpAsync(IPAddress.Loopback, port, BareConnect);
             Assert.True(device.ConsoleKeepAlive.IsRunning);
 
-            ((Daqifi.Core.Device.Internal.IConsoleKeepAliveHost)device).ReportUnresponsive(2);
+            var host = (Daqifi.Core.Device.Internal.IConsoleKeepAliveHost)device;
+            host.ReportUnresponsive(2, host.KeepAliveSession!);
 
             Assert.Equal(DeviceState.Lost, device.State);
             Assert.False(device.IsConnected);
             Assert.False(device.ConsoleKeepAlive.IsRunning);
+        });
+    }
+
+    [Fact]
+    public async Task AnUnresponsiveConsole_ReportedForAConnectionSinceReplaced_LeavesTheCurrentOneUp()
+    {
+        // Owner review on #1140: the report names the connection the keep-alives went to. One
+        // delivered after that connection was replaced must not close the healthy replacement.
+        await WithLoopbackListenerAsync(async port =>
+        {
+            await using var device = await DaqifiDeviceFactory.ConnectTcpAsync(IPAddress.Loopback, port, BareConnect);
+            var host = (Daqifi.Core.Device.Internal.IConsoleKeepAliveHost)device;
+            Assert.NotNull(host.KeepAliveSession);
+
+            host.ReportUnresponsive(2, new object());
+
+            Assert.Equal(DeviceState.Connected, device.State);
+            Assert.True(device.IsConnected);
+            Assert.True(device.ConsoleKeepAlive.IsRunning);
         });
     }
 

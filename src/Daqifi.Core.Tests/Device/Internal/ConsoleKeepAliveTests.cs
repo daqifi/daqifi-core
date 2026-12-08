@@ -320,6 +320,85 @@ public class ConsoleKeepAliveTests
     }
 
     [Fact]
+    public async Task AConnectionReplacedAfterTheLastMiss_IsNotTheOneReportedLost()
+    {
+        // Owner review on #1140: the report names the connection the unanswered keep-alives went
+        // to, not whichever is up when it is delivered, so a replacement that arrives after the
+        // last miss is not taken down for it.
+        FakeHost? host = null;
+        host = new FakeHost
+        {
+            Answers = number =>
+            {
+                if (number == 2)
+                {
+                    host!.Session = new object();
+                }
+
+                return false;
+            }
+        };
+        var probed = host.Session!;
+        var keepAlive = new ConsoleKeepAlive(host);
+
+        keepAlive.Start(Interval);
+        await host.LoopHasLooked;
+
+        try
+        {
+            await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(2), Slice);
+            await WaitUntil.ThatAsync(() => !host.ReportedSessions.IsEmpty, "the second miss in a row to be reported");
+
+            Assert.Same(probed, Assert.Single(host.ReportedSessions));
+            Assert.NotSame(probed, host.Session);
+        }
+        finally
+        {
+            keepAlive.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task MissesOnTwoDifferentConnections_DoNotAddUp()
+    {
+        // One miss on the old connection and one on its replacement are not two in a row on
+        // either: the replacement is reported only after its own second miss.
+        FakeHost? host = null;
+        host = new FakeHost
+        {
+            Answers = number =>
+            {
+                if (number == 1)
+                {
+                    host!.Session = new object();
+                }
+
+                return false;
+            }
+        };
+        var keepAlive = new ConsoleKeepAlive(host);
+
+        keepAlive.Start(Interval);
+        await host.LoopHasLooked;
+
+        try
+        {
+            await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(2), Slice);
+            await WaitUntil.ThatAsync(() => host.ExclusiveRuns == 2 && host.Lock.CurrentCount == 1, "the second keep-alive to finish");
+            Assert.Empty(host.Reports);
+
+            await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(3), Slice);
+            await WaitUntil.ThatAsync(() => !host.ReportedSessions.IsEmpty, "the replacement's second miss to be reported");
+
+            Assert.Same(host.Session, Assert.Single(host.ReportedSessions));
+        }
+        finally
+        {
+            keepAlive.Stop();
+        }
+    }
+
+    [Fact]
     public async Task AFailedKeepAlive_IsNotCountedAsAMissedReply()
     {
         // A query that throws (the session going away) says nothing about the console.
@@ -568,15 +647,23 @@ public class ConsoleKeepAliveTests
             }
         }
 
-        void IConsoleKeepAliveHost.ReportUnresponsive(int missedReplies)
+        void IConsoleKeepAliveHost.ReportUnresponsive(int missedReplies, object session)
         {
             if (Lock.CurrentCount == 0)
             {
                 ReportedUnderTheLock = true;
             }
 
+            ReportedSessions.Enqueue(session);
             Reports.Enqueue(missedReplies);
         }
+
+        /// <summary>The connection a keep-alive sent now would go to. Replaced to simulate a reconnect.</summary>
+        public volatile object? Session = new();
+
+        object? IConsoleKeepAliveHost.KeepAliveSession => Session;
+
+        public ConcurrentQueue<object> ReportedSessions { get; } = new();
 
         public volatile bool ReportedUnderTheLock;
 

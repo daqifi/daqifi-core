@@ -1891,13 +1891,16 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// that replaced it, the socket closed, then <see cref="DeviceState.Lost"/> and the reconnect
     /// policy. Only a TCP transport has a console that times out; on any other this does nothing.
     /// </remarks>
-    void IConsoleKeepAliveHost.ReportUnresponsive(int missedReplies)
+    void IConsoleKeepAliveHost.ReportUnresponsive(int missedReplies, object session)
     {
         if (Transport is TcpStreamTransport tcp)
         {
-            tcp.ReportUnresponsive($"the device did not answer {missedReplies} console keep-alives in a row");
+            tcp.ReportUnresponsive($"the device did not answer {missedReplies} console keep-alives in a row", session);
         }
     }
+
+    /// <inheritdoc />
+    object? IConsoleKeepAliveHost.KeepAliveSession => (Transport as TcpStreamTransport)?.DropDetectionSession;
 
     #endregion
 
