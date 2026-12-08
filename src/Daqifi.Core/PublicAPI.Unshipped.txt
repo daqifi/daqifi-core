@@ -14,3 +14,17 @@ Daqifi.Core.Firmware.Pic32BootloaderHold.DisposeAsync() -> System.Threading.Task
 Daqifi.Core.Firmware.Pic32BootloaderHold.IsHolding.get -> bool
 static Daqifi.Core.Communication.Transport.HidTransport.ForPic32Bootloader() -> Daqifi.Core.Communication.Transport.HidTransport!
 static Daqifi.Core.Firmware.Pic32BootloaderHold.StartAsync(string! devicePath, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Firmware.Pic32BootloaderHold!>!
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.FileSerialNumber.get -> string!
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.OverrideSerialNumber.get -> string!
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.SdCardConfigurationMismatchException(string! fileSerialNumber, string! overrideSerialNumber) -> void
+Daqifi.Core.Device.SdCard.SdCardLogEntry.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.SdCard.SdCardLogEntry.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogEntry.HasDigitalData.get -> bool
+Daqifi.Core.Device.SdCard.SdCardLogEntry.HasDigitalData.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogSession.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.SdCard.SdCardLogSession.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.get -> bool
+Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.init -> void
+Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.init -> void
