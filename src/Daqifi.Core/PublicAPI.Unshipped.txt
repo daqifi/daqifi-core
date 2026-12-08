@@ -4,6 +4,9 @@ Daqifi.Core.Channel.AnalogChannel.PhysicalName.get -> string!
 Daqifi.Core.Channel.AnalogOutputChannel.PhysicalName.get -> string!
 Daqifi.Core.Channel.DigitalChannel.PhysicalName.get -> string!
 Daqifi.Core.Channel.IChannel.PhysicalName.get -> string!
+Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
 Daqifi.Core.Device.DeviceTypeExtensions
 Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.init -> void
