@@ -77,6 +77,14 @@ v3.7.3 and includes its fixes). SD file transfer over WiFi
 > Decision 2). Over USB these operations are unchanged (available on all SD-capable firmware).
 > This is exactly the forward-looking case the version-gating layer was built for — a command
 > consumed *after* the floor.
+>
+> **Raised to "newer than v3.9.1"** ([#1101](https://github.com/daqifi/daqifi-core/issues/1101)).
+> On every release through v3.9.1 a WiFi `SD:LISt?` reply can be cut short, and the board then
+> stops accepting TCP connections until its power state is cycled (daqifi-app#857,
+> firmware [#1380](https://github.com/daqifi/daqifi-nyquist-firmware/issues/1380)/#881). The
+> gate's minimum is therefore v3.9.2 — not a known-good release, just the first one after the
+> known-bad one. Set `SdOverWifiMinFirmware` to the first release that carries the fix once it
+> ships.
 
 **Breaking changes (behavior), by released version:**
 
@@ -210,7 +218,7 @@ public enum DeviceFeature
     // supported firmware:
     SdStorageQuery,      // SYSTem:STORage:SD:SPACe?   (fw v3.4.6b1)
     CapabilityDocument,  // CONFigure:CAPabilities:JSON? (fw v3.5.0)
-    SdFileTransferOverWifi, // SYSTem:STORage:SD:LIST? / :GET / :DELete / :SPACe? over TCP (fw ≥ v3.7.0)
+    SdFileTransferOverWifi, // SYSTem:STORage:SD:LIST? / :GET / :DELete / :SPACe? over TCP (fw > v3.9.1)
     // Further post-v3.5.0 commands are added here as we consume them.
 }
 
