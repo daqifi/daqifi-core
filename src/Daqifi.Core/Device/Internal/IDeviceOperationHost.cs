@@ -143,6 +143,19 @@ internal interface IDeviceOperationHost
         int maximumIterations = 256,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// <see cref="DrainErrorQueueAsync"/>, reporting whether the drain read the queue down to
+    /// <c>0,"No error"</c>. <see langword="false"/> means it stopped early (a missing or unreadable
+    /// reply, or the cap), so older entries may still be queued and an entry popped afterwards
+    /// cannot be pinned on the command sent in between (#1146).
+    /// </summary>
+    /// <remarks>
+    /// The default throws so only the hosts of collaborators that need it (the identify query)
+    /// have to implement it.
+    /// </remarks>
+    Task<bool> DrainErrorQueueToEmptyAsync(int maximumIterations, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException();
+
     /// <inheritdoc cref="DaqifiDevice.RunExclusiveAsync(Func{CancellationToken, Task}, CancellationToken)"/>
     /// <remarks>
     /// <para>

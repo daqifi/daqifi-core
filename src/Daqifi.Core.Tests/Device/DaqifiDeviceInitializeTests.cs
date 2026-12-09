@@ -315,6 +315,27 @@ public class DaqifiDeviceInitializeTests
         Assert.Equal(DeviceState.Ready, device.State);
     }
 
+    [Fact]
+    public async Task InitializeAsync_WithPreserveActiveStream_AVolunteeredRefusalStillFailsDespiteAQueueShapedLine()
+    {
+        // Codex review on #1163: the observe path sends no SYSTem:ERRor? and does not drain, so a
+        // "0,No error" in its lines answers for nobody's command here and must not overrule the
+        // refusal it volunteered.
+        var device = new TestableDaqifiDevice(
+            "TestDevice",
+            textCommandResponse: new[] { "0,\"No error\"\r\n", "**ERROR: -200, \"Execution error\"\r\n" })
+        {
+            PreserveActiveStream = true,
+        };
+        device.Connect();
+
+        var ex = await Assert.ThrowsAsync<ScpiInitializationErrorException>(
+            () => device.InitializeAsync());
+
+        Assert.Equal("**ERROR: -200, \"Execution error\"", ex.LastScpiError);
+        Assert.Equal(DeviceState.InitializationFailed, device.State);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

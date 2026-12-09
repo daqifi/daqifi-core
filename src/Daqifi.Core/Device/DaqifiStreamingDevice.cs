@@ -1976,6 +1976,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         CancellationToken cancellationToken)
         => DrainErrorQueueAsync(maximumIterations, cancellationToken);
 
+    async Task<bool> IDeviceOperationHost.DrainErrorQueueToEmptyAsync(
+        int maximumIterations,
+        CancellationToken cancellationToken)
+    {
+        var drain = await DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout: null, cancellationToken)
+            .ConfigureAwait(false);
+        return drain.ReachedEmpty;
+    }
+
     Task IDeviceOperationHost.ExecuteRawCaptureAsync(
         Func<Stream, CancellationToken, Task> rawAction,
         CancellationToken cancellationToken)

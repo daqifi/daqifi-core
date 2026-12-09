@@ -4251,19 +4251,25 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // The device's verdict on the setup commands comes from its error queue: the reply
             // to the SYSTem:ERRor? terminator above, read by its shape wherever it sits. The
             // **ERROR line the firmware volunteers today is only a fallback for when no reply
-            // arrived (the observe path sends no terminator), because the firmware is dropping
-            // it (#991, #1146, daqifi-nyquist-firmware#1274). ErrorQueueVerdict is the same
-            // reading every other confirming operation uses.
+            // arrived, because the firmware is dropping it (#991, #1146,
+            // daqifi-nyquist-firmware#1274). ErrorQueueVerdict is the same reading every other
+            // confirming operation uses.
             //
             // The queue was emptied before the block started, so the reply can only be about
             // the commands the block itself sent. Surface a refusal so callers know the device
             // is not in the expected state, via a typed exception so it can be classified
             // without matching on the message. No verdict at all is not treated as a refusal:
-            // it is what the observe path and a slow device produce, as before.
-            var initVerdict = ErrorQueueVerdict.Read(initLines);
-            if (initVerdict.IsRefusal)
+            // a slow device produces that, as before.
+            //
+            // The observe path sent no terminator and did not drain, so any queue-shaped reply
+            // in its lines is not about its own commands and must not overrule a refusal it
+            // volunteered: there, the volunteered line alone decides, as it always has.
+            var refusalLine = preserveActiveStream
+                ? initLines.FirstOrDefault(ScpiResponseClassifier.IsScpiErrorLine)
+                : ErrorQueueVerdict.Read(initLines).ErrorLine;
+            if (refusalLine != null)
             {
-                var trimmedErrorLine = initVerdict.ErrorLine!.Trim();
+                var trimmedErrorLine = refusalLine.Trim();
                 throw new ScpiInitializationErrorException(
                     $"Device returned a SCPI error during initialization: {trimmedErrorLine}",
                     initLines,

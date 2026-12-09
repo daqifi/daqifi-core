@@ -260,6 +260,57 @@ public class DeviceAdministrationOperationsTests
     }
 
     [Fact]
+    public async Task GetIdentifyAsync_WhenTheDrainStopsEarlyAndAnOlderEntryIsPopped_ReadsTheAnswer()
+    {
+        // Codex review on #1163: the drain lost a reply, so an older -113 was still queued and the
+        // query popped it. That entry cannot be blamed on identify; the device's 1 is the answer.
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            SupportedFeatures = { DeviceFeature.Identify },
+            DrainReachesEmpty = false,
+            ExchangeResponse = new[] { "1", "-113,\"Undefined header\"" },
+        };
+
+        Assert.True(await new DeviceAdministrationOperations(host).GetIdentifyAsync());
+        Assert.DoesNotContain("create-unsupported:Identify", host.Calls);
+    }
+
+    [Fact]
+    public async Task GetIdentifyAsync_WhenTheDrainStopsEarlyAndNoAnswerArrives_ThrowsUnconfirmedNotUnsupported()
+    {
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            SupportedFeatures = { DeviceFeature.Identify },
+            DrainReachesEmpty = false,
+            ExchangeResponse = new[] { "-113,\"Undefined header\"" },
+        };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => new DeviceAdministrationOperations(host).GetIdentifyAsync());
+
+        Assert.Contains("cannot be attributed", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetIdentifyAsync_WhenTheDrainStopsEarly_AVolunteeredUndefinedHeaderStillMeansUnsupported()
+    {
+        // The volunteered line is printed as this exchange is processed, not popped from the queue,
+        // so an incomplete drain does not change what it says.
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            SupportedFeatures = { DeviceFeature.Identify },
+            DrainReachesEmpty = false,
+            ExchangeResponse = new[] { "**ERROR: -113, \"Undefined header\"" },
+        };
+
+        await Assert.ThrowsAsync<FeatureNotSupportedException>(
+            () => new DeviceAdministrationOperations(host).GetIdentifyAsync());
+    }
+
+    [Fact]
     public async Task GetIdentifyAsync_WhenAStaleErrorLineArrivesWithACleanVerdict_ReadsTheAnswer()
     {
         // The queue was drained first, so its "no error" answers for this query; a volunteered
@@ -845,6 +896,15 @@ public class DeviceAdministrationOperationsTests
         {
             Calls.Add("drain:" + maxIterations);
             return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+        }
+
+        /// <summary>Whether the drain read the queue down to "no error"; false models a lost reply.</summary>
+        public bool DrainReachesEmpty { get; set; } = true;
+
+        public Task<bool> DrainErrorQueueToEmptyAsync(int maximumIterations, CancellationToken cancellationToken = default)
+        {
+            Calls.Add("drain:" + maximumIterations);
+            return Task.FromResult(DrainReachesEmpty);
         }
 
         public async Task RunExclusiveAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)

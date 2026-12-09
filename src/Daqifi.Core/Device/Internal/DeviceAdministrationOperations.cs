@@ -86,12 +86,14 @@ internal sealed class DeviceAdministrationOperations
         // Whether the device refused the query is read from its error queue, not from the
         // **ERROR line it volunteers today and is dropping (#991, #1146,
         // daqifi-nyquist-firmware#1274). The queue is drained first and the drain and the exchange
-        // run as one exclusive section, so the entry SYSTem:ERRor? pops is this query's own.
+        // run as one exclusive section, so the entry SYSTem:ERRor? pops is this query's own, as
+        // long as the drain actually read the queue down to empty.
         IReadOnlyList<string> lines = Array.Empty<string>();
+        var queueEmptied = false;
         await _host.RunExclusiveAsync(
             async ct =>
             {
-                await _host.DrainErrorQueueAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
+                queueEmptied = await _host.DrainErrorQueueToEmptyAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
 
                 lines = await _host.ExecuteTextCommandAsync(
                     () =>
@@ -105,28 +107,9 @@ internal sealed class DeviceAdministrationOperations
             },
             cancellationToken).ConfigureAwait(false);
 
-        var verdict = ErrorQueueVerdict.Read(lines);
-        if (verdict.IsRefusal)
-        {
-            // -113 "Undefined header" means the firmware does not know the command at all, whatever
-            // version it reported. The device's answer is authoritative (ADR 0001), so this is the
-            // typed feature-gating exception rather than a generic rejection — the same backstop
-            // SdCardOperations applies to the storage query.
-            if (verdict.ErrorCode == ScpiErrorCodeUndefinedHeader)
-            {
-                throw _host.CreateFeatureNotSupportedException(DeviceFeature.Identify, lines);
-            }
-
-            throw new InvalidOperationException(
-                $"The device rejected the identify query: {verdict.ErrorLine}. It answered: {DescribeLines(lines)}");
-        }
-
-        // No verdict at all leaves the 1/0 below as the only evidence, and a reply that is not
-        // exactly 1 or 0 is still refused below, so an unanswered queue read is not an error here.
-
         // The firmware answers exactly 1 or 0 (SCPI_GetIdentify). Anything else — a number out of
         // that range included — is not an answer to this query, so it is not read as one.
-        if (LineParsing.TryParseFirst<bool>(lines, static (string? line, out bool identifying) =>
+        var answered = LineParsing.TryParseFirst<bool>(lines, static (string? line, out bool identifying) =>
             {
                 switch (line?.Trim())
                 {
@@ -141,7 +124,42 @@ internal sealed class DeviceAdministrationOperations
                         return false;
                 }
             },
-            out var isIdentifying))
+            out var isIdentifying);
+
+        var verdict = ErrorQueueVerdict.Read(lines);
+        if (verdict.IsRefusal)
+        {
+            // When the drain stopped before the queue was empty (a lost reply, or the cap), the
+            // entry the query popped may be an older one, so it cannot be blamed on identify. The
+            // device's 1/0, if it sent one, is then the answer; without one the outcome is unknown.
+            if (!queueEmptied && ScpiResponseClassifier.IsSystemErrorReplyLine(verdict.ErrorLine!))
+            {
+                if (answered)
+                {
+                    return isIdentifying;
+                }
+
+                throw new InvalidOperationException(
+                    $"The device did not answer the identify query, and the error queue still held older entries, so {verdict.ErrorLine} "
+                    + $"cannot be attributed to it. It answered: {DescribeLines(lines)}");
+            }
+
+            // -113 "Undefined header" means the firmware does not know the command at all, whatever
+            // version it reported. The device's answer is authoritative (ADR 0001), so this is the
+            // typed feature-gating exception rather than a generic rejection — the same backstop
+            // SdCardOperations applies to the storage query.
+            if (verdict.ErrorCode == ScpiErrorCodeUndefinedHeader)
+            {
+                throw _host.CreateFeatureNotSupportedException(DeviceFeature.Identify, lines);
+            }
+
+            throw new InvalidOperationException(
+                $"The device rejected the identify query: {verdict.ErrorLine}. It answered: {DescribeLines(lines)}");
+        }
+
+        // No verdict at all leaves the 1/0 as the only evidence, so an unanswered queue read is
+        // not an error here.
+        if (answered)
         {
             return isIdentifying;
         }
