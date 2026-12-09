@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Channel;
+using Daqifi.Core.Channel.Internal;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
 
@@ -191,7 +192,7 @@ public sealed class SdCardLogSampleSource : ISampleSource
         {
             // The parse's own rule: the listed number, or the position past the end of the list.
             var number = analogChannelNumbers != null && i < analogChannelNumbers.Count ? analogChannelNumbers[i] : i;
-            var channelName = UniqueName($"AI{number}", takenNames);
+            var channelName = UniqueName(ChannelNaming.PhysicalName(ChannelType.Analog, number), takenNames);
             var descriptor = new ChannelDescriptor(name, serial, channelName, ChannelType.Analog);
             _channels.Add(descriptor);
             _analogKeys[i] = descriptor.Key;
