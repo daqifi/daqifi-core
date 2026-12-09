@@ -385,6 +385,26 @@ public partial class SdCardOperationsTests
         Assert.Single(device.SentMessages, m => m.Data.StartsWith("SYSTem:STORage:SD:DELete", System.StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task DeleteSdCardFileAsync_UnansweredQueueReadAndAnUnattributedErrorWithAnUnmarkedListing_ThrowsAndKeepsTheCache()
+    {
+        // Review on #1164 (round 3): pre-marker firmware (3.7.2) cannot say its walk finished, so
+        // data.bin missing from an unmarked listing does not prove the delete happened. With the
+        // -200 unattributed, the delete stays unconfirmed: it throws and the cache keeps data.bin.
+        var device = new RetryableSdCardStreamingDevice("TestDevice");
+        device.ResponseSequence.Enqueue(new List<string> { "Daqifi/data.bin 10", "Daqifi/keep.bin 10" });
+        device.Connect();
+        await device.GetSdCardFilesAsync();
+
+        device.UnansweredErrorQueueReads = 1;
+        device.ResponseSequence.Enqueue(new List<string> { "Daqifi/keep.bin 10", QueueExecutionError });
+
+        var ex = await Assert.ThrowsAsync<SdCardOperationException>(() => device.DeleteSdCardFileAsync("data.bin"));
+
+        Assert.Equal(QueueExecutionError, ex.LastScpiError);
+        Assert.Equal(new[] { "data.bin", "keep.bin" }, device.SdCardFiles.Select(f => f.FileName).ToArray());
+    }
+
     #endregion
 
     #region Command echo (review on #1164)

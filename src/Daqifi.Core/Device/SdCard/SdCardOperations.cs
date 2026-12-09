@@ -2308,6 +2308,14 @@ internal sealed class SdCardOperations
             // here, where the error line IS the answer to "did the delete
             // happen?". Reproduced: a card holding fileA and fileB, a DELETE
             // refused twice, returned success with fileA still in the cache.
+            // Positive proof the file is gone: a terminated reply whose walk the device itself
+            // marked Complete, and the file not in it. The attributed-error branch below explains
+            // why anything less does not count.
+            var goneFromCard = verdict.Kind != SdListVerdictKind.NoTerminator
+                && SdCardFileListParser.GetListingStatus(verdict.Listing)
+                    == SdCardListingStatus.Complete
+                && !ListsFile(verdict.Listing, fileName);
+
             if (deleteExchangeError != null)
             {
                 // ...unless the card itself says the file is gone. An error
@@ -2340,10 +2348,6 @@ internal sealed class SdCardOperations
                 // verdict calls a DeviceError. The walk still finished and
                 // the file is still absent, so the delete is not to blame --
                 // the listing's own error is what is reported, below.
-                var goneFromCard = verdict.Kind != SdListVerdictKind.NoTerminator
-                    && SdCardFileListParser.GetListingStatus(verdict.Listing)
-                        == SdCardListingStatus.Complete
-                    && !ListsFile(verdict.Listing, fileName);
                 if (!goneFromCard)
                 {
                     throw new SdCardOperationException(
@@ -2353,15 +2357,19 @@ internal sealed class SdCardOperations
                 }
             }
             else if (ErrorQueueVerdict.Read(deleteExchangeLines) is { IsRefusal: true } unattributed
-                     && ListsFile(verdict.Listing, fileName))
+                     && !goneFromCard)
             {
                 // A refusal that could not be attributed: the queue read ahead of the exchange got
                 // no usable reply, so the terminator's error may be an earlier command's and is not
-                // counted as the delete's (issue #1145). That leaves the delete unconfirmed, and the
-                // listing taken after it settles it: the file still named there means the delete
-                // did not happen. Presence proves that whether or not the listing is complete.
+                // counted as the delete's (issue #1145). That leaves the delete unconfirmed, and
+                // only the same positive proof of absence the attributed branch demands settles it.
+                // The file still listed means the delete did not happen. The file missing from a
+                // walk the device did not mark Complete (pre-marker firmware, or a walk cut short)
+                // proves nothing either way, so the delete stays unconfirmed and the cache is kept.
                 throw new SdCardOperationException(
-                    "The SD card delete operation failed: the file is still on the card: " + unattributed.ErrorLine,
+                    (ListsFile(verdict.Listing, fileName)
+                        ? "The SD card delete operation failed: the file is still on the card: "
+                        : "The SD card delete operation could not be confirmed: ") + unattributed.ErrorLine,
                     exchange.Lines,
                     unattributed.ErrorLine);
             }
