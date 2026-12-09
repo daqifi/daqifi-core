@@ -260,10 +260,62 @@ public class DeviceAdministrationOperationsTests
     }
 
     [Fact]
-    public async Task GetIdentifyAsync_WhenTheDrainStopsEarlyAndAnOlderEntryIsPopped_ReadsTheAnswer()
+    public async Task GetIdentifyAsync_WhenTheDrainStopsEarlyAndAnOlderEntryIsPopped_RetriesAndReadsTheAnswer()
     {
         // Codex review on #1163: the drain lost a reply, so an older -113 was still queued and the
-        // query popped it. That entry cannot be blamed on identify; the device's 1 is the answer.
+        // query popped it. That entry cannot be blamed on identify, so the query is repeated after
+        // a fresh drain, and the clean second attempt answers.
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            SupportedFeatures = { DeviceFeature.Identify },
+            DrainResults = { false, true },
+            ExchangeResponses =
+            {
+                new[] { "1", "-113,\"Undefined header\"" },
+                new[] { "1", "0,\"No error\"" },
+            },
+        };
+
+        Assert.True(await new DeviceAdministrationOperations(host).GetIdentifyAsync());
+        Assert.DoesNotContain("create-unsupported:Identify", host.Calls);
+        Assert.Equal(2, host.Calls.Count(call => call == "send:SYSTem:IDENtify?"));
+    }
+
+    public static TheoryData<string[]> IdentifyOwnRefusalAfterALostDrainReply => new()
+    {
+        // Queue-only firmware (daqifi-nyquist-firmware#1274).
+        { new[] { "1", "-200,\"Execution error\"" } },
+        // Today's firmware, which also volunteers the **ERROR line.
+        { new[] { "1", "**ERROR: -200, \"Execution error\"", "-200,\"Execution error\"" } },
+    };
+
+    [Theory]
+    [MemberData(nameof(IdentifyOwnRefusalAfterALostDrainReply))]
+    public async Task GetIdentifyAsync_WhenTheDrainStopsEarlyAndTheQueryItselfIsRefused_ThrowsRejected(string[] response)
+    {
+        // Codex review round 2 on #1163: the queue started empty, its clean drain reply was lost,
+        // and identify itself printed 1 and queued -200. A missed reply must not turn that refusal
+        // into a confirmed answer: a fresh drain re-establishes an empty queue and the repeated
+        // query's refusal is then attributable.
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            SupportedFeatures = { DeviceFeature.Identify },
+            DrainResults = { false, true },
+            ExchangeResponses = { response, response },
+        };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => new DeviceAdministrationOperations(host).GetIdentifyAsync());
+
+        Assert.Contains("rejected", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("-200", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetIdentifyAsync_WhenEveryDrainStopsEarly_ThrowsUnconfirmedEvenWithAnAnswer()
+    {
         var host = new FakeHost
         {
             IsConnected = true,
@@ -272,8 +324,12 @@ public class DeviceAdministrationOperationsTests
             ExchangeResponse = new[] { "1", "-113,\"Undefined header\"" },
         };
 
-        Assert.True(await new DeviceAdministrationOperations(host).GetIdentifyAsync());
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => new DeviceAdministrationOperations(host).GetIdentifyAsync());
+
+        Assert.Contains("cannot be attributed", ex.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("create-unsupported:Identify", host.Calls);
+        Assert.Equal(3, host.Calls.Count(call => call == "send:SYSTem:IDENtify?"));
     }
 
     [Fact]
@@ -838,6 +894,13 @@ public class DeviceAdministrationOperationsTests
         /// <summary>What a text exchange hands back — the device's side of a confirming command.</summary>
         public IReadOnlyList<string> ExchangeResponse { get; set; } = Array.Empty<string>();
 
+        /// <summary>
+        /// Per-exchange answers, used in order before <see cref="ExchangeResponse"/> takes over.
+        /// </summary>
+        public List<IReadOnlyList<string>> ExchangeResponses { get; } = new();
+
+        private int _exchangeCount;
+
         /// <summary>The response timeout the last exchange asked for.</summary>
         public TimeSpan? LastResponseTimeout { get; private set; }
 
@@ -887,7 +950,8 @@ public class DeviceAdministrationOperationsTests
 
             Calls.Add("exchange");
             setupAction();
-            return Task.FromResult(ExchangeResponse);
+            return Task.FromResult(
+                _exchangeCount < ExchangeResponses.Count ? ExchangeResponses[_exchangeCount++] : ExchangeResponse);
         }
 
         public Task<IReadOnlyList<string>> DrainErrorQueueAsync(
@@ -901,10 +965,15 @@ public class DeviceAdministrationOperationsTests
         /// <summary>Whether the drain read the queue down to "no error"; false models a lost reply.</summary>
         public bool DrainReachesEmpty { get; set; } = true;
 
+        /// <summary>Per-drain results, used in order before <see cref="DrainReachesEmpty"/> takes over.</summary>
+        public List<bool> DrainResults { get; } = new();
+
+        private int _drainCount;
+
         public Task<bool> DrainErrorQueueToEmptyAsync(int maximumIterations, CancellationToken cancellationToken = default)
         {
             Calls.Add("drain:" + maximumIterations);
-            return Task.FromResult(DrainReachesEmpty);
+            return Task.FromResult(_drainCount < DrainResults.Count ? DrainResults[_drainCount++] : DrainReachesEmpty);
         }
 
         public async Task RunExclusiveAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)

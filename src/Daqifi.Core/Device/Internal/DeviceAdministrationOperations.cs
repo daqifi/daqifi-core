@@ -88,63 +88,75 @@ internal sealed class DeviceAdministrationOperations
         // daqifi-nyquist-firmware#1274). The queue is drained first and the drain and the exchange
         // run as one exclusive section, so the entry SYSTem:ERRor? pops is this query's own, as
         // long as the drain actually read the queue down to empty.
+        //
+        // When the drain stops before the queue is empty (a lost reply, or the cap), a refusal the
+        // query pops may be an older entry or this query's own, and nothing in the reply tells the
+        // two apart. The query only reads a flag, so it is repeated after a fresh drain, a bounded
+        // number of times; if every attempt is ambiguous, the outcome is reported as unconfirmed
+        // rather than guessed either way (Codex review on #1163).
         IReadOnlyList<string> lines = Array.Empty<string>();
-        var queueEmptied = false;
-        await _host.RunExclusiveAsync(
-            async ct =>
-            {
-                queueEmptied = await _host.DrainErrorQueueToEmptyAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
-
-                lines = await _host.ExecuteTextCommandAsync(
-                    () =>
-                    {
-                        _host.Send(ScpiMessageProducer.GetIdentify);
-                        _host.Send(ScpiMessageProducer.GetSystemError);
-                    },
-                    responseTimeout: IdentifyQueryResponseTimeout,
-                    completionTimeout: ConfirmationCompletionTimeout,
-                    cancellationToken: ct).ConfigureAwait(false);
-            },
-            cancellationToken).ConfigureAwait(false);
-
-        // The firmware answers exactly 1 or 0 (SCPI_GetIdentify). Anything else — a number out of
-        // that range included — is not an answer to this query, so it is not read as one.
-        var answered = LineParsing.TryParseFirst<bool>(lines, static (string? line, out bool identifying) =>
-            {
-                switch (line?.Trim())
-                {
-                    case "1":
-                        identifying = true;
-                        return true;
-                    case "0":
-                        identifying = false;
-                        return true;
-                    default:
-                        identifying = false;
-                        return false;
-                }
-            },
-            out var isIdentifying);
-
-        var verdict = ErrorQueueVerdict.Read(lines);
-        if (verdict.IsRefusal)
+        ErrorQueueVerdict verdict = default;
+        var answered = false;
+        var isIdentifying = false;
+        for (var attempt = 1; ; attempt++)
         {
-            // When the drain stopped before the queue was empty (a lost reply, or the cap), the
-            // entry the query popped may be an older one, so it cannot be blamed on identify. The
-            // device's 1/0, if it sent one, is then the answer; without one the outcome is unknown.
-            if (!queueEmptied && ScpiResponseClassifier.IsSystemErrorReplyLine(verdict.ErrorLine!))
-            {
-                if (answered)
+            var queueEmptied = false;
+            await _host.RunExclusiveAsync(
+                async ct =>
                 {
-                    return isIdentifying;
-                }
+                    queueEmptied = await _host.DrainErrorQueueToEmptyAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
 
-                throw new InvalidOperationException(
-                    $"The device did not answer the identify query, and the error queue still held older entries, so {verdict.ErrorLine} "
-                    + $"cannot be attributed to it. It answered: {DescribeLines(lines)}");
+                    lines = await _host.ExecuteTextCommandAsync(
+                        () =>
+                        {
+                            _host.Send(ScpiMessageProducer.GetIdentify);
+                            _host.Send(ScpiMessageProducer.GetSystemError);
+                        },
+                        responseTimeout: IdentifyQueryResponseTimeout,
+                        completionTimeout: ConfirmationCompletionTimeout,
+                        cancellationToken: ct).ConfigureAwait(false);
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            // The firmware answers exactly 1 or 0 (SCPI_GetIdentify). Anything else — a number out
+            // of that range included — is not an answer to this query, so it is not read as one.
+            answered = LineParsing.TryParseFirst<bool>(lines, static (string? line, out bool identifying) =>
+                {
+                    switch (line?.Trim())
+                    {
+                        case "1":
+                            identifying = true;
+                            return true;
+                        case "0":
+                            identifying = false;
+                            return true;
+                        default:
+                            identifying = false;
+                            return false;
+                    }
+                },
+                out isIdentifying);
+
+            verdict = ErrorQueueVerdict.Read(lines);
+            var attributable = queueEmptied
+                || !verdict.IsRefusal
+                || !ScpiResponseClassifier.IsSystemErrorReplyLine(verdict.ErrorLine!);
+            if (attributable)
+            {
+                break;
             }
 
-            // -113 "Undefined header" means the firmware does not know the command at all, whatever
+            if (attempt >= IdentifyAttributionAttempts)
+            {
+                throw new InvalidOperationException(
+                    $"The error queue still held older entries after {IdentifyAttributionAttempts} attempts, so {verdict.ErrorLine} "
+                    + $"cannot be attributed to the identify query, and its answer is unconfirmed. It answered: {DescribeLines(lines)}");
+            }
+        }
+
+        if (verdict.IsRefusal)
+        {
+        // -113 "Undefined header" means the firmware does not know the command at all, whatever
             // version it reported. The device's answer is authoritative (ADR 0001), so this is the
             // typed feature-gating exception rather than a generic rejection — the same backstop
             // SdCardOperations applies to the storage query.
@@ -173,6 +185,12 @@ internal sealed class DeviceAdministrationOperations
     /// in RAM, so this only needs to cover the round trip.
     /// </summary>
     private static readonly TimeSpan IdentifyQueryResponseTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// How many times the identify query is run when each drain stops before the queue is empty.
+    /// The query is read-only, so repeating it is safe.
+    /// </summary>
+    private const int IdentifyAttributionAttempts = 3;
 
     /// <summary>
     /// libscpi's <c>SCPI_ERROR_UNDEFINED_HEADER</c>: the firmware's reply to a command it does not
