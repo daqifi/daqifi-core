@@ -1725,13 +1725,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <inheritdoc />
     /// <remarks>
-    /// Runs under <see cref="DaqifiDevice.RunExclusiveAsync{TResult}(Func{CancellationToken, Task{TResult}}, CancellationToken)"/>:
-    /// the set and each mount attempt read the error count in one exchange and may pop their own
-    /// refusal in the next, and that pop is only safe if no other caller can drain the queue or
-    /// add to it in between. Other callers' text queries wait for the change, a second or two.
+    /// Runs under the device's exclusive operation lock: the error queue is read empty before the
+    /// set, and the <c>SYSTem:ERRor?</c> after it pops the set's own verdict (issue #1170), which
+    /// holds only if no other caller can drain the queue or add to it in between. Other callers'
+    /// text queries wait for the change, a second or two.
     /// </remarks>
     public Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionAsync(bool enabled, CancellationToken cancellationToken = default)
-        => _sdCardOperations.SetSdCardCrcProtectionExclusiveAsync(enabled, cancellationToken);
+        => _sdCardOperations.SetSdCardCrcProtectionAsync(enabled, cancellationToken);
 
     /// <inheritdoc />
     public Task<bool> GetSdCardCrcProtectionAsync(CancellationToken cancellationToken = default)
