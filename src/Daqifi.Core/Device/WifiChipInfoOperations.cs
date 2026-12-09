@@ -67,19 +67,20 @@ internal sealed class WifiChipInfoOperations : IWifiChipInfoProvider
     /// <inheritdoc />
     public async Task<WifiChipInfo?> GetWifiChipInfoAsync(CancellationToken cancellationToken = default)
     {
-        _host.EnsureConnected();
-
         // Whether the device refused the query is read from its error queue, not from the
         // **ERROR line it volunteers today and is dropping (#991, #1162,
         // daqifi-nyquist-firmware#1274). The drain and the exchange run as one exclusive section,
         // so the entry SYSTem:ERRor? pops is this query's own when the drain read the queue down
         // to empty. Popping it also keeps a not-initialized answer from being left queued for a
-        // later reader to take as its own refusal.
+        // later reader to take as its own refusal. The connection is checked inside the section,
+        // so a query that waited behind a reconnect talks to the connection it checked.
         IReadOnlyList<string> lines = Array.Empty<string>();
         var queueEmptied = false;
         await _host.RunExclusiveAsync(
             async ct =>
             {
+                _host.EnsureConnected(ct);
+
                 queueEmptied = await _host.DrainErrorQueueToEmptyAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
 
                 lines = await _host.ExecuteTextCommandAsync(
@@ -108,13 +109,10 @@ internal sealed class WifiChipInfoOperations : IWifiChipInfoProvider
         //
         // A queue reply only belongs to this query when the drain emptied the queue first; after a
         // drain that stopped early it may be an older entry, so it is not read as this query's
-        // -200. The answer is then simply "unavailable", which the retry loop retries after a
-        // fresh drain.
-        var verdict = ErrorQueueVerdict.Read(lines);
-        var attributable = queueEmptied
-            || !verdict.IsRefusal
-            || !ScpiResponseClassifier.IsSystemErrorReplyLine(verdict.ErrorLine!);
-        if (attributable && verdict.ErrorCode == ScpiErrorExecution)
+        // -200, though a -200 the query volunteered still is. With neither, the answer is simply
+        // "unavailable", which the retry loop retries after a fresh drain.
+        var verdict = ErrorQueueVerdict.ReadAfterDrain(lines, queueEmptied);
+        if (verdict.ErrorCode == ScpiErrorExecution)
         {
             throw new WifiNotInitializedException(verdict.ErrorLine!);
         }

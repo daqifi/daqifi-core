@@ -201,6 +201,45 @@ public class WifiLinkStatusTests
     }
 
     [Fact]
+    public async Task GetWifiLinkStateAsync_DrainStopsEarly_VolunteeredMinus200BesideAnOlderQueuedRefusal_ReturnsUnavailable()
+    {
+        // The query volunteers its own -200 while its SYSTem:ERRor? pops the older -113, in one
+        // exchange. The -113 is set aside as not the query's; the volunteered -200 still decides
+        // (Codex review on #1168).
+        var device = DrainLosesItsReply(CompetingCallersError, WifiNotReadyOnTheWire);
+
+        Assert.Equal(WifiLinkState.Unavailable, await device.GetWifiLinkStateAsync());
+    }
+
+    [Fact]
+    public async Task GetWifiLinkStateAsync_QueuedBehindAReconnectToOlderFirmware_SendsNothingToTheNewBoard()
+    {
+        // A poll waits behind an exclusive operation that reconnects to a board below v3.9.0. The
+        // feature gate runs once the poll holds the lock, against the board it would talk to, so
+        // it sends nothing at all (Codex review on #1168).
+        var device = ConnectedDevice("CONNECTED");
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reconnect = Task.Run(() => device.RunExclusiveAsync(async _ =>
+        {
+            held.SetResult();
+            await release.Task.ConfigureAwait(false);
+            device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.2" });
+        }));
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var poll = device.GetWifiLinkStateAsync();
+        await Task.Delay(50);
+        Assert.False(poll.IsCompleted, "The poll ran inside the other caller's exclusive operation.");
+
+        release.SetResult();
+        await reconnect.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.ThrowsAsync<FeatureNotSupportedException>(() => poll.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Empty(device.SentCommands);
+    }
+
+    [Fact]
     public async Task GetWifiLinkStateAsync_DrainStopsEarlyAndNoAnswer_ThrowsWithoutACode()
     {
         // As above, but the query says nothing of its own: the older -113 is not its verdict, so

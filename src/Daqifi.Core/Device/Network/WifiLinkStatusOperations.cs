@@ -194,7 +194,8 @@ internal sealed class WifiLinkStatusOperations : IWifiLinkStatusProvider
     /// A queue reply only belongs to the query when the drain read the queue down to empty. After a
     /// drain that stopped early (a lost reply, or the cap) a refusal-shaped queue reply may be an
     /// older entry, so it is not reported as the query's refusal; the query's own reply, if any,
-    /// is read as usual. A volunteered line still counts: it arrives with the query that caused it.
+    /// is read as usual. A volunteered line still counts, even next to such a queue reply: it
+    /// arrives with the query that caused it (<see cref="ErrorQueueVerdict.ReadAfterDrain"/>).
     /// </para>
     /// </remarks>
     /// <returns>Every line of the exchange, and the verdict when it is a refusal that belongs to
@@ -203,14 +204,17 @@ internal sealed class WifiLinkStatusOperations : IWifiLinkStatusProvider
         IOutboundMessage<string> message,
         CancellationToken cancellationToken)
     {
-        _host.EnsureConnected(cancellationToken);
-        _host.EnsureSupported(DeviceFeature.WifiLinkStatus);
-
         IReadOnlyList<string> lines = Array.Empty<string>();
         var queueEmptied = false;
         await _host.RunExclusiveAsync(
             async ct =>
             {
+                // Checked inside the section, before anything is sent: a poll that waited behind
+                // a reconnect must gate on the board it is about to talk to, not the one it saw
+                // when it was called (Codex review on #1168).
+                _host.EnsureConnected(ct);
+                _host.EnsureSupported(DeviceFeature.WifiLinkStatus);
+
                 queueEmptied = await _host.DrainErrorQueueToEmptyAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
 
                 lines = await _host.ExecuteTextCommandAsync(
@@ -223,11 +227,8 @@ internal sealed class WifiLinkStatusOperations : IWifiLinkStatusProvider
             },
             cancellationToken).ConfigureAwait(false);
 
-        var verdict = ErrorQueueVerdict.Read(lines);
-        var attributable = queueEmptied
-            || !verdict.IsRefusal
-            || !ScpiResponseClassifier.IsSystemErrorReplyLine(verdict.ErrorLine!);
-        return (lines, attributable && verdict.IsRefusal ? verdict : default);
+        var verdict = ErrorQueueVerdict.ReadAfterDrain(lines, queueEmptied);
+        return (lines, verdict.IsRefusal ? verdict : default);
     }
 
     /// <summary>

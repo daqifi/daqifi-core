@@ -139,6 +139,25 @@ public class GetWifiChipInfoAsyncTests
         await Assert.ThrowsAsync<WifiNotInitializedException>(() => device.GetWifiChipInfoAsync());
     }
 
+    [Fact]
+    public async Task GetWifiChipInfoAsync_DrainStopsEarly_VolunteeredMinus200BesideAnOlderQueuedRefusal_ThrowsWifiNotInitialized()
+    {
+        // The drain's reply is lost, so an older -113 is still queued. The query volunteers its own
+        // -200 and its SYSTem:ERRor? pops the -113, both in one exchange. The -113 is not the
+        // query's, but the volunteered -200 is, so the retry loop still gets its LAN:APPLY signal
+        // (Codex review on #1168).
+        var device = new TestableWifiChipInfoDevice
+        {
+            ChipInfoRefusal = NotInitializedEntry,
+            VolunteersErrors = true,
+            DropDrainReply = true,
+        };
+        device.ErrorQueue.Enqueue(UndefinedHeaderEntry);
+        device.Connect();
+
+        await Assert.ThrowsAsync<WifiNotInitializedException>(() => device.GetWifiChipInfoAsync());
+    }
+
     /// <summary>
     /// A streaming device that answers each command its text exchanges send the way the firmware
     /// does: <c>GETChipInfo?</c> with JSON or a refusal (queued, and volunteered as
