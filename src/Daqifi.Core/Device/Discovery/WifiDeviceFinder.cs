@@ -15,7 +15,8 @@ using Daqifi.Core.Device.Network;
 namespace Daqifi.Core.Device.Discovery;
 
 /// <summary>
-/// Discovers DAQiFi devices on the network using UDP broadcast on port 30303.
+/// Discovers DAQiFi devices on the network using UDP broadcast on port 30303, and optionally a
+/// unicast query to known addresses (<see cref="UnicastTargets"/>).
 /// </summary>
 public class WifiDeviceFinder : DeviceFinderBase
 {
@@ -62,10 +63,18 @@ public class WifiDeviceFinder : DeviceFinderBase
     private readonly int _discoveryPort;
     private readonly byte[] _queryCommandBytes;
 
+    // Replaced whole on every set, never mutated, so a pass reads one consistent list.
+    private IPAddress[] _unicastTargets = [];
+
     /// <summary>
     /// Test seam: when set, supplies the interfaces to browse on in place of the host's own.
     /// </summary>
     internal Func<IReadOnlyList<NetworkInterfaceInfo>>? InterfaceProvider { get; init; }
+
+    /// <summary>
+    /// Test seam: the UDP port the unicast query goes to, in place of the discovery port.
+    /// </summary>
+    internal int? UnicastPort { get; init; }
 
     #endregion
 
@@ -86,6 +95,47 @@ public class WifiDeviceFinder : DeviceFinderBase
     {
         _discoveryPort = discoveryPort;
         _queryCommandBytes = Encoding.ASCII.GetBytes(DaqifiFinderQuery);
+    }
+
+    #endregion
+
+    #region Public Properties
+
+    /// <summary>
+    /// Gets or sets addresses that each discovery pass also asks directly (by unicast), in addition
+    /// to the broadcast on every interface.
+    /// </summary>
+    /// <remarks>
+    /// Many networks drop broadcast between WiFi clients, and a board can stop answering broadcast
+    /// while it still answers unicast. On such a network the broadcast finds nothing. Set this to the
+    /// last known addresses of recent devices so they are still found. An address can also be on a
+    /// routed network (a VPN, another subnet) that no broadcast reaches.
+    /// <para>
+    /// A device that answers both the broadcast and the unicast query is reported once. An address
+    /// that does not answer, or that answers with an error, is not an error: the pass reports what
+    /// the other queries found. A change takes effect at the next pass. The default is empty.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown when the value is null.</exception>
+    /// <exception cref="ArgumentException">Thrown when the value contains a null address.</exception>
+    public IReadOnlyList<IPAddress> UnicastTargets
+    {
+        get => Volatile.Read(ref _unicastTargets);
+        set
+        {
+            if (value is null)
+            {
+                throw new ArgumentNullException(nameof(value));
+            }
+
+            var targets = value.ToArray();
+            if (Array.Exists(targets, target => target is null))
+            {
+                throw new ArgumentException("A unicast target address is null.", nameof(value));
+            }
+
+            Volatile.Write(ref _unicastTargets, targets.Distinct().ToArray());
+        }
     }
 
     #endregion
@@ -221,16 +271,22 @@ public class WifiDeviceFinder : DeviceFinderBase
     private protected override TimeSpan DefaultTimeout => DefaultListenWindow;
 
     /// <summary>
-    /// Broadcasts the discovery query on every eligible interface and collects replies until the
-    /// pass ends. Listening has no natural end, so every pass ends with its token.
+    /// Broadcasts the discovery query on every eligible interface, sends it to each of
+    /// <see cref="UnicastTargets"/>, and collects replies until the pass ends. Listening has no
+    /// natural end, so every pass ends with its token.
     /// </summary>
     /// <inheritdoc />
     protected override async Task<IReadOnlyList<IDeviceInfo>> RunPassAsync(CancellationToken passToken)
     {
         var discoveredDevices = new List<IDeviceInfo>();
         var networkInterfaces = InterfaceProvider?.Invoke() ?? GetAllNetworkInterfaces(_discoveryPort);
+        var unicastTargets = Volatile.Read(ref _unicastTargets);
 
-        if (networkInterfaces.Count == 0)
+        // A pass that ended during interface lookup has no answer, not an empty one, even when the
+        // lookup found no interface: an adapter change can make the lookup both slow and empty.
+        passToken.ThrowIfCancellationRequested();
+
+        if (networkInterfaces.Count == 0 && unicastTargets.Length == 0)
         {
             return discoveredDevices;
         }
@@ -239,11 +295,17 @@ public class WifiDeviceFinder : DeviceFinderBase
         // and replies arrive on the socket whose bound IP is the actual local interface — avoiding
         // misrouting on hosts where virtual NICs (WSL2 mirrored, Hyper-V) share a subnet with the real one.
         var perNicClients = new List<(UdpClient Client, IPAddress LocalAddress)>();
+        var unicastClients = new List<(UdpClient Client, IPAddress? LocalAddress)>();
         Exception? setupFailure = null;
+        Exception? unicastSetupFailure = null;
         try
         {
             foreach (var interfaceInfo in networkInterfaces)
             {
+                // A pass that ended while it was being set up sends no broadcast, for the same reason
+                // it asks no unicast target (below): the board would have no time to reply.
+                passToken.ThrowIfCancellationRequested();
+
                 UdpClient? udp = null;
                 var added = false;
                 try
@@ -269,11 +331,11 @@ public class WifiDeviceFinder : DeviceFinderBase
                         // it). Devices that reply to source-port still reach us either way.
                         udp.Client.Bind(new IPEndPoint(interfaceInfo.LocalAddress, 0));
                     }
-                    await udp.SendAsync(_queryCommandBytes, _queryCommandBytes.Length, interfaceInfo.BroadcastEndpoint).ConfigureAwait(false);
+                    await udp.SendAsync(_queryCommandBytes, interfaceInfo.BroadcastEndpoint, passToken).ConfigureAwait(false);
                     perNicClients.Add((udp, interfaceInfo.LocalAddress));
                     added = true;
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     // Skip this NIC; continue with others. Any setup or send failure is
                     // recoverable at the discovery level, as long as one NIC carries the query.
@@ -288,26 +350,79 @@ public class WifiDeviceFinder : DeviceFinderBase
                 }
             }
 
-            if (perNicClients.Count == 0)
+            foreach (var target in unicastTargets)
             {
-                // Every NIC failed, so nothing was asked and an empty answer would mean nothing.
-                EndFailedPass(setupFailure!, devicesFound: 0);
+                // A pass that ended while it was being set up (its deadline passed during interface
+                // lookup, or the caller cancelled) asks no board. The cancellation goes to
+                // DeviceFinderBase, which reports a deadline as a partial result: the board had no
+                // time to reply, so an empty answer must not read as "the board is gone".
+                passToken.ThrowIfCancellationRequested();
+
+                UdpClient? udp = null;
+                var added = false;
+                try
+                {
+                    // One socket per address, connected to it: the OS picks the route and the local
+                    // address (so a routed or VPN address works too), and the socket hears only that
+                    // address. The firmware answers to the sender's port, so an ephemeral one is enough,
+                    // and the reply cannot land on another socket.
+                    udp = new UdpClient(target.AddressFamily);
+                    udp.Connect(target, UnicastPort ?? _discoveryPort);
+                    await udp.SendAsync(_queryCommandBytes, passToken).ConfigureAwait(false);
+                    unicastClients.Add((udp, (udp.Client.LocalEndPoint as IPEndPoint)?.Address));
+                    added = true;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // An address that cannot be asked is an address that did not answer.
+                    unicastSetupFailure ??= ex;
+                }
+                finally
+                {
+                    if (!added)
+                    {
+                        udp?.Dispose();
+                    }
+                }
+            }
+
+            if (perNicClients.Count == 0 && unicastClients.Count == 0)
+            {
+                // Every query failed, so nothing was asked and an empty answer would mean nothing.
+                EndFailedPass((setupFailure ?? unicastSetupFailure)!, devicesFound: 0);
             }
 
             var receiveTasks = perNicClients
                 .Select(c => ReceiveLoopAsync(c.Client, c.LocalAddress, discoveredDevices, passToken))
                 .ToArray();
 
+            // A unicast socket that stops early (its address answered with an ICMP error, say) is an
+            // address that did not answer. That is a healthy answer, so its failure is not kept.
+            var unicastTasks = unicastClients
+                .Select(c => ReceiveLoopAsync(c.Client, c.LocalAddress, discoveredDevices, passToken))
+                .ToArray();
+
             var receiveFailures = await Task.WhenAll(receiveTasks).ConfigureAwait(false);
-            if (Array.TrueForAll(receiveFailures, failure => failure != null))
+            await Task.WhenAll(unicastTasks).ConfigureAwait(false);
+
+            // The broadcast failed as a whole when no NIC could send it, or no NIC was still listening
+            // when the pass ended. With no interface to broadcast on, there was no broadcast to fail.
+            var broadcastFailure = perNicClients.Count == 0
+                ? setupFailure
+                : Array.TrueForAll(receiveFailures, failure => failure != null) ? receiveFailures[0] : null;
+            if (broadcastFailure != null)
             {
-                // No NIC was still listening when the pass ended.
-                EndFailedPass(receiveFailures[0]!, discoveredDevices.Count);
+                EndFailedPass(broadcastFailure, discoveredDevices.Count);
             }
         }
         finally
         {
             foreach (var (client, _) in perNicClients)
+            {
+                try { client.Dispose(); } catch { /* ignore */ }
+            }
+
+            foreach (var (client, _) in unicastClients)
             {
                 try { client.Dispose(); } catch { /* ignore */ }
             }
@@ -317,11 +432,12 @@ public class WifiDeviceFinder : DeviceFinderBase
     }
 
     /// <summary>
-    /// Receives discovery responses on a single NIC-bound socket until cancellation.
-    /// The socket's bound IP is the authoritative LocalInterfaceAddress for any reply it receives.
+    /// Receives discovery responses on a single socket (NIC-bound, or connected to one unicast address)
+    /// until cancellation.
+    /// The socket's local IP is the authoritative LocalInterfaceAddress for any reply it receives.
     /// </summary>
     /// <returns>What stopped the socket receiving before the pass ended, or null when the pass ended.</returns>
-    private async Task<Exception?> ReceiveLoopAsync(UdpClient udp, IPAddress localAddress, List<IDeviceInfo> discoveredDevices, CancellationToken cancellationToken)
+    private async Task<Exception?> ReceiveLoopAsync(UdpClient udp, IPAddress? localAddress, List<IDeviceInfo> discoveredDevices, CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)
         {

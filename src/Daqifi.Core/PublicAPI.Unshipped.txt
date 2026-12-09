@@ -7,6 +7,12 @@ Daqifi.Core.Channel.IChannel.PhysicalName.get -> string!
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
 Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
 Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
+Daqifi.Core.Device.DaqifiStreamingDevice.StreamFrameDecoded -> System.EventHandler<Daqifi.Core.Device.StreamFrameDecodedEventArgs!>?
+Daqifi.Core.Device.DeviceIdentityMismatchException
+Daqifi.Core.Device.DeviceIdentityMismatchException.ActualIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
+Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceIdentityMismatchException(string! deviceName, Daqifi.Core.Device.DeviceIdentity! expectedIdentity, Daqifi.Core.Device.DeviceIdentity! actualIdentity) -> void
+Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceName.get -> string!
+Daqifi.Core.Device.DeviceIdentityMismatchException.ExpectedIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
 Daqifi.Core.Device.DeviceTypeExtensions
 Daqifi.Core.Device.Discovery.BusySerialPort
 Daqifi.Core.Device.Discovery.BusySerialPort.<Clone>$() -> Daqifi.Core.Device.Discovery.BusySerialPort!
@@ -44,6 +50,18 @@ Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
 Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Device.Discovery.WifiDeviceFinder.UnicastTargets.get -> System.Collections.Generic.IReadOnlyList<System.Net.IPAddress!>!
+Daqifi.Core.Device.Discovery.WifiDeviceFinder.UnicastTargets.set -> void
+Daqifi.Core.Device.ReconnectOptions.ReplugTimeout.get -> System.TimeSpan
+Daqifi.Core.Device.ReconnectOptions.ReplugTimeout.set -> void
+Daqifi.Core.Device.ReconnectOptions.RequireSameIdentity.get -> bool
+Daqifi.Core.Device.ReconnectOptions.RequireSameIdentity.set -> void
+Daqifi.Core.Firmware.Pic32BootloaderHold
+Daqifi.Core.Firmware.Pic32BootloaderHold.DevicePath.get -> string!
+Daqifi.Core.Firmware.Pic32BootloaderHold.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Daqifi.Core.Firmware.Pic32BootloaderHold.IsHolding.get -> bool
+static Daqifi.Core.Communication.Transport.HidTransport.ForPic32Bootloader() -> Daqifi.Core.Communication.Transport.HidTransport!
+static Daqifi.Core.Firmware.Pic32BootloaderHold.StartAsync(string! devicePath, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Firmware.Pic32BootloaderHold!>!
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleFirst.get -> bool
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleFirst.init -> void
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleSettleDelay.get -> System.TimeSpan
@@ -75,6 +93,12 @@ Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.get -> System.Col
 Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.init -> void
 Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
 Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.init -> void
+Daqifi.Core.Device.StreamFrameDecodedEventArgs
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.DeviceTimestamp.get -> uint
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.Health.get -> Daqifi.Core.Device.DeviceHealth!
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.Samples.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.LiveSample!>!
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.StreamFrameDecodedEventArgs(System.DateTime timestamp, uint deviceTimestamp, System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.LiveSample!>! samples, Daqifi.Core.Device.DeviceHealth! health) -> void
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.Timestamp.get -> System.DateTime
 Daqifi.Core.Export.CsvExportOptions.ColumnHeader.get -> System.Func<Daqifi.Core.Export.ChannelDescriptor!, string?, string?>?
 Daqifi.Core.Export.CsvExportOptions.ColumnHeader.init -> void
 Daqifi.Core.Export.CsvExportOptions.TimeHeader.get -> string?
@@ -88,3 +112,5 @@ static Daqifi.Core.Device.DeviceIdentity.FormatSerialHex(string? decimalSerial) 
 static Daqifi.Core.Device.DeviceIdentity.TryParseSerialHex(string? hexSerial, out string? decimalSerial) -> bool
 static Daqifi.Core.Device.DeviceTypeExtensions.GetProductName(this Daqifi.Core.Device.DeviceType deviceType) -> string?
 static Daqifi.Core.Export.CsvExporter.EscapeField(string! value, char delimiter, bool formulaSafe = true) -> string!
+Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout.get -> System.TimeSpan
+Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout.set -> void

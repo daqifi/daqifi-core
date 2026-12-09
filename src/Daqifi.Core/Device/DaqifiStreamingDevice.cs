@@ -147,6 +147,36 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public event EventHandler<StreamFrameDiscardedEventArgs>? StreamFrameDiscarded;
 
     /// <summary>
+    /// Raised once for each stream frame Core has decoded, after the last
+    /// <see cref="IChannel.SampleReceived"/> it raised for that frame. The event carries the
+    /// frame's time and every sample published from it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A frame becomes one <see cref="IChannel.SampleReceived"/> per enabled channel with a value
+    /// in it, and nothing in those says which is the last of a frame. This is that signal: a
+    /// consumer that builds one record per time point can do it here, without predicting how many
+    /// samples Core will publish.
+    /// </para>
+    /// <para>
+    /// Raised on the message-consumer thread, the thread that raises
+    /// <see cref="IChannel.SampleReceived"/>, with no lock held. A frame that raises nothing:
+    /// one withheld from consumers (see <see cref="StreamFrameDiscarded"/>), one whose decode
+    /// failed (see <see cref="DecodeFailureCount"/>), one with no analog or digital payload,
+    /// any frame that arrives while the device is not streaming, and a frame whose streaming
+    /// session ended while it was being delivered: a handler that stops streaming, or stops and
+    /// starts again, from inside a callback for that frame gets nothing more of it, its remaining
+    /// <see cref="IChannel.SampleReceived"/> included. A frame whose enabled channels
+    /// had no value in it is still raised, with no samples.
+    /// </para>
+    /// <para>
+    /// Each subscriber is called on its own. An exception it throws is caught and traced, and
+    /// neither the other subscribers nor the next frame see it.
+    /// </para>
+    /// </remarks>
+    public event EventHandler<StreamFrameDecodedEventArgs>? StreamFrameDecoded;
+
+    /// <summary>
     /// Gets the number of stream frames withheld from consumers since the current streaming
     /// session began. A healthy stream on firmware without the device-side defects leaves it at
     /// zero; on firmware 3.7.2 it is typically one, for the malformed leading frame.
@@ -1264,6 +1294,27 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         }
     }
 
+    /// <summary>
+    /// Raises <see cref="StreamFrameDecoded"/>, calling each subscriber on its own so one that
+    /// throws costs neither the others nor the frames that follow (issue #560).
+    /// </summary>
+    /// <param name="args">The decoded frame to report.</param>
+    private void RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs args)
+    {
+        foreach (var subscriber in Delegate.EnumerateInvocationList(StreamFrameDecoded))
+        {
+            try
+            {
+                subscriber(this, args);
+            }
+            catch (Exception ex)
+            {
+                // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
+                SafeTrace(() => $"[{nameof(StreamFrameDecoded)}] Subscriber threw: {ex}");
+            }
+        }
+    }
+
     /// <inheritdoc />
     public void EnableChannel(IChannel channel) => _channelControl.EnableChannel(channel);
 
@@ -2063,6 +2114,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => RaiseStreamFrameDiscarded(e);
 
     void IDeviceOperationHost.RaiseGapDetected(TimestampGapEventArgs e) => RaiseGapDetected(e);
+
+    bool IDeviceOperationHost.HasStreamFrameDecodedSubscribers => StreamFrameDecoded != null;
+
+    void IDeviceOperationHost.RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs e) => RaiseStreamFrameDecoded(e);
 
     // Deliberately base.OnStreamMessageReceived and not the override: the override is what hands
     // the frame to the decoder in the first place, so calling it here would recurse. This is the

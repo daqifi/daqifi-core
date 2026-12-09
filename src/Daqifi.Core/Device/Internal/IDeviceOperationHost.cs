@@ -201,6 +201,23 @@ internal interface IDeviceOperationHost
     void RaiseGapDetected(TimestampGapEventArgs e);
 
     /// <summary>
+    /// Whether anything is subscribed to the device's
+    /// <see cref="DaqifiStreamingDevice.StreamFrameDecoded"/> event, so the decoder collects a
+    /// frame's samples for it only when someone will read them.
+    /// </summary>
+    /// <remarks>A default body, so a host that never streams need not say.</remarks>
+    bool HasStreamFrameDecodedSubscribers => false;
+
+    /// <summary>
+    /// Raises the device's <see cref="DaqifiStreamingDevice.StreamFrameDecoded"/> event, isolating
+    /// each subscriber from the others and from the decode.
+    /// </summary>
+    /// <remarks>A default body, so a host that never streams need not say.</remarks>
+    void RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs e)
+    {
+    }
+
+    /// <summary>
     /// Re-raises a streaming frame for raw-frame consumers, through the device's base
     /// <see cref="DaqifiDevice.OnStreamMessageReceived"/>.
     /// </summary>

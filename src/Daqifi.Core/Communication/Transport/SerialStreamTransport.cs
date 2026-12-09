@@ -732,11 +732,6 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     /// </summary>
     private void StartPresencePolling()
     {
-        if (_options.LivenessCheckInterval <= TimeSpan.Zero)
-        {
-            return;
-        }
-
         // Only arm the presence check if the probe can actually see the port we just opened.
         // If a platform enumerates it under a different spelling than the caller passed, every
         // poll would read as "gone" and would disconnect a perfectly healthy connection — far
@@ -745,6 +740,10 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
         // A probe that throws here is treated the same way: without a baseline observation there
         // is nothing to compare later polls against, so the check stays off rather than guessing.
         // The throw must not escape either — the port is open and the connect succeeded.
+        //
+        // The baseline is taken even when periodic polling is off: a reconnect waiting for an
+        // unplugged port to come back (issue #1110) needs to know the probe can see this port,
+        // whichever way the drop was detected.
         try
         {
             if (!IsPortPresent())
@@ -757,11 +756,33 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
             return;
         }
 
+        _portPresenceConfirmed = true;
+
+        if (_options.LivenessCheckInterval <= TimeSpan.Zero)
+        {
+            return;
+        }
+
         _watchdog.StartPresencePolling(
             IsPortPresent,
             $"Serial port {_portName} is no longer present; the device appears to have been disconnected.",
             _options.LivenessCheckInterval);
     }
+
+    /// <summary>
+    /// Set once the probe has seen this port present while it was open, which is what proves the
+    /// probe can see it at all. Never cleared: the port name does not change.
+    /// </summary>
+    private volatile bool _portPresenceConfirmed;
+
+    /// <summary>
+    /// Observes whether the port exists, for a reconnect waiting for an unplugged port to come
+    /// back (issue #1110). <c>null</c> — no evidence either way — unless the probe has seen this
+    /// port present while it was open: a platform that lists the port under another spelling would
+    /// otherwise read as "gone" forever and hold the reconnect to its deadline for nothing.
+    /// </summary>
+    internal bool? TryObserveReturningPort() =>
+        _portPresenceConfirmed ? TryObservePortPresence() : null;
 
     /// <summary>
     /// Observes whether the port exists, for classifying a failed open. Returns <c>null</c> when

@@ -1,6 +1,8 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.Discovery;
+using Daqifi.Core.Device.Network;
 
 namespace Daqifi.Core.Device;
 
@@ -120,6 +122,54 @@ public sealed class DeviceIdentity
     {
         ArgumentNullException.ThrowIfNull(metadata);
         return new DeviceIdentity(metadata.SerialNumber, metadata.MacAddress, locationKey);
+    }
+
+    /// <summary>
+    /// Creates an identity from one status message's own fields, with nothing carried over from
+    /// earlier messages the way <see cref="DeviceMetadata"/> carries them, for the reconnect
+    /// identity check (issue #1110). A serial number of zero, an absent MAC address and the
+    /// firmware's all-zero placeholder MAC are all "not reported".
+    /// </summary>
+    /// <param name="message">The status message.</param>
+    /// <returns>The identity the message reports.</returns>
+    internal static DeviceIdentity FromStatus(DaqifiOutMessage message)
+        => new(
+            message.DeviceSn != 0 ? message.DeviceSn.ToString(CultureInfo.InvariantCulture) : null,
+            WithoutPlaceholder(NetworkAddressHelper.GetMacAddressString(message)),
+            locationKey: null);
+
+    /// <summary>
+    /// Creates the identity a connected device's metadata describes, for the reconnect identity
+    /// check (issue #1110): <see cref="FromMetadata"/>, except that the firmware's all-zero
+    /// placeholder MAC counts as "not reported".
+    /// </summary>
+    /// <param name="metadata">The device's metadata.</param>
+    /// <returns>The identity <paramref name="metadata"/> describes.</returns>
+    internal static DeviceIdentity ForReconnectCheck(DeviceMetadata metadata)
+        => new(metadata.SerialNumber, WithoutPlaceholder(metadata.MacAddress), locationKey: null);
+
+    /// <summary>
+    /// Maps the all-zero placeholder MAC address the firmware can report (<c>00-00-00-00-00-00</c>)
+    /// to <c>null</c>. Every board that reports it reports the same value, so matching on it would
+    /// take any one of them for any other.
+    /// </summary>
+    private static string? WithoutPlaceholder(string? macAddress)
+    {
+        if (string.IsNullOrWhiteSpace(macAddress))
+        {
+            return null;
+        }
+
+        var normalized = NormalizeMac(macAddress);
+        foreach (var c in normalized)
+        {
+            if (c != '0')
+            {
+                return macAddress;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
