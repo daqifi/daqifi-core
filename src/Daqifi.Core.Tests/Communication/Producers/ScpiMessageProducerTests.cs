@@ -486,6 +486,87 @@ public class ScpiMessageProducerTests
     }
 
     // ---------------------------------------------------------------------
+    // WiFi SSID and passphrase rules (#992)
+    // ---------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(32, true)]
+    [InlineData(0, false)]
+    [InlineData(33, false)]
+    public void IsWifiSsidValid_AtTheLengthLimits(int length, bool expected)
+    {
+        Assert.Equal(expected, ScpiMessageProducer.IsWifiSsidValid(new string('S', length)));
+    }
+
+    [Theory]
+    [InlineData(8, true)]
+    [InlineData(63, true)]
+    [InlineData(7, false)]
+    [InlineData(64, false)]
+    public void IsWifiPassphraseValid_AtTheLengthLimits(int length, bool expected)
+    {
+        Assert.Equal(expected, ScpiMessageProducer.IsWifiPassphraseValid(new string('p', length)));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Sam’s iPhone")] // non-ASCII would go out as '?'
+    [InlineData("Lab \"B\" 2.4")]     // an inner quote ends the SCPI string
+    [InlineData("Tab\tNetwork")]      // control character
+    [InlineData("Del\u007fNetwork")]  // DEL, just above the printable range
+    public void BothWifiRules_RefuseValuesTheDeviceCannotStoreAsGiven(string? value)
+    {
+        Assert.False(ScpiMessageProducer.IsWifiSsidValid(value));
+        Assert.False(ScpiMessageProducer.IsWifiPassphraseValid(value));
+    }
+
+    [Theory]
+    [InlineData(" spaces at ends ")]
+    [InlineData("~!@#$%^&*()_+-=[]{}|;:,.<>/?\\'`")]
+    public void BothWifiRules_AcceptEveryPrintableAsciiCharacterButTheQuote(string value)
+    {
+        Assert.True(ScpiMessageProducer.IsWifiSsidValid(value));
+        Assert.True(ScpiMessageProducer.IsWifiPassphraseValid(value));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Sam’s iPhone")]
+    [InlineData("Lab \"B\" 2.4")]
+    [InlineData("SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS")] // 33
+    public void SetNetworkWifiSsid_RefusedValue_ThrowsWithTheRule(string ssid)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => ScpiMessageProducer.SetNetworkWifiSsid(ssid));
+
+        Assert.Equal("ssid", ex.ParamName);
+        Assert.StartsWith(ScpiMessageProducer.WifiSsidRule, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("short77")]
+    [InlineData("pa\"ss;word")]
+    [InlineData("passéword")]
+    public void SetNetworkWifiPassword_RefusedValue_ThrowsWithTheRule(string password)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => ScpiMessageProducer.SetNetworkWifiPassword(password));
+
+        Assert.Equal("password", ex.ParamName);
+        Assert.StartsWith(ScpiMessageProducer.WifiPassphraseRule, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WifiRules_StateTheLimits()
+    {
+        Assert.Equal(
+            "WiFi network name must be 1-32 printable ASCII characters and cannot contain '\"'.",
+            ScpiMessageProducer.WifiSsidRule);
+        Assert.Equal(
+            "WiFi password must be 8-63 printable ASCII characters and cannot contain '\"'.",
+            ScpiMessageProducer.WifiPassphraseRule);
+    }
+
+    // ---------------------------------------------------------------------
     // Device friendly name
     // ---------------------------------------------------------------------
 

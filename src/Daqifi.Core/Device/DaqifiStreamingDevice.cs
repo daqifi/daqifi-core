@@ -15,6 +15,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1657,8 +1658,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     {
         // Checked before the lock wait so they surface exactly as they did before it: a
         // pre-cancelled token as OperationCanceledException rather than the lock wait's
-        // TaskCanceledException, and a null configuration ahead of either.
-        ArgumentNullException.ThrowIfNull(configuration);
+        // TaskCanceledException, and an invalid configuration (null, or an SSID or passphrase the
+        // device cannot store) ahead of either.
+        NetworkConfigurationOperations.ThrowIfInvalid(configuration);
         cancellationToken.ThrowIfCancellationRequested();
 
         await RunExclusiveAsync(ct => _networkOperations.UpdateNetworkConfigurationAsync(configuration, ct), cancellationToken)
@@ -1690,6 +1692,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <inheritdoc />
     public Task<WifiMode?> GetActiveWifiModeAsync(CancellationToken cancellationToken = default)
         => _wifiLinkStatusOperations.GetActiveWifiModeAsync(cancellationToken);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Runs under <see cref="DaqifiDevice.RunExclusiveAsync{TResult}(Func{CancellationToken, Task{TResult}}, CancellationToken)"/>
+    /// for the same reason as <see cref="GetWifiLinkStateAsync"/>: with WiFi off the query, the
+    /// error-count read and the conditional pop of its own <c>-200</c> are three exchanges.
+    /// </remarks>
+    public Task<IPAddress?> GetActiveIpAddressAsync(CancellationToken cancellationToken = default)
+        => RunExclusiveAsync(ct => _wifiLinkStatusOperations.GetActiveIpAddressAsync(ct), cancellationToken);
 
     #endregion
 

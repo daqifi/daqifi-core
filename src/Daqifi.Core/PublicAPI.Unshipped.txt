@@ -1,12 +1,16 @@
 #nullable enable
+const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MaximumWifiPassphraseLength = 63 -> int
+const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MaximumWifiSsidLength = 32 -> int
+const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MinimumWifiPassphraseLength = 8 -> int
+Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
+Daqifi.Core.Device.DaqifiStreamingDevice.GetActiveIpAddressAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Net.IPAddress?>!
 const Daqifi.Core.Device.Discovery.WifiDeviceFinder.DefaultDiscoveryPort = 30303 -> int
 Daqifi.Core.Channel.AnalogChannel.PhysicalName.get -> string!
 Daqifi.Core.Channel.AnalogOutputChannel.PhysicalName.get -> string!
 Daqifi.Core.Channel.DigitalChannel.PhysicalName.get -> string!
 Daqifi.Core.Channel.IChannel.PhysicalName.get -> string!
-Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
-Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
-Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
 Daqifi.Core.Device.ChannelStateChange
 Daqifi.Core.Device.ChannelStateChange.Direction = 1 -> Daqifi.Core.Device.ChannelStateChange
 Daqifi.Core.Device.ChannelStateChange.Enabled = 0 -> Daqifi.Core.Device.ChannelStateChange
@@ -70,6 +74,7 @@ Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
 Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Device.Network.IWifiLinkStatusProvider.GetActiveIpAddressAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Net.IPAddress?>!
 Daqifi.Core.Device.DaqifiStreamingDevice.DownloadSdCardFileAsync(string! fileName, System.IO.Stream! destinationStream, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress, Daqifi.Core.Device.SdCard.SdCardDownloadOptions! options, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.DownloadSdCardFileAsync(string! fileName, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress, Daqifi.Core.Device.SdCard.SdCardDownloadOptions! options, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
 Daqifi.Core.Device.SdCard.ISdCardOperations.DownloadSdCardFileAsync(string! fileName, System.IO.Stream! destinationStream, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress, Daqifi.Core.Device.SdCard.SdCardDownloadOptions! options, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
@@ -145,9 +150,13 @@ Daqifi.Core.Export.SdCardLogSampleSource.UnmappedAnalogValueCount.get -> long
 Daqifi.Core.Export.SampleRow.TimestampKind.get -> System.DateTimeKind
 Daqifi.Core.Export.SampleRow.TimestampKind.init -> void
 override Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.Message.get -> string!
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.IsWifiPassphraseValid(string? passphrase) -> bool
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.IsWifiSsidValid(string? ssid) -> bool
+static Daqifi.Core.Export.CsvExporter.EscapeField(string! value, char delimiter, bool formulaSafe = true) -> string!
+static readonly Daqifi.Core.Communication.Producers.ScpiMessageProducer.WifiPassphraseRule -> string!
+static readonly Daqifi.Core.Communication.Producers.ScpiMessageProducer.WifiSsidRule -> string!
 static Daqifi.Core.Device.DeviceIdentity.FormatSerialHex(string? decimalSerial) -> string?
 static Daqifi.Core.Device.DeviceIdentity.TryParseSerialHex(string? hexSerial, out string? decimalSerial) -> bool
 static Daqifi.Core.Device.DeviceTypeExtensions.GetProductName(this Daqifi.Core.Device.DeviceType deviceType) -> string?
-static Daqifi.Core.Export.CsvExporter.EscapeField(string! value, char delimiter, bool formulaSafe = true) -> string!
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout.get -> System.TimeSpan
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout.set -> void

@@ -26,6 +26,7 @@ public class WifiLinkStatusTests
 {
     private static readonly string ConnectedQuery = ScpiMessageProducer.GetLanConnected.Data;
     private static readonly string ActiveModeQuery = ScpiMessageProducer.GetLanActiveWifiMode.Data;
+    private static readonly string AddressQuery = ScpiMessageProducer.GetLanAddress.Data;
 
     private static readonly string ErrorQueueQuery = ScpiMessageProducer.GetSystemError.Data;
     private static readonly string ErrorCountQuery = ScpiMessageProducer.GetSystemErrorCount.Data;
@@ -50,6 +51,7 @@ public class WifiLinkStatusTests
     {
         Assert.Equal("SYSTem:COMMunicate:LAN:CONnected?", ConnectedQuery);
         Assert.Equal("SYSTem:COMMunicate:LAN:NETType? 1", ActiveModeQuery);
+        Assert.Equal("SYSTem:COMMunicate:LAN:ADDRess?", AddressQuery);
     }
 
     #endregion
@@ -318,6 +320,159 @@ public class WifiLinkStatusTests
 
     #endregion
 
+    #region GetActiveIpAddressAsync (#1087)
+
+    [Theory]
+    [InlineData("192.168.1.50", "192.168.1.50")]
+    [InlineData("  10.0.0.7\r", "10.0.0.7")]
+    [InlineData("\"172.16.4.2\"", "172.16.4.2")]
+    public async Task GetActiveIpAddressAsync_Address_ReturnsIt(string reply, string expected)
+    {
+        var device = ConnectedDevice(reply);
+
+        var address = await device.GetActiveIpAddressAsync();
+
+        Assert.Equal(System.Net.IPAddress.Parse(expected), address);
+        Assert.Equal(new[] { AddressQuery }, device.SentCommands);
+    }
+
+    [Fact]
+    public async Task GetActiveIpAddressAsync_ZeroAddress_ReturnsNull()
+    {
+        // The firmware holds 0.0.0.0 while the link is down.
+        var device = ConnectedDevice("0.0.0.0");
+
+        Assert.Null(await device.GetActiveIpAddressAsync());
+        Assert.Equal(new[] { AddressQuery }, device.SentCommands);
+    }
+
+    [Fact]
+    public async Task GetActiveIpAddressAsync_WifiNotReadyMinus200_ReturnsNullAndRemovesItsOwnEntry()
+    {
+        // LAN:ADDRess? has the same SCPI_LANRequireWiFiReady guard as CONnected?: WiFi off or
+        // standby is -200, queued and volunteered. It is an answer ("no address"), and the entry
+        // is removed when it is provably the only one.
+        var errorQueue = new Queue<string>();
+        var device = StandbyDevice(errorQueue, AddressQuery);
+
+        Assert.Null(await device.GetActiveIpAddressAsync());
+
+        Assert.Empty(errorQueue);
+        Assert.Equal(new[] { AddressQuery, ErrorCountQuery, ErrorQueueQuery }, device.SentCommands);
+    }
+
+    [Fact]
+    public async Task GetActiveIpAddressAsync_WifiNotReadyBehindAnOlderError_LeavesTheQueueUntouched()
+    {
+        var errorQueue = new Queue<string>(new[] { CompetingCallersError });
+        var device = StandbyDevice(errorQueue, AddressQuery);
+
+        Assert.Null(await device.GetActiveIpAddressAsync());
+
+        Assert.Equal(new[] { CompetingCallersError, StandbyQueueEntry }, errorQueue);
+        Assert.Equal(new[] { AddressQuery, ErrorCountQuery }, device.SentCommands);
+    }
+
+    [Theory]
+    [InlineData("10.1")]           // IPAddress.TryParse alone would accept this short form
+    [InlineData("1")]
+    [InlineData("256.1.1.1")]
+    [InlineData("fe80::1")]
+    [InlineData("CONNECTED")]
+    public async Task GetActiveIpAddressAsync_NotAnIPv4Address_ThrowsWithTheReply(string reply)
+    {
+        var device = ConnectedDevice(reply);
+
+        var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.GetActiveIpAddressAsync());
+
+        Assert.Equal(AddressQuery, ex.Command);
+        Assert.Equal(new[] { reply }, ex.RawDeviceResponse);
+    }
+
+    [Fact]
+    public async Task GetActiveIpAddressAsync_NoReply_Throws()
+    {
+        var device = ConnectedDevice();
+
+        var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.GetActiveIpAddressAsync());
+
+        Assert.Equal(AddressQuery, ex.Command);
+        Assert.Empty(ex.RawDeviceResponse);
+    }
+
+    [Fact]
+    public async Task GetActiveIpAddressAsync_OtherScpiError_ThrowsWithItsCode()
+    {
+        var device = ConnectedDevice("**ERROR: -350, \"Queue overflow\"");
+
+        var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.GetActiveIpAddressAsync());
+
+        Assert.Equal(-350, ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task GetActiveIpAddressAsync_UndefinedHeader_ThrowsFeatureNotSupported()
+    {
+        var device = ConnectedDevice("**ERROR: -113, \"Undefined header\"");
+
+        var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(() => device.GetActiveIpAddressAsync());
+
+        Assert.Equal(DeviceFeature.WifiLinkStatus, ex.Feature);
+    }
+
+    [Theory]
+    [InlineData("3.8.0")]
+    [InlineData("")]
+    public async Task GetActiveIpAddressAsync_BelowV3_9_0OrWithNoVersion_ThrowsFeatureNotSupportedWithoutSending(string firmware)
+    {
+        var device = ConnectedOn(firmware);
+
+        var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(() => device.GetActiveIpAddressAsync());
+
+        Assert.Equal(DeviceFeature.WifiLinkStatus, ex.Feature);
+        Assert.Empty(device.SentCommands);
+    }
+
+    [Fact]
+    public async Task GetActiveIpAddressAsync_Disconnected_ThrowsDeviceNotConnected()
+    {
+        var device = new TestableWifiDevice { FirmwareVersionOnConnect = "3.9.0" };
+
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(() => device.GetActiveIpAddressAsync());
+        Assert.Empty(device.SentCommands);
+    }
+
+    [Fact]
+    public async Task GetActiveIpAddressAsync_DoesNotTouchTheMetadata()
+    {
+        var device = ConnectedDevice("192.168.1.50");
+        var before = device.Metadata;
+
+        await device.GetActiveIpAddressAsync();
+
+        Assert.Same(before, device.Metadata);
+    }
+
+    [Fact]
+    public async Task GetActiveIpAddressAsync_OnAnImplementationWithoutIt_ThrowsNotSupported()
+    {
+        // The default interface body keeps implementations written before the member compiling.
+        IWifiLinkStatusProvider provider = new LegacyProvider();
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => provider.GetActiveIpAddressAsync());
+    }
+
+    private sealed class LegacyProvider : IWifiLinkStatusProvider
+    {
+        public Task<WifiLinkState> GetWifiLinkStateAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(WifiLinkState.Connected);
+
+        public Task<WifiMode?> GetActiveWifiModeAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<WifiMode?>(null);
+    }
+
+    #endregion
+
     #region Feature gate and preconditions
 
     [Fact]
@@ -416,12 +571,13 @@ public class WifiLinkStatusTests
     /// volunteers it inline, <c>SYSTem:ERRor:COUNt?</c> reports the depth without popping, and
     /// <c>SYSTem:ERRor?</c> pops the oldest entry.
     /// </summary>
-    private static TestableWifiDevice StandbyDevice(Queue<string> errorQueue)
+    private static TestableWifiDevice StandbyDevice(Queue<string> errorQueue, string? refusedQuery = null)
     {
+        var refused = refusedQuery ?? ConnectedQuery;
         var device = ConnectedDevice();
         device.Responder = command =>
         {
-            if (command == ConnectedQuery)
+            if (command == refused)
             {
                 errorQueue.Enqueue(StandbyQueueEntry);
                 return new[] { WifiNotReadyOnTheWire };

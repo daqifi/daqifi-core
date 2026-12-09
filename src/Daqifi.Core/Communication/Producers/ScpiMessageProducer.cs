@@ -1031,14 +1031,96 @@ public static class ScpiMessageProducer
     }
 
     /// <summary>
+    /// Maximum length, in characters, of a WiFi SSID the firmware stores (its buffer holds 32).
+    /// </summary>
+    public const int MaximumWifiSsidLength = 32;
+
+    /// <summary>
+    /// Minimum length, in characters, of a WPA passphrase.
+    /// </summary>
+    public const int MinimumWifiPassphraseLength = 8;
+
+    /// <summary>
+    /// Maximum length, in characters, of a WPA passphrase.
+    /// </summary>
+    public const int MaximumWifiPassphraseLength = 63;
+
+    /// <summary>
+    /// The SSID rule as one sentence, for display next to an input field.
+    /// </summary>
+    public static readonly string WifiSsidRule =
+        $"WiFi network name must be 1-{MaximumWifiSsidLength} printable ASCII characters and cannot contain '\"'.";
+
+    /// <summary>
+    /// The WPA passphrase rule as one sentence, for display next to an input field.
+    /// </summary>
+    public static readonly string WifiPassphraseRule =
+        $"WiFi password must be {MinimumWifiPassphraseLength}-{MaximumWifiPassphraseLength} printable ASCII characters and cannot contain '\"'.";
+
+    /// <summary>
+    /// Validates a candidate WiFi SSID against what the device can store as given.
+    /// </summary>
+    /// <param name="ssid">The candidate SSID. <c>null</c> is always invalid.</param>
+    /// <remarks>
+    /// 1-<see cref="MaximumWifiSsidLength"/> printable ASCII characters (0x20-0x7E), excluding
+    /// <c>"</c>. Commands go out as ASCII, so any other character would reach the device as
+    /// <c>?</c>; the firmware's SCPI lexer ends the string at an inner <c>"</c> (a doubled quote is
+    /// not unescaped either); and the firmware refuses a longer SSID and keeps the old one.
+    /// </remarks>
+    /// <returns><c>true</c> if <paramref name="ssid"/> would reach the device unchanged; otherwise <c>false</c>.</returns>
+    public static bool IsWifiSsidValid(string? ssid) =>
+        IsPrintableAsciiWithoutQuote(ssid, 1, MaximumWifiSsidLength);
+
+    /// <summary>
+    /// Validates a candidate WPA passphrase against what the device can store and join with.
+    /// </summary>
+    /// <param name="passphrase">The candidate passphrase. <c>null</c> is always invalid.</param>
+    /// <remarks>
+    /// <see cref="MinimumWifiPassphraseLength"/>-<see cref="MaximumWifiPassphraseLength"/> printable
+    /// ASCII characters (0x20-0x7E), excluding <c>"</c>, for the same encoding reasons as
+    /// <see cref="IsWifiSsidValid"/>. WPA requires 8-63 characters; the firmware does not check the
+    /// length, so a shorter passphrase would be saved and then fail to join.
+    /// </remarks>
+    /// <returns><c>true</c> if <paramref name="passphrase"/> would reach the device unchanged and is a valid WPA length; otherwise <c>false</c>.</returns>
+    public static bool IsWifiPassphraseValid(string? passphrase) =>
+        IsPrintableAsciiWithoutQuote(passphrase, MinimumWifiPassphraseLength, MaximumWifiPassphraseLength);
+
+    private static bool IsPrintableAsciiWithoutQuote(string? value, int minimumLength, int maximumLength)
+    {
+        if (value is null || value.Length < minimumLength || value.Length > maximumLength)
+        {
+            return false;
+        }
+
+        foreach (var c in value)
+        {
+            if (c is < (char)0x20 or > (char)0x7E or '"')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
     /// Creates a command message to set the SSID for the WiFi network.
     /// </summary>
-    /// <param name="ssid">The SSID of the WiFi network.</param>
+    /// <param name="ssid">
+    /// The SSID of the WiFi network: 1-<see cref="MaximumWifiSsidLength"/> printable ASCII
+    /// characters (0x20-0x7E), no <c>"</c>. See <see cref="IsWifiSsidValid"/>.
+    /// </param>
     /// <remarks>
-    /// Command: SYSTem:COMMunicate:LAN:SSID "ssid" 
+    /// Command: SYSTem:COMMunicate:LAN:SSID "ssid"
     /// </remarks>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="ssid"/> fails <see cref="IsWifiSsidValid"/>.</exception>
     public static IOutboundMessage<string> SetNetworkWifiSsid(string ssid)
     {
+        if (!IsWifiSsidValid(ssid))
+        {
+            throw new ArgumentException(WifiSsidRule, nameof(ssid));
+        }
+
         return new ScpiMessage($"SYSTem:COMMunicate:LAN:SSID \"{ssid}\"");
     }
 
@@ -1063,12 +1145,21 @@ public static class ScpiMessageProducer
     /// <summary>
     /// Creates a command message to set the password for the WiFi network.
     /// </summary>
-    /// <param name="password">The password for the WiFi network.</param>
+    /// <param name="password">
+    /// The WPA passphrase: <see cref="MinimumWifiPassphraseLength"/>-<see cref="MaximumWifiPassphraseLength"/>
+    /// printable ASCII characters (0x20-0x7E), no <c>"</c>. See <see cref="IsWifiPassphraseValid"/>.
+    /// </param>
     /// <remarks>
     /// Command: SYSTem:COMMunicate:LAN:PASs "password"
     /// </remarks>
+    /// <exception cref="ArgumentException">Thrown when <paramref name="password"/> fails <see cref="IsWifiPassphraseValid"/>.</exception>
     public static IOutboundMessage<string> SetNetworkWifiPassword(string password)
     {
+        if (!IsWifiPassphraseValid(password))
+        {
+            throw new ArgumentException(WifiPassphraseRule, nameof(password));
+        }
+
         return new ScpiMessage($"SYSTem:COMMunicate:LAN:PASs \"{password}\"");
     }
         

@@ -27,10 +27,7 @@ internal sealed class NetworkConfigurationOperations
     /// <inheritdoc cref="INetworkConfigurable.UpdateNetworkConfigurationAsync" />
     internal async Task UpdateNetworkConfigurationAsync(NetworkConfiguration configuration, CancellationToken cancellationToken = default)
     {
-        if (configuration == null)
-        {
-            throw new ArgumentNullException(nameof(configuration));
-        }
+        ThrowIfInvalid(configuration);
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -108,6 +105,16 @@ internal sealed class NetworkConfigurationOperations
         // command, so there is no tail left to drop.
         _host.Send(ScpiMessageProducer.ApplyNetworkLan);
 
+        // The device sends no status reply after the apply, so the metadata would keep reporting
+        // the previous network until the next full status read (#1108). It now holds what the
+        // device was just told to run. The password is never part of the metadata.
+        _host.UpdateMetadata(metadata => metadata with
+        {
+            Ssid = configuration.Ssid,
+            WifiSecurityMode = configuration.SecurityType,
+            WifiInfrastructureMode = configuration.Mode,
+        });
+
         // Hold for the module restart window before returning, so the apply is flushed to the
         // transport rather than left buffered in a connection that is about to go away.
         // Cancelling here ends the wait but does NOT fail the operation: the device has already
@@ -120,6 +127,36 @@ internal sealed class NetworkConfigurationOperations
         catch (OperationCanceledException)
         {
             // Already committed on the device; stop waiting early and complete normally.
+        }
+    }
+
+    /// <summary>
+    /// The argument checks of <see cref="UpdateNetworkConfigurationAsync"/>: a null configuration,
+    /// and an SSID or passphrase the device cannot store as given (#992). Run before any command
+    /// goes out, so a refused value stages nothing, and the device is never told to save or apply.
+    /// </summary>
+    /// <exception cref="ArgumentNullException"><paramref name="configuration"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentException">
+    /// The SSID fails <see cref="ScpiMessageProducer.IsWifiSsidValid"/>, or the security type is
+    /// <see cref="WifiSecurityType.WpaPskPhrase"/> and the password fails
+    /// <see cref="ScpiMessageProducer.IsWifiPassphraseValid"/>.
+    /// </exception>
+    internal static void ThrowIfInvalid(NetworkConfiguration configuration)
+    {
+        if (configuration == null)
+        {
+            throw new ArgumentNullException(nameof(configuration));
+        }
+
+        if (!ScpiMessageProducer.IsWifiSsidValid(configuration.Ssid))
+        {
+            throw new ArgumentException(ScpiMessageProducer.WifiSsidRule, nameof(configuration));
+        }
+
+        if (configuration.SecurityType == WifiSecurityType.WpaPskPhrase
+            && !ScpiMessageProducer.IsWifiPassphraseValid(configuration.Password))
+        {
+            throw new ArgumentException(ScpiMessageProducer.WifiPassphraseRule, nameof(configuration));
         }
     }
 

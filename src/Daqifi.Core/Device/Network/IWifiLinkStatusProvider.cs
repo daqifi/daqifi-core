@@ -1,4 +1,5 @@
 using System;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -96,4 +97,43 @@ public interface IWifiLinkStatusProvider
     /// </exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is cancelled.</exception>
     Task<WifiMode?> GetActiveWifiModeAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reads the IPv4 address the device has on its WiFi link now, without a full status refresh.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="DeviceMetadata.IpAddress"/> changes only when a full status message arrives, so
+    /// after the link comes up — some seconds after a connect, or after
+    /// <see cref="INetworkConfigurable.UpdateNetworkConfigurationAsync"/> — it still holds the
+    /// address from before. This asks the device directly
+    /// (<c>SYSTem:COMMunicate:LAN:ADDRess?</c>) and does not touch the metadata or the channels.
+    /// </para>
+    /// <para>
+    /// Returns <c>null</c> when the device has no address: it answers <c>0.0.0.0</c> while the link
+    /// is down, and SCPI error <c>-200</c> with WiFi disabled or the device in standby. That
+    /// <c>-200</c> is handled as in <see cref="GetWifiLinkStateAsync"/>: removed from the device's
+    /// error queue when it is the only entry there.
+    /// </para>
+    /// <para>
+    /// The default implementation throws <see cref="NotSupportedException"/>, so implementations
+    /// written before this member was added keep compiling; <see cref="DaqifiStreamingDevice"/>
+    /// implements it.
+    /// </para>
+    /// </remarks>
+    /// <param name="cancellationToken">A cancellation token to observe while the exchange runs.</param>
+    /// <returns>The device's active IPv4 address, or <c>null</c> when it has none.</returns>
+    /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="FeatureNotSupportedException">
+    /// Thrown when the device's firmware is older than v3.9.0, or it does not report a version, or
+    /// the device has no WiFi.
+    /// </exception>
+    /// <exception cref="DeviceCommandFailedException">
+    /// Thrown when the device refused the query with any SCPI error other than <c>-200</c>,
+    /// answered with something that is not an IPv4 address, or did not answer.
+    /// </exception>
+    /// <exception cref="OperationCanceledException">Thrown when the operation is cancelled.</exception>
+    /// <exception cref="NotSupportedException">Thrown by an implementation that does not provide this query.</exception>
+    Task<IPAddress?> GetActiveIpAddressAsync(CancellationToken cancellationToken = default)
+        => throw new NotSupportedException($"{GetType().Name} does not implement {nameof(GetActiveIpAddressAsync)}.");
 }

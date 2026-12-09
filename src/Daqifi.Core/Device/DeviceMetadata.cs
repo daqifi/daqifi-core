@@ -184,6 +184,11 @@ public sealed record DeviceMetadata
             capabilities = document.OverlayOnto(capabilities);
         }
 
+        // Only the full status reply (SYSTem:SYSInfoPB?) carries the WiFi settings block, and its
+        // infrastructure mode (field 61) is never 0 (1 = STA, 4 = AP), so its presence marks a
+        // message that reports every device setting (#986).
+        var reportsFullStatus = message.WifiInfMode > 0;
+
         var ip = NetworkAddressHelper.GetIpAddressString(message);
         var mac = NetworkAddressHelper.GetMacAddressString(message);
 
@@ -198,7 +203,13 @@ public sealed record DeviceMetadata
             HardwareRevision = Reported(message.DeviceHwRev, HardwareRevision),
             Ssid = Reported(message.Ssid, Ssid),
             HostName = Reported(message.HostName, HostName),
-            FriendlyName = message.FriendlyDeviceName.Length > 0 ? message.FriendlyDeviceName : FriendlyName,
+            // An empty name in a full status reply is the proto3 form of "no name": the user
+            // cleared it, so it is taken as given. Messages that do not report every setting
+            // (stream frames, discovery replies, the SD log metadata) keep the last known name
+            // (#1108).
+            FriendlyName = message.FriendlyDeviceName.Length > 0 || reportsFullStatus
+                ? message.FriendlyDeviceName
+                : FriendlyName,
             DevicePort = message.DevicePort != 0 ? (int)message.DevicePort : DevicePort,
 
             // Security mode 0 is a real value (an open network), but proto3 never encodes a 0, so
@@ -209,10 +220,10 @@ public sealed record DeviceMetadata
             // reported the WiFi settings. The discovery reply and the SD log metadata carry the
             // part number and firmware version but neither WiFi field, so they keep the last known
             // mode (#986).
-            WifiSecurityMode = message.WifiSecurityMode > 0 || message.WifiInfMode > 0
+            WifiSecurityMode = message.WifiSecurityMode > 0 || reportsFullStatus
                 ? ToWifiSecurityType(message.WifiSecurityMode)
                 : WifiSecurityMode,
-            WifiInfrastructureMode = message.WifiInfMode > 0
+            WifiInfrastructureMode = reportsFullStatus
                 ? ToWifiMode(message.WifiInfMode)
                 : WifiInfrastructureMode,
             IpAddress = ip.Length > 0 ? ip : IpAddress,

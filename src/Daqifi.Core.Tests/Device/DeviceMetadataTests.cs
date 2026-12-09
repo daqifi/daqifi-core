@@ -541,6 +541,44 @@ public class DeviceMetadataTests
         Assert.Equal("Previous Name", metadata.FriendlyName);
     }
 
+    [Fact]
+    public void WithStatus_FullStatusWithEmptyFriendlyName_ClearsTheName()
+    {
+        // #1108: in a full SYSInfoPB reply an empty name is the proto3 form of "no name" -- the
+        // user cleared it. Round-trip through the encoder so field 39 is genuinely absent.
+        var metadata = new DeviceMetadata();
+        var named = SysInfoStatus(securityMode: 3, infMode: 1);
+        named.FriendlyDeviceName = "Bench Unit";
+        metadata = metadata.WithStatus(named);
+        Assert.Equal("Bench Unit", metadata.FriendlyName);
+
+        var cleared = DaqifiOutMessage.Parser.ParseFrom(SysInfoStatus(securityMode: 3, infMode: 1).ToByteArray());
+        metadata = metadata.WithStatus(cleared);
+
+        Assert.Equal(string.Empty, metadata.FriendlyName);
+    }
+
+    [Theory]
+    [InlineData("discovery")]
+    [InlineData("sd-metadata")]
+    [InlineData("stream")]
+    public void WithStatus_PartialMessageWithEmptyFriendlyName_KeepsTheName(string kind)
+    {
+        // #1108: messages that do not report every setting must not read as "the name was cleared".
+        var metadata = new DeviceMetadata { FriendlyName = "Bench Unit" };
+
+        var message = kind switch
+        {
+            "discovery" => new DaqifiOutMessage { DevicePn = "Nq1", DeviceFwRev = "3.9.1", DeviceSn = 4242, HostName = "daqifi-001" },
+            "sd-metadata" => new DaqifiOutMessage { TimestampFreq = 50_000_000, DeviceSn = 4242, DevicePn = "Nq1", DeviceFwRev = "3.9.1" },
+            _ => new DaqifiOutMessage { MsgTimeStamp = 1234, AnalogInData = { 1, 2, 3 } },
+        };
+
+        metadata = metadata.WithStatus(DaqifiOutMessage.Parser.ParseFrom(message.ToByteArray()));
+
+        Assert.Equal("Bench Unit", metadata.FriendlyName);
+    }
+
     [Theory]
     [InlineData(typeof(DeviceMetadata))]
     [InlineData(typeof(DeviceCapabilities))]

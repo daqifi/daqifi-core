@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Communication.Messages;
@@ -11,7 +13,8 @@ namespace Daqifi.Core.Device.Network;
 
 /// <summary>
 /// The <see cref="IWifiLinkStatusProvider"/> implementation behind <see cref="DaqifiStreamingDevice"/>:
-/// the firmware v3.9.0 live WiFi queries, <c>LAN:CONnected?</c> and <c>LAN:NETType? 1</c>.
+/// the firmware v3.9.0 live WiFi queries, <c>LAN:CONnected?</c> and <c>LAN:NETType? 1</c>, and the
+/// active address, <c>LAN:ADDRess?</c>.
 /// </summary>
 internal sealed class WifiLinkStatusOperations : IWifiLinkStatusProvider
 {
@@ -104,6 +107,69 @@ internal sealed class WifiLinkStatusOperations : IWifiLinkStatusProvider
             (int)WifiMode.SelfHosted => WifiMode.SelfHosted,
             _ => throw new DeviceCommandFailedException(command, reply)
         };
+    }
+
+    /// <inheritdoc />
+    public async Task<IPAddress?> GetActiveIpAddressAsync(CancellationToken cancellationToken = default)
+    {
+        var message = ScpiMessageProducer.GetLanAddress;
+        var lines = await QueryAsync(message, cancellationToken).ConfigureAwait(false);
+        var command = message.Data.Trim();
+
+        var errorLine = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
+        if (errorLine != null)
+        {
+            // The same guard as LAN:CONnected? (SCPI_LANRequireWiFiReady): WiFi off or standby,
+            // so the device has no address to report.
+            if (ScpiResponseClassifier.TryExtractErrorCode(errorLine, out var code) && code == ScpiErrorExecution)
+            {
+                await RemoveOwnQueuedRefusalAsync(cancellationToken).ConfigureAwait(false);
+                return null;
+            }
+
+            throw Refusal(command, errorLine, lines);
+        }
+
+        var reply = FirstReplyLine(lines);
+        if (reply == null)
+        {
+            throw new DeviceCommandFailedException(command);
+        }
+
+        // The firmware writes the address with inet_ntop as a bare dotted quad; tolerate quotes
+        // in case a later firmware returns it as a SCPI string. Anything else is not an address.
+        var text = reply.Trim('"');
+        if (!IsDottedQuad(text)
+            || !IPAddress.TryParse(text, out var address)
+            || address.AddressFamily != AddressFamily.InterNetwork)
+        {
+            throw new DeviceCommandFailedException(command, reply);
+        }
+
+        // 0.0.0.0 is what the firmware holds while the link is down.
+        return address.Equals(IPAddress.Any) ? null : address;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="text"/> has the four-part dotted form. <see cref="IPAddress.TryParse(string?, out IPAddress?)"/>
+    /// alone also accepts shortened forms such as <c>1</c> or <c>10.1</c>, which no device sends.
+    /// </summary>
+    private static bool IsDottedQuad(string text)
+    {
+        var dots = 0;
+        foreach (var c in text)
+        {
+            if (c == '.')
+            {
+                dots++;
+            }
+            else if (c is < '0' or > '9')
+            {
+                return false;
+            }
+        }
+
+        return dots == 3;
     }
 
     /// <summary>
