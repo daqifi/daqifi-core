@@ -7,6 +7,26 @@ Daqifi.Core.Channel.IChannel.PhysicalName.get -> string!
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
 Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
 Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
+Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChange.Direction = 1 -> Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChange.Enabled = 0 -> Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChange.PwmDutyCycle = 3 -> Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChange.PwmEnabled = 2 -> Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChange.PwmFrequency = 4 -> Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChangedEventArgs
+Daqifi.Core.Device.ChannelStateChangedEventArgs.Change.get -> Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChangedEventArgs.Channel.get -> Daqifi.Core.Channel.IChannel?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.Direction.get -> Daqifi.Core.Channel.ChannelDirection?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.IsEnabled.get -> bool?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.IsPwmEnabled.get -> bool?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.PwmDutyCyclePercent.get -> int?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.PwmFrequencyHz.get -> int?
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForDirection(Daqifi.Core.Channel.IDigitalChannel! channel, Daqifi.Core.Channel.ChannelDirection direction) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForEnabled(Daqifi.Core.Channel.IChannel! channel, bool isEnabled) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForPwmDutyCycle(Daqifi.Core.Channel.IDigitalChannel! channel, int percent) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForPwmEnabled(Daqifi.Core.Channel.IDigitalChannel! channel, bool isPwmEnabled) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForPwmFrequency(int frequencyHz) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+Daqifi.Core.Device.DaqifiStreamingDevice.ChannelStateChanged -> System.EventHandler<Daqifi.Core.Device.ChannelStateChangedEventArgs!>?
 Daqifi.Core.Device.DaqifiStreamingDevice.StreamFrameDecoded -> System.EventHandler<Daqifi.Core.Device.StreamFrameDecodedEventArgs!>?
 Daqifi.Core.Device.DeviceIdentityMismatchException
 Daqifi.Core.Device.DeviceIdentityMismatchException.ActualIdentity.get -> Daqifi.Core.Device.DeviceIdentity!

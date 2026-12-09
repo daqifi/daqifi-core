@@ -177,6 +177,52 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public event EventHandler<StreamFrameDecodedEventArgs>? StreamFrameDecoded;
 
     /// <summary>
+    /// Raised once for each change Core records to a channel's state when a channel command goes
+    /// out to the device: a channel enabled or disabled, a DIO direction, PWM enabled or disabled,
+    /// a PWM duty cycle, or the PWM frequency.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Core records a command's state when the command goes out, not when it is called. A command
+    /// sent while another caller's exclusive operation holds the device is held back, and goes out
+    /// later; this event is how a caller knows that moment. The args carry the state the change
+    /// went to, captured as it was recorded (see <see cref="ChannelStateChangedEventArgs"/>).
+    /// </para>
+    /// <para>
+    /// The event follows the actual send, so wait for it rather than for anything else. A command
+    /// that goes out at once is raised before the call returns, unless another thread is raising
+    /// changes at that moment (see below). A held-back command usually goes out as the operation
+    /// it waited behind ends, before that operation's <c>RunExclusiveAsync</c> call returns. But
+    /// one operation sends only a bounded number of held-back messages as it ends; the rest go out
+    /// in a later flush that takes its turn on the device like any operation, behind any already
+    /// waiting, so a command far back in a long backlog can be raised after that call has
+    /// returned, and after other operations have run.
+    /// </para>
+    /// <para>
+    /// Raised once per change, and only for a real change: a command that sets what Core already
+    /// records raises nothing, and one command that changes several channels (such as
+    /// <see cref="IStreamingDevice.DisableAllChannels"/>) raises once for each channel that
+    /// changed. A command that is dropped, refused by the device as it arrives (a channel enable
+    /// that lands while the device is acquiring), or not sent at all changes nothing and raises
+    /// nothing. Changes Core learns from the device's status message, and the PWM reset when a
+    /// connection ends, are not commands and raise nothing.
+    /// </para>
+    /// <para>
+    /// Raised with no lock held, in the order the changes were recorded, one at a time: a change
+    /// recorded on another thread while a handler runs is raised after that handler returns, on
+    /// the thread that was raising. A held-back command is raised on the thread that sends it as
+    /// an operation ends, while the device is still held, so a handler must not block waiting for
+    /// another device operation. A handler can send channel commands; their changes are raised
+    /// after it returns.
+    /// </para>
+    /// <para>
+    /// Each subscriber is called on its own. An exception it throws is caught and traced, and
+    /// neither the other subscribers nor the command see it.
+    /// </para>
+    /// </remarks>
+    public event EventHandler<ChannelStateChangedEventArgs>? ChannelStateChanged;
+
+    /// <summary>
     /// Gets the number of stream frames withheld from consumers since the current streaming
     /// session began. A healthy stream on firmware without the device-side defects leaves it at
     /// zero; on firmware 3.7.2 it is typically one, for the malformed leading frame.
@@ -1315,6 +1361,27 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         }
     }
 
+    /// <summary>
+    /// Raises <see cref="ChannelStateChanged"/>, calling each subscriber on its own so one that
+    /// throws costs neither the others nor the command that caused the change.
+    /// </summary>
+    /// <param name="args">The change to report.</param>
+    private void RaiseChannelStateChanged(ChannelStateChangedEventArgs args)
+    {
+        foreach (var subscriber in Delegate.EnumerateInvocationList(ChannelStateChanged))
+        {
+            try
+            {
+                subscriber(this, args);
+            }
+            catch (Exception ex)
+            {
+                // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
+                SafeTrace(() => $"[{nameof(ChannelStateChanged)}] Subscriber threw: {ex}");
+            }
+        }
+    }
+
     /// <inheritdoc />
     public void EnableChannel(IChannel channel) => _channelControl.EnableChannel(channel);
 
@@ -2127,6 +2194,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     bool IDeviceOperationHost.HasStreamFrameDecodedSubscribers => StreamFrameDecoded != null;
 
     void IDeviceOperationHost.RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs e) => RaiseStreamFrameDecoded(e);
+
+    void IDeviceOperationHost.RaiseChannelStateChanged(ChannelStateChangedEventArgs e) => RaiseChannelStateChanged(e);
 
     // Deliberately base.OnStreamMessageReceived and not the override: the override is what hands
     // the frame to the decoder in the first place, so calling it here would recurse. This is the

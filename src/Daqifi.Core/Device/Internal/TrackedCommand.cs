@@ -106,7 +106,11 @@ internal sealed class TrackedMessage(Func<IOutboundMessage<string>> message, Tra
 /// Whether the device takes a command for this state as it goes out; <c>null</c> for always. One it
 /// refuses is dropped, as if it had not been sent.
 /// </param>
-internal sealed class CommandedState<T>(Func<T> get, Action<T> record, Func<bool>? takesEffect = null)
+/// <param name="recorded">
+/// Runs after a command's state has been recorded, once the lock of this state is released;
+/// <c>null</c> for nothing. Not run for a command that is dropped or refused.
+/// </param>
+internal sealed class CommandedState<T>(Func<T> get, Action<T> record, Func<bool>? takesEffect = null, Action? recorded = null)
 {
     /// <summary>Guards the list below. Taken before the channels lock, and never held across a send.</summary>
     private readonly Lock _lock = new();
@@ -233,6 +237,8 @@ internal sealed class CommandedState<T>(Func<T> get, Action<T> record, Func<bool
                         }
                     }
                 }
+
+                recorded?.Invoke();
             },
             notSent: () =>
             {
