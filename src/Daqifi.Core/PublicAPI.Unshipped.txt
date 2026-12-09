@@ -1,4 +1,9 @@
 #nullable enable
+const Daqifi.Core.Device.Discovery.WifiDeviceFinder.DefaultDiscoveryPort = 30303 -> int
+Daqifi.Core.Channel.AnalogChannel.PhysicalName.get -> string!
+Daqifi.Core.Channel.AnalogOutputChannel.PhysicalName.get -> string!
+Daqifi.Core.Channel.DigitalChannel.PhysicalName.get -> string!
+Daqifi.Core.Channel.IChannel.PhysicalName.get -> string!
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
 Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
 Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
@@ -8,6 +13,7 @@ Daqifi.Core.Device.DeviceIdentityMismatchException.ActualIdentity.get -> Daqifi.
 Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceIdentityMismatchException(string! deviceName, Daqifi.Core.Device.DeviceIdentity! expectedIdentity, Daqifi.Core.Device.DeviceIdentity! actualIdentity) -> void
 Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceName.get -> string!
 Daqifi.Core.Device.DeviceIdentityMismatchException.ExpectedIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
+Daqifi.Core.Device.DeviceTypeExtensions
 Daqifi.Core.Device.Discovery.BusySerialPort
 Daqifi.Core.Device.Discovery.BusySerialPort.<Clone>$() -> Daqifi.Core.Device.Discovery.BusySerialPort!
 Daqifi.Core.Device.Discovery.BusySerialPort.BusySerialPort() -> void
@@ -102,6 +108,9 @@ Daqifi.Core.Export.CsvExportOptions.TimeZone.init -> void
 Daqifi.Core.Export.SampleRow.TimestampKind.get -> System.DateTimeKind
 Daqifi.Core.Export.SampleRow.TimestampKind.init -> void
 override Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.Message.get -> string!
+static Daqifi.Core.Device.DeviceIdentity.FormatSerialHex(string? decimalSerial) -> string?
+static Daqifi.Core.Device.DeviceIdentity.TryParseSerialHex(string? hexSerial, out string? decimalSerial) -> bool
+static Daqifi.Core.Device.DeviceTypeExtensions.GetProductName(this Daqifi.Core.Device.DeviceType deviceType) -> string?
 static Daqifi.Core.Export.CsvExporter.EscapeField(string! value, char delimiter, bool formulaSafe = true) -> string!
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout.get -> System.TimeSpan
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout.set -> void

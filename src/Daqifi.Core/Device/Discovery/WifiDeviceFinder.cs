@@ -25,7 +25,16 @@ public class WifiDeviceFinder : DeviceFinderBase
     private const string DaqifiFinderQuery = "DAQiFi?\r\n";
     private const string NativeFinderQuery = "Discovery: Who is out there?\r\n";
     private const string PowerEvent = "Power event occurred";
-    private const int DefaultDiscoveryPort = 30303;
+
+    /// <summary>
+    /// The UDP port a DAQiFi device listens on for discovery queries (30303). The parameterless
+    /// constructor uses it.
+    /// </summary>
+    /// <remarks>
+    /// Use it instead of a literal, for example in a firewall rule for discovery. The TCP
+    /// port for data is <see cref="DaqifiDeviceFactory.DefaultTcpDataPort"/>.
+    /// </remarks>
+    public const int DefaultDiscoveryPort = 30303;
 
     #endregion
 
