@@ -3128,10 +3128,16 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// queries only pop entries already queued, so they keep the usual wait.
     /// </param>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
+    /// <param name="beforeEachQuery">
+    /// Called ahead of every query; a throw from it ends the drain with that exception. The SD
+    /// download passes its connection check, so a connection replaced between two queries never
+    /// gets the next one.
+    /// </param>
     internal async Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(
         int maximumIterations,
         TimeSpan? firstResponseTimeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action? beforeEachQuery = null)
     {
         if (maximumIterations <= 0)
             throw new ArgumentOutOfRangeException(nameof(maximumIterations), maximumIterations, "Must be positive.");
@@ -3140,6 +3146,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         for (int i = 0; i < maximumIterations; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            beforeEachQuery?.Invoke();
 
             var lines = await ExecuteTextCommandAsync(
                 () => Send(ScpiMessageProducer.GetSystemError),

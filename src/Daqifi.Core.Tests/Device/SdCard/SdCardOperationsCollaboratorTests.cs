@@ -3090,8 +3090,9 @@ public partial class SdCardOperationsCollaboratorTests
         /// <summary>What each echo-off exchange answers, in turn; echo off once they run out.</summary>
         public Queue<Func<IReadOnlyList<string>>> EchoOffReplies { get; } = new();
 
-        public Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        public Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
         {
+            beforeEachSend?.Invoke();
             Record("echo-off");
             return Task.FromResult(EchoOffReplies.TryDequeue(out var reply) ? reply() : (IReadOnlyList<string>)["-1"]);
         }
@@ -3362,8 +3363,10 @@ public partial class SdCardOperationsCollaboratorTests
         public Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(
             int maxIterations,
             TimeSpan? firstResponseTimeout,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            Action? beforeEachQuery = null)
         {
+            beforeEachQuery?.Invoke();
             Record("drain");
             DrainCaps.Add(maxIterations);
             DrainFirstResponseTimeouts.Add(firstResponseTimeout);

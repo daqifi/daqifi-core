@@ -1248,6 +1248,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // The stream session ends with the connection too, for the same reason: nothing stopped
         // it, and what the device does from here is unknown. See #940.
         _session.EndSessionOnConnectionEnd();
+
+        // And an SD download in flight fails within about a second rather than at its idle timeout or deadline:
+        // nothing more of the file can arrive (#1102). Only a signal here; the download does the
+        // rest on its own thread.
+        _sdCardOperations?.OnConnectionEnded();
     }
 
     /// <inheritdoc />
@@ -1759,19 +1764,46 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => _sdCardOperations.FormatSdCardAsync(cancellationToken);
 
     /// <inheritdoc />
+#pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
     public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
         Stream destinationStream,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default)
+#pragma warning restore RS0027
         => _sdCardOperations.DownloadSdCardFileAsync(fileName, destinationStream, progress, cancellationToken);
 
     /// <inheritdoc />
     public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
+        Stream destinationStream,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return _sdCardOperations.DownloadSdCardFileAsync(fileName, destinationStream, progress, options, cancellationToken);
+    }
+
+    /// <inheritdoc />
+#pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
+    public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default)
+#pragma warning restore RS0027
         => _sdCardOperations.DownloadSdCardFileAsync(fileName, progress, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return _sdCardOperations.DownloadSdCardFileAsync(fileName, progress, options, cancellationToken);
+    }
 
     /// <inheritdoc />
     public void PrepareSdInterface() => _sdCardOperations.PrepareSdInterface();
@@ -2144,8 +2176,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     TimeSpan ISdCardOperationHost.SdNoCardRecheckDelay => SdNoCardRecheckDelay;
 
-    Task<IReadOnlyList<string>> ISdCardOperationHost.TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
-        => TurnDeviceEchoOffAsync(cancellationToken);
+    Task<IReadOnlyList<string>> ISdCardOperationHost.TurnDeviceEchoOffAsync(
+        CancellationToken cancellationToken,
+        Action? beforeEachSend)
+        => TurnDeviceEchoOffAsync(cancellationToken, beforeEachSend);
 
     /// <inheritdoc cref="ISdCardOperationHost.TurnDeviceEchoOffAsync"/>
     /// <remarks>
@@ -2153,11 +2187,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// exchange promptly. With echo on, the echo of the first command arrives in the same
     /// exchange and is dropped with it; the query itself is no longer echoed.
     /// </remarks>
-    internal virtual Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+    internal virtual Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(
+        CancellationToken cancellationToken,
+        Action? beforeEachSend = null)
         => ExecuteTextCommandAsync(
             () =>
             {
+                beforeEachSend?.Invoke();
                 Send(ScpiMessageProducer.DisableDeviceEcho);
+                beforeEachSend?.Invoke();
                 Send(ScpiMessageProducer.GetDeviceEcho);
             },
             completionTimeout: EchoOffCompletionTimeout,
@@ -2177,8 +2215,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     Task<ErrorQueueDrainResult> ISdCardOperationHost.DrainErrorQueueUntilEmptyAsync(
         int maximumIterations,
         TimeSpan? firstResponseTimeout,
-        CancellationToken cancellationToken)
-        => DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout, cancellationToken);
+        CancellationToken cancellationToken,
+        Action? beforeEachQuery)
+        => DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout, cancellationToken, beforeEachQuery);
 
     Task ISdCardOperationHost.RunAbandonableExclusiveAsync(
         Func<CancellationToken, Task> operation,
