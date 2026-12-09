@@ -218,6 +218,16 @@ internal interface IDeviceOperationHost
     }
 
     /// <summary>
+    /// Raises the device's <see cref="DaqifiStreamingDevice.ChannelStateChanged"/> event, isolating
+    /// each subscriber from the others and from the command that caused the change. Called with no
+    /// lock held.
+    /// </summary>
+    /// <remarks>A default body, so a host with no public event for it need not say.</remarks>
+    void RaiseChannelStateChanged(ChannelStateChangedEventArgs e)
+    {
+    }
+
+    /// <summary>
     /// Re-raises a streaming frame for raw-frame consumers, through the device's base
     /// <see cref="DaqifiDevice.OnStreamMessageReceived"/>.
     /// </summary>

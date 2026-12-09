@@ -3,6 +3,7 @@ using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -104,26 +105,30 @@ internal sealed class ChannelControlOperations
     private readonly ConditionalWeakTable<DigitalChannel, PinState> _pins = new();
 
     /// <summary>The commanded state of one digital pin.</summary>
-    private sealed class PinState(IDeviceOperationHost host, DigitalChannel channel)
+    private sealed class PinState(ChannelControlOperations operations, DigitalChannel channel)
     {
         // Under the channels lock, which is the lock the status-frame resync of these properties
         // writes under — the discipline SetChannelsEnabled already follows for IsEnabled (#409).
         internal CommandedState<ChannelDirection> Direction { get; } = new(
             () => channel.StoredDirection,
-            direction => host.WithChannelsLock(() =>
+            direction => operations._host.WithChannelsLock(() =>
             {
                 // The firmware ignores the write while PWM drives the pin. It was checked when the
                 // command was sent, but a PWM-off it was held back behind can have been dropped.
                 if (!channel.IsPwmEnabled)
                 {
+                    var before = channel.StoredDirection;
                     channel.ApplyDirection(direction);
+                    operations.NoteChange(ChannelStateChange.Direction, channel, before != channel.StoredDirection);
                 }
-            }));
+            }),
+            recorded: operations.RaiseStateChanges);
 
         internal CommandedState<bool> Pwm { get; } = new(
             () => channel.IsPwmEnabled,
-            enabled => host.WithChannelsLock(() =>
+            enabled => operations._host.WithChannelsLock(() =>
             {
+                var before = channel.IsPwmEnabled;
                 if (!enabled)
                 {
                     channel.ExitPwm();
@@ -133,15 +138,26 @@ internal sealed class ChannelControlOperations
                 // already reset PWM (ResetPwmEnabled, under this same lock); entering PWM now would
                 // mark a disconnected device's pin as PWM and keep it so across the reconnect. A
                 // status message can have withdrawn the capability too.
-                else if (host.IsConnected && channel.IsPwmCapable)
+                else if (operations._host.IsConnected && channel.IsPwmCapable)
                 {
                     channel.EnterPwm();
                 }
-            }));
+
+                operations.NoteChange(ChannelStateChange.PwmEnabled, channel, before != channel.IsPwmEnabled);
+            }),
+            recorded: operations.RaiseStateChanges);
 
         internal CommandedState<int> PwmDutyCycle { get; } = new(
             () => channel.PwmDutyCyclePercent,
-            percent => channel.PwmDutyCyclePercent = percent);
+            percent =>
+            {
+                // Under this state's own lock, which every duty-cycle record takes, so before and
+                // after are this record's own.
+                var before = channel.PwmDutyCyclePercent;
+                channel.PwmDutyCyclePercent = percent;
+                operations.NoteChange(ChannelStateChange.PwmDutyCycle, channel, before != channel.PwmDutyCyclePercent);
+            },
+            recorded: operations.RaiseStateChanges);
     }
 
     internal ChannelControlOperations(IDeviceOperationHost host)
@@ -149,7 +165,15 @@ internal sealed class ChannelControlOperations
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _enabledAnalog = EnabledChannels(ChannelType.Analog);
         _enabledDigital = EnabledChannels(ChannelType.Digital);
-        _pwmFrequency = new CommandedState<int>(() => PwmFrequencyHz, hz => PwmFrequencyHz = hz);
+        _pwmFrequency = new CommandedState<int>(
+            () => PwmFrequencyHz,
+            hz =>
+            {
+                var before = PwmFrequencyHz;
+                PwmFrequencyHz = hz;
+                NoteChange(ChannelStateChange.PwmFrequency, channel: null, before != hz);
+            },
+            recorded: RaiseStateChanges);
     }
 
     private CommandedState<HashSet<int>> EnabledChannels(ChannelType type) => new(
@@ -160,14 +184,102 @@ internal sealed class ChannelControlOperations
             {
                 if (channel.Type == type)
                 {
+                    var before = channel.IsEnabled;
                     SetEnabled(channel, enabled.Contains(channel.ChannelNumber));
+                    NoteChange(ChannelStateChange.Enabled, channel, before != channel.IsEnabled);
                 }
             }
         }),
         // Judged when the command goes out, in the order commands reach the device: one held
         // back behind an operation can land after a start or a stop that operation sent. The
         // firmware refuses a channel enable while acquiring and keeps its set (#1079).
-        takesEffect: () => !_host.IsAcquiringOnDevice);
+        takesEffect: () => !_host.IsAcquiringOnDevice,
+        recorded: RaiseStateChanges);
+
+    /// <summary>
+    /// The changes recorded and not yet raised as <see cref="DaqifiStreamingDevice.ChannelStateChanged"/>,
+    /// in the order they were recorded. Added to under the lock of the state that changed, raised
+    /// by <see cref="RaiseStateChanges"/> with no lock held.
+    /// </summary>
+    private readonly ConcurrentQueue<ChannelStateChangedEventArgs> _stateChanges = new();
+
+    /// <summary>1 while a thread is raising <see cref="_stateChanges"/>; 0 otherwise.</summary>
+    private int _raisingStateChanges;
+
+    /// <summary>Queues a change to raise, when there is one.</summary>
+    private void NoteChange(ChannelStateChange change, IChannel? channel, bool changed)
+    {
+        if (changed)
+        {
+            _stateChanges.Enqueue(new ChannelStateChangedEventArgs(change, channel));
+        }
+    }
+
+    /// <summary>
+    /// Raises the changes queued so far, one at a time and in order, with no lock held.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A command that goes out at once records under <see cref="_commandGate"/>, which a handler
+    /// must not run under: it would hold up every other channel command for as long as the handler
+    /// takes. Such a command raises its changes once it has released the gate
+    /// (<see cref="EnterCommandGate"/>), so they are left queued here until then.
+    /// </para>
+    /// <para>
+    /// One thread raises at a time, so subscribers see the changes in the order they were recorded
+    /// and never two at once. A thread that finds another raising leaves its changes to that one,
+    /// which looks at the queue again after letting go, so none is left behind. A handler that
+    /// sends a channel command is on the raising thread, so that command's changes are raised
+    /// after the handler returns, not inside it.
+    /// </para>
+    /// </remarks>
+    private void RaiseStateChanges()
+    {
+        if (_commandGate.IsHeldByCurrentThread)
+        {
+            return;
+        }
+
+        while (!_stateChanges.IsEmpty)
+        {
+            if (Interlocked.CompareExchange(ref _raisingStateChanges, 1, 0) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                while (_stateChanges.TryDequeue(out var change))
+                {
+                    _host.RaiseChannelStateChanged(change);
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref _raisingStateChanges, 0);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Enters <see cref="_commandGate"/> for a command that records state. Disposing the result
+    /// releases the gate, then raises the changes the command recorded.
+    /// </summary>
+    private CommandGateScope EnterCommandGate()
+    {
+        _commandGate.Enter();
+        return new CommandGateScope(this);
+    }
+
+    /// <summary>Holds <see cref="_commandGate"/> until disposed. See <see cref="EnterCommandGate"/>.</summary>
+    private readonly ref struct CommandGateScope(ChannelControlOperations operations)
+    {
+        public void Dispose()
+        {
+            operations._commandGate.Exit();
+            operations.RaiseStateChanges();
+        }
+    }
 
     private HashSet<int> ReadEnabled(ChannelType type) => _host.SnapshotChannels()
         .Where(channel => channel.Type == type && channel.IsEnabled)
@@ -214,7 +326,7 @@ internal sealed class ChannelControlOperations
     }
 
     private PinState Pin(DigitalChannel channel)
-        => _pins.GetValue(channel, pin => new PinState(_host, pin));
+        => _pins.GetValue(channel, pin => new PinState(this, pin));
 
     /// <inheritdoc cref="IStreamingDevice.PwmFrequencyHz" />
     internal int PwmFrequencyHz { get; private set; } = DaqifiStreamingDevice.DefaultPwmFrequencyHz;
@@ -318,7 +430,7 @@ internal sealed class ChannelControlOperations
 
         // The PWM check, the send and the record as one step, so neither a concurrent PWM
         // enable nor a concurrent direction write can land between them (see _commandGate).
-        lock (_commandGate)
+        using (EnterCommandGate())
         {
             EnsurePwmNotEnabled(pin);
             SendAndRecordDioDirection(pin, direction);
@@ -407,7 +519,7 @@ internal sealed class ChannelControlOperations
         // The send and the record as one step, so a concurrent PWM enable or disable cannot send
         // and record between them, and a digital write cannot pass its PWM check in the gap
         // (see _commandGate).
-        lock (_commandGate)
+        using (EnterCommandGate())
         {
             // Send first, then record — the rule SetDioDirection sets out above. A send that
             // throws must not leave the channel marked PWM when the pin never went there: Core
@@ -448,7 +560,7 @@ internal sealed class ChannelControlOperations
 
         var pin = EnsureBelongs<DigitalChannel>(channel);
 
-        lock (_commandGate)
+        using (EnterCommandGate())
         {
             // Send first, then record — the rule SetDioDirection sets out above (#945).
             Pin(pin).PwmDutyCycle.Command(dutyCyclePercent).Send(
@@ -508,7 +620,7 @@ internal sealed class ChannelControlOperations
         // The skip check, the send and the record as one step: a concurrent call recording its
         // frequency between this send and this record would leave the cache naming a frequency
         // the device did not take last, and the skip below would then drop a real change.
-        lock (_commandGate)
+        using (EnterCommandGate())
         {
             // Skip the redundant round-trip when the device already has this frequency (from a
             // send earlier this connection). The cache is cleared on disconnect so a fresh
@@ -767,7 +879,7 @@ internal sealed class ChannelControlOperations
         // A command names every channel of its type, not just the ones this call touches, so working
         // it out and sending it have to be one step: otherwise a concurrent call can work out a newer
         // one and send it first, and this call's older one then lands last (see _commandGate).
-        lock (_commandGate)
+        using (EnterCommandGate())
         {
             var channels = getChannels();
 
