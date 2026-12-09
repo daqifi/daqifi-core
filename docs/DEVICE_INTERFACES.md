@@ -72,7 +72,7 @@ three on the interface itself:
 |--------|-----------------------------|
 | `StartStreamingAsync` | A stream frame arrived, or the device answered that it is streaming. |
 | `StopStreamingAsync` | The device answered, after the stop, that it is not streaming. Sent even when `IsStreaming` is `false`. |
-| `RebootAsync` | The device acknowledged the reboot, just before resetting. The connection is closed by then. It does not wait for the device to come back. |
+| `RebootAsync` | The device went silent or dropped its link after the reboot, instead of answering the error-queue query sent behind it. The connection is closed by then. It does not wait for the device to come back. |
 
 ```csharp
 try
@@ -90,8 +90,10 @@ it ends an SD log, which the device closes first) and waits its turn behind anot
 device. `StartStreamingAsync` only needs one when no frame arrives promptly.
 
 `RebootAsync` closes the connection once the command has been sent, even when it throws, unless the device
-answered with a refusal. Over WiFi the device takes its network down right after acknowledging, so a
-"did not confirm" there does not mean that it did not reboot.
+answered. A device that answers is still there: a non-zero error code is its refusal, and `0,"No error"`
+means it did not restart. The firmware's `System reset initiated` text decides nothing (it is going away,
+daqifi-nyquist-firmware#1274): an answer after it still fails the reboot. A board that replaced the original
+during the call is sent nothing and left connected.
 
 `IStreamingDevice` also extends `IConfirmingDeviceAdministration`, so the calibration and
 voltage-precision commands (`SaveAdcCalibrationAsync`, `LoadAdcCalibrationAsync`,
@@ -1228,7 +1230,7 @@ is as the method returns unless another caller's operation has the device (see
 [Thread safety](#thread-safety)). A command that is dropped instead changes nothing.
 
 `Reboot()` sends and disconnects without knowing whether the device took the command;
-`await device.RebootAsync(cancellationToken)` waits for the device to acknowledge it.
+`await device.RebootAsync(cancellationToken)` waits to see whether the device restarts or answers instead.
 
 ### Feature support
 
