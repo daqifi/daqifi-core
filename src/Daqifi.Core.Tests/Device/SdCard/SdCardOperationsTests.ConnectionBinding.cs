@@ -277,6 +277,39 @@ public partial class SdCardOperationsTests
         Assert.Empty(device.SentMessages.Skip(replacedAt));
     }
 
+    [Fact]
+    public async Task SetSdCardCrcProtectionAsync_WhenTheBoardIsReplacedAfterTheFinalReadback_DoesNotReportApplied()
+    {
+        // Codex review on #1167: the board was replaced right after the change's final
+        // SD:INFO? query, and the call still returned Applied from the original card's reply,
+        // though the card now connected was never checked.
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        PrepareForBoundSdOperations(device);
+        device.Connect();
+        var replacement = ReconnectAfter(device, ScpiMessageProducer.GetSdCardInfo.Data);
+
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(
+            () => device.SetSdCardCrcProtectionAsync(true).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.True(replacement.WasReplaced, "the board never reconnected, so the test proves nothing.");
+        Assert.Equal(DeviceState.Connected, device.State);
+        Assert.Empty(replacement.SentToReplacement());
+    }
+
+    [Fact]
+    public async Task SetSdCardCrcProtectionAsync_WhenTheBoardStaysUpThroughTheFinalReadback_ReportsApplied()
+    {
+        // The control for the test above: the same readback with no reconnect is Applied.
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        PrepareForBoundSdOperations(device);
+        device.Connect();
+
+        var result = await device.SetSdCardCrcProtectionAsync(true).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(SdCardCrcProtectionResult.Applied, result);
+        Assert.Contains(device.SentMessages, m => m.Data == ScpiMessageProducer.GetSdCardInfo.Data);
+    }
+
     /// <summary>Records what an operation sends after its board was replaced.</summary>
     private sealed class ReplacementRecorder
     {

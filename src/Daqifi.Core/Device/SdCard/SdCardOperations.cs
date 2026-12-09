@@ -1722,10 +1722,16 @@ internal sealed class SdCardOperations
                 await ClearOwnRefusalAsync(connection, lines).ConfigureAwait(false);
 
                 var result = ClassifySdCrcProtectionReply(lines);
+                if (result == SdCardCrcProtectionResult.Applied)
+                {
+                    result = await WaitForCardInModeAsync(connection, enabled).ConfigureAwait(false);
+                }
 
-                return result == SdCardCrcProtectionResult.Applied
-                    ? await WaitForCardInModeAsync(connection, enabled).ConfigureAwait(false)
-                    : result;
+                // The outcome describes the board the change went to: once that board was
+                // replaced, even after its last reply, the card now connected was never checked,
+                // so no outcome is reported for it (Codex review on #1167).
+                connection.EnsureCurrent();
+                return result;
             }
             catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
             {
