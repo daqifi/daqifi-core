@@ -87,8 +87,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     private static readonly TimeSpan StoppedStateResponseTimeout = TimeSpan.FromSeconds(7);
 
     /// <summary>
-    /// How long to wait for the acknowledgement of a reboot sent to an idle device. The firmware
-    /// writes it before doing anything else; measured at 23 ms over USB (FW 3.9.1).
+    /// How long to wait for an answer to the query sent behind a reboot to an idle device. A
+    /// device that refuses answers at once; the acknowledgement today's firmware writes first was
+    /// measured at 23 ms over USB (FW 3.9.1).
     /// </summary>
     private static readonly TimeSpan RebootResponseTimeout = TimeSpan.FromSeconds(3);
 
@@ -98,13 +99,6 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// USB (FW 3.9.1, 100 and 1000 Hz), the last one lands within 25 ms of the stop.
     /// </summary>
     private static readonly TimeSpan StoppedStreamSettleDelay = TimeSpan.FromMilliseconds(100);
-
-    /// <summary>
-    /// The line the firmware writes when it accepts <c>SYSTem:REboot</c> (<c>SCPI_Reset</c>),
-    /// before it begins the reset. daqifi-nyquist-firmware#1274 removes it, so it is only extra
-    /// evidence, never required (issue #1169).
-    /// </summary>
-    private const string RebootAcknowledgement = "System reset initiated";
 
     /// <summary>
     /// Safety cap on the <c>SYSTem:ERRor?</c> queries that empty the queue before a reboot, so the
@@ -118,6 +112,19 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// replaced the checked one is never reset (owner review on #1172).
     /// </summary>
     private int _connectionGeneration = 1;
+
+    /// <summary>
+    /// Held while the reboot checks <see cref="_connectionGeneration"/> and sends, and while the
+    /// generation moves, so no connection can end between the check and the send that picks the
+    /// producer to send on (owner review on #1172).
+    /// </summary>
+    /// <remarks>
+    /// A leaf lock, held briefly: the sends under it only queue onto the producer, and the move
+    /// takes nothing else. A replacement cannot get a producer of its own until the old
+    /// connection's end, and its own connect, have each moved the generation, so a send whose
+    /// check passed under this lock went to the connection the reboot started on.
+    /// </remarks>
+    private readonly Lock _connectionGenerationGate = new();
 
     /// <summary>
     /// What <see cref="StartStreamingAsync"/>'s last capability read left behind: the document it
@@ -1265,7 +1272,12 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         _session.EndSessionOnConnectionEnd();
 
         // A reboot that started on this connection sends nothing more (owner review on #1172).
-        Interlocked.Increment(ref _connectionGeneration);
+        // Every state without a session moves it, Connecting included, so the move always lands
+        // before a new connection builds its producer.
+        lock (_connectionGenerationGate)
+        {
+            Interlocked.Increment(ref _connectionGeneration);
+        }
 
         // And an SD download in flight fails within about a second rather than at its idle timeout or deadline:
         // nothing more of the file can arrive (#1102). Only a signal here; the download does the
@@ -1512,8 +1524,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <para>
     /// The queue is drained first, so the entry the query pops is the reboot's own. Today's
     /// firmware also prints an acknowledgement before it resets, which daqifi-nyquist-firmware#1274
-    /// removes; while it is printed it is read as extra evidence of an accepted reboot, and the
-    /// result is the same without it.
+    /// removes; it decides nothing, so an answer to the query fails the reboot even when it
+    /// follows the acknowledgement.
     /// </para>
     /// </remarks>
     public async Task RebootAsync(CancellationToken cancellationToken = default)
@@ -1560,14 +1572,20 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                     lines = await ExecuteTextCommandAsync(
                         () =>
                         {
-                            EnsureSameConnection(connection);
-                            Send(command);
-                            sent = true;
+                            // Checked and sent under the gate the generation moves under, so no
+                            // connection can end between a check and the send after it: nothing
+                            // here reaches a connection other than the one the reboot started on.
+                            lock (_connectionGenerationGate)
+                            {
+                                EnsureSameConnection(connection);
+                                Send(command);
+                                sent = true;
 
-                            // The reboot went to the original; the query behind it must not go to
-                            // a board that has taken its place.
-                            EnsureSameConnection(connection);
-                            Send(ScpiMessageProducer.GetSystemError);
+                                // Again, for an end reported on this thread by the send itself,
+                                // which the gate lets through.
+                                EnsureSameConnection(connection);
+                                Send(ScpiMessageProducer.GetSystemError);
+                            }
                         },
                         responseTimeout: responseTimeout,
                         cancellationToken: ct).ConfigureAwait(false);
@@ -1598,25 +1616,23 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             return;
         }
 
-        var acknowledged = lines.Any(line =>
-            line.Contains(RebootAcknowledgement, StringComparison.OrdinalIgnoreCase));
-        if (!acknowledged)
+        // The queue's answer decides, whatever else was printed: today's firmware writes
+        // "System reset initiated" before it resets, but a device that then answers the query
+        // behind the reboot is still there (owner review on #1172).
+        var verdict = ErrorQueueVerdict.ReadAfterDrain(lines, queueEmptied);
+        if (verdict.IsRefusal && verdict.ErrorCode is { } code)
         {
-            var verdict = ErrorQueueVerdict.ReadAfterDrain(lines, queueEmptied);
-            if (verdict.IsRefusal && verdict.ErrorCode is { } code)
-            {
-                throw new DeviceCommandFailedException(command.Data, code, verdict.ErrorLine!);
-            }
+            throw new DeviceCommandFailedException(command.Data, code, verdict.ErrorLine!);
+        }
 
-            // Any other answer, including a refusal that cannot be pinned on the reboot because
-            // the drain stopped early, says the device is still there and nothing about why.
-            var answer = verdict.ErrorLine
-                ?? lines.LastOrDefault(ScpiResponseClassifier.IsSystemErrorReplyLine)?.Trim();
-            if (answer != null)
-            {
-                throw DeviceCommandFailedException.Contradicted(
-                    command.Data, "answered a query instead of restarting", answer);
-            }
+        // Any other answer, including a refusal that cannot be pinned on the reboot because
+        // the drain stopped early, says the device is still there and nothing about why.
+        var answer = verdict.ErrorLine
+            ?? lines.LastOrDefault(ScpiResponseClassifier.IsSystemErrorReplyLine)?.Trim();
+        if (answer != null)
+        {
+            throw DeviceCommandFailedException.Contradicted(
+                command.Data, "answered a query instead of restarting", answer);
         }
 
         // The device drops its link while restarting, so tear down the local connection —

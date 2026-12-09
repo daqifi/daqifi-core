@@ -795,6 +795,53 @@ public class DaqifiStreamingDeviceConfirmationTests
     }
 
     [Fact]
+    public async Task Reboot_ConnectionEndsOnAnotherThreadAsTheRebootGoesOut_NothingReachesWhatComesAfter()
+    {
+        // Owner review on #1172: the connection could end between the reboot's connection check
+        // and the send that picks the producer, and a replacement would then get the reset. The
+        // end is reported on another thread at that exact point; it must not take effect until
+        // the reboot and its query are out, so nothing is sent after it.
+        var device = ConnectedDevice();
+        ScriptReboot(device, RebootAcknowledgement);
+        int? endedAt = null;
+        var ending = device.DuringSendOf(Reboot, () =>
+        {
+            device.OnStateChanged(DeviceState.Connected, DeviceState.Lost);
+            endedAt = device.Sent.Count;
+        });
+
+        try
+        {
+            await device.RebootAsync();
+        }
+        catch (DeviceNotConnectedException)
+        {
+            // Not what this test is about: only where the commands went.
+        }
+
+        await ending().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(endedAt is not null, "the connection never ended, so the test proves nothing.");
+        Assert.Empty(device.Sent.Skip(endedAt!.Value));
+    }
+
+    [Theory]
+    [InlineData("0,\"No error\"", null)]
+    [InlineData("-113,\"Undefined header\"", -113)]
+    public async Task Reboot_AcknowledgedButTheQueryIsAnswered_FailsOnTheAnswerAndStaysConnected(string queueReply, int? code)
+    {
+        // Owner review on #1172: the acknowledgement used to skip the queue's verdict, so a device
+        // that answered the query behind the reboot was reported rebooted and disconnected.
+        var device = ConnectedDevice();
+        ScriptReboot(device, RebootAcknowledgement, queueReply);
+
+        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.RebootAsync());
+
+        Assert.Equal(Reboot, failure.Command);
+        Assert.Equal(code, failure.ErrorCode);
+        Assert.True(device.IsConnected);
+    }
+
+    [Fact]
     public async Task Reboot_BoardReplacedWhileWaitingForTheAnswer_IsAcceptedAndLeavesTheReplacementAlone()
     {
         // An answer that arrives once the connection has changed is not the original board's.

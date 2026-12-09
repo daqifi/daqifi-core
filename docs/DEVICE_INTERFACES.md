@@ -91,8 +91,9 @@ device. `StartStreamingAsync` only needs one when no frame arrives promptly.
 
 `RebootAsync` closes the connection once the command has been sent, even when it throws, unless the device
 answered. A device that answers is still there: a non-zero error code is its refusal, and `0,"No error"`
-means it did not restart. The firmware's `System reset initiated` text is not needed (it is going away,
-daqifi-nyquist-firmware#1274).
+means it did not restart. The firmware's `System reset initiated` text decides nothing (it is going away,
+daqifi-nyquist-firmware#1274): an answer after it still fails the reboot. A board that replaced the original
+during the call is sent nothing and left connected.
 
 `IStreamingDevice` also extends `IConfirmingDeviceAdministration`, so the calibration and
 voltage-precision commands (`SaveAdcCalibrationAsync`, `LoadAdcCalibrationAsync`,
