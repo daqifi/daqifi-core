@@ -20,7 +20,9 @@ namespace Daqifi.Core.Tests.Device.Network;
 /// <remarks>
 /// Reply shapes are the firmware's at tag v3.9.0 (<c>SCPI_LANConnectedGet</c> /
 /// <c>SCPI_LANNetModeGet</c> in <c>SCPILAN.c</c>): a bare mnemonic or a bare integer, and SCPI
-/// errors volunteered inline as <c>**ERROR: code, "text"</c>.
+/// errors queued and, on today's firmware, volunteered inline as <c>**ERROR: code, "text"</c>.
+/// Since #1162 each query drains the error queue and reads its verdict with <c>SYSTem:ERRor?</c>,
+/// so refusals are covered both with the volunteered line and from the queue alone.
 /// </remarks>
 public class WifiLinkStatusTests
 {
@@ -29,7 +31,6 @@ public class WifiLinkStatusTests
     private static readonly string AddressQuery = ScpiMessageProducer.GetLanAddress.Data;
 
     private static readonly string ErrorQueueQuery = ScpiMessageProducer.GetSystemError.Data;
-    private static readonly string ErrorCountQuery = ScpiMessageProducer.GetSystemErrorCount.Data;
 
     /// <summary>A command another caller sends that the device rejects, queuing <see cref="CompetingCallersError"/>.</summary>
     private const string CompetingBadCommand = "SYSTem:BOGUSquery?";
@@ -71,7 +72,7 @@ public class WifiLinkStatusTests
         var state = await device.GetWifiLinkStateAsync();
 
         Assert.Equal(expected, state);
-        Assert.Equal(new[] { ConnectedQuery }, device.SentCommands);
+        Assert.Equal(new[] { ErrorQueueQuery, ConnectedQuery, ErrorQueueQuery }, device.SentCommands);
     }
 
     [Fact]
@@ -115,15 +116,20 @@ public class WifiLinkStatusTests
     #region GetWifiLinkStateAsync — errors
 
     [Theory]
-    [InlineData(WifiNotReadyOnTheWire)]
-    [InlineData("**ERROR: -200, \"SYST:COMM:LAN: WiFi not ready (device powered up?)\"")]
-    public async Task GetWifiLinkStateAsync_WifiNotReadyMinus200_ReturnsUnavailableRatherThanThrowing(string refusal)
+    [InlineData(WifiNotReadyOnTheWire, true)]
+    [InlineData("**ERROR: -200, \"SYST:COMM:LAN: WiFi not ready (device powered up?)\"", true)]
+    [InlineData(WifiNotReadyOnTheWire, false)]
+    [InlineData("**ERROR: -200, \"SYST:COMM:LAN: WiFi not ready (device powered up?)\"", false)]
+    public async Task GetWifiLinkStateAsync_WifiNotReadyMinus200_ReturnsUnavailableRatherThanThrowing(string refusal, bool volunteersErrors)
     {
         // WiFi disabled or the device in standby: an expected answer, reported as a value. Keyed
-        // on the code alone, so the text the firmware happens to print does not matter.
+        // on the code alone, so the text the firmware happens to print does not matter, and read
+        // from the error queue, so it holds once the firmware stops volunteering the line (#1162).
         var device = ConnectedDevice(refusal);
+        device.VolunteersErrors = volunteersErrors;
 
         Assert.Equal(WifiLinkState.Unavailable, await device.GetWifiLinkStateAsync());
+        Assert.Empty(device.ErrorQueue);
     }
 
     [Fact]
@@ -131,30 +137,31 @@ public class WifiLinkStatusTests
     {
         // The device queues the -200 it volunteers. Reported as a value, it must not be left
         // behind: on the bench, three standby polls left three -200s for the next reader of the
-        // queue (stream-start confirmation) to mistake for its own refusal. The count proves the
-        // queue holds only this query's entry, so popping it is safe.
+        // queue (stream-start confirmation) to mistake for its own refusal. The query's own
+        // SYSTem:ERRor? pops it in the same exchange.
         var errorQueue = new Queue<string>();
         var device = StandbyDevice(errorQueue);
 
         Assert.Equal(WifiLinkState.Unavailable, await device.GetWifiLinkStateAsync());
 
         Assert.Empty(errorQueue);
-        Assert.Equal(new[] { ConnectedQuery, ErrorCountQuery, ErrorQueueQuery }, device.SentCommands);
+        Assert.Equal(new[] { ErrorQueueQuery, ConnectedQuery, ErrorQueueQuery }, device.SentCommands);
     }
 
     [Fact]
-    public async Task GetWifiLinkStateAsync_WifiNotReadyBehindAnOlderError_LeavesTheQueueUntouched()
+    public async Task GetWifiLinkStateAsync_WifiNotReadyBehindAnOlderError_DrainsItAndReadsItsOwnMinus200()
     {
-        // SYSTem:ERRor? pops the OLDEST entry. With an earlier -113 queued, a blind pop would
-        // consume that -113 and leave this query's -200 behind. The query cannot reach its own
-        // entry without destroying someone else's, so it leaves both, in order.
-        var errorQueue = new Queue<string>(new[] { "-113,\"Undefined header\"" });
+        // SYSTem:ERRor? pops the OLDEST entry, so an earlier -113 would be read as this query's
+        // verdict, and a -113 maps to "unsupported". The drain ahead of the query clears it
+        // (the same boundary every confirmed command uses, #1146), so the verdict is the -200.
+        var errorQueue = new Queue<string>(new[] { CompetingCallersError });
         var device = StandbyDevice(errorQueue);
+        device.VolunteersErrors = false;
 
         Assert.Equal(WifiLinkState.Unavailable, await device.GetWifiLinkStateAsync());
 
-        Assert.Equal(new[] { "-113,\"Undefined header\"", StandbyQueueEntry }, errorQueue);
-        Assert.Equal(new[] { ConnectedQuery, ErrorCountQuery }, device.SentCommands);
+        Assert.Empty(errorQueue);
+        Assert.Equal(new[] { ErrorQueueQuery, ErrorQueueQuery, ConnectedQuery, ErrorQueueQuery }, device.SentCommands);
     }
 
     [Fact]
@@ -172,31 +179,53 @@ public class WifiLinkStatusTests
     }
 
     [Fact]
-    public async Task GetWifiLinkStateAsync_WifiNotReadyWithAnUnreadableCount_LeavesTheQueueUntouched()
+    public async Task GetWifiLinkStateAsync_NoErrorQueueReplies_StillReadsTheVolunteeredMinus200()
     {
-        // No count, no proof of ownership: nothing is popped.
+        // Today's firmware, with every SYSTem:ERRor? reply lost: the volunteered line is the only
+        // verdict left, and it arrives with the query that caused it.
         var device = ConnectedDevice();
         device.Responder = command => command == ConnectedQuery ? new[] { WifiNotReadyOnTheWire } : Array.Empty<string>();
 
         Assert.Equal(WifiLinkState.Unavailable, await device.GetWifiLinkStateAsync());
-
-        Assert.Equal(new[] { ConnectedQuery, ErrorCountQuery }, device.SentCommands);
     }
 
     [Fact]
-    public async Task GetWifiLinkStateAsync_CompetingQueueReaderBetweenCountAndPop_CannotGetIn()
+    public async Task GetWifiLinkStateAsync_DrainStopsEarly_AnOlderRefusalIsNotBlamedOnTheQuery()
     {
-        // The query, the count and the pop are three exchanges. Held only per exchange, the lock
-        // would let another caller drain this poll's -200 and queue its own error after the count
-        // read 1 — and the pop would then discard that caller's error. The link-state read holds
-        // the operation lock across all three, so the competitor runs only after the pop.
+        // The drain's reply is lost, so an older -113 is still queued when CONnected? goes out and
+        // its SYSTem:ERRor? pops that -113, not anything of the query's. Read as the query's own
+        // it would report the feature unsupported; instead the query's own answer decides.
+        var device = DrainLosesItsReply(CompetingCallersError, "CONNECTED");
+
+        Assert.Equal(WifiLinkState.Connected, await device.GetWifiLinkStateAsync());
+    }
+
+    [Fact]
+    public async Task GetWifiLinkStateAsync_DrainStopsEarlyAndNoAnswer_ThrowsWithoutACode()
+    {
+        // As above, but the query says nothing of its own: the older -113 is not its verdict, so
+        // the outcome is a query that did not answer, not "unsupported".
+        var device = DrainLosesItsReply(CompetingCallersError);
+
+        var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.GetWifiLinkStateAsync());
+
+        Assert.Null(ex.ErrorCode);
+    }
+
+    [Fact]
+    public async Task GetWifiLinkStateAsync_CompetingCallerBetweenDrainAndQuery_CannotGetIn()
+    {
+        // The drain and the query are two exchanges. Held only per exchange, the lock would let
+        // another caller queue its own error in between, and the query's SYSTem:ERRor? would pop
+        // that error as its verdict. The link-state read holds the operation lock across both,
+        // so the competitor runs only after the query has read its own -200.
         var errorQueue = new Queue<string>();
         var device = StandbyDevice(errorQueue);
         var popReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releasePop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         device.BeforeExchange = async index =>
         {
-            if (index == 3) // CONnected?, ERRor:COUNt?, then the pop
+            if (index == 2) // the drain, then CONnected? with its SYSTem:ERRor?
             {
                 popReached.SetResult();
                 await releasePop.Task.ConfigureAwait(false);
@@ -205,6 +234,7 @@ public class WifiLinkStatusTests
 
         var link = Task.Run(() => device.GetWifiLinkStateAsync());
         await popReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(new[] { ErrorQueueQuery }, device.SentCommands);
 
         var competitor = Task.Run(async () =>
         {
@@ -224,19 +254,22 @@ public class WifiLinkStatusTests
     }
 
     [Fact]
-    public async Task GetActiveWifiModeAsync_InStandby_ReadsNullWithoutTouchingTheErrorQueue()
+    public async Task GetActiveWifiModeAsync_InStandby_ReadsNull()
     {
         // Bench, firmware 3.9.0, SYSTem:POWer:STATe 0: NETType? 1 answers 0 with no error.
         var device = ConnectedDevice("0");
 
         Assert.Null(await device.GetActiveWifiModeAsync());
-        Assert.Equal(new[] { ActiveModeQuery }, device.SentCommands);
+        Assert.Equal(new[] { ErrorQueueQuery, ActiveModeQuery, ErrorQueueQuery }, device.SentCommands);
     }
 
-    [Fact]
-    public async Task GetWifiLinkStateAsync_OtherScpiError_ThrowsWithItsCode()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetWifiLinkStateAsync_OtherScpiError_ThrowsWithItsCode(bool volunteersErrors)
     {
         var device = ConnectedDevice("**ERROR: -350, \"Queue overflow\"");
+        device.VolunteersErrors = volunteersErrors;
 
         var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.GetWifiLinkStateAsync());
 
@@ -244,17 +277,20 @@ public class WifiLinkStatusTests
         Assert.Equal(ConnectedQuery, ex.Command);
     }
 
-    [Fact]
-    public async Task GetWifiLinkStateAsync_UndefinedHeader_ThrowsFeatureNotSupported()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetWifiLinkStateAsync_UndefinedHeader_ThrowsFeatureNotSupported(bool volunteersErrors)
     {
         // A device reporting 3.9.0 whose firmware does not actually know the command: the wire
         // answer is authoritative, so it gets the typed gating exception (ADR 0001 backstop).
         var device = ConnectedDevice("**ERROR: -113, \"Undefined header\"");
+        device.VolunteersErrors = volunteersErrors;
 
         var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(() => device.GetWifiLinkStateAsync());
 
         Assert.Equal(DeviceFeature.WifiLinkStatus, ex.Feature);
-        Assert.Equal(new[] { "**ERROR: -113, \"Undefined header\"" }, ex.RawDeviceResponse);
+        Assert.Contains(CompetingCallersError, ex.RawDeviceResponse);
     }
 
     #endregion
@@ -271,7 +307,7 @@ public class WifiLinkStatusTests
         var mode = await device.GetActiveWifiModeAsync();
 
         Assert.Equal(expected, mode);
-        Assert.Equal(new[] { ActiveModeQuery }, device.SentCommands);
+        Assert.Equal(new[] { ErrorQueueQuery, ActiveModeQuery, ErrorQueueQuery }, device.SentCommands);
     }
 
     [Fact]
@@ -295,23 +331,29 @@ public class WifiLinkStatusTests
         Assert.Equal(ActiveModeQuery, ex.Command);
     }
 
-    [Fact]
-    public async Task GetActiveWifiModeAsync_ScpiError_ThrowsWithItsCode()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetActiveWifiModeAsync_ScpiError_ThrowsWithItsCode(bool volunteersErrors)
     {
         // NETType? has no WiFi-not-ready refusal, so even -200 is a failed query here.
         var device = ConnectedDevice("**ERROR: -224, \"Illegal parameter value\"");
+        device.VolunteersErrors = volunteersErrors;
 
         var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.GetActiveWifiModeAsync());
 
         Assert.Equal(-224, ex.ErrorCode);
     }
 
-    [Fact]
-    public async Task GetActiveWifiModeAsync_StagedValueFollowedByParameterNotAllowed_Throws()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetActiveWifiModeAsync_StagedValueFollowedByParameterNotAllowed_Throws(bool volunteersErrors)
     {
         // What firmware older than v3.9.0 sends back for NETType? 1: the staged mode, then -108
         // for the argument it did not read. The staged value must not pass for the active one.
         var device = ConnectedDevice("4", "**ERROR: -108, \"Parameter not allowed\"");
+        device.VolunteersErrors = volunteersErrors;
 
         var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.GetActiveWifiModeAsync());
 
@@ -333,7 +375,7 @@ public class WifiLinkStatusTests
         var address = await device.GetActiveIpAddressAsync();
 
         Assert.Equal(System.Net.IPAddress.Parse(expected), address);
-        Assert.Equal(new[] { AddressQuery }, device.SentCommands);
+        Assert.Equal(new[] { ErrorQueueQuery, AddressQuery, ErrorQueueQuery }, device.SentCommands);
     }
 
     [Fact]
@@ -343,34 +385,37 @@ public class WifiLinkStatusTests
         var device = ConnectedDevice("0.0.0.0");
 
         Assert.Null(await device.GetActiveIpAddressAsync());
-        Assert.Equal(new[] { AddressQuery }, device.SentCommands);
+        Assert.Equal(new[] { ErrorQueueQuery, AddressQuery, ErrorQueueQuery }, device.SentCommands);
     }
 
-    [Fact]
-    public async Task GetActiveIpAddressAsync_WifiNotReadyMinus200_ReturnsNullAndRemovesItsOwnEntry()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetActiveIpAddressAsync_WifiNotReadyMinus200_ReturnsNullAndRemovesItsOwnEntry(bool volunteersErrors)
     {
         // LAN:ADDRess? has the same SCPI_LANRequireWiFiReady guard as CONnected?: WiFi off or
-        // standby is -200, queued and volunteered. It is an answer ("no address"), and the entry
-        // is removed when it is provably the only one.
+        // standby is -200, queued and (today) volunteered. It is an answer ("no address"), read
+        // from the queue, and the query's own SYSTem:ERRor? pops the entry.
         var errorQueue = new Queue<string>();
         var device = StandbyDevice(errorQueue, AddressQuery);
+        device.VolunteersErrors = volunteersErrors;
 
         Assert.Null(await device.GetActiveIpAddressAsync());
 
         Assert.Empty(errorQueue);
-        Assert.Equal(new[] { AddressQuery, ErrorCountQuery, ErrorQueueQuery }, device.SentCommands);
+        Assert.Equal(new[] { ErrorQueueQuery, AddressQuery, ErrorQueueQuery }, device.SentCommands);
     }
 
     [Fact]
-    public async Task GetActiveIpAddressAsync_WifiNotReadyBehindAnOlderError_LeavesTheQueueUntouched()
+    public async Task GetActiveIpAddressAsync_WifiNotReadyBehindAnOlderError_DrainsItAndReadsItsOwnMinus200()
     {
         var errorQueue = new Queue<string>(new[] { CompetingCallersError });
         var device = StandbyDevice(errorQueue, AddressQuery);
+        device.VolunteersErrors = false;
 
         Assert.Null(await device.GetActiveIpAddressAsync());
 
-        Assert.Equal(new[] { CompetingCallersError, StandbyQueueEntry }, errorQueue);
-        Assert.Equal(new[] { AddressQuery, ErrorCountQuery }, device.SentCommands);
+        Assert.Empty(errorQueue);
     }
 
     [Theory]
@@ -400,20 +445,26 @@ public class WifiLinkStatusTests
         Assert.Empty(ex.RawDeviceResponse);
     }
 
-    [Fact]
-    public async Task GetActiveIpAddressAsync_OtherScpiError_ThrowsWithItsCode()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetActiveIpAddressAsync_OtherScpiError_ThrowsWithItsCode(bool volunteersErrors)
     {
         var device = ConnectedDevice("**ERROR: -350, \"Queue overflow\"");
+        device.VolunteersErrors = volunteersErrors;
 
         var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.GetActiveIpAddressAsync());
 
         Assert.Equal(-350, ex.ErrorCode);
     }
 
-    [Fact]
-    public async Task GetActiveIpAddressAsync_UndefinedHeader_ThrowsFeatureNotSupported()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetActiveIpAddressAsync_UndefinedHeader_ThrowsFeatureNotSupported(bool volunteersErrors)
     {
         var device = ConnectedDevice("**ERROR: -113, \"Undefined header\"");
+        device.VolunteersErrors = volunteersErrors;
 
         var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(() => device.GetActiveIpAddressAsync());
 
@@ -566,10 +617,9 @@ public class WifiLinkStatusTests
     private static TestableWifiDevice ConnectedDevice(params string[] reply) => ConnectedOn("3.9.0", reply);
 
     /// <summary>
-    /// A 3.9.0 device in standby with a FIFO SCPI error queue, answering the three commands the
-    /// link-state query can send the way the bench Nq1 did: <c>CONnected?</c> queues a -200 and
-    /// volunteers it inline, <c>SYSTem:ERRor:COUNt?</c> reports the depth without popping, and
-    /// <c>SYSTem:ERRor?</c> pops the oldest entry.
+    /// A 3.9.0 device in standby with a FIFO SCPI error queue, answering the way the bench Nq1 did:
+    /// <c>CONnected?</c> queues a -200 and (unless <see cref="TestableWifiDevice.VolunteersErrors"/>
+    /// is cleared) volunteers it inline, and <c>SYSTem:ERRor?</c> pops the oldest entry.
     /// </summary>
     private static TestableWifiDevice StandbyDevice(Queue<string> errorQueue, string? refusedQuery = null)
     {
@@ -580,12 +630,7 @@ public class WifiLinkStatusTests
             if (command == refused)
             {
                 errorQueue.Enqueue(StandbyQueueEntry);
-                return new[] { WifiNotReadyOnTheWire };
-            }
-
-            if (command == ErrorCountQuery)
-            {
-                return new[] { errorQueue.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) };
+                return device.VolunteersErrors ? new[] { WifiNotReadyOnTheWire } : Array.Empty<string>();
             }
 
             if (command == ErrorQueueQuery)
@@ -596,10 +641,34 @@ public class WifiLinkStatusTests
             if (command == CompetingBadCommand)
             {
                 errorQueue.Enqueue(CompetingCallersError);
-                return new[] { "**ERROR: -113, \"Undefined header\"" };
+                return device.VolunteersErrors ? new[] { "**ERROR: -113, \"Undefined header\"" } : Array.Empty<string>();
             }
 
             throw new InvalidOperationException($"Unexpected command '{command}'.");
+        };
+        return device;
+    }
+
+    /// <summary>
+    /// A 3.9.0 device on strict firmware with <paramref name="olderEntry"/> already queued whose
+    /// reply to the first <c>SYSTem:ERRor?</c> (the drain's) is lost, so the drain stops before the
+    /// queue is empty. Every query answers <paramref name="answer"/> lines and queues nothing.
+    /// </summary>
+    private static TestableWifiDevice DrainLosesItsReply(string olderEntry, params string[] answer)
+    {
+        var errorQueue = new Queue<string>(new[] { olderEntry });
+        var device = ConnectedDevice();
+        var errorQueueReads = 0;
+        device.Responder = command =>
+        {
+            if (command != ErrorQueueQuery)
+            {
+                return answer;
+            }
+
+            return ++errorQueueReads == 1
+                ? Array.Empty<string>()
+                : new[] { errorQueue.Count > 0 ? errorQueue.Dequeue() : "0,\"No error\"" };
         };
         return device;
     }
@@ -633,13 +702,58 @@ public class WifiLinkStatusTests
         public List<string> CannedTextResponse { get; } = new();
 
         /// <summary>
-        /// Computes the reply from the command the exchange sent; when unset, every exchange gets
-        /// <see cref="CannedTextResponse"/>.
+        /// Computes the reply to each command an exchange sent; when unset, a query gets
+        /// <see cref="CannedTextResponse"/> and <c>SYSTem:ERRor?</c> pops <see cref="ErrorQueue"/>.
         /// </summary>
         public Func<string, string[]>? Responder { get; set; }
 
-        private List<string> NextResponse()
-            => Responder != null ? Responder(SentCommands[^1]).ToList() : CannedTextResponse.ToList();
+        /// <summary>
+        /// The device's error queue when no <see cref="Responder"/> is set: every volunteered
+        /// <c>**ERROR</c> line in <see cref="CannedTextResponse"/> queues its entry, as the firmware does.
+        /// </summary>
+        public Queue<string> ErrorQueue { get; } = new();
+
+        /// <summary>
+        /// Whether refusals are also printed inline as <c>**ERROR</c> lines (today's firmware);
+        /// cleared, they are only queued (strict SCPI, daqifi-nyquist-firmware#1274).
+        /// </summary>
+        public bool VolunteersErrors { get; set; } = true;
+
+        private List<string> ResponseTo(IEnumerable<string> commands)
+        {
+            var lines = new List<string>();
+            foreach (var command in commands)
+            {
+                if (Responder != null)
+                {
+                    lines.AddRange(Responder(command));
+                }
+                else if (command == ErrorQueueQuery)
+                {
+                    lines.Add(ErrorQueue.Count > 0 ? ErrorQueue.Dequeue() : "0,\"No error\"");
+                }
+                else
+                {
+                    foreach (var line in CannedTextResponse)
+                    {
+                        if (line.StartsWith("**ERROR: ", StringComparison.Ordinal))
+                        {
+                            var entry = line["**ERROR: ".Length..];
+                            var comma = entry.IndexOf(',', StringComparison.Ordinal);
+                            ErrorQueue.Enqueue(entry[..comma] + "," + entry[(comma + 1)..].TrimStart());
+                            if (!VolunteersErrors)
+                            {
+                                continue;
+                            }
+                        }
+
+                        lines.Add(line);
+                    }
+                }
+            }
+
+            return lines;
+        }
 
         /// <summary>Firmware version to report without connecting, for the disconnected case.</summary>
         public string FirmwareVersionOnConnect
@@ -701,8 +815,9 @@ public class WifiLinkStatusTests
                     }
 
                     ct.ThrowIfCancellationRequested();
+                    var first = SentCommands.Count;
                     setupAction();
-                    return (IReadOnlyList<string>)NextResponse();
+                    return (IReadOnlyList<string>)ResponseTo(SentCommands.Skip(first).ToList());
                 }
                 finally
                 {
@@ -720,8 +835,9 @@ public class WifiLinkStatusTests
             TimeSpan? completionTimeout = null,
             CancellationToken cancellationToken = default)
         {
+            var first = SentCommands.Count;
             await setupActionAsync(cancellationToken).ConfigureAwait(false);
-            return NextResponse();
+            return ResponseTo(SentCommands.Skip(first).ToList());
         }
     }
 }

@@ -344,11 +344,12 @@ public sealed class FirmwareUpdateServiceOptions
     /// firmware (closes #144).
     /// </summary>
     /// <remarks>
-    /// Each attempt also incurs the per-attempt timeout from the device
-    /// implementation (e.g., <c>DaqifiStreamingDevice.GetWifiChipInfoAsync</c>
-    /// uses 2s). Total wall-clock budget is therefore
+    /// Each attempt also takes up to the device implementation's own
+    /// per-attempt time (<c>DaqifiStreamingDevice.GetWifiChipInfoAsync</c>:
+    /// an error-queue drain, then the query and its error-queue read, about
+    /// 4.25s at worst). Total wall-clock budget is therefore
     /// <c>sum(attempt durations) + (MaximumAttempts-1) * RetryDelay</c>; with the
-    /// 2s device default, 3 attempts and 2s delay sum to ~10s in the worst
+    /// defaults, 3 attempts and 2s delays sum to ~16.75s in the worst
     /// case. The retry loop holds <c>_operationLock</c>, so use
     /// <see cref="WifiChipInfoTotalTimeout"/> to cap the actual wall-clock
     /// time independent of attempt counts.
@@ -369,12 +370,14 @@ public sealed class FirmwareUpdateServiceOptions
     /// the operation lock.
     /// </summary>
     /// <remarks>
-    /// The default covers the default attempts: 3 attempts × 2s device
-    /// timeout + 2 × 2s delays is ~10s before the text exchange's own
-    /// overhead. It used to be 8s, which cut the third attempt short and
-    /// reported a module that would have answered as unreadable (#1113).
+    /// The default covers the default attempts: 3 attempts of up to 4.25s
+    /// each (an error-queue drain, then the query and its error-queue read,
+    /// #1162) + 2 × 2s delays is ~16.75s. It was 15s while an attempt was
+    /// the query alone (2s), and before that 8s, which cut the third attempt
+    /// short and reported a module that would have answered as unreadable
+    /// (#1113).
     /// </remarks>
-    public TimeSpan WifiChipInfoTotalTimeout { get; set; } = TimeSpan.FromSeconds(15);
+    public TimeSpan WifiChipInfoTotalTimeout { get; set; } = TimeSpan.FromSeconds(20);
 
     /// <summary>
     /// When true, <see cref="FirmwareUpdateService.CheckWifiFirmwareStatusAsync"/> sends

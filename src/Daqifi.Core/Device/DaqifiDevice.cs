@@ -2655,8 +2655,15 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             cancellationToken);
     }
 
-    private static readonly TimeSpan DefaultTextResponseTimeout = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan DefaultTextCompletionTimeout = TimeSpan.FromMilliseconds(250);
+    /// <summary>
+    /// The first-reply wait of a text exchange that does not set its own, which is every
+    /// <see cref="DrainErrorQueueAsync"/> read. Internal so a retry budget built on those reads
+    /// can be checked against it (#1162).
+    /// </summary>
+    internal static readonly TimeSpan DefaultTextResponseTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>The inactivity window that ends a text exchange that does not set its own.</summary>
+    internal static readonly TimeSpan DefaultTextCompletionTimeout = TimeSpan.FromMilliseconds(250);
 
     private Task<IReadOnlyList<string>> ExecuteTextCommandCoreAsync(
         Func<CancellationToken, Task>? prepareAsync,

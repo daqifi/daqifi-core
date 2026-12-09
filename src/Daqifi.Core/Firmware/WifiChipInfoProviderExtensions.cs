@@ -47,14 +47,16 @@ public sealed record WifiChipInfoRetryOptions
     /// A non-positive value leaves no budget at all, so no attempt is made — with the single
     /// exception of <see cref="Timeout.InfiniteTimeSpan"/>, which means the opposite: no ceiling.
     /// <para>
-    /// The default covers the default attempts with room to spare: three queries at the device's
-    /// 2 s response timeout plus two 2 s pauses is about 10 s before the text exchange's own
-    /// overhead. It used to be 8 s, which cut the third attempt short, so a module that would
-    /// have answered it was reported as unreadable (issue #1113). A probe that runs out of
-    /// attempts ends there, so the extra headroom costs nothing when the module never answers.
+    /// The default covers the default attempts with room to spare. On a
+    /// <see cref="DaqifiStreamingDevice"/> one attempt is an error-queue drain followed by the
+    /// query and its own error-queue read (issue #1162), up to about 4.25 s; three of them plus
+    /// two 2 s pauses is about 16.75 s. It was 15 s while an attempt was the query alone (2 s),
+    /// and before that 8 s, which cut the third attempt short, so a module that would have
+    /// answered it was reported as unreadable (issue #1113). A probe that runs out of attempts
+    /// ends there, so the extra headroom costs nothing when the module never answers.
     /// </para>
     /// </remarks>
-    public TimeSpan TotalTimeout { get; init; } = TimeSpan.FromSeconds(15);
+    public TimeSpan TotalTimeout { get; init; } = TimeSpan.FromSeconds(20);
 
     /// <summary>
     /// Gets a value indicating whether to send a single <c>LAN:APPLY</c> when the device reports
@@ -98,7 +100,7 @@ public sealed record WifiChipInfoRetryOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The probe can occupy roughly ten seconds with the defaults (<see cref="MaximumAttempts"/>
+    /// The probe can occupy well over ten seconds with the defaults (<see cref="MaximumAttempts"/>
     /// attempts, <see cref="RetryDelay"/> apart, on top of the device's own per-query timeout),
     /// and the module it waits on is legitimately unready for seconds at a time (#144, #203).
     /// Without this, the only per-attempt signal is <see cref="Microsoft.Extensions.Logging.ILogger"/>
@@ -211,7 +213,7 @@ public static class WifiChipInfoProviderExtensions
     /// than thrown back at the caller from partway through the loop.
     /// </para>
     /// <para>
-    /// Because the probe can occupy roughly ten seconds, <see cref="WifiChipInfoRetryOptions.Progress"/>
+    /// Because the probe can occupy well over ten seconds, <see cref="WifiChipInfoRetryOptions.Progress"/>
     /// reports each attempt that does not produce chip info, so a caller can show that it is
     /// retrying rather than stalled (#745). A probe that reads the module on its first attempt
     /// reports nothing. An attempt the wall-clock budget cuts short is not reported either: it ends

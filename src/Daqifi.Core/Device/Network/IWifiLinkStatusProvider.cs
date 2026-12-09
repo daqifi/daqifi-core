@@ -43,11 +43,15 @@ public interface IWifiLinkStatusProvider
     /// With WiFi disabled, or the device in standby, the firmware answers SCPI error <c>-200</c>
     /// instead of a state. That is reported as <see cref="WifiLinkState.Unavailable"/> — a value,
     /// not an exception — because it is an expected answer while a device is powered down or its
-    /// LAN interface is off, not a failure of the query. The device also queues that <c>-200</c>.
-    /// When it is the only entry in the device's error queue, Core removes it, so polling a device
-    /// in standby does not leave a stale error behind per poll; this costs two more text exchanges.
-    /// When older errors are queued ahead of it, the queue is left untouched rather than lose them,
-    /// and the <c>-200</c> stays behind with them.
+    /// LAN interface is off, not a failure of the query.
+    /// <para>
+    /// The device's verdict on the query is read from its error queue, which is where a refusal
+    /// shows up once the firmware stops printing <c>**ERROR</c> lines
+    /// (daqifi-nyquist-firmware#1274). Each query first reads the queue down to empty, discarding
+    /// any older entries, then sends the query and <c>SYSTem:ERRor?</c> together. That read pops
+    /// the query's own <c>-200</c>, so polling a device in standby does not leave a stale error
+    /// behind per poll.
+    /// </para>
     /// </remarks>
     /// <param name="cancellationToken">A cancellation token to observe while the exchange runs.</param>
     /// <returns>The link state the device reported.</returns>
@@ -112,8 +116,8 @@ public interface IWifiLinkStatusProvider
     /// <para>
     /// Returns <c>null</c> when the device has no address: it answers <c>0.0.0.0</c> while the link
     /// is down, and SCPI error <c>-200</c> with WiFi disabled or the device in standby. That
-    /// <c>-200</c> is handled as in <see cref="GetWifiLinkStateAsync"/>: removed from the device's
-    /// error queue when it is the only entry there.
+    /// <c>-200</c> is read, and popped, from the device's error queue as in
+    /// <see cref="GetWifiLinkStateAsync"/>.
     /// </para>
     /// <para>
     /// The default implementation throws <see cref="NotSupportedException"/>, so implementations
