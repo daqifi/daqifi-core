@@ -196,6 +196,10 @@ public partial class SdCardOperationsCollaboratorTests
             new[]
             {
                 "send:" + StopStreaming,
+                // The error queue is read empty in the same exclusive block, so the queue
+                // reply ending the exchange is its own (#1145).
+                "exclusive:begin",
+                "drain",
                 "exchange:begin",
                 "send:" + DisableLan,
                 "send:" + EnableSd,
@@ -204,6 +208,7 @@ public partial class SdCardOperationsCollaboratorTests
                 "send:" + DisableSd,
                 "send:" + EnableLan,
                 "exchange:end",
+                "exclusive:end",
                 // Outside the exchange, and read-only: whether this firmware emits an
                 // end-of-listing marker decides how much the reply can be trusted, not what
                 // was sent (#887).
@@ -1194,6 +1199,10 @@ public partial class SdCardOperationsCollaboratorTests
             new[]
             {
                 "send:" + StopStreaming,
+                // The error queue is read empty in the same exclusive block, so the queue
+                // reply ending the exchange is its own (#1145).
+                "exclusive:begin",
+                "drain",
                 "exchange:begin",
                 "send:" + DisableLan,
                 "send:" + EnableSd,
@@ -1203,6 +1212,7 @@ public partial class SdCardOperationsCollaboratorTests
                 "send:" + DisableSd,
                 "send:" + EnableLan,
                 "exchange:end",
+                "exclusive:end",
                 // Outside the exchange, and read-only, exactly as on the read path: the
                 // relist is judged by the same verdict, so it asks the same question
                 // about the end-of-listing marker (#942).
@@ -2222,9 +2232,10 @@ public partial class SdCardOperationsCollaboratorTests
         var getIndexes = Enumerable.Range(0, calls.Count).Where(i => calls[i] == get).ToList();
         Assert.NotEmpty(getIndexes);
 
-        var begin = calls.IndexOf("exclusive:begin");
-        var end = calls.IndexOf("exclusive:end");
-        Assert.True(begin >= 0 && begin < calls.IndexOf("drain") && calls.LastIndexOf("drain") < end, trace);
+        // The download's own exclusive block: a listing ahead of it has one of its own (#1145).
+        var begin = calls.LastIndexOf("exclusive:begin", getIndexes[0]);
+        var end = calls.IndexOf("exclusive:end", begin);
+        Assert.True(begin >= 0 && begin < calls.IndexOf("drain", begin) && calls.LastIndexOf("drain") < end, trace);
 
         var previous = begin;
         foreach (var i in getIndexes)
@@ -2458,15 +2469,17 @@ public partial class SdCardOperationsCollaboratorTests
         var ops = new SdCardOperations(host);
         await ops.GetSdCardFilesAsync();
 
+        // The listing reads the queue too (#1145); only the download's reads are counted.
+        var listingDrains = host.Calls.Count(c => c == "drain");
         host.RawCaptureStreamFactory = () => ScriptedStream.Of(EofMarker);
         host.QueuedErrors.Add("-256,\"File name not found\"");
-        host.DrainsThatStopEarly.Add(1);
+        host.DrainsThatStopEarly.Add(listingDrains + 1);
         using var destination = new MemoryStream();
 
         var result = await ops.DownloadSdCardFileAsync("empty.bin", destination);
 
         Assert.Equal(0, result.SizeInBytes);
-        Assert.Equal(2, host.Calls.Count(c => c == "drain"));
+        Assert.Equal(2, host.Calls.Count(c => c == "drain") - listingDrains);
 
         // The read after the GET still ran, so the stale entry is not left to trip the next
         // connect (#898).
@@ -2527,13 +2540,15 @@ public partial class SdCardOperationsCollaboratorTests
         var ops = new SdCardOperations(host);
         await ops.GetSdCardFilesAsync();
 
+        // The listing reads the queue too (#1145); only the download's reads are counted.
+        var listingDrains = host.Calls.Count(c => c == "drain");
         host.RawCaptureStreamFactory = () => ScriptedStream.Of(EofMarker);
         using var destination = new MemoryStream();
 
         var result = await ops.DownloadSdCardFileAsync("empty.bin", destination);
 
         Assert.Equal(0, result.SizeInBytes);
-        Assert.Equal(2, host.Calls.Count(c => c == "drain"));
+        Assert.Equal(2, host.Calls.Count(c => c == "drain") - listingDrains);
     }
 
     [Fact]
@@ -3090,8 +3105,9 @@ public partial class SdCardOperationsCollaboratorTests
         /// <summary>What each echo-off exchange answers, in turn; echo off once they run out.</summary>
         public Queue<Func<IReadOnlyList<string>>> EchoOffReplies { get; } = new();
 
-        public Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        public Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
         {
+            beforeEachSend?.Invoke();
             Record("echo-off");
             return Task.FromResult(EchoOffReplies.TryDequeue(out var reply) ? reply() : (IReadOnlyList<string>)["-1"]);
         }
@@ -3362,8 +3378,10 @@ public partial class SdCardOperationsCollaboratorTests
         public Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(
             int maxIterations,
             TimeSpan? firstResponseTimeout,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            Action? beforeEachQuery = null)
         {
+            beforeEachQuery?.Invoke();
             Record("drain");
             DrainCaps.Add(maxIterations);
             DrainFirstResponseTimeouts.Add(firstResponseTimeout);

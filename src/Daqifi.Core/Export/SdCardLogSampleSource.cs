@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Channel;
+using Daqifi.Core.Channel.Internal;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
 
@@ -24,8 +25,10 @@ namespace Daqifi.Core.Export;
 /// </para>
 /// <para>
 /// <b>The layout is one column per analog channel plus one for the digital port.</b> Analog
-/// columns are named <c>AI0</c>…<c>AI(n-1)</c> and carry the entry's
-/// <see cref="SdCardLogEntry.AnalogValues"/> positionally; the digital column is named
+/// column <c>i</c> carries value <c>i</c> of the entry's <see cref="SdCardLogEntry.AnalogValues"/>
+/// and is named after the channel that value came from: <c>AI5</c> for a log of AI5 alone, when
+/// the source is given the session's <see cref="SdCardLogSession.AnalogChannelNumbers"/>. Without
+/// them the columns are named <c>AI0</c>…<c>AI(n-1)</c> by position. The digital column is named
 /// <see cref="DigitalChannelName"/> and carries <see cref="SdCardLogEntry.DigitalData"/> as its
 /// raw port value. A log records the port, not the individual pins, so splitting it into per-pin
 /// columns here would be an invention rather than a decode.
@@ -62,6 +65,9 @@ public sealed class SdCardLogSampleSource : ISampleSource
     private readonly IAsyncEnumerable<SdCardLogEntry> _samples;
     private readonly List<ChannelDescriptor> _channels;
     private readonly string[] _analogKeys;
+    private readonly int[] _columnChannels;
+    private readonly Dictionary<int, string[]> _keysByChannel;
+    private readonly bool _routeByChannel;
     private readonly string _digitalKey;
 
     /// <summary>
@@ -96,6 +102,76 @@ public sealed class SdCardLogSampleSource : ISampleSource
         int analogChannelCount,
         string? deviceName,
         string? deviceSerialNumber)
+        : this(samples, analogChannelCount, deviceName, deviceSerialNumber, analogChannelNumbers: null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a source over a parsed log's entry stream, naming each analog column after the
+    /// channel its values came from.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// An entry holds one value per enabled channel, so the first value of a log of AI1 and AI5
+    /// is AI1 and the second is AI5. Naming the columns <c>AI0</c> and <c>AI1</c> by position put
+    /// the AI5 readings in a column called AI1 (issue #1122). With
+    /// <paramref name="analogChannelNumbers"/> column <c>i</c> is named
+    /// <c>AI{analogChannelNumbers[i]}</c>.
+    /// </para>
+    /// <para>
+    /// A column past the end of the list is named by its position, as the parse scales it
+    /// (<see cref="SdCardParseOptions.AnalogChannelNumbers"/>). A column is never named after a
+    /// channel no value came from. Column names must be unique, so the second column of one channel
+    /// gets a number after its name, as <see cref="LiveStreamSampleSource"/> does: the list
+    /// <c>[1]</c> over two columns gives <c>AI1</c> and <c>AI1 2</c>, because the parse scaled both
+    /// values as AI1.
+    /// </para>
+    /// <para>
+    /// Each value is written to the column of the channel its entry names
+    /// (<see cref="SdCardLogEntry.AnalogChannelNumbers"/>), not to the column at its position. A
+    /// JSON log names the channels reading by reading, and a later reading can list them in a
+    /// different order than the first one did. A value whose channel has no column is left out and
+    /// counted in <see cref="UnmappedAnalogValueCount"/>. An entry that names no channels holds
+    /// AI0, AI1… by position, as the parse scaled it, and its values go to those channels' columns.
+    /// </para>
+    /// <para>
+    /// With <paramref name="analogChannelNumbers"/> null the columns are named <c>AI0</c>,
+    /// <c>AI1</c>… and every value is written to the column at its position, as the four-argument
+    /// constructor always did.
+    /// </para>
+    /// </remarks>
+    /// <param name="samples">
+    /// The entries to read, normally <see cref="SdCardLogSession.Samples"/>. It is enumerated when
+    /// the exporter calls <see cref="StreamSamplesAsync"/>, not before.
+    /// </param>
+    /// <param name="analogChannelCount">
+    /// How many analog columns to emit, normally
+    /// <see cref="SdCardDeviceConfiguration.AnalogPortCount"/>. Zero is allowed and exports the
+    /// digital column alone.
+    /// </param>
+    /// <param name="deviceName">
+    /// The device name to build channel keys from. Null or blank becomes
+    /// <see cref="DeviceConnectionOptions.DefaultDeviceName"/>.
+    /// </param>
+    /// <param name="deviceSerialNumber">
+    /// The decimal serial number to build channel keys from. Null or blank becomes
+    /// <c>"unknown"</c>.
+    /// </param>
+    /// <param name="analogChannelNumbers">
+    /// The channel number of each analog value in an entry, normally
+    /// <see cref="SdCardLogSession.AnalogChannelNumbers"/>. Null names the columns, and writes the
+    /// values, by position.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="samples"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="analogChannelCount"/> is negative.
+    /// </exception>
+    public SdCardLogSampleSource(
+        IAsyncEnumerable<SdCardLogEntry> samples,
+        int analogChannelCount,
+        string? deviceName,
+        string? deviceSerialNumber,
+        IReadOnlyList<int>? analogChannelNumbers)
     {
         ArgumentNullException.ThrowIfNull(samples);
 
@@ -115,12 +191,34 @@ public sealed class SdCardLogSampleSource : ISampleSource
         AnalogChannelCount = analogChannelCount;
         _channels = new List<ChannelDescriptor>(analogChannelCount + 1);
         _analogKeys = new string[analogChannelCount];
+        _columnChannels = new int[analogChannelCount];
+        var keysByChannel = new Dictionary<int, List<string>>();
+        var takenNames = new HashSet<string>(StringComparer.Ordinal);
 
         for (var i = 0; i < analogChannelCount; i++)
         {
-            var descriptor = new ChannelDescriptor(name, serial, $"AI{i}", ChannelType.Analog);
+            // The parse's own rule: the listed number, or the position past the end of the list.
+            var number = analogChannelNumbers != null && i < analogChannelNumbers.Count ? analogChannelNumbers[i] : i;
+            var channelName = UniqueName(ChannelNaming.PhysicalName(ChannelType.Analog, number), takenNames);
+            var descriptor = new ChannelDescriptor(name, serial, channelName, ChannelType.Analog);
             _channels.Add(descriptor);
             _analogKeys[i] = descriptor.Key;
+            _columnChannels[i] = number;
+
+            if (!keysByChannel.TryGetValue(number, out var keys))
+            {
+                keys = [];
+                keysByChannel.Add(number, keys);
+            }
+
+            keys.Add(descriptor.Key);
+        }
+
+        _routeByChannel = analogChannelNumbers != null;
+        _keysByChannel = new Dictionary<int, string[]>(keysByChannel.Count);
+        foreach (var (number, keys) in keysByChannel)
+        {
+            _keysByChannel.Add(number, keys.ToArray());
         }
 
         var digital = new ChannelDescriptor(name, serial, DigitalChannelName, ChannelType.Digital);
@@ -242,6 +340,7 @@ public sealed class SdCardLogSampleSource : ISampleSource
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         long? previousTicks = null;
+        Dictionary<int, int>? occurrences = null;
 
         await foreach (var entry in _samples.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
@@ -272,13 +371,94 @@ public sealed class SdCardLogSampleSource : ISampleSource
                 DroppedAnalogColumns = overflow;
             }
 
-            var mapped = Math.Min(values.Count, _analogKeys.Length);
-            for (var i = 0; i < mapped; i++)
+            // An entry that names no channels holds AI0, AI1… by position: the parse scaled it so.
+            var numbers = entry.AnalogChannelNumbers is { } named && named.Count == values.Count ? named : null;
+            if (!_routeByChannel || MatchesColumnOrder(numbers, values.Count))
             {
-                yield return stamp with { ChannelKey = _analogKeys[i], Value = values[i] };
+                var mapped = Math.Min(values.Count, _analogKeys.Length);
+                for (var i = 0; i < mapped; i++)
+                {
+                    yield return stamp with { ChannelKey = _analogKeys[i], Value = values[i] };
+                }
+            }
+            else
+            {
+                // The entry's channels are in another order than the columns, so each value goes
+                // to the column of its own channel. The n-th value of one channel goes to the n-th
+                // column of that channel, which is how the columns were named.
+                occurrences ??= new Dictionary<int, int>();
+                occurrences.Clear();
+                for (var i = 0; i < values.Count; i++)
+                {
+                    var channel = numbers?[i] ?? i;
+                    occurrences.TryGetValue(channel, out var seen);
+                    occurrences[channel] = seen + 1;
+
+                    if (_keysByChannel.TryGetValue(channel, out var keys) && seen < keys.Length)
+                    {
+                        yield return stamp with { ChannelKey = keys[seen], Value = values[i] };
+                    }
+                    else
+                    {
+                        UnmappedAnalogValueCount++;
+                    }
+                }
             }
 
             yield return stamp;
         }
+    }
+
+    /// <summary>
+    /// Gets the number of analog values left out because their entry names a channel that no
+    /// column carries.
+    /// </summary>
+    /// <remarks>
+    /// The columns are fixed before the log is read, from the channel numbers the source was built
+    /// with. A JSON log names the channels of every reading, so a later reading can name a channel
+    /// the first one did not. Such a value is not written to another channel's column. Non-zero
+    /// means the CSV is missing readings the log holds. An entry with more values than there are
+    /// columns counts here for each value it could not place, and also in
+    /// <see cref="DroppedAnalogColumns"/>. Always zero for a source built without channel numbers,
+    /// which writes every entry by position.
+    /// </remarks>
+    public long UnmappedAnalogValueCount { get; private set; }
+
+    /// <summary>
+    /// Gets whether value <c>i</c> of an entry belongs in column <c>i</c>, for each of its
+    /// <paramref name="count"/> values. <paramref name="numbers"/> null means the values are
+    /// channels 0, 1, 2… by position.
+    /// </summary>
+    private bool MatchesColumnOrder(IReadOnlyList<int>? numbers, int count)
+    {
+        if (count > _columnChannels.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            if ((numbers?[i] ?? i) != _columnChannels[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Gets <paramref name="name"/>, or the name followed by the lowest number from 2 up that no
+    /// column has, and records it as taken.
+    /// </summary>
+    private static string UniqueName(string name, HashSet<string> taken)
+    {
+        var unique = name;
+        for (var suffix = 2; !taken.Add(unique); suffix++)
+        {
+            unique = $"{name} {suffix}";
+        }
+
+        return unique;
     }
 }

@@ -395,18 +395,63 @@ public interface ISdCardOperations
     /// <see cref="SdCardTransferStalledException.Reason"/> distinguishes a stalled read from a
     /// closed transport and from an elapsed transfer deadline
     /// (<see cref="SdCardTransferStallReason.TransferTimeout"/>).
+    /// Two time limits apply: no byte for 20 s (the idle timeout, which
+    /// <see cref="SdCardDownloadOptions.IdleTimeout"/> changes) and 30 minutes for the whole
+    /// download (the deadline).
     /// The deadline is enforced by the download itself, so it holds even when the transfer is
     /// parked in a call that cannot observe a cancellation token; the in-flight transfer is
     /// then abandoned rather than awaited (#399). An abandoned transfer still owns the
     /// transport, so the interface it switched is left as-is rather than restored over the top
     /// of it — reconnect before using the device again. The exception message says when the
     /// transfer was abandoned.
+    /// When the connection to the device is lost or closed during the download, it fails within
+    /// about a second with <see cref="SdCardTransferStallReason.TransportClosed"/> instead of
+    /// waiting for either limit; the in-flight transfer is abandoned the same way (#1102). A
+    /// read that fails with an <see cref="IOException"/> or <see cref="ObjectDisposedException"/>
+    /// before the end-of-file marker is reported the same way, with that failure as the inner
+    /// exception. A transfer that already received the whole file and its end-of-file marker
+    /// keeps it.
     /// </exception>
+#pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
     Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
         Stream destinationStream,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default);
+#pragma warning restore RS0027
+
+    /// <summary>
+    /// Downloads a file from the device's SD card, over USB or over WiFi/TCP, with the time limits
+    /// in <paramref name="options"/>.
+    /// </summary>
+    /// <param name="fileName">The name of the file to download.</param>
+    /// <param name="destinationStream">The stream to write file contents to.</param>
+    /// <param name="progress">Optional progress reporting.</param>
+    /// <param name="options">The download's options, such as its idle timeout.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Metadata about the downloaded file.</returns>
+    /// <remarks>
+    /// Behaves as
+    /// <see cref="DownloadSdCardFileAsync(string, Stream, IProgress{SdCardTransferProgress}?, CancellationToken)"/>
+    /// in every other way, and throws the same exceptions.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <c>null</c>.</exception>
+    /// <exception cref="NotSupportedException">
+    /// Thrown by an implementation that does not override this member, when
+    /// <paramref name="options"/> asks for something other than the defaults.
+    /// </exception>
+    Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
+        Stream destinationStream,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return options.IdleTimeout is null
+            ? DownloadSdCardFileAsync(fileName, destinationStream, progress, cancellationToken)
+            : throw new NotSupportedException($"{GetType().Name} does not support SD card download options.");
+    }
 
     /// <summary>
     /// Downloads a file from the device's SD card, over USB or over WiFi/TCP, to a temporary file.
@@ -437,10 +482,43 @@ public interface ISdCardOperations
     /// implementation's download deadline (see the <see cref="Stream"/> overload above); the
     /// temporary file is removed.
     /// </exception>
+#pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
     Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default);
+#pragma warning restore RS0027
+
+    /// <summary>
+    /// Downloads a file from the device's SD card, over USB or over WiFi/TCP, to a temporary file,
+    /// with the time limits in <paramref name="options"/>.
+    /// </summary>
+    /// <param name="fileName">The name of the file to download.</param>
+    /// <param name="progress">Optional progress reporting.</param>
+    /// <param name="options">The download's options, such as its idle timeout.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Metadata about the downloaded file, including the local <see cref="SdCardDownloadResult.FilePath"/>.</returns>
+    /// <remarks>
+    /// Behaves as
+    /// <see cref="DownloadSdCardFileAsync(string, IProgress{SdCardTransferProgress}?, CancellationToken)"/>
+    /// in every other way, and throws the same exceptions.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <c>null</c>.</exception>
+    /// <exception cref="NotSupportedException">
+    /// Thrown by an implementation that does not override this member, when
+    /// <paramref name="options"/> asks for something other than the defaults.
+    /// </exception>
+    Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return options.IdleTimeout is null
+            ? DownloadSdCardFileAsync(fileName, progress, cancellationToken)
+            : throw new NotSupportedException($"{GetType().Name} does not support SD card download options.");
+    }
 
     /// <summary>
     /// Prepares the SD card interface for use. Over USB the LAN interface is disabled first to

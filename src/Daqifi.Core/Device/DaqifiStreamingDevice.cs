@@ -148,6 +148,82 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public event EventHandler<StreamFrameDiscardedEventArgs>? StreamFrameDiscarded;
 
     /// <summary>
+    /// Raised once for each stream frame Core has decoded, after the last
+    /// <see cref="IChannel.SampleReceived"/> it raised for that frame. The event carries the
+    /// frame's time and every sample published from it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A frame becomes one <see cref="IChannel.SampleReceived"/> per enabled channel with a value
+    /// in it, and nothing in those says which is the last of a frame. This is that signal: a
+    /// consumer that builds one record per time point can do it here, without predicting how many
+    /// samples Core will publish.
+    /// </para>
+    /// <para>
+    /// Raised on the message-consumer thread, the thread that raises
+    /// <see cref="IChannel.SampleReceived"/>, with no lock held. A frame that raises nothing:
+    /// one withheld from consumers (see <see cref="StreamFrameDiscarded"/>), one whose decode
+    /// failed (see <see cref="DecodeFailureCount"/>), one with no analog or digital payload,
+    /// any frame that arrives while the device is not streaming, and a frame whose streaming
+    /// session ended while it was being delivered: a handler that stops streaming, or stops and
+    /// starts again, from inside a callback for that frame gets nothing more of it, its remaining
+    /// <see cref="IChannel.SampleReceived"/> included. A frame whose enabled channels
+    /// had no value in it is still raised, with no samples.
+    /// </para>
+    /// <para>
+    /// Each subscriber is called on its own. An exception it throws is caught and traced, and
+    /// neither the other subscribers nor the next frame see it.
+    /// </para>
+    /// </remarks>
+    public event EventHandler<StreamFrameDecodedEventArgs>? StreamFrameDecoded;
+
+    /// <summary>
+    /// Raised once for each change Core records to a channel's state when a channel command goes
+    /// out to the device: a channel enabled or disabled, a DIO direction, PWM enabled or disabled,
+    /// a PWM duty cycle, or the PWM frequency.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Core records a command's state when the command goes out, not when it is called. A command
+    /// sent while another caller's exclusive operation holds the device is held back, and goes out
+    /// later; this event is how a caller knows that moment. The args carry the state the change
+    /// went to, captured as it was recorded (see <see cref="ChannelStateChangedEventArgs"/>).
+    /// </para>
+    /// <para>
+    /// The event follows the actual send, so wait for it rather than for anything else. A command
+    /// that goes out at once is raised before the call returns, unless another thread is raising
+    /// changes at that moment (see below). A held-back command usually goes out as the operation
+    /// it waited behind ends, before that operation's <c>RunExclusiveAsync</c> call returns. But
+    /// one operation sends only a bounded number of held-back messages as it ends; the rest go out
+    /// in a later flush that takes its turn on the device like any operation, behind any already
+    /// waiting, so a command far back in a long backlog can be raised after that call has
+    /// returned, and after other operations have run.
+    /// </para>
+    /// <para>
+    /// Raised once per change, and only for a real change: a command that sets what Core already
+    /// records raises nothing, and one command that changes several channels (such as
+    /// <see cref="IStreamingDevice.DisableAllChannels"/>) raises once for each channel that
+    /// changed. A command that is dropped, refused by the device as it arrives (a channel enable
+    /// that lands while the device is acquiring), or not sent at all changes nothing and raises
+    /// nothing. Changes Core learns from the device's status message, and the PWM reset when a
+    /// connection ends, are not commands and raise nothing.
+    /// </para>
+    /// <para>
+    /// Raised with no lock held, in the order the changes were recorded, one at a time: a change
+    /// recorded on another thread while a handler runs is raised after that handler returns, on
+    /// the thread that was raising. A held-back command is raised on the thread that sends it as
+    /// an operation ends, while the device is still held, so a handler must not block waiting for
+    /// another device operation. A handler can send channel commands; their changes are raised
+    /// after it returns.
+    /// </para>
+    /// <para>
+    /// Each subscriber is called on its own. An exception it throws is caught and traced, and
+    /// neither the other subscribers nor the command see it.
+    /// </para>
+    /// </remarks>
+    public event EventHandler<ChannelStateChangedEventArgs>? ChannelStateChanged;
+
+    /// <summary>
     /// Gets the number of stream frames withheld from consumers since the current streaming
     /// session began. A healthy stream on firmware without the device-side defects leaves it at
     /// zero; on firmware 3.7.2 it is typically one, for the malformed leading frame.
@@ -1173,6 +1249,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // The stream session ends with the connection too, for the same reason: nothing stopped
         // it, and what the device does from here is unknown. See #940.
         _session.EndSessionOnConnectionEnd();
+
+        // And an SD download in flight fails within about a second rather than at its idle timeout or deadline:
+        // nothing more of the file can arrive (#1102). Only a signal here; the download does the
+        // rest on its own thread.
+        _sdCardOperations?.OnConnectionEnded();
     }
 
     /// <inheritdoc />
@@ -1262,6 +1343,48 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         {
             // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
             SafeTrace(() => $"[{nameof(GapDetected)}] Subscriber threw: {ex}");
+        }
+    }
+
+    /// <summary>
+    /// Raises <see cref="StreamFrameDecoded"/>, calling each subscriber on its own so one that
+    /// throws costs neither the others nor the frames that follow (issue #560).
+    /// </summary>
+    /// <param name="args">The decoded frame to report.</param>
+    private void RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs args)
+    {
+        foreach (var subscriber in Delegate.EnumerateInvocationList(StreamFrameDecoded))
+        {
+            try
+            {
+                subscriber(this, args);
+            }
+            catch (Exception ex)
+            {
+                // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
+                SafeTrace(() => $"[{nameof(StreamFrameDecoded)}] Subscriber threw: {ex}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Raises <see cref="ChannelStateChanged"/>, calling each subscriber on its own so one that
+    /// throws costs neither the others nor the command that caused the change.
+    /// </summary>
+    /// <param name="args">The change to report.</param>
+    private void RaiseChannelStateChanged(ChannelStateChangedEventArgs args)
+    {
+        foreach (var subscriber in Delegate.EnumerateInvocationList(ChannelStateChanged))
+        {
+            try
+            {
+                subscriber(this, args);
+            }
+            catch (Exception ex)
+            {
+                // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
+                SafeTrace(() => $"[{nameof(ChannelStateChanged)}] Subscriber threw: {ex}");
+            }
         }
     }
 
@@ -1652,19 +1775,46 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => _sdCardOperations.FormatSdCardAsync(cancellationToken);
 
     /// <inheritdoc />
+#pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
     public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
         Stream destinationStream,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default)
+#pragma warning restore RS0027
         => _sdCardOperations.DownloadSdCardFileAsync(fileName, destinationStream, progress, cancellationToken);
 
     /// <inheritdoc />
     public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
+        Stream destinationStream,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return _sdCardOperations.DownloadSdCardFileAsync(fileName, destinationStream, progress, options, cancellationToken);
+    }
+
+    /// <inheritdoc />
+#pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
+    public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default)
+#pragma warning restore RS0027
         => _sdCardOperations.DownloadSdCardFileAsync(fileName, progress, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return _sdCardOperations.DownloadSdCardFileAsync(fileName, progress, options, cancellationToken);
+    }
 
     /// <inheritdoc />
     public void PrepareSdInterface() => _sdCardOperations.PrepareSdInterface();
@@ -1987,6 +2137,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         CancellationToken cancellationToken)
         => DrainErrorQueueAsync(maximumIterations, cancellationToken);
 
+    async Task<bool> IDeviceOperationHost.DrainErrorQueueToEmptyAsync(
+        int maximumIterations,
+        CancellationToken cancellationToken)
+    {
+        var drain = await DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout: null, cancellationToken)
+            .ConfigureAwait(false);
+        return drain.ReachedEmpty;
+    }
+
     Task IDeviceOperationHost.ExecuteRawCaptureAsync(
         Func<Stream, CancellationToken, Task> rawAction,
         CancellationToken cancellationToken)
@@ -2028,8 +2187,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     TimeSpan ISdCardOperationHost.SdNoCardRecheckDelay => SdNoCardRecheckDelay;
 
-    Task<IReadOnlyList<string>> ISdCardOperationHost.TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
-        => TurnDeviceEchoOffAsync(cancellationToken);
+    Task<IReadOnlyList<string>> ISdCardOperationHost.TurnDeviceEchoOffAsync(
+        CancellationToken cancellationToken,
+        Action? beforeEachSend)
+        => TurnDeviceEchoOffAsync(cancellationToken, beforeEachSend);
 
     /// <inheritdoc cref="ISdCardOperationHost.TurnDeviceEchoOffAsync"/>
     /// <remarks>
@@ -2037,11 +2198,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// exchange promptly. With echo on, the echo of the first command arrives in the same
     /// exchange and is dropped with it; the query itself is no longer echoed.
     /// </remarks>
-    internal virtual Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+    internal virtual Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(
+        CancellationToken cancellationToken,
+        Action? beforeEachSend = null)
         => ExecuteTextCommandAsync(
             () =>
             {
+                beforeEachSend?.Invoke();
                 Send(ScpiMessageProducer.DisableDeviceEcho);
+                beforeEachSend?.Invoke();
                 Send(ScpiMessageProducer.GetDeviceEcho);
             },
             completionTimeout: EchoOffCompletionTimeout,
@@ -2061,8 +2226,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     Task<ErrorQueueDrainResult> ISdCardOperationHost.DrainErrorQueueUntilEmptyAsync(
         int maximumIterations,
         TimeSpan? firstResponseTimeout,
-        CancellationToken cancellationToken)
-        => DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout, cancellationToken);
+        CancellationToken cancellationToken,
+        Action? beforeEachQuery)
+        => DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout, cancellationToken, beforeEachQuery);
 
     Task ISdCardOperationHost.RunAbandonableExclusiveAsync(
         Func<CancellationToken, Task> operation,
@@ -2074,6 +2240,12 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => RaiseStreamFrameDiscarded(e);
 
     void IDeviceOperationHost.RaiseGapDetected(TimestampGapEventArgs e) => RaiseGapDetected(e);
+
+    bool IDeviceOperationHost.HasStreamFrameDecodedSubscribers => StreamFrameDecoded != null;
+
+    void IDeviceOperationHost.RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs e) => RaiseStreamFrameDecoded(e);
+
+    void IDeviceOperationHost.RaiseChannelStateChanged(ChannelStateChangedEventArgs e) => RaiseChannelStateChanged(e);
 
     // Deliberately base.OnStreamMessageReceived and not the override: the override is what hands
     // the frame to the decoder in the first place, so calling it here would recurse. This is the

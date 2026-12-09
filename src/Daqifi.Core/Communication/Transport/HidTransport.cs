@@ -35,6 +35,39 @@ public sealed class HidTransport : IHidTransport
         _hidPlatform = hidPlatform ?? throw new ArgumentNullException(nameof(hidPlatform));
     }
 
+    /// <summary>
+    /// The read and write timeout <see cref="ForPic32Bootloader()"/> sets, and the default
+    /// <see cref="Firmware.FirmwareUpdateServiceOptions.BootloaderResponseTimeout"/>. The PIC32
+    /// bootloader can keep its HID endpoint busy for more than 10 s during a late erase or a bank
+    /// finalize; 30 s is the value the DAQiFi app proved on a bench board (daqifi/daqifi-app#575).
+    /// </summary>
+    internal static readonly TimeSpan Pic32BootloaderTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Creates a transport configured for a PIC32 bootloader flash: 30 s read and write timeouts
+    /// and <see cref="ExclusiveAccess"/> on. Pass it to
+    /// <see cref="Firmware.FirmwareUpdateService"/> instead of a transport with the general-purpose
+    /// defaults.
+    /// <para>
+    /// The bootloader can keep its HID endpoint busy for more than the 10 s default during a late
+    /// erase or a bank finalize, which fails a flash with <c>IOException: HID write failed</c>. Its
+    /// CRC check is off, so the exclusive open stops a frame from another program being read as a
+    /// command (an ERASE, for example). Exclusive access is best-effort, as described on
+    /// <see cref="ExclusiveAccess"/>.
+    /// </para>
+    /// </summary>
+    /// <returns>A new, unconnected transport. The caller owns it and disposes it.</returns>
+    public static HidTransport ForPic32Bootloader()
+        => ForPic32Bootloader(HidPlatformFactory.CreateForCurrentPlatform());
+
+    internal static HidTransport ForPic32Bootloader(IHidPlatform hidPlatform)
+        => new(hidPlatform)
+        {
+            ReadTimeout = Pic32BootloaderTimeout,
+            WriteTimeout = Pic32BootloaderTimeout,
+            ExclusiveAccess = true
+        };
+
     /// <inheritdoc />
     public bool IsConnected => !_disposed && _connectedDevice?.IsConnected == true;
 
@@ -73,15 +106,31 @@ public sealed class HidTransport : IHidTransport
     }
 
     /// <summary>
-    /// Gets or sets whether <see cref="ConnectAsync"/> opens the device exclusively (Windows
-    /// <c>dwShareMode=0</c>; macOS IOKit seize) so no other user-mode opener can open or write to it
-    /// while this transport holds the handle. Defaults to <c>false</c> (shared). Set to <c>true</c>
+    /// Gets or sets whether <see cref="ConnectAsync"/> asks for an exclusive open so other openers
+    /// cannot open or write to the device while this transport holds the handle. On macOS this is an
+    /// IOKit seize; on Windows and Linux it is HidSharp's interprocess lock, which keeps out other
+    /// HidSharp-based openers (a second app instance, the discovery loop) but not every program. Defaults to <c>false</c> (shared). Set to <c>true</c>
     /// for a PIC32 bootloader flash: the bootloader's CRC check is disabled, so an exclusive handle
     /// guards against a stray frame from another opener being mis-parsed as an ERASE and locks the
     /// discovery loop out of the device for the flash. Best-effort — a refused exclusive open falls
     /// back to a shared open so a flash that works today is never regressed.
+    /// <see cref="ForPic32Bootloader()"/> sets it for you.
     /// </summary>
     public bool ExclusiveAccess { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the connect fails instead of falling back to a shared open when the
+    /// exclusive open is refused. Takes precedence over <see cref="ExclusiveAccess"/>. On Windows it
+    /// opens the device natively with <c>dwShareMode=0</c>, so the OS refuses every other open while
+    /// the handle is held, rather than through HidSharp's shared stream. For a caller
+    /// whose guarantee depends on the exclusive handle, such as
+    /// <see cref="Firmware.Pic32BootloaderHold"/>.
+    /// </summary>
+    internal bool RequireExclusiveAccess { get; set; }
+
+    private HidOpenMode OpenMode => RequireExclusiveAccess
+        ? HidOpenMode.RequireExclusive
+        : ExclusiveAccess ? HidOpenMode.PreferExclusive : HidOpenMode.Shared;
 
     /// <inheritdoc />
     public async Task ConnectAsync(
@@ -172,7 +221,7 @@ public sealed class HidTransport : IHidTransport
 
             try
             {
-                device.Open(ExclusiveAccess);
+                device.Open(OpenMode);
             }
             catch (Exception ex)
             {
