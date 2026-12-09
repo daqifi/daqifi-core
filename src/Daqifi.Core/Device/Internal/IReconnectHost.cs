@@ -62,6 +62,31 @@ internal interface IReconnectHost
     bool CallerWantsDisconnected { get; }
 
     /// <summary>
+    /// The identity of the unit the device describes right now, from everything it has reported.
+    /// Read when a reconnect loop starts, as the identity a returning device has to match when
+    /// <see cref="ReconnectOptions.RequireSameIdentity"/> is set (issue #1110).
+    /// </summary>
+    DeviceIdentity CurrentIdentity { get; }
+
+    /// <summary>
+    /// Asks the board on a freshly opened transport which unit it is, without changing anything on
+    /// it: no stream stop, no power or format command, no channel or metadata update. Only the
+    /// status request goes out, and the reply is read from that message's own fields, so nothing
+    /// is inherited from an earlier connection. <see cref="DeviceIdentity.Empty"/> when the board
+    /// answered but reported no identity.
+    /// </summary>
+    /// <exception cref="TimeoutException">The board sent no status in time.</exception>
+    /// <exception cref="OperationCanceledException">The loop was cancelled.</exception>
+    Task<DeviceIdentity> ReadIdentityAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Whether the transport's endpoint is present on the system right now: <c>true</c> or
+    /// <c>false</c> for a serial port the system lists or no longer lists, <c>null</c> when the
+    /// transport has no endpoint that can be observed or the observation failed. Never throws.
+    /// </summary>
+    bool? IsEndpointPresent();
+
+    /// <summary>
     /// Opens the transport and starts the pumps, without the supersede step a caller's
     /// <c>Connect()</c> performs — the loop must not cancel itself.
     /// </summary>

@@ -40,7 +40,7 @@ namespace Daqifi.Core.Device;
 /// it restarts it on a fresh thread afterwards.
 /// </para>
 /// </remarks>
-public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ISerialPortNamed
+public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ISerialPortNamed, IErrorQueueReader
 {
     /// <summary>
     /// Gets the name of the device.
@@ -2702,6 +2702,25 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     string? ISerialPortNamed.SerialPortName => (_transport as SerialStreamTransport)?.PortName;
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Reads the reply the way <see cref="DrainErrorQueueUntilEmptyAsync"/> does: the last line of
+    /// the <c>&lt;code&gt;,"&lt;message&gt;"</c> shape, so an echo or a stray line before the reply
+    /// is not taken for it.
+    /// </remarks>
+    async Task<int?> IErrorQueueReader.ReadErrorCodeAsync(TimeSpan responseTimeout, CancellationToken cancellationToken)
+    {
+        var lines = await ExecuteTextCommandAsync(
+            () => Send(ScpiMessageProducer.GetSystemError),
+            responseTimeout: responseTimeout,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        var reply = lines.LastOrDefault(ScpiResponseClassifier.IsSystemErrorReplyLine)?.Trim();
+        return reply != null && ScpiResponseClassifier.TryParseSystemErrorReplyCode(reply, out var code)
+            ? code
+            : null;
+    }
+
+    /// <inheritdoc />
     IMessageConsumer<WireMessage>? ITextExchangeHost.MessageConsumer => _messageConsumer;
 
     /// <inheritdoc />
@@ -3164,26 +3183,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
         SafeLog(() => _logger.LogWarning("[DrainErrorQueueAsync] Did not converge after {MaxIterations} iterations; queue may still contain entries.", maximumIterations));
         return new ErrorQueueDrainResult(popped, ReachedEmpty: false);
-    }
-
-    /// <summary>
-    /// Returns true when <paramref name="line"/> is a <c>SYSTem:ERRor?</c> reply reporting a
-    /// real error — the <c>&lt;code&gt;,"&lt;message&gt;"</c> form with a non-zero code, e.g.
-    /// <c>-200,"Execution error"</c>.
-    /// </summary>
-    /// <remarks>
-    /// Code 0 (<c>0,"No error"</c>) is the empty-queue answer and is emphatically not a
-    /// failure: it is the ordinary reply to the terminator the initialization sequence sends,
-    /// so treating it as one would make every healthy connect retry and then throw. The code is
-    /// parsed rather than the message matched, for the same reason
-    /// <see cref="DrainErrorQueueAsync"/> parses it — an error message that happened to contain
-    /// the words "no error" must not read as an empty queue.
-    /// </remarks>
-    private static bool IsFailedSystemErrorReply(string line)
-    {
-        return ScpiResponseClassifier.IsSystemErrorReplyLine(line)
-               && ScpiResponseClassifier.TryParseSystemErrorReplyCode(line, out var code)
-               && code != 0;
     }
 
     /// <summary>
@@ -3695,6 +3694,71 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
     /// <inheritdoc />
     bool IReconnectHost.CallerWantsDisconnected => _callerWantsDisconnected;
+
+    /// <inheritdoc />
+    DeviceIdentity IReconnectHost.CurrentIdentity => DeviceIdentity.ForReconnectCheck(Metadata);
+
+    /// <inheritdoc />
+    async Task<DeviceIdentity> IReconnectHost.ReadIdentityAsync(CancellationToken cancellationToken)
+    {
+        // Issue #1110. The board has to say which unit it is before InitializeAsync runs, because
+        // initialization stops a running stream, sets the power state and the stream format, and
+        // rewrites the metadata and channels — none of which belongs on a board that turns out to
+        // be a different one. SYSInfoPB? only reads, in any power state.
+        //
+        // The handler sees status frames only and touches nothing but this wait. Teardown left
+        // the field null, so the board's frames were being dropped before this, and are again
+        // after: InitializeAsync builds its own handler. Cleared only if still ours, so a handler
+        // installed by anything that overtook this probe is never taken away.
+        var reported = new TaskCompletionSource<DeviceIdentity>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = new ProtobufProtocolHandler(
+            statusMessageHandler: message => reported.TrySetResult(DeviceIdentity.FromStatus(message)));
+
+        _protocolHandler = probe;
+        try
+        {
+            var clock = _timeProvider;
+            var startedAt = clock.GetTimestamp();
+
+            while (true)
+            {
+                var remaining = DefaultChannelPopulationTimeout - clock.GetElapsedTime(startedAt);
+                if (remaining <= TimeSpan.Zero)
+                {
+                    break;
+                }
+
+                // Re-sent each round: a serial port that has just come back can miss the first.
+                Send(ScpiMessageProducer.GetDeviceInfo);
+
+                var pause = remaining < ChannelPopulationPollInterval ? remaining : ChannelPopulationPollInterval;
+                await Task.WhenAny(reported.Task, Task.Delay(pause, clock, cancellationToken)).ConfigureAwait(false);
+                if (reported.Task.IsCompleted)
+                {
+                    return await reported.Task.ConfigureAwait(false);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            if (reported.Task.IsCompleted)
+            {
+                return await reported.Task.ConfigureAwait(false);
+            }
+
+            throw new TimeoutException(
+                $"Device '{Name}' sent no status within {DefaultChannelPopulationTimeout.TotalSeconds:0.#} s, "
+                + "so it could not be identified.");
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _protocolHandler, null, probe);
+        }
+    }
+
+    /// <inheritdoc />
+    bool? IReconnectHost.IsEndpointPresent() =>
+        _transport is SerialStreamTransport serial ? serial.TryObserveReturningPort() : null;
 
     /// <inheritdoc />
     void IReconnectHost.ConnectCore() => ConnectCore();
@@ -4210,28 +4274,28 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             }
 
-            // Shared with DaqifiStreamingDevice's SCPI error detection so both sites
-            // recognize the same set of delimiter-separated error formats — a bare
-            // "**ERROR"-prefix check would miss "ERROR: ..." and space/tab-delimited
-            // variants like "ERROR -200,..." or "ERROR\t-200,...".
+            // The device's verdict on the setup commands comes from its error queue: the reply
+            // to the SYSTem:ERRor? terminator above, read by its shape wherever it sits. The
+            // **ERROR line the firmware volunteers today is only a fallback for when no reply
+            // arrived, because the firmware is dropping it (#991, #1146,
+            // daqifi-nyquist-firmware#1274). ErrorQueueVerdict is the same reading every other
+            // confirming operation uses.
             //
-            // Falling back to the error-queue reply is what keeps the terminator above from
-            // being a question whose answer is thrown away. The two forms are genuinely
-            // different shapes: a volunteered error carries an ERROR token
-            // ("**ERROR: -200,..."), while the query answers with a bare code
-            // ("-200,\"Execution error\""), which IsScpiErrorLine does not — and should
-            // not — match. Checking both means a failed setup command is caught whether the
-            // device volunteered it or only recorded it.
-            //
-            // The queue was emptied before the block started, so the recorded form can only be
-            // about the commands the block itself sent. Surface it so callers know the device
+            // The queue was emptied before the block started, so the reply can only be about
+            // the commands the block itself sent. Surface a refusal so callers know the device
             // is not in the expected state, via a typed exception so it can be classified
-            // without matching on the message.
-            var errorLine = initLines.FirstOrDefault(ScpiResponseClassifier.IsScpiErrorLine)
-                            ?? initLines.LastOrDefault(IsFailedSystemErrorReply);
-            if (errorLine != null)
+            // without matching on the message. No verdict at all is not treated as a refusal:
+            // a slow device produces that, as before.
+            //
+            // The observe path sent no terminator and did not drain, so any queue-shaped reply
+            // in its lines is not about its own commands and must not overrule a refusal it
+            // volunteered: there, the volunteered line alone decides, as it always has.
+            var refusalLine = preserveActiveStream
+                ? initLines.FirstOrDefault(ScpiResponseClassifier.IsScpiErrorLine)
+                : ErrorQueueVerdict.Read(initLines).ErrorLine;
+            if (refusalLine != null)
             {
-                var trimmedErrorLine = errorLine.Trim();
+                var trimmedErrorLine = refusalLine.Trim();
                 throw new ScpiInitializationErrorException(
                     $"Device returned a SCPI error during initialization: {trimmedErrorLine}",
                     initLines,

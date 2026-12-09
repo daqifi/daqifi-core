@@ -1,0 +1,415 @@
+using Daqifi.Core.Communication.Messages;
+using Daqifi.Core.Communication.Transport;
+using Daqifi.Core.Device;
+using Daqifi.Core.Device.Capabilities;
+using Google.Protobuf;
+using System.Collections.Concurrent;
+using System.Text;
+
+namespace Daqifi.Core.Tests.Device;
+
+/// <summary>
+/// <see cref="ReconnectOptions.RequireSameIdentity"/> through the real connect, reader,
+/// initialization and reconnect loop, with only the wire scripted (issue #1110). The board on the
+/// port can be swapped between the drop and the reconnect, and every command it receives is kept,
+/// so a test can show what a refused board was sent.
+/// </summary>
+public class ReconnectIdentityEndToEndTests
+{
+    private static readonly TimeSpan EventTimeout = TimeSpan.FromSeconds(20);
+
+    private const ulong LostBoardSerial = 9090539562006014104;
+    private const ulong OtherBoardSerial = 1234567890;
+
+    private static ReconnectOptions Policy(int maxAttempts) => new()
+    {
+        Enabled = true,
+        MaximumAttempts = maxAttempts,
+        InitialDelay = TimeSpan.FromMilliseconds(10),
+        MaximumDelay = TimeSpan.FromMilliseconds(20),
+        RequireSameIdentity = true,
+    };
+
+    [Fact]
+    public async Task TheSameBoardComingBack_IsIdentifiedBeforeItIsInitialized_AndReconnected()
+    {
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial));
+        using var device = new BoardDevice(transport) { ReconnectOptions = Policy(maxAttempts: 2) };
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+
+        var reconnected = WaitFor<ReconnectedEventArgs>(h => device.Reconnected += h);
+        transport.SimulateDrop();
+        var result = await reconnected;
+
+        Assert.Equal(1, result.AttemptNumber);
+        Assert.Equal(DeviceState.Ready, device.State);
+
+        // The question comes before anything that changes the board.
+        var commands = transport.CommandsSinceDrop;
+        Assert.Equal("SYSTem:SYSInfoPB?", commands[0]);
+        Assert.True(
+            commands.IndexOf("SYSTem:SYSInfoPB?") < commands.IndexOf("SYSTem:StopStreamData"),
+            string.Join(" | ", commands));
+    }
+
+    [Fact]
+    public async Task TheSameBoardComingBackStillStreaming_IsIdentifiedAmongItsFrames_ThenStoppedBeforeTheErrorQueueIsRead()
+    {
+        // A board with its own power keeps streaming through an unplug. The identity question has
+        // to find its status reply among the stream frames, and initialization (issue #1096) still
+        // has to stop the stream before it reads the error queue.
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial));
+        using var device = new BoardDevice(transport) { ReconnectOptions = Policy(maxAttempts: 1) };
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+
+        var reconnected = WaitFor<ReconnectedEventArgs>(h => device.Reconnected += h);
+        transport.BoardOnPort = new Board(LostBoardSerial, StreamingOnOpen: true);
+        transport.SimulateDrop();
+        var result = await reconnected;
+
+        Assert.Equal(1, result.AttemptNumber);
+        Assert.Equal(DeviceState.Ready, device.State);
+
+        var commands = transport.CommandsSinceDrop;
+        var trace = string.Join(" | ", commands);
+        Assert.Equal("SYSTem:SYSInfoPB?", commands[0]);
+        var stop = commands.IndexOf("SYSTem:StopStreamData");
+        Assert.True(stop > 0, trace);
+        Assert.True(stop < commands.IndexOf("SYSTem:ERRor?"), trace);
+    }
+
+    [Fact]
+    public async Task AnotherBoardOnThePort_IsOnlyAskedWhoItIs_AndIsRefused()
+    {
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial));
+        using var device = new BoardDevice(transport) { ReconnectOptions = Policy(maxAttempts: 2) };
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+
+        var reconnectedCount = 0;
+        device.Reconnected += (_, _) => Interlocked.Increment(ref reconnectedCount);
+        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
+
+        transport.BoardOnPort = new Board(OtherBoardSerial);
+        transport.SimulateDrop();
+        var result = await failed;
+
+        Assert.False(result.WasCanceled);
+        Assert.Equal(2, result.AttemptsMade);
+        var mismatch = Assert.IsType<DeviceIdentityMismatchException>(result.LastError);
+        Assert.Equal(LostBoardSerial.ToString(), mismatch.ExpectedIdentity.SerialNumber);
+        Assert.Equal(OtherBoardSerial.ToString(), mismatch.ActualIdentity.SerialNumber);
+        Assert.Equal(0, Volatile.Read(ref reconnectedCount));
+        Assert.Equal(DeviceState.Failed, device.State);
+
+        // The other board was asked which unit it is and nothing else: its stream was not
+        // stopped, its power and stream format were not touched, nothing was configured on it.
+        var commands = transport.CommandsSinceDrop;
+        Assert.NotEmpty(commands);
+        Assert.All(commands, c => Assert.Equal("SYSTem:SYSInfoPB?", c));
+
+        // And the device still describes the board it lost.
+        Assert.Equal(LostBoardSerial.ToString(), device.Metadata.SerialNumber);
+    }
+
+    [Fact]
+    public async Task ABoardWithNoSerial_DoesNotPassOnTheFirmwaresAllZeroMac()
+    {
+        // Both boards report the placeholder MAC 00-00-00-00-00-00. Matched on it, a board with
+        // no serial would pass for any other.
+        var zeroMac = new byte[6];
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial, zeroMac));
+        using var device = new BoardDevice(transport) { ReconnectOptions = Policy(maxAttempts: 1) };
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+
+        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
+        transport.BoardOnPort = new Board(0, zeroMac);
+        transport.SimulateDrop();
+        var result = await failed;
+
+        var mismatch = Assert.IsType<DeviceIdentityMismatchException>(result.LastError);
+        Assert.True(mismatch.ActualIdentity.IsEmpty);
+        Assert.Null(mismatch.ExpectedIdentity.MacAddress);
+    }
+
+    private static async Task<TArgs> WaitFor<TArgs>(Action<EventHandler<TArgs>> subscribe)
+        where TArgs : EventArgs
+    {
+        var tcs = new TaskCompletionSource<TArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+        subscribe((_, e) => tcs.TrySetResult(e));
+        return await tcs.Task.WaitAsync(EventTimeout).ConfigureAwait(false);
+    }
+
+    /// <summary>What a board on the port reports about itself.</summary>
+    /// <param name="SerialNumber">The serial number the board reports.</param>
+    /// <param name="MacAddress">The MAC address the board reports, if any.</param>
+    /// <param name="StreamingOnOpen">The board is still streaming when the port is opened, and
+    /// sends a stream frame every 10 ms until it is sent <c>StopStreamData</c>.</param>
+    private sealed record Board(ulong SerialNumber, byte[]? MacAddress = null, bool StreamingOnOpen = false)
+    {
+        public static byte[] StreamFrame()
+        {
+            var frame = new DaqifiOutMessage { MsgTimeStamp = 1 };
+            frame.AnalogInData.Add(1234);
+            using var buffer = new MemoryStream();
+            frame.WriteDelimitedTo(buffer);
+            return buffer.ToArray();
+        }
+
+        public DaqifiOutMessage Status()
+        {
+            var status = new DaqifiOutMessage
+            {
+                DevicePn = "Nq1",
+                DeviceSn = SerialNumber,
+                DeviceFwRev = "3.9.1",
+                AnalogInPortNum = 2,
+                DigitalPortNum = 2,
+            };
+
+            if (MacAddress is { } mac)
+            {
+                status.MacAddr = ByteString.CopyFrom(mac);
+            }
+
+            return status;
+        }
+    }
+
+    /// <summary>
+    /// Skips the capability-document read, a text exchange of its own with its own tests that
+    /// would only add its timeouts here.
+    /// </summary>
+    private sealed class BoardDevice(IStreamTransport transport) : DaqifiStreamingDevice("Replug Board", transport)
+    {
+        public override Task<CapabilityDocument?> ReadCapabilityDocumentAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<CapabilityDocument?>(null);
+    }
+
+    /// <summary>
+    /// A serial line whose far end is whichever board is on the port when it is opened. Each open
+    /// hands out a fresh stream, as a reopened serial port does.
+    /// </summary>
+    private sealed class SwappableBoardTransport(Board initialBoard) : IStreamTransport
+    {
+        private readonly object _gate = new();
+        private readonly List<string> _commands = [];
+        private BoardStream? _stream;
+        private bool _isConnected;
+        private bool _disposed;
+        private int _commandsAtDrop = -1;
+
+        /// <summary>The board the next open reaches.</summary>
+        public Board BoardOnPort { get; set; } = initialBoard;
+
+        /// <summary>Every command the boards received after <see cref="SimulateDrop"/>.</summary>
+        public List<string> CommandsSinceDrop
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _commandsAtDrop < 0 ? [] : _commands.Skip(_commandsAtDrop).ToList();
+                }
+            }
+        }
+
+        public bool IsUsbConnection => false;
+
+        public Stream Stream
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    return _stream ?? throw new InvalidOperationException("not connected");
+                }
+            }
+        }
+
+        public bool IsConnected
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _isConnected && !_disposed;
+                }
+            }
+        }
+
+        public string ConnectionInfo => "Swappable board";
+
+        public event EventHandler<TransportStatusEventArgs>? StatusChanged;
+
+        public Task ConnectAsync(ConnectionRetryOptions? retryOptions = null, CancellationToken cancellationToken = default)
+        {
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                _stream?.Dispose();
+                _stream = new BoardStream(BoardOnPort, Record);
+                _isConnected = true;
+            }
+
+            StatusChanged?.Invoke(this, new TransportStatusEventArgs(true, ConnectionInfo));
+            return Task.CompletedTask;
+        }
+
+        public Task DisconnectAsync(CancellationToken cancellationToken = default)
+        {
+            lock (_gate)
+            {
+                _isConnected = false;
+            }
+
+            StatusChanged?.Invoke(this, new TransportStatusEventArgs(false, ConnectionInfo));
+            return Task.CompletedTask;
+        }
+
+        /// <summary>Reports a drop the way a transport's own detection would.</summary>
+        public void SimulateDrop()
+        {
+            lock (_gate)
+            {
+                _isConnected = false;
+                _commandsAtDrop = _commands.Count;
+            }
+
+            StatusChanged?.Invoke(
+                this,
+                new TransportStatusEventArgs(false, ConnectionInfo, new IOException("the board was unplugged")));
+        }
+
+        private void Record(string command)
+        {
+            lock (_gate)
+            {
+                _commands.Add(command);
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                _isConnected = false;
+                _disposed = true;
+                _stream?.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// The board end of the line: answers <c>SYSTem:ERRor?</c> with "no error" and
+    /// <c>SYSTem:SYSInfoPB?</c> with the board's status frame, and records every command. A board
+    /// that is streaming sends a stream frame whenever it has nothing else to send.
+    /// </summary>
+    private sealed class BoardStream(Board board, Action<string> record) : Stream
+    {
+        private readonly BlockingCollection<byte[]> _toHost = new();
+        private volatile bool _streaming = board.StreamingOnOpen;
+        private readonly StringBuilder _fromHost = new();
+        private byte[]? _partial;
+        private int _partialOffset;
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_partial == null)
+            {
+                if (!_toHost.TryTake(out var next, 10))
+                {
+                    if (!_streaming)
+                    {
+                        return 0;
+                    }
+
+                    next = Board.StreamFrame();
+                }
+
+                _partial = next;
+                _partialOffset = 0;
+            }
+
+            var n = Math.Min(count, _partial.Length - _partialOffset);
+            Array.Copy(_partial, _partialOffset, buffer, offset, n);
+            _partialOffset += n;
+            if (_partialOffset == _partial.Length)
+            {
+                _partial = null;
+            }
+
+            return n;
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            lock (_fromHost)
+            {
+                _fromHost.Append(Encoding.ASCII.GetString(buffer, offset, count));
+                int newline;
+                while ((newline = _fromHost.ToString().IndexOf('\n')) >= 0)
+                {
+                    var command = _fromHost.ToString(0, newline).Trim();
+                    _fromHost.Remove(0, newline + 1);
+                    record(command);
+                    if (Answer(command) is { } reply)
+                    {
+                        _toHost.Add(reply);
+                    }
+                }
+            }
+        }
+
+        private byte[]? Answer(string command)
+        {
+            switch (command)
+            {
+                case "SYSTem:StopStreamData":
+                    _streaming = false;
+                    return null;
+                case "SYSTem:ERRor?":
+                    return Encoding.ASCII.GetBytes("0,\"No error\"\r\n");
+                case "SYSTem:SYSInfoPB?":
+                    using (var buffer = new MemoryStream())
+                    {
+                        if (_streaming)
+                        {
+                            // Frames already in flight arrive ahead of the reply.
+                            buffer.Write(Board.StreamFrame());
+                            buffer.Write(Board.StreamFrame());
+                        }
+
+                        board.Status().WriteDelimitedTo(buffer);
+                        buffer.Write("\r\n"u8);
+                        return buffer.ToArray();
+                    }
+                default:
+                    return null;
+            }
+        }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+}

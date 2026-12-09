@@ -19,6 +19,7 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
 {
     private static readonly string ChipInfoQuery = ScpiMessageProducer.GetLanChipInfo.Data;
     private static readonly string PowerOn = ScpiMessageProducer.TurnDeviceOn.Data;
+    private static readonly string ErrorQuery = ScpiMessageProducer.GetSystemError.Data;
 
     private readonly string _firmwareDirectory;
 
@@ -119,7 +120,9 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
 
         var prep = sentWhenTheToolStarted.Skip(prepStart).ToList();
         Assert.Equal(
-            [PowerOn, "SYSTem:COMMUnicate:LAN:FWUpdate", "SYSTem:COMMunicate:LAN:APPLY"],
+            // The error-queue reads are the bridge confirmation's own (#879): the drain before the
+            // apply, and the read after it that finds the console quiet.
+            [PowerOn, "SYSTem:COMMUnicate:LAN:FWUpdate", ErrorQuery, "SYSTem:COMMunicate:LAN:APPLY", ErrorQuery],
             prep);
         Assert.DoesNotContain(ChipInfoQuery, prep);
     }
@@ -135,6 +138,9 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
         using var cancel = new CancellationTokenSource();
         var device = new LockingRecordingDevice
         {
+            // The firmware takes the apply, but the bridge only comes up once the cancel has
+            // landed, so the cancel finds the entry still unconfirmed (#879).
+            QuietAfterApply = false,
             OnSend = command =>
             {
                 if (command == Apply)
@@ -144,6 +150,7 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
             },
         };
         device.Connect();
+        using var bridgeUp = cancel.Token.Register(() => device.ConsoleQuiet = true);
 
         var runner = new FakeExternalProcessRunner();
         var options = new FirmwareUpdateServiceOptions
@@ -152,7 +159,8 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
             WifiPortOverride = "COM7",
             PowerOnWifiModuleSettleDelay = TimeSpan.FromMilliseconds(10),
             PostWifiFirmwareModeDelay = TimeSpan.FromMilliseconds(10),
-            // Long enough for the cancel to land inside it, and for the loop to be waiting.
+            // The confirmation's pace. Long enough for the cancel to land inside it, and for the
+            // loop to be waiting.
             PostWifiBridgeEntryDelay = TimeSpan.FromMilliseconds(200),
             PostWifiDisconnectPortReleaseDelay = TimeSpan.Zero,
             PostWifiReconnectDelay = TimeSpan.FromMilliseconds(1),
@@ -204,9 +212,15 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
         var exit = sent.LastIndexOf(Apply);
         Assert.True(entry >= 0 && exit > entry, "Expected the entry apply and the recovery's exit apply.");
 
+        // Everything from the entry apply to the recovery's last console check ran under the
+        // exclusive operation; the error-queue reads are the bridge confirmation's own (#879).
+        var recoveryEnd = sent.LastIndexOf(ErrorQuery);
+        Assert.True(recoveryEnd > exit, "Expected the recovery to confirm the exit.");
+        var window = sent.Skip(entry).Take(recoveryEnd - entry + 1).ToList();
+        Assert.DoesNotContain(ChipInfoQuery, window);
         Assert.Equal(
             [Apply, ScpiMessageProducer.SetUsbTransparencyMode(false).Data, Apply],
-            sent.Skip(entry).Take(exit - entry + 1));
+            window.Where(c => c != ErrorQuery));
     }
 
     /// <summary>
@@ -228,6 +242,15 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
 
         /// <summary>Called with each recorded command, after it is recorded.</summary>
         public Action<string>? OnSend { get; init; }
+
+        /// <summary>
+        /// Whether the console has stopped answering, as it does once the bridge is up. A quiet
+        /// console gives no reply to <c>SYSTem:ERRor?</c>; the transparent-mode exit hands it back.
+        /// </summary>
+        public volatile bool ConsoleQuiet;
+
+        /// <summary>Whether the bridge comes up, and the console goes quiet, as soon as LAN:APPLY is sent.</summary>
+        public bool QuietAfterApply { get; init; } = true;
 
         public IReadOnlyList<string> SentCommands
         {
@@ -265,6 +288,15 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
                 return;
             }
 
+            if (text.Data == ScpiMessageProducer.ApplyNetworkLan.Data && QuietAfterApply)
+            {
+                ConsoleQuiet = true;
+            }
+            else if (text.Data == ScpiMessageProducer.SetUsbTransparencyMode(false).Data)
+            {
+                ConsoleQuiet = false;
+            }
+
             lock (_gate)
             {
                 _sent.Add(text.Data);
@@ -300,6 +332,13 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
                 }
 
                 setupAction();
+
+                // The bridge confirmation's console check: an empty queue, or nothing at all from
+                // a quiet console.
+                if (SentCommands[^1] == ErrorQuery)
+                {
+                    return Task.FromResult<IReadOnlyList<string>>(ConsoleQuiet ? [] : ["0,\"No error\""]);
+                }
 
                 // Never a chip-info answer, so the loop keeps retrying for the whole test.
                 return Task.FromResult<IReadOnlyList<string>>(["not json"]);

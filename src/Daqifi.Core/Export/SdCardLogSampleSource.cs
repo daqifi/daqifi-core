@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Channel;
+using Daqifi.Core.Channel.Internal;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
 
@@ -118,7 +119,8 @@ public sealed class SdCardLogSampleSource : ISampleSource
 
         for (var i = 0; i < analogChannelCount; i++)
         {
-            var descriptor = new ChannelDescriptor(name, serial, $"AI{i}", ChannelType.Analog);
+            var descriptor = new ChannelDescriptor(
+                name, serial, ChannelNaming.PhysicalName(ChannelType.Analog, i), ChannelType.Analog);
             _channels.Add(descriptor);
             _analogKeys[i] = descriptor.Key;
         }
@@ -247,7 +249,9 @@ public sealed class SdCardLogSampleSource : ISampleSource
         {
             SampleCount++;
 
-            var ticks = entry.Timestamp.Ticks;
+            // Converted once per entry, so every column of the entry carries the same stamp.
+            var stamp = SampleRow.At(entry.Timestamp, _digitalKey, entry.DigitalData);
+            var ticks = stamp.TimestampTicks;
 
             // Mirrors the exporter's own flush rule — a new line whenever the timestamp changes —
             // so the count matches the file line for line.
@@ -273,10 +277,10 @@ public sealed class SdCardLogSampleSource : ISampleSource
             var mapped = Math.Min(values.Count, _analogKeys.Length);
             for (var i = 0; i < mapped; i++)
             {
-                yield return new SampleRow(ticks, _analogKeys[i], values[i]);
+                yield return stamp with { ChannelKey = _analogKeys[i], Value = values[i] };
             }
 
-            yield return new SampleRow(ticks, _digitalKey, entry.DigitalData);
+            yield return stamp;
         }
     }
 }
