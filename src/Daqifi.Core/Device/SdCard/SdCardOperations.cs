@@ -1622,7 +1622,7 @@ internal sealed class SdCardOperations
     /// hold its reply for two seconds. When the read before the set did not reach "No error", a
     /// refusal in the queue reply may be an older entry and is not held against the set
     /// (<see cref="ErrorQueueVerdict.ReadAfterDrain"/>): the volunteered line, while firmware
-    /// still prints one, decides then.
+    /// still prints one, decides then, and without one the outcome is reported as unknown.
     /// </para>
     /// <para>
     /// Calls run one at a time (<see cref="_sdProtectGate"/>), set and confirmation together, and
@@ -1861,10 +1861,12 @@ internal sealed class SdCardOperations
     /// </para>
     /// <para>
     /// The verdict is the queue reply's (issue #1170), the same on firmware that volunteers an
-    /// <c>**ERROR</c> line and on strict-SCPI firmware that does not. A queue reply that cannot be
-    /// pinned on the set, because the read before it stopped early, still proves the device got
-    /// past the set, so with no volunteered refusal beside it the change counts as accepted, and
-    /// the card-mode check that follows catches a change that did not take.
+    /// <c>**ERROR</c> line and on strict-SCPI firmware that does not. A queued refusal that cannot
+    /// be pinned on the set, because the read before it stopped early, may be an older command's
+    /// or the set's own. With no volunteered refusal beside it to decide, the outcome is unknown
+    /// and reported as such: the card-mode check cannot settle it, because a card already in the
+    /// requested mode reads the same whether the set was accepted or refused (Codex review on
+    /// #1173).
     /// </para>
     /// </remarks>
     /// <param name="lines">Every line the exchange returned.</param>
@@ -1877,7 +1879,9 @@ internal sealed class SdCardOperations
         {
             if (lines.Any(ScpiResponseClassifier.IsSystemErrorReplyLine))
             {
-                return SdCardCrcProtectionResult.Applied;
+                throw new SdCardOperationException(
+                    "The device reported an error after the SD CRC protection command that may be left over from an earlier command, so whether the setting changed is unknown.",
+                    lines);
             }
 
             throw new SdCardOperationException(
@@ -2925,64 +2929,80 @@ internal sealed class SdCardOperations
                 // started on: each one checks first.
                 var boundaryConfirmed = await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, token).ConfigureAwait(false);
 
-                try
+                var emptyRetries = 0;
+                var noCardRechecks = 0;
+                for (var attempt = 0; ; attempt++)
                 {
-                    var emptyRetries = 0;
-                    var noCardRechecks = 0;
-                    for (var attempt = 0; ; attempt++)
+                    try
                     {
-                        try
-                        {
-                            await ReceiveSdFileAsync(attempt, token).ConfigureAwait(false);
-                            break;
-                        }
-                        // The same one retry as below v3.9.0 (#264), but in a capture of its own,
-                        // because the queue can only be read between captures. The read gives the
-                        // retry its own clean queue: the first attempt's error is not its answer.
-                        catch (SdCardEmptyTransferException) when (emptyRetries < SD_LIST_MAX_RETRIES)
-                        {
-                            emptyRetries++;
-                            boundaryConfirmed = await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, token).ConfigureAwait(false);
-                        }
-                        // A reply that never started: strict-SCPI firmware answers a GET with no
-                        // card by sending nothing at all and queuing -241 (issue #1171). The queue
-                        // says so; a no-card answer there goes through the same recheck schedule
-                        // as today's in-band answer (#1077), each recheck in a capture of its own.
-                        // Anything else leaves the stall standing.
-                        catch (SdCardTransferStalledException stall) when (
-                            stall is { Reason: SdCardTransferStallReason.NoDataReceived, BytesReceived: 0 })
-                        {
-                            try
-                            {
-                                await ThrowIfSdGetOpenFailedAsync(fileName, boundaryConfirmed, EnsureOnStartingConnection, token).ConfigureAwait(false);
-                            }
-                            catch (SdCardNotPresentException) when (noCardRechecks < SD_NO_CARD_MAX_RECHECKS)
-                            {
-                                noCardRechecks++;
-                                await Task.Delay(SdNoCardRecheckDelay * noCardRechecks, Clock, token).ConfigureAwait(false);
-                                boundaryConfirmed = await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, token).ConfigureAwait(false);
-                                continue;
-                            }
-
-                            throw;
-                        }
+                        await ReceiveSdFileAsync(attempt, token).ConfigureAwait(false);
                     }
-                }
-                // Read the device's reason for an empty reply before blaming the SD subsystem.
-                catch (SdCardEmptyTransferException)
-                {
-                    await ThrowIfSdGetOpenFailedAsync(fileName, boundaryConfirmed, EnsureOnStartingConnection, token).ConfigureAwait(false);
-                    throw;
+                    // The same one retry as below v3.9.0 (#264), but in a capture of its own,
+                    // because the queue can only be read between captures. The read gives the
+                    // retry its own clean queue: the first attempt's error is not its answer.
+                    catch (SdCardEmptyTransferException) when (emptyRetries < SD_LIST_MAX_RETRIES)
+                    {
+                        emptyRetries++;
+                        boundaryConfirmed = await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, token).ConfigureAwait(false);
+                        continue;
+                    }
+                    // Read the device's reason for an empty reply before blaming the SD subsystem.
+                    catch (SdCardEmptyTransferException)
+                    {
+                        if (await IsNoCardToRecheckAsync().ConfigureAwait(false))
+                        {
+                            continue;
+                        }
+
+                        throw;
+                    }
+                    // A reply that never started: strict-SCPI firmware answers a GET with no
+                    // card by sending nothing at all and queuing -241 (issue #1171). The queue
+                    // says so. Anything else leaves the stall standing.
+                    catch (SdCardTransferStalledException stall) when (
+                        stall is { Reason: SdCardTransferStallReason.NoDataReceived, BytesReceived: 0 })
+                    {
+                        if (await IsNoCardToRecheckAsync().ConfigureAwait(false))
+                        {
+                            continue;
+                        }
+
+                        throw;
+                    }
+
+                    // A file the listing reported as 0 bytes downloads as a legitimate empty file
+                    // without throwing, but by now it may have been deleted, or the card may be
+                    // missing, and either answer is the same empty (or silent) reply. Read the
+                    // queue here too: it tells them apart, and it is the only read that takes the
+                    // device's queued error off the queue, where it would otherwise be left for
+                    // the next exchange to trip over (#898).
+                    if (fileSize == 0 && await IsNoCardToRecheckAsync().ConfigureAwait(false))
+                    {
+                        continue;
+                    }
+
+                    break;
                 }
 
-                // A file the listing reported as 0 bytes downloads as a legitimate empty file
-                // without throwing, but by now it may have been deleted, and that answer is the
-                // same empty reply. Read the queue here too: it tells the two apart, and it is the
-                // only read that takes the device's queued error off the queue, where it would
-                // otherwise be left for the next exchange to trip over (#898).
-                if (fileSize == 0)
+                // Reads the queue after a GET that drew no file bytes and throws the open failure
+                // it holds. A no-card answer there goes through the same recheck schedule as
+                // today's in-band answer (#1077), wherever the empty reply came from (Codex review
+                // on #1173): true means the wait is done and the queue read empty again, for the
+                // GET to go out once more in a capture of its own.
+                async Task<bool> IsNoCardToRecheckAsync()
                 {
-                    await ThrowIfSdGetOpenFailedAsync(fileName, boundaryConfirmed, EnsureOnStartingConnection, token).ConfigureAwait(false);
+                    try
+                    {
+                        await ThrowIfSdGetOpenFailedAsync(fileName, boundaryConfirmed, EnsureOnStartingConnection, token).ConfigureAwait(false);
+                        return false;
+                    }
+                    catch (SdCardNotPresentException) when (noCardRechecks < SD_NO_CARD_MAX_RECHECKS)
+                    {
+                        noCardRechecks++;
+                        await Task.Delay(SdNoCardRecheckDelay * noCardRechecks, Clock, token).ConfigureAwait(false);
+                        boundaryConfirmed = await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, token).ConfigureAwait(false);
+                        return true;
+                    }
                 }
             }
 
@@ -3023,16 +3043,14 @@ internal sealed class SdCardOperations
                     // also never surfaces silence at all — ReadAsync ignores the receive
                     // timeout — so the inactivity window is the only thing standing between a
                     // device that stopped answering and the full 30-minute budget (#327).
-                    // On v3.9.0+ a reply that never starts is ended early, so the caller can read
-                    // the error queue for the reason: strict-SCPI firmware answers a GET with no
-                    // card by sending nothing and queuing -241 (issue #1171).
+                    // A reply that never starts gets that same window and no shorter one: a
+                    // healthy GET can be slow to send its first byte, and the error queue cannot
+                    // be asked why while the GET may still be answering, because the query's
+                    // reply could land inside the file (Codex review on #1173).
                     var receiver = new SdCardFileReceiver(
                         stream,
                         zeroLengthReadMeansClosed: !_host.IsUsbConnection,
-                        idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout)
-                    {
-                        FirstByteTimeout = readsOpenFailure ? _host.SdGetFirstByteTimeout : null,
-                    };
+                        idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout);
                     var listedFileSizeBytes = TryGetListedFileSize(fileName);
                     long bytesReceived;
                     var retries = 0;

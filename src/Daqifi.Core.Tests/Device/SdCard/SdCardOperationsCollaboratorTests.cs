@@ -2658,16 +2658,15 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
-    public async Task DownloadSdCardFileAsync_NoCardOverTcpOnV390_IsReportedWithoutWaitingOutTheIdleWindow()
+    public async Task DownloadSdCardFileAsync_NoCardOverTcpOnV390_IsReadOffTheQueueOnceTheIdleWindowEndsTheSilence()
     {
-        // Over TCP silence never reads as zero bytes, so only a window ends it. The first-byte
-        // window ends a reply that never started early, and the queue then says why.
+        // Over TCP silence never reads as zero bytes, so only the idle window ends it. The queue
+        // then says why, and the recheck downloads the file.
         var payload = Encoding.ASCII.GetBytes("real log bytes");
         var host = new FakeHost
         {
             IsUsbConnection = false,
-            SdCardTransferIdleTimeout = TimeSpan.FromSeconds(30),
-            SdGetFirstByteTimeout = TimeSpan.FromMilliseconds(50),
+            SdCardTransferIdleTimeout = TimeSpan.FromMilliseconds(100),
         };
         host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
         var captures = 0;
@@ -2732,6 +2731,59 @@ public partial class SdCardOperationsCollaboratorTests
         var ex = await Assert.ThrowsAsync<SdCardNotPresentException>(() => ops.DownloadSdCardFileAsync("empty.bin", destination));
 
         Assert.Equal(HardwareMissing, ex.LastScpiError);
+
+        // After the same rechecks every other no-card answer gets (Codex review on #1173).
+        Assert.Equal(4, host.Calls.Count(c => c == "send:SYSTem:STORage:SD:GET \"empty.bin\""));
+        Assert.Empty(destination.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadSdCardFileAsync_ListedEmptyFileOnV390_NoCardOnceThenTheMarker_DownloadsTheEmptyFile(bool silent)
+    {
+        // Codex review on #1173: a stale card-detect answer on the first GET of a file listed as
+        // empty is rechecked like any other no-card answer, so the second GET's bare marker
+        // completes the legitimate empty download.
+        var host = new FakeHost();
+        host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
+        host.EnqueueResponse("Daqifi/empty.bin 0", NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+        await ops.GetSdCardFilesAsync();
+
+        var captures = 0;
+        host.RawCaptureStreamFactory = () => captures++ == 0 && silent ? ScriptedStream.Of() : ScriptedStream.Of(EofMarker);
+        host.ErrorQueuedByGet.Add(HardwareMissing);
+        host.ErrorQueuedByGet.Add(null);
+        using var destination = new MemoryStream();
+
+        var result = await ops.DownloadSdCardFileAsync("empty.bin", destination);
+
+        Assert.Equal(0, result.SizeInBytes);
+        Assert.Empty(destination.ToArray());
+        Assert.Equal(2, host.Calls.Count(c => c == "send:SYSTem:STORage:SD:GET \"empty.bin\""));
+        Assert.Empty(host.QueuedErrors);
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_OverTcpOnV390_AReplyStartingLateButInsideTheCallersIdleWindow_Downloads()
+    {
+        // Codex review on #1173: with the caller allowing 10 s of silence and nothing queued, a
+        // reply whose first byte comes at 3.6 s is a healthy slow start. Silence alone does not
+        // end the transfer before the caller's window does.
+        var payload = Encoding.ASCII.GetBytes("real log bytes");
+        var host = new FakeHost { IsUsbConnection = false };
+        host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
+        host.RawCaptureStreamFactory = () => new TimedSegmentsStream((TimeSpan.FromSeconds(3.6), Concat(payload, EofMarker)));
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        var result = await ops.DownloadSdCardFileAsync(
+            "log.bin", destination, null, new SdCardDownloadOptions { IdleTimeout = TimeSpan.FromSeconds(10) }, CancellationToken.None);
+
+        Assert.Equal(payload, destination.ToArray());
+        Assert.Equal(payload.Length, result.SizeInBytes);
+        Assert.Equal(1, host.Calls.Count(c => c == "send:SYSTem:STORage:SD:GET \"log.bin\""));
     }
 
     [Fact]
@@ -2784,15 +2836,13 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
-    public async Task DownloadSdCardFileAsync_OverTcpOnV390_AReplyThatHasStartedIsNotCutByTheFirstByteWindow()
+    public async Task DownloadSdCardFileAsync_OverTcpOnV390_APauseAfterTheReplyHasStartedIsNotCut()
     {
-        // The first-byte window applies only until the reply starts; a pause after that is the
-        // ordinary inactivity window's to judge.
+        // A pause after the reply has started is the ordinary inactivity window's to judge.
         var host = new FakeHost
         {
             IsUsbConnection = false,
             SdCardTransferIdleTimeout = TimeSpan.FromSeconds(30),
-            SdGetFirstByteTimeout = TimeSpan.FromMilliseconds(50),
         };
         host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
         host.RawCaptureStreamFactory = () => new TimedSegmentsStream(
@@ -3267,9 +3317,6 @@ public partial class SdCardOperationsCollaboratorTests
         /// tests of the recheck schedule set it and step <see cref="TimeProvider"/> through it.
         /// </summary>
         public TimeSpan SdNoCardRecheckDelay { get; set; } = TimeSpan.Zero;
-
-        /// <summary>Production's three seconds; the tests of a reply that never starts over TCP shorten it.</summary>
-        public TimeSpan SdGetFirstByteTimeout { get; set; } = TimeSpan.FromSeconds(3);
 
         /// <summary>
         /// The clock the SD operations read (issue #637). Settable so a test can hand them a

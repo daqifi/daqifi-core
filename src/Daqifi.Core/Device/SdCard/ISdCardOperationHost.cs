@@ -104,18 +104,6 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     TimeSpan SdNoCardRecheckDelay { get; }
 
     /// <summary>
-    /// How long a firmware v3.9.0+ download waits for the first byte of the reply to an
-    /// <c>SD:GET</c> before it reads the error queue for the reason (issue #1171), read through
-    /// the device so a subclass's override of it still applies.
-    /// </summary>
-    /// <remarks>
-    /// Strict-SCPI firmware answers a GET with no card by sending nothing at all and queuing
-    /// <c>-241</c>. Without this window that silence would only end at
-    /// <see cref="SdCardTransferIdleTimeout"/>, and as a stall.
-    /// </remarks>
-    TimeSpan SdGetFirstByteTimeout { get; }
-
-    /// <summary>
     /// Sends the device's echo-off command and then asks for the echo setting, in one text
     /// exchange, and returns the lines that came back (#1083). Whatever the old setting echoed is
     /// read and dropped with them, before any raw capture starts. The caller decides from the

@@ -1871,19 +1871,6 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </remarks>
     internal virtual TimeSpan SdNoCardRecheckDelay => TimeSpan.FromSeconds(1);
 
-    /// <summary>
-    /// How long a firmware v3.9.0+ SD download waits for the first byte of the device's reply
-    /// before it reads the error queue for the reason (issue #1171).
-    /// </summary>
-    /// <remarks>
-    /// Strict-SCPI firmware answers a GET with no card by sending nothing and queuing <c>-241</c>.
-    /// Over USB a quiet device already ends the read within the raw capture's 500 ms read
-    /// timeout, so a healthy GET's first byte arrives well inside this; the window matters over
-    /// WiFi/TCP, where silence otherwise lasts the whole <see cref="SdCardTransferIdleTimeout"/>.
-    /// Virtual as a test seam, for the same reason as <see cref="SdInterfaceSettleDelay"/>.
-    /// </remarks>
-    internal virtual TimeSpan SdGetFirstByteTimeout => TimeSpan.FromSeconds(3);
-
     #endregion
 
     #region IWifiChipInfoProvider
@@ -2192,8 +2179,6 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     TimeSpan ISdCardOperationHost.SdInterfaceSettleDelay => SdInterfaceSettleDelay;
 
     TimeSpan ISdCardOperationHost.SdNoCardRecheckDelay => SdNoCardRecheckDelay;
-
-    TimeSpan ISdCardOperationHost.SdGetFirstByteTimeout => SdGetFirstByteTimeout;
 
     Task<IReadOnlyList<string>> ISdCardOperationHost.TurnDeviceEchoOffAsync(
         CancellationToken cancellationToken,

@@ -258,19 +258,22 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
-    public async Task SetSdCardCrcProtectionAsync_ReadBeforeTheSetStopsEarly_AnOlderQueueEntryIsNotHeldAgainstIt()
+    public async Task SetSdCardCrcProtectionAsync_ReadBeforeTheSetStopsEarly_ARefusedSetOfTheModeAlreadyHeld_IsNotReportedApplied()
     {
-        // The read ahead of the set lost its reply, so the entry the set's SYSTem:ERRor? pops may
-        // be an earlier command's. With no refusal of the set's own beside it, the change goes on
-        // to the card check, which is what tells whether it took.
+        // Codex review on #1173: the read ahead of the set lost its reply, so the refusal the
+        // set's SYSTem:ERRor? pops cannot be pinned on the set, and strict-SCPI firmware
+        // volunteers no line that could. The card already being in the requested mode proves
+        // nothing (the readback predates the request), so the outcome is unconfirmed, not Applied.
         var host = new FakeHost();
         host.DrainsThatStopEarly.Add(1);
-        host.EnqueueResponse("-221,\"Settings conflict\"");
-        host.EnqueueResponse(CardReady);
-        host.EnqueueResponse(CardInfoCrcOn);
+        _ = new CrcProtectDevice(host, volunteersErrorLines: false, "-221,\"Settings conflict\"");
         var ops = new SdCardOperations(host);
 
-        Assert.Equal(SdCardCrcProtectionResult.Applied, await ops.SetSdCardCrcProtectionAsync(true));
+        var ex = await Assert.ThrowsAsync<SdCardOperationException>(() => ops.SetSdCardCrcProtectionAsync(false));
+
+        Assert.IsType<SdCardOperationException>(ex);
+        Assert.Contains("-221,\"Settings conflict\"", ex.RawDeviceResponse);
+        Assert.DoesNotContain("send:" + SpaceQuery, host.Calls);
     }
 
     [Fact]

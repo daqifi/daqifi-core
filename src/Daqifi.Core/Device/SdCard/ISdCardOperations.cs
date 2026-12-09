@@ -203,8 +203,9 @@ public interface ISdCardOperations
     /// another connection. Let it finish or turn SD storage off, then try again.
     /// </exception>
     /// <exception cref="SdCardOperationException">
-    /// Thrown when the device answered with any other SCPI error, or did not answer at all; in
-    /// the second case whether the setting changed is unknown, and
+    /// Thrown when the device answered with any other SCPI error, did not answer at all, or
+    /// reported an error that cannot be told apart from one an earlier command left queued; in
+    /// the last two cases whether the setting changed is unknown, and
     /// <see cref="GetSdCardCrcProtectionAsync"/> reads what the device holds. Also thrown when
     /// the card came back in the other mode, because something other than this call (another
     /// connection, a raw command) changed the setting while it waited.
