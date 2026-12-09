@@ -213,8 +213,12 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
         Assert.True(entry >= 0 && exit > entry, "Expected the entry apply and the recovery's exit apply.");
 
         // Everything from the entry apply to the recovery's last console check ran under the
-        // exclusive operation; the error-queue reads are the bridge confirmation's own (#879).
-        var recoveryEnd = sent.LastIndexOf(ErrorQuery);
+        // exclusive operation; the error-queue reads there are the bridge confirmation's own
+        // (#879). The chip-info loop reads the error queue too (a drain, then one with each query,
+        // #1162), so the window ends at the last error-queue read before the loop's next query.
+        var nextQuery = sent.FindIndex(exit, c => c == ChipInfoQuery);
+        Assert.True(nextQuery > exit, "Expected the loop to query again after the update let go.");
+        var recoveryEnd = sent.LastIndexOf(ErrorQuery, nextQuery - 1);
         Assert.True(recoveryEnd > exit, "Expected the recovery to confirm the exit.");
         var window = sent.Skip(entry).Take(recoveryEnd - entry + 1).ToList();
         Assert.DoesNotContain(ChipInfoQuery, window);
