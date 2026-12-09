@@ -2088,6 +2088,48 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         await DisconnectCoreAsync(DeviceState.Disconnected, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// <see cref="DisconnectAsync"/>, but only for the session <paramref name="isSameSession"/>
+    /// recognizes, asked once this call holds the lifecycle ownership that a connect also needs.
+    /// </summary>
+    /// <remarks>
+    /// A connect that completed while this call waited has built a new session, which is not this
+    /// caller's to tear down: the question is asked under the same ownership, so no connect can
+    /// land between it and the teardown. Nor is the reconnect loop superseded for a session that
+    /// is not the caller's. Owner review on #1172: a reboot's cleanup disconnected the board that
+    /// had replaced the rebooted one.
+    /// </remarks>
+    /// <param name="isSameSession">True while the session the caller means is still the one up.</param>
+    /// <param name="cancellationToken">Shortens the courtesy wait, as for <see cref="DisconnectAsync"/>.</param>
+    internal async Task DisconnectSessionAsync(Func<bool> isSameSession, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(isSameSession);
+
+        var settled = await _lifecycleGate.RunAsync(
+            async () =>
+            {
+                if (!isSameSession())
+                {
+                    return;
+                }
+
+                _callerWantsDisconnected = true;
+                _reconnect.Supersede();
+                await DisconnectCoreUnsynchronizedAsync(DeviceState.Disconnected, cancellationToken).ConfigureAwait(false);
+            },
+            LifecycleContention.Abandon,
+            cancellationToken).ConfigureAwait(false);
+
+        if (!settled && isSameSession())
+        {
+            // The same fallback as DisconnectAsync's for a wedged holder: see
+            // MarkDisconnectedWithoutTeardown.
+            _callerWantsDisconnected = true;
+            _reconnect.Supersede();
+            MarkDisconnectedWithoutTeardown(DeviceState.Disconnected);
+        }
+    }
+
     private async Task DisconnectCoreUnsynchronizedAsync(
         DeviceState finalState,
         CancellationToken cancellationToken)
@@ -3140,11 +3182,16 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// download passes its connection check, so a connection replaced between two queries never
     /// gets the next one.
     /// </param>
+    /// <param name="sendQuery">
+    /// Sends each query in place of <see cref="Send{T}"/>; <c>null</c> for <see cref="Send{T}"/>. A
+    /// reboot passes a send bound to the connection it started on (owner review on #1172).
+    /// </param>
     internal async Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(
         int maximumIterations,
         TimeSpan? firstResponseTimeout,
         CancellationToken cancellationToken,
-        Action? beforeEachQuery = null)
+        Action? beforeEachQuery = null,
+        Action<IOutboundMessage<string>>? sendQuery = null)
     {
         if (maximumIterations <= 0)
             throw new ArgumentOutOfRangeException(nameof(maximumIterations), maximumIterations, "Must be positive.");
@@ -3156,7 +3203,17 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             beforeEachQuery?.Invoke();
 
             var lines = await ExecuteTextCommandAsync(
-                () => Send(ScpiMessageProducer.GetSystemError),
+                () =>
+                {
+                    if (sendQuery != null)
+                    {
+                        sendQuery(ScpiMessageProducer.GetSystemError);
+                    }
+                    else
+                    {
+                        Send(ScpiMessageProducer.GetSystemError);
+                    }
+                },
                 responseTimeout: i == 0 ? firstResponseTimeout : null,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 

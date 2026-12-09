@@ -794,17 +794,20 @@ public class DaqifiStreamingDeviceConfirmationTests
         Assert.True(device.IsConnected);
     }
 
-    [Fact]
-    public async Task Reboot_ConnectionEndsOnAnotherThreadAsTheRebootGoesOut_NothingReachesWhatComesAfter()
+    [Theory]
+    [InlineData(Stop)]
+    [InlineData(ErrorQuery)]
+    [InlineData(Reboot)]
+    public async Task Reboot_ConnectionEndsOnAnotherThreadAsACommandGoesOut_NothingReachesWhatComesAfter(string command)
     {
         // Owner review on #1172: the connection could end between the reboot's connection check
-        // and the send that picks the producer, and a replacement would then get the reset. The
-        // end is reported on another thread at that exact point; it must not take effect until
-        // the reboot and its query are out, so nothing is sent after it.
-        var device = ConnectedDevice();
+        // and the send that picks the producer, and a replacement would then get the stream stop,
+        // the first drain query or the reset. The end is reported on another thread at that exact
+        // point; it must not take effect until that send is out, so nothing is sent after it.
+        var device = StreamingDevice();
         ScriptReboot(device, RebootAcknowledgement);
         int? endedAt = null;
-        var ending = device.DuringSendOf(Reboot, () =>
+        var ending = device.DuringSendOf(command, () =>
         {
             device.OnStateChanged(DeviceState.Connected, DeviceState.Lost);
             endedAt = device.Sent.Count;
@@ -822,6 +825,50 @@ public class DaqifiStreamingDeviceConfirmationTests
         await ending().WaitAsync(TimeSpan.FromSeconds(10));
         Assert.True(endedAt is not null, "the connection never ended, so the test proves nothing.");
         Assert.Empty(device.Sent.Skip(endedAt!.Value));
+    }
+
+    [Fact]
+    public async Task Reboot_ReconnectCompletesBetweenTheLastCheckAndTheTeardown_LeavesTheReplacementConnected()
+    {
+        // Owner review on #1172: a disconnect that had begun on another thread, but not yet
+        // ended the connection, let the reboot pass its last check; that disconnect then built a
+        // replacement before the reboot's teardown got its turn, and the teardown took it down.
+        var device = ConnectedDevice();
+        ScriptReboot(device, RebootAcknowledgement);
+        using var disconnecting = new ManualResetEventSlim();
+        using var replace = new ManualResetEventSlim();
+        var replaced = false;
+        Task? other = null;
+        device.StateChanged += (_, e) =>
+        {
+            if (e.CurrentState != DeviceState.Disconnecting || replaced)
+            {
+                return;
+            }
+
+            // Holds the disconnect, and with it the right to connect, until the reboot is waiting.
+            replaced = true;
+            disconnecting.Set();
+            replace.Wait(TimeSpan.FromSeconds(10));
+            device.Disconnect();
+            device.Connect();
+        };
+        device.DuringExchange = () =>
+        {
+            if (other == null && device.Sent.Contains(Reboot))
+            {
+                other = Task.Run(device.Disconnect);
+                Assert.True(disconnecting.Wait(TimeSpan.FromSeconds(10)), "the other disconnect never began.");
+            }
+        };
+
+        var reboot = Task.Run(() => device.RebootAsync());
+        await Task.Delay(200);
+        replace.Set();
+        await reboot.WaitAsync(TimeSpan.FromSeconds(30));
+        await other!.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(device.IsConnected, $"the replacement was torn down; the device is {device.State}.");
     }
 
     [Theory]

@@ -1556,8 +1556,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                     {
                         // Only the stop itself: the rest of what ends an SD log configures a
                         // device that is about to lose that configuration.
-                        EnsureSameConnection(connection);
-                        Send(ScpiMessageProducer.StopStreaming);
+                        SendOnConnection(connection, ScpiMessageProducer.StopStreaming);
                         await Task.Delay(StoppedStreamSettleDelay, Clock, ct).ConfigureAwait(false);
                         responseTimeout = StoppedStateResponseTimeout;
                     }
@@ -1566,7 +1565,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                         RebootErrorQueueDrainCap,
                         firstResponseTimeout: null,
                         ct,
-                        beforeEachQuery: () => EnsureSameConnection(connection)).ConfigureAwait(false);
+                        sendQuery: query => SendOnConnection(connection, query)).ConfigureAwait(false);
                     queueEmptied = drain.ReachedEmpty;
 
                     lines = await ExecuteTextCommandAsync(
@@ -1637,7 +1636,23 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         // The device drops its link while restarting, so tear down the local connection —
         // without blocking the caller, unlike Reboot()'s synchronous Disconnect().
-        await DisconnectAsync(cancellationToken).ConfigureAwait(false);
+        await DisconnectIfSameConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Sends <paramref name="message"/>, but only on the connection a reboot started on: checked
+    /// and sent under <see cref="_connectionGenerationGate"/>, so no connection can end in between
+    /// (owner review on #1172).
+    /// </summary>
+    /// <param name="connection">The <see cref="_connectionGeneration"/> the reboot read at its start.</param>
+    /// <param name="message">The command to send.</param>
+    private void SendOnConnection(int connection, IOutboundMessage<string> message)
+    {
+        lock (_connectionGenerationGate)
+        {
+            EnsureSameConnection(connection);
+            Send(message);
+        }
     }
 
     /// <summary>
@@ -1657,16 +1672,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <summary>
     /// Tears down the connection a reboot was sent on, unless it has already ended: whatever
     /// state that left the device in, or a board that has replaced the original since, is left
-    /// as it is.
+    /// as it is. Asked under the lifecycle ownership a connect also needs, so a reconnect that
+    /// completes meanwhile is never the one torn down (owner review on #1172).
     /// </summary>
     /// <param name="connection">The <see cref="_connectionGeneration"/> the reboot read at its start.</param>
-    private async Task DisconnectIfSameConnectionAsync(int connection)
-    {
-        if (Volatile.Read(ref _connectionGeneration) == connection)
-        {
-            await DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-    }
+    /// <param name="cancellationToken">Shortens the courtesy wait, as for <see cref="DaqifiDevice.DisconnectAsync"/>.</param>
+    private Task DisconnectIfSameConnectionAsync(int connection, CancellationToken cancellationToken = default) =>
+        DisconnectSessionAsync(() => Volatile.Read(ref _connectionGeneration) == connection, cancellationToken);
 
     /// <inheritdoc />
     public Task SaveAdcCalibrationAsync(CancellationToken cancellationToken = default)
