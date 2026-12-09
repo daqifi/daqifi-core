@@ -30,6 +30,12 @@ internal sealed class WifiLinkStatusOperations : IWifiLinkStatusProvider
     /// </summary>
     private const int ScpiErrorUndefinedHeader = -113;
 
+    /// <summary>
+    /// Cap on the drain ahead of each query, the same as the identify query's: a healthy device
+    /// converges on the first read.
+    /// </summary>
+    private const int ErrorQueueDrainCap = 16;
+
     private readonly IDeviceOperationHost _host;
 
     internal WifiLinkStatusOperations(IDeviceOperationHost host)
@@ -41,21 +47,21 @@ internal sealed class WifiLinkStatusOperations : IWifiLinkStatusProvider
     public async Task<WifiLinkState> GetWifiLinkStateAsync(CancellationToken cancellationToken = default)
     {
         var message = ScpiMessageProducer.GetLanConnected;
-        var lines = await QueryAsync(message, cancellationToken).ConfigureAwait(false);
+        var (lines, refusal) = await QueryAsync(message, cancellationToken).ConfigureAwait(false);
         var command = message.Data.Trim();
 
-        var errorLine = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
-        if (errorLine != null)
+        if (refusal.IsRefusal)
         {
             // The documented "WiFi not ready" answer for a disabled or powered-down radio. It is a
-            // state the caller asked about, not a failed query, so it comes back as a value.
-            if (ScpiResponseClassifier.TryExtractErrorCode(errorLine, out var code) && code == ScpiErrorExecution)
+            // state the caller asked about, not a failed query, so it comes back as a value. The
+            // query's own SYSTem:ERRor? already popped the entry, so repeated standby polls leave
+            // nothing queued.
+            if (refusal.ErrorCode == ScpiErrorExecution)
             {
-                await RemoveOwnQueuedRefusalAsync(cancellationToken).ConfigureAwait(false);
                 return WifiLinkState.Unavailable;
             }
 
-            throw Refusal(command, errorLine, lines);
+            throw Refusal(command, refusal, lines);
         }
 
         var reply = FirstReplyLine(lines);
@@ -80,13 +86,12 @@ internal sealed class WifiLinkStatusOperations : IWifiLinkStatusProvider
     public async Task<WifiMode?> GetActiveWifiModeAsync(CancellationToken cancellationToken = default)
     {
         var message = ScpiMessageProducer.GetLanActiveWifiMode;
-        var lines = await QueryAsync(message, cancellationToken).ConfigureAwait(false);
+        var (lines, refusal) = await QueryAsync(message, cancellationToken).ConfigureAwait(false);
         var command = message.Data.Trim();
 
-        var errorLine = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
-        if (errorLine != null)
+        if (refusal.IsRefusal)
         {
-            throw Refusal(command, errorLine, lines);
+            throw Refusal(command, refusal, lines);
         }
 
         var reply = FirstReplyLine(lines);
@@ -113,21 +118,19 @@ internal sealed class WifiLinkStatusOperations : IWifiLinkStatusProvider
     public async Task<IPAddress?> GetActiveIpAddressAsync(CancellationToken cancellationToken = default)
     {
         var message = ScpiMessageProducer.GetLanAddress;
-        var lines = await QueryAsync(message, cancellationToken).ConfigureAwait(false);
+        var (lines, refusal) = await QueryAsync(message, cancellationToken).ConfigureAwait(false);
         var command = message.Data.Trim();
 
-        var errorLine = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
-        if (errorLine != null)
+        if (refusal.IsRefusal)
         {
             // The same guard as LAN:CONnected? (SCPI_LANRequireWiFiReady): WiFi off or standby,
             // so the device has no address to report.
-            if (ScpiResponseClassifier.TryExtractErrorCode(errorLine, out var code) && code == ScpiErrorExecution)
+            if (refusal.ErrorCode == ScpiErrorExecution)
             {
-                await RemoveOwnQueuedRefusalAsync(cancellationToken).ConfigureAwait(false);
                 return null;
             }
 
-            throw Refusal(command, errorLine, lines);
+            throw Refusal(command, refusal, lines);
         }
 
         var reply = FirstReplyLine(lines);
@@ -173,89 +176,88 @@ internal sealed class WifiLinkStatusOperations : IWifiLinkStatusProvider
     }
 
     /// <summary>
-    /// Runs one gated query exchange. Connectivity is checked before the feature gate, because a
-    /// disconnected device has no firmware version to gate on and would otherwise be reported as
-    /// unsupported rather than disconnected.
-    /// </summary>
-    private async Task<IReadOnlyList<string>> QueryAsync(
-        IOutboundMessage<string> message,
-        CancellationToken cancellationToken)
-    {
-        _host.EnsureConnected(cancellationToken);
-        _host.EnsureSupported(DeviceFeature.WifiLinkStatus);
-
-        return await _host.ExecuteTextCommandAsync(
-            () => _host.Send(message),
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Removes the <c>-200</c> that <c>LAN:CONnected?</c> just queued, but only when it is provably
-    /// the only entry in the device's error queue.
+    /// Runs one gated query and reads the device's verdict on it from the error queue. Connectivity
+    /// is checked before the feature gate, because a disconnected device has no firmware version to
+    /// gate on and would otherwise be reported as unsupported rather than disconnected.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Core reports that <c>-200</c> as an answer, not a failure, so leaving it queued would let
-    /// every poll of a device in standby add a stale entry (seen on the bench: three polls, three
-    /// entries). A later reader that does not drain first — the stream-start confirmation — would
-    /// take one of them for its own command's refusal.
+    /// Whether the device refused the query is read from its error queue, not from the
+    /// <c>**ERROR</c> line it volunteers today and is dropping (#991, #1162,
+    /// daqifi-nyquist-firmware#1274): the queue is drained, then the query and
+    /// <c>SYSTem:ERRor?</c> go out in one exchange, all under the device's exclusive operation so
+    /// no other caller's command can queue an entry in between. The <c>SYSTem:ERRor?</c> also pops
+    /// the query's own entry, so a <c>-200</c> that is reported as a value (standby) is not left
+    /// queued for a later reader to take as its own refusal.
     /// </para>
     /// <para>
-    /// <c>SYSTem:ERRor?</c> pops the <em>oldest</em> entry, though, so popping blindly would
-    /// consume an earlier, unrelated error and leave this one behind. The non-destructive count
-    /// settles ownership: a queue of exactly one entry, read right after the device volunteered
-    /// this query's <c>-200</c>, holds only that <c>-200</c>. With anything older ahead of it, the
-    /// queue is left untouched — the older entries belong to whoever caused them.
-    /// </para>
-    /// <para>
-    /// The count only proves ownership if nothing else touches the queue between the query, the
-    /// count and the pop, which are separate exchanges. <see cref="DaqifiStreamingDevice"/> runs
-    /// the whole link-state read under its exclusive operation lock for that reason.
+    /// A queue reply only belongs to the query when the drain read the queue down to empty. After a
+    /// drain that stopped early (a lost reply, or the cap) a refusal-shaped queue reply may be an
+    /// older entry, so it is not reported as the query's refusal; the query's own reply, if any,
+    /// is read as usual. A volunteered line still counts, even next to such a queue reply: it
+    /// arrives with the query that caused it (<see cref="ErrorQueueVerdict.ReadAfterDrain"/>).
     /// </para>
     /// </remarks>
-    private async Task RemoveOwnQueuedRefusalAsync(CancellationToken cancellationToken)
+    /// <returns>Every line of the exchange, and the verdict when it is a refusal that belongs to
+    /// this query (otherwise the default, which is not a refusal).</returns>
+    private async Task<(IReadOnlyList<string> Lines, ErrorQueueVerdict Refusal)> QueryAsync(
+        IOutboundMessage<string> message,
+        CancellationToken cancellationToken)
     {
-        var lines = await _host.ExecuteTextCommandAsync(
-            () => _host.Send(ScpiMessageProducer.GetSystemErrorCount),
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<string> lines = Array.Empty<string>();
+        var queueEmptied = false;
+        await _host.RunExclusiveAsync(
+            async ct =>
+            {
+                // Checked inside the section, before anything is sent: a poll that waited behind
+                // a reconnect must gate on the board it is about to talk to, not the one it saw
+                // when it was called (Codex review on #1168).
+                _host.EnsureConnected(ct);
+                _host.EnsureSupported(DeviceFeature.WifiLinkStatus);
 
-        if (LineParsing.TryParseFirst<int>(lines, TryParseCount, out var count) && count == 1)
-        {
-            await _host.DrainErrorQueueAsync(maximumIterations: 1, cancellationToken).ConfigureAwait(false);
-        }
-    }
+                queueEmptied = await _host.DrainErrorQueueToEmptyAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
 
-    private static bool TryParseCount(string? line, out int count)
-    {
-        count = 0;
-        return !string.IsNullOrWhiteSpace(line)
-               && int.TryParse(line.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out count);
+                lines = await _host.ExecuteTextCommandAsync(
+                    () =>
+                    {
+                        _host.Send(message);
+                        _host.Send(ScpiMessageProducer.GetSystemError);
+                    },
+                    cancellationToken: ct).ConfigureAwait(false);
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        var verdict = ErrorQueueVerdict.ReadAfterDrain(lines, queueEmptied);
+        return (lines, verdict.IsRefusal ? verdict : default);
     }
 
     /// <summary>
-    /// Translates a SCPI error reply into the exception for it: an undefined header is the
-    /// firmware-gating backstop (ADR 0001), anything else a refusal of the query.
+    /// Translates a refusal into the exception for it: an undefined header is the firmware-gating
+    /// backstop (ADR 0001), anything else a refusal of the query.
     /// </summary>
-    private Exception Refusal(string command, string errorLine, IReadOnlyList<string> lines)
+    private Exception Refusal(string command, ErrorQueueVerdict refusal, IReadOnlyList<string> lines)
     {
-        if (!ScpiResponseClassifier.TryExtractErrorCode(errorLine, out var code) || code == 0)
+        if (refusal.ErrorCode is not { } code)
         {
-            return new DeviceCommandFailedException(command, errorLine);
+            return new DeviceCommandFailedException(command, refusal.ErrorLine);
         }
 
         return code == ScpiErrorUndefinedHeader
             ? _host.CreateFeatureNotSupportedException(DeviceFeature.WifiLinkStatus, lines)
-            : new DeviceCommandFailedException(command, code, errorLine);
+            : new DeviceCommandFailedException(command, code, refusal.ErrorLine!);
     }
 
     /// <summary>
     /// The first line of the reply that carries content, trimmed; <c>null</c> when there is none.
+    /// Neither a volunteered error line nor the <c>SYSTem:ERRor?</c> reply is the query's answer.
     /// </summary>
     private static string? FirstReplyLine(IReadOnlyList<string> lines)
     {
         foreach (var line in lines)
         {
-            if (!string.IsNullOrWhiteSpace(line) && !ScpiResponseClassifier.IsErrorResponseLine(line))
+            if (!string.IsNullOrWhiteSpace(line)
+                && !ScpiResponseClassifier.IsErrorResponseLine(line)
+                && !ScpiResponseClassifier.IsSystemErrorReplyLine(line))
             {
                 return line.Trim();
             }

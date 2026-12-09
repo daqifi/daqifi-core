@@ -1679,28 +1679,21 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     #region IWifiLinkStatusProvider
 
+    // Each query drains the error queue, then sends itself and SYSTem:ERRor? in one exchange, all
+    // under RunExclusiveAsync, so the verdict it reads is its own (#1162). The collaborator takes
+    // the lock itself.
+
     /// <inheritdoc />
-    /// <remarks>
-    /// Runs under <see cref="DaqifiDevice.RunExclusiveAsync{TResult}(Func{CancellationToken, Task{TResult}}, CancellationToken)"/>:
-    /// on the standby path the query, the error-count read and the conditional pop of its own
-    /// <c>-200</c> are three exchanges, and the pop is only safe if no other caller can drain the
-    /// queue or add to it in between.
-    /// </remarks>
     public Task<WifiLinkState> GetWifiLinkStateAsync(CancellationToken cancellationToken = default)
-        => RunExclusiveAsync(ct => _wifiLinkStatusOperations.GetWifiLinkStateAsync(ct), cancellationToken);
+        => _wifiLinkStatusOperations.GetWifiLinkStateAsync(cancellationToken);
 
     /// <inheritdoc />
     public Task<WifiMode?> GetActiveWifiModeAsync(CancellationToken cancellationToken = default)
         => _wifiLinkStatusOperations.GetActiveWifiModeAsync(cancellationToken);
 
     /// <inheritdoc />
-    /// <remarks>
-    /// Runs under <see cref="DaqifiDevice.RunExclusiveAsync{TResult}(Func{CancellationToken, Task{TResult}}, CancellationToken)"/>
-    /// for the same reason as <see cref="GetWifiLinkStateAsync"/>: with WiFi off the query, the
-    /// error-count read and the conditional pop of its own <c>-200</c> are three exchanges.
-    /// </remarks>
     public Task<IPAddress?> GetActiveIpAddressAsync(CancellationToken cancellationToken = default)
-        => RunExclusiveAsync(ct => _wifiLinkStatusOperations.GetActiveIpAddressAsync(ct), cancellationToken);
+        => _wifiLinkStatusOperations.GetActiveIpAddressAsync(cancellationToken);
 
     #endregion
 

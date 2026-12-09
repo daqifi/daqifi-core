@@ -75,4 +75,28 @@ internal readonly record struct ErrorQueueVerdict(bool Answered, int? ErrorCode,
             ? new ErrorQueueVerdict(true, null, null)
             : new ErrorQueueVerdict(true, volunteeredCode, volunteered);
     }
+
+    /// <summary>
+    /// <see cref="Read"/>, for an exchange whose pre-send drain may have stopped before the queue
+    /// was empty.
+    /// </summary>
+    /// <remarks>
+    /// After a drain that stopped early (a lost reply, or its cap), a refusal in the queue reply
+    /// may be an older entry rather than this command's, so it is not used. What the command
+    /// volunteered alongside it still counts, because a volunteered line arrives with the command
+    /// that caused it: the verdict is then read from the exchange without its queue replies.
+    /// After a drain that emptied the queue this is exactly <see cref="Read"/>.
+    /// </remarks>
+    /// <param name="lines">Every line the exchange returned, in arrival order.</param>
+    /// <param name="queueWasEmptied">Whether the drain before the command read the queue down to empty.</param>
+    internal static ErrorQueueVerdict ReadAfterDrain(IReadOnlyList<string> lines, bool queueWasEmptied)
+    {
+        var verdict = Read(lines);
+        if (queueWasEmptied || !verdict.IsRefusal || !ScpiResponseClassifier.IsSystemErrorReplyLine(verdict.ErrorLine!))
+        {
+            return verdict;
+        }
+
+        return Read(lines.Where(line => !ScpiResponseClassifier.IsSystemErrorReplyLine(line)).ToList());
+    }
 }

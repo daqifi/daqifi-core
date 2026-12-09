@@ -396,7 +396,7 @@ public class WifiChipInfoProviderExtensionsTests
 
         Assert.Equal(3, defaults.MaximumAttempts);
         Assert.Equal(TimeSpan.FromSeconds(2), defaults.RetryDelay);
-        Assert.Equal(TimeSpan.FromSeconds(15), defaults.TotalTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(20), defaults.TotalTimeout);
         Assert.True(defaults.KickWifiApplyOnNotInitialized);
     }
 
@@ -682,9 +682,14 @@ public class WifiChipInfoProviderExtensionsTests
         // than that (~10 s), so it cut the third attempt short and reported a module that would
         // have answered as unreadable (#1113). Both default sets are checked, because Core's own
         // status check projects FirmwareUpdateServiceOptions onto the probe.
+        //
+        // An attempt is no longer the query alone: it drains the error queue, then sends the query
+        // with SYSTem:ERRor? and waits out the verdict's completion window (#1162), so the
+        // per-attempt worst case is that whole sequence, not the query's response timeout.
         var probe = new WifiChipInfoRetryOptions();
         var service = new FirmwareUpdateServiceOptions();
-        var perQuery = WifiChipInfoOperations.QueryResponseTimeout;
+        var perQuery = WifiChipInfoOperations.AttemptWorstCase;
+        Assert.Equal(TimeSpan.FromSeconds(4.25), perQuery);
 
         var probeWorstCase = (perQuery * probe.MaximumAttempts) + (probe.RetryDelay * (probe.MaximumAttempts - 1));
         var serviceWorstCase = (perQuery * service.WifiChipInfoMaximumAttempts)
