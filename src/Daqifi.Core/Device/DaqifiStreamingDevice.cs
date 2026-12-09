@@ -113,6 +113,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     private const int RebootErrorQueueDrainCap = 16;
 
     /// <summary>
+    /// Counts the connections this device has had: moved each time one ends. A reboot reads it
+    /// before it waits for exclusive access and sends nothing once it has moved, so a board that
+    /// replaced the checked one is never reset (owner review on #1172).
+    /// </summary>
+    private int _connectionGeneration = 1;
+
+    /// <summary>
     /// What <see cref="StartStreamingAsync"/>'s last capability read left behind: the document it
     /// put in <see cref="DeviceMetadata.CapabilityDocument"/> and how many analog inputs were
     /// enabled when it was read. <c>null</c> before the first read.
@@ -1257,6 +1264,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // it, and what the device does from here is unknown. See #940.
         _session.EndSessionOnConnectionEnd();
 
+        // A reboot that started on this connection sends nothing more (owner review on #1172).
+        Interlocked.Increment(ref _connectionGeneration);
+
         // And an SD download in flight fails within about a second rather than at its idle timeout or deadline:
         // nothing more of the file can arrive (#1102). Only a signal here; the download does the
         // rest on its own thread.
@@ -1513,6 +1523,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // a disconnected device, not be masked by DeviceNotConnectedException.
         cancellationToken.ThrowIfCancellationRequested();
 
+        // Read before the wait for exclusive access, and checked ahead of everything sent below:
+        // a board that replaced this one while the reboot waited or drained is sent nothing
+        // (owner review on #1172).
+        var connection = Volatile.Read(ref _connectionGeneration);
         EnsureConnected();
 
         var command = ScpiMessageProducer.RebootDevice;
@@ -1530,20 +1544,29 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                     {
                         // Only the stop itself: the rest of what ends an SD log configures a
                         // device that is about to lose that configuration.
+                        EnsureSameConnection(connection);
                         Send(ScpiMessageProducer.StopStreaming);
                         await Task.Delay(StoppedStreamSettleDelay, Clock, ct).ConfigureAwait(false);
                         responseTimeout = StoppedStateResponseTimeout;
                     }
 
                     var drain = await DrainErrorQueueUntilEmptyAsync(
-                        RebootErrorQueueDrainCap, firstResponseTimeout: null, ct).ConfigureAwait(false);
+                        RebootErrorQueueDrainCap,
+                        firstResponseTimeout: null,
+                        ct,
+                        beforeEachQuery: () => EnsureSameConnection(connection)).ConfigureAwait(false);
                     queueEmptied = drain.ReachedEmpty;
 
                     lines = await ExecuteTextCommandAsync(
                         () =>
                         {
+                            EnsureSameConnection(connection);
                             Send(command);
                             sent = true;
+
+                            // The reboot went to the original; the query behind it must not go to
+                            // a board that has taken its place.
+                            EnsureSameConnection(connection);
                             Send(ScpiMessageProducer.GetSystemError);
                         },
                         responseTimeout: responseTimeout,
@@ -1551,18 +1574,28 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                 },
                 cancellationToken).ConfigureAwait(false);
         }
-        catch (TransportNotConnectedException) when (sent)
+        catch (Exception ex) when (sent
+            && ex is TransportNotConnectedException or DeviceNotConnectedException
+            && !cancellationToken.IsCancellationRequested)
         {
-            // The device drops its link while restarting: that is the reboot happening.
-            await DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+            // The device drops its link while restarting: that is the reboot happening, whether
+            // the transport or the device's own connection guard is the one that saw it.
+            await DisconnectIfSameConnectionAsync(connection).ConfigureAwait(false);
             return;
         }
         catch when (sent)
         {
             // The command is out, so the device is most likely restarting, and what this object
             // has is a connection to a device that will not be there.
-            await DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+            await DisconnectIfSameConnectionAsync(connection).ConfigureAwait(false);
             throw;
+        }
+
+        if (Volatile.Read(ref _connectionGeneration) != connection)
+        {
+            // The original's connection ended after it was sent the reboot, so whatever answered
+            // was the board that replaced it, and that board is left as it is.
+            return;
         }
 
         var acknowledged = lines.Any(line =>
@@ -1589,6 +1622,34 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // The device drops its link while restarting, so tear down the local connection —
         // without blocking the caller, unlike Reboot()'s synchronous Disconnect().
         await DisconnectAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Throws <see cref="DeviceNotConnectedException"/> once the connection a reboot started on
+    /// has ended, whether or not another has taken its place.
+    /// </summary>
+    /// <param name="connection">The <see cref="_connectionGeneration"/> the reboot read at its start.</param>
+    private void EnsureSameConnection(int connection)
+    {
+        if (Volatile.Read(ref _connectionGeneration) != connection)
+        {
+            throw new DeviceNotConnectedException(
+                "The connection this reboot started on ended before the reboot finished; nothing more was sent to the device.");
+        }
+    }
+
+    /// <summary>
+    /// Tears down the connection a reboot was sent on, unless it has already ended: whatever
+    /// state that left the device in, or a board that has replaced the original since, is left
+    /// as it is.
+    /// </summary>
+    /// <param name="connection">The <see cref="_connectionGeneration"/> the reboot read at its start.</param>
+    private async Task DisconnectIfSameConnectionAsync(int connection)
+    {
+        if (Volatile.Read(ref _connectionGeneration) == connection)
+        {
+            await DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+        }
     }
 
     /// <inheritdoc />

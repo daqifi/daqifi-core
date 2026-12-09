@@ -457,13 +457,21 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// Once the command has been sent the connection is closed, whether or not this throws, with
     /// one exception: a device that answers is still there, so it stays connected.
     /// </para>
+    /// <para>
+    /// The reboot is bound to the connection it started on. If that connection ends before the
+    /// command is sent, nothing is sent and this throws <see cref="DeviceNotConnectedException"/>;
+    /// if it ends after, the reboot counts as accepted. Either way a board that has connected in
+    /// its place is sent nothing and left connected.
+    /// </para>
     /// </remarks>
     /// <param name="cancellationToken">
     /// A cancellation token to observe. Cancelling after the command was sent abandons the
     /// confirmation, not the reboot.
     /// </param>
     /// <returns>A task that completes once the device has gone to restart and the connection is closed.</returns>
-    /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="DeviceNotConnectedException">
+    /// Thrown when the device is not connected, or its connection ended before the command was sent.
+    /// </exception>
     /// <exception cref="DeviceCommandFailedException">
     /// Thrown when the device refused the reboot, or answered without restarting.
     /// </exception>
