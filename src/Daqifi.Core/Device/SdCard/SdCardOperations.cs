@@ -232,8 +232,100 @@ internal sealed class SdCardOperations
     /// </remarks>
     internal void OnConnectionEnded()
     {
+        // The signal is swapped before the counter moves, so a binding that reads the counter and
+        // then the signal never takes an older connection's signal for a newer connection (#1151).
+        var ended = Interlocked.Exchange(ref _connectionEndedSignal, new CancellationTokenSource());
         Interlocked.Increment(ref _connectionGeneration);
         Interlocked.CompareExchange(ref _downloadConnectionEnded, null, null)?.TrySetResult();
+
+        // Asynchronously: the operations it wakes must not resume on the thread reporting the
+        // drop, inside the device's state change. Never disposed, for the reason
+        // _sdDownloadGate is not: there is no handle, and no timer, to release.
+        _ = ended.CancelAsync();
+    }
+
+    /// <summary>
+    /// Cancelled when the current connection ends, and then replaced for the next one. A list,
+    /// delete, storage query or CRC change links its waits to it, so a drop wakes an exchange
+    /// that would otherwise sit out its response timeout (#1151).
+    /// </summary>
+    private CancellationTokenSource _connectionEndedSignal = new();
+
+    /// <summary>
+    /// Binds an SD operation to the connection that is up now: see <see cref="SdOperationConnection"/>.
+    /// Taken before the operation's connection check, as the download reads its generation, so a
+    /// connection that ends anywhere after it is seen.
+    /// </summary>
+    private SdOperationConnection BindToConnection(CancellationToken cancellationToken) => new(this, cancellationToken);
+
+    /// <summary>
+    /// The connection a list, delete, storage query or CRC change started on (#1151), as
+    /// <c>_connectionGeneration</c> counts them, the same counter the download is bound by (#1135).
+    /// </summary>
+    /// <remarks>
+    /// Every command such an operation sends goes through <see cref="Send"/> or a check of
+    /// <see cref="EnsureCurrent"/> right before it, so once the connection is replaced nothing
+    /// more reaches the replacement board: no delete, no listing, no bus switch or restore, and no
+    /// stream restart. Its waits use <see cref="Token"/>, which is also cancelled when the
+    /// connection ends, so a drop ends the operation at once instead of at its response timeout;
+    /// <see cref="IsLostConnection"/> tells that apart from the caller's own cancellation.
+    /// </remarks>
+    private sealed class SdOperationConnection : IDisposable
+    {
+        private readonly SdCardOperations _owner;
+        private readonly CancellationToken _callerToken;
+        private readonly CancellationTokenSource _linked;
+
+        internal SdOperationConnection(SdCardOperations owner, CancellationToken callerToken)
+        {
+            _owner = owner;
+            _callerToken = callerToken;
+
+            // The counter first, then the signal: OnConnectionEnded swaps the signal before it
+            // moves the counter, so the signal read here belongs to this connection or a later one,
+            // never an earlier one that is already cancelled.
+            Generation = Volatile.Read(ref owner._connectionGeneration);
+            var ended = Volatile.Read(ref owner._connectionEndedSignal);
+            _linked = CancellationTokenSource.CreateLinkedTokenSource(callerToken, ended.Token);
+        }
+
+        /// <summary>The connection generation this operation started on.</summary>
+        internal int Generation { get; }
+
+        /// <summary>The caller's token, also cancelled when a connection ends.</summary>
+        internal CancellationToken Token => _linked.Token;
+
+        /// <summary>Whether the connection this operation started on is still the one up.</summary>
+        internal bool IsCurrent => Volatile.Read(ref _owner._connectionGeneration) == Generation;
+
+        /// <summary>Throws <see cref="DeviceNotConnectedException"/> once the connection was replaced or ended.</summary>
+        internal void EnsureCurrent()
+        {
+            if (!IsCurrent)
+            {
+                throw Lost(null);
+            }
+        }
+
+        /// <summary>Sends <paramref name="message"/>, but only on the connection this operation started on.</summary>
+        internal void Send(IOutboundMessage<string> message)
+        {
+            EnsureCurrent();
+            _owner._host.Send(message);
+        }
+
+        /// <summary>
+        /// True when <see cref="Token"/> was cancelled by the connection ending rather than by the
+        /// caller, so the cancellation is reported as the lost connection it is.
+        /// </summary>
+        internal bool IsLostConnection(OperationCanceledException exception) =>
+            !_callerToken.IsCancellationRequested && !IsCurrent;
+
+        /// <summary>The error an operation ends with when its connection is gone.</summary>
+        internal DeviceNotConnectedException Lost(Exception? innerException) =>
+            new("The connection this SD card operation started on ended before the operation finished; nothing more was sent to the device.", innerException);
+
+        public void Dispose() => _linked.Dispose();
     }
 
     /// <summary>
@@ -581,6 +673,8 @@ internal sealed class SdCardOperations
     /// </remarks>
     internal async Task<IReadOnlyList<SdCardFileInfo>> GetSdCardFilesAsync(CancellationToken cancellationToken = default)
     {
+        // Bound to the connection that is up now, before the connection check (#1151).
+        using var connection = BindToConnection(cancellationToken);
         _host.EnsureConnected();
 
         // Refuse while a logging session is running, the same as the sibling operations above and
@@ -605,6 +699,7 @@ internal sealed class SdCardOperations
 
         cancellationToken.ThrowIfCancellationRequested();
 
+        connection.EnsureCurrent();
         var wasStreaming = PauseStreamingForSdOperation();
 
         try
@@ -625,7 +720,7 @@ internal sealed class SdCardOperations
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    await Task.Delay(delay, Clock, cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(delay, Clock, connection.Token).ConfigureAwait(false);
                 }
 
                 // The SPI bus switch and its settle wait run as the exchange's prepare phase, and
@@ -643,16 +738,16 @@ internal sealed class SdCardOperations
                 // The error queue is read empty first, so the terminator's code is this listing's
                 // own (issue #1145).
                 var exchange = await ExecuteSdExchangeAfterDrainAsync(
+                    connection,
                     () =>
                     {
-                        _host.Send(ScpiMessageProducer.GetSdFileList);
+                        connection.Send(ScpiMessageProducer.GetSdFileList);
 
                         // End-of-listing terminator — see this method's remarks. Sent inside
                         // the same text exchange so the ordering guarantee holds.
-                        _host.Send(ScpiMessageProducer.GetSystemError);
+                        connection.Send(ScpiMessageProducer.GetSystemError);
                     },
-                    SdListCompletionTimeout,
-                    cancellationToken).ConfigureAwait(false);
+                    SdListCompletionTimeout).ConfigureAwait(false);
 
                 // One verdict for the reply, from the same method the delete path's relist
                 // uses, so the two cannot disagree about what a good listing is (#942). An
@@ -697,6 +792,7 @@ internal sealed class SdCardOperations
                 // The verdict already ranks the conditions, so a reply that says both "no
                 // SD card" and "no directory" is NoCard and still raises
                 // SdCardNotPresentException.
+                connection.EnsureCurrent();
                 _sdCardFiles = Array.Empty<SdCardFileInfo>();
                 return _sdCardFiles;
             }
@@ -707,12 +803,22 @@ internal sealed class SdCardOperations
             }
 
             var files = SdCardFileListParser.ParseFileList(verdict.Listing);
+
+            // The listing is the card on the connection this call started on. Once that connection
+            // was replaced (during the restore, say) it is not the card on the board now up, so
+            // it is neither cached nor returned (#1151).
+            connection.EnsureCurrent();
             _sdCardFiles = files;
             return files;
         }
+        catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
+        {
+            throw connection.Lost(ex);
+        }
         finally
         {
-            RestoreStreamingIfNeeded(wasStreaming);
+            // Only on the connection the stream was paused on (#1151).
+            RestoreStreamingIfNeeded(wasStreaming, connection.EnsureCurrent);
         }
     }
 
@@ -729,9 +835,11 @@ internal sealed class SdCardOperations
     /// running against the wrong interface — and ahead of the exchange's stale-line boundary, so
     /// the settle wait cannot be mistaken for a window in which the device was answering.
     /// </remarks>
-    private async Task PrepareSdInterfaceAndSettleAsync(CancellationToken cancellationToken)
+    private async Task PrepareSdInterfaceAndSettleAsync(SdOperationConnection connection, CancellationToken cancellationToken)
     {
-        PrepareSdInterface();
+        // Each command of the switch is checked against the connection the operation started on,
+        // so a replacement board never gets the rest of it (#1151).
+        PrepareSdInterfaceGuarded(connection.EnsureCurrent);
 
         // Querying the card too soon after the switch makes the device answer -200
         // (Execution error), so this wait is not optional.
@@ -752,28 +860,35 @@ internal sealed class SdCardOperations
     /// is not attributed to the command (<see cref="SdExchange.QueueWasEmpty"/>), and only what the
     /// device said in words decides, as before #1145. The drain's own entries are earlier
     /// commands' and are dropped.
+    /// <para>
+    /// Bound to <paramref name="connection"/> throughout (#1151): every drain query, every command
+    /// of the bus switch and the restore, and every command <paramref name="send"/> sends through
+    /// <see cref="SdOperationConnection.Send"/> is checked against it first, and the waits use its
+    /// token, so a drop ends the exchange at once and a replacement board is sent nothing.
+    /// </para>
     /// </remarks>
     private async Task<SdExchange> ExecuteSdExchangeAfterDrainAsync(
+        SdOperationConnection connection,
         Action send,
-        TimeSpan? completionTimeout,
-        CancellationToken cancellationToken)
+        TimeSpan? completionTimeout)
     {
         IReadOnlyList<string> lines = Array.Empty<string>();
         var queueWasEmpty = false;
         await _host.RunExclusiveAsync(
             async ct =>
             {
-                queueWasEmpty = await ReadErrorQueueAsync(ct).ConfigureAwait(false) is { ReachedEmpty: true };
+                connection.EnsureCurrent();
+                queueWasEmpty = await ReadErrorQueueAsync(connection.EnsureCurrent, ct).ConfigureAwait(false) is { ReachedEmpty: true };
 
                 lines = await _host.ExecuteTextCommandAsync(
                     send,
                     responseTimeout: TimeSpan.FromSeconds(3),
                     completionTimeout: completionTimeout,
                     cancellationToken: ct,
-                    prepareAsync: PrepareSdInterfaceAndSettleAsync,
-                    finalizeAsync: RestoreLanInterfaceAsync).ConfigureAwait(false);
+                    prepareAsync: prepareCt => PrepareSdInterfaceAndSettleAsync(connection, prepareCt),
+                    finalizeAsync: () => RestoreLanInterfaceAsync(connection)).ConfigureAwait(false);
             },
-            cancellationToken).ConfigureAwait(false);
+            connection.Token).ConfigureAwait(false);
 
         return new SdExchange(lines, queueWasEmpty);
     }
@@ -802,12 +917,25 @@ internal sealed class SdCardOperations
     /// sends would only throw <see cref="DeviceNotConnectedException"/> over the top of whatever
     /// actually failed. Nothing to restore in that case: the link is gone.
     /// </para>
+    /// <para>
+    /// Nor on a connection that replaced the one the operation started on (#1151): that board
+    /// never had its bus switched. Each command of the restore checks again, so a replacement that
+    /// arrives part-way through gets none of the rest, and that is not reported over the top of
+    /// the operation's own outcome either.
+    /// </para>
     /// </remarks>
-    private Task RestoreLanInterfaceAsync()
+    private Task RestoreLanInterfaceAsync(SdOperationConnection connection)
     {
-        if (_host.IsConnected)
+        if (_host.IsConnected && connection.IsCurrent)
         {
-            PrepareWifiInterface();
+            try
+            {
+                PrepareWifiInterfaceGuarded(connection.EnsureCurrent);
+            }
+            catch (DeviceNotConnectedException) when (!connection.IsCurrent)
+            {
+                // Replaced part-way through the restore; the rest is not sent.
+            }
         }
 
         return Task.CompletedTask;
@@ -1197,6 +1325,8 @@ internal sealed class SdCardOperations
     /// <exception cref="SdCardOperationException">Thrown when the device returned a SCPI error or an unparseable response.</exception>
     internal async Task<SdCardStorageInfo> GetSdCardStorageAsync(CancellationToken cancellationToken = default)
     {
+        // Bound to the connection that is up now, before the connection check (#1151).
+        using var connection = BindToConnection(cancellationToken);
         _host.EnsureConnected();
 
         if (IsBusHeldByLog())
@@ -1214,6 +1344,7 @@ internal sealed class SdCardOperations
 
         cancellationToken.ThrowIfCancellationRequested();
 
+        connection.EnsureCurrent();
         var wasStreaming = PauseStreamingForSdOperation();
 
         try
@@ -1235,7 +1366,7 @@ internal sealed class SdCardOperations
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    await Task.Delay(delay, Clock, cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(delay, Clock, connection.Token).ConfigureAwait(false);
                 }
 
                 // SYSTem:ERRor? after the query carries the device's verdict: strict-SCPI firmware
@@ -1244,13 +1375,13 @@ internal sealed class SdCardOperations
                 // (issue #1145).
                 // The queue is read empty first, so that reply is the query's own.
                 exchange = await ExecuteSdExchangeAfterDrainAsync(
+                    connection,
                     () =>
                     {
-                        _host.Send(ScpiMessageProducer.GetSdSpace);
-                        _host.Send(ScpiMessageProducer.GetSystemError);
+                        connection.Send(ScpiMessageProducer.GetSdSpace);
+                        connection.Send(ScpiMessageProducer.GetSystemError);
                     },
-                    completionTimeout: null,
-                    cancellationToken).ConfigureAwait(false);
+                    completionTimeout: null).ConfigureAwait(false);
                 lines = exchange.Lines;
 
                 // "No SD Card Detected" is not trusted on first sight. The firmware answers it from
@@ -1285,6 +1416,8 @@ internal sealed class SdCardOperations
 
             if (SdCardSpaceParser.TryParseLines(lines, out var storage))
             {
+                // Figures for the card on this call's connection, not for a board that replaced it (#1151).
+                connection.EnsureCurrent();
                 return storage;
             }
 
@@ -1319,9 +1452,14 @@ internal sealed class SdCardOperations
                 lines,
                 lastScpiError);
         }
+        catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
+        {
+            throw connection.Lost(ex);
+        }
         finally
         {
-            RestoreStreamingIfNeeded(wasStreaming);
+            // Only on the connection the stream was paused on (#1151).
+            RestoreStreamingIfNeeded(wasStreaming, connection.EnsureCurrent);
         }
     }
 
@@ -1488,8 +1626,56 @@ internal sealed class SdCardOperations
     /// gate is held, because a log can start while this call waits behind another; from then to
     /// the end of the call no log start can claim the bus.
     /// </para>
+    /// <para>
+    /// Bound to the connection that is up when it is called (#1151): once that connection is
+    /// replaced it ends with <see cref="DeviceNotConnectedException"/> and sends the replacement
+    /// board nothing.
+    /// </para>
     /// </remarks>
     internal async Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        using var connection = BindToConnection(cancellationToken);
+        try
+        {
+            return await SetSdCardCrcProtectionCoreAsync(enabled, connection, connection.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
+        {
+            throw connection.Lost(ex);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="SetSdCardCrcProtectionAsync"/> under the device's exclusive operation lock (see
+    /// <see cref="ClearOwnRefusalAsync"/> for why), bound to the connection that is up when it is
+    /// called, before it waits for that lock: a call queued behind another operation across a
+    /// reconnect ends with <see cref="DeviceNotConnectedException"/> and sends the replacement
+    /// board nothing (Codex review on #1167).
+    /// </summary>
+    internal async Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionExclusiveAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        using var connection = BindToConnection(cancellationToken);
+        SdCardCrcProtectionResult result = default;
+        try
+        {
+            await _host.RunExclusiveAsync(
+                async _ => result = await SetSdCardCrcProtectionCoreAsync(enabled, connection, connection.Token).ConfigureAwait(false),
+                connection.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
+        {
+            throw connection.Lost(ex);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// <see cref="SetSdCardCrcProtectionAsync"/> inside the exclusive lock, bound to
+    /// <paramref name="connection"/>; <paramref name="cancellationToken"/> is its token.
+    /// </summary>
+    private async Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionCoreAsync(
+        bool enabled, SdOperationConnection connection, CancellationToken cancellationToken)
     {
         _host.EnsureConnected();
         _host.EnsureSupported(DeviceFeature.SdCardCrcProtection);
@@ -1518,6 +1704,8 @@ internal sealed class SdCardOperations
             // The stop is device-wide: on a connection made with PreserveActiveStream it would
             // end an SD log another connection is recording, which this object cannot see. With
             // that log running the device refuses the change itself (-221) and the log goes on.
+            // Nothing goes to a board that replaced the one this call started on (#1151).
+            connection.EnsureCurrent();
             var wasStreaming = _host.IsStreaming && PauseStreamingForSdOperation();
 
             try
@@ -1525,23 +1713,34 @@ internal sealed class SdCardOperations
                 var lines = await _host.ExecuteTextCommandAsync(
                     () =>
                     {
-                        _host.Send(ScpiMessageProducer.SetSdCrcProtection(enabled));
-                        _host.Send(ScpiMessageProducer.GetSystemErrorCount);
+                        connection.Send(ScpiMessageProducer.SetSdCrcProtection(enabled));
+                        connection.Send(ScpiMessageProducer.GetSystemErrorCount);
                     },
                     responseTimeout: SdProtectResponseTimeout,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                    cancellationToken: connection.Token).ConfigureAwait(false);
 
-                await ClearOwnRefusalAsync(lines, cancellationToken).ConfigureAwait(false);
+                await ClearOwnRefusalAsync(connection, lines).ConfigureAwait(false);
 
                 var result = ClassifySdCrcProtectionReply(lines);
+                if (result == SdCardCrcProtectionResult.Applied)
+                {
+                    result = await WaitForCardInModeAsync(connection, enabled).ConfigureAwait(false);
+                }
 
-                return result == SdCardCrcProtectionResult.Applied
-                    ? await WaitForCardInModeAsync(enabled, cancellationToken).ConfigureAwait(false)
-                    : result;
+                // The outcome describes the board the change went to: once that board was
+                // replaced, even after its last reply, the card now connected was never checked,
+                // so no outcome is reported for it (Codex review on #1167).
+                connection.EnsureCurrent();
+                return result;
+            }
+            catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
+            {
+                throw connection.Lost(ex);
             }
             finally
             {
-                RestoreStreamingIfNeeded(wasStreaming);
+                // Only on the connection the stream was paused on (#1151).
+                RestoreStreamingIfNeeded(wasStreaming, connection.EnsureCurrent);
             }
         }
         finally
@@ -1584,26 +1783,27 @@ internal sealed class SdCardOperations
     /// <exception cref="SdCardOperationException">
     /// The card mounted in the other mode: something other than this call changed the setting.
     /// </exception>
-    private async Task<SdCardCrcProtectionResult> WaitForCardInModeAsync(bool enabled, CancellationToken cancellationToken)
+    private async Task<SdCardCrcProtectionResult> WaitForCardInModeAsync(SdOperationConnection connection, bool enabled)
     {
         var start = Clock.GetTimestamp();
 
         while (true)
         {
+            // Every poll is for the board the change went to: none reaches a replacement (#1151).
             var lines = await _host.ExecuteTextCommandAsync(
                 () =>
                 {
-                    _host.Send(ScpiMessageProducer.GetSdSpace);
-                    _host.Send(ScpiMessageProducer.GetSystemErrorCount);
+                    connection.Send(ScpiMessageProducer.GetSdSpace);
+                    connection.Send(ScpiMessageProducer.GetSystemErrorCount);
                 },
                 responseTimeout: TimeSpan.FromSeconds(3),
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken: connection.Token).ConfigureAwait(false);
 
             if (SdCardSpaceParser.TryParseLines(lines, out _))
             {
                 var info = await _host.ExecuteTextCommandAsync(
-                    () => _host.Send(ScpiMessageProducer.GetSdCardInfo),
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                    () => connection.Send(ScpiMessageProducer.GetSdCardInfo),
+                    cancellationToken: connection.Token).ConfigureAwait(false);
 
                 if (TryReadCardCrcMode(info, out var cardMode))
                 {
@@ -1621,7 +1821,7 @@ internal sealed class SdCardOperations
             }
             else
             {
-                await ClearOwnRefusalAsync(lines, cancellationToken).ConfigureAwait(false);
+                await ClearOwnRefusalAsync(connection, lines).ConfigureAwait(false);
             }
 
             // No delay between attempts: each exchange already waits out its own completion
@@ -1651,7 +1851,7 @@ internal sealed class SdCardOperations
     /// lock for that reason, as it does the WiFi link-state read.
     /// </para>
     /// </remarks>
-    private async Task ClearOwnRefusalAsync(IReadOnlyList<string> lines, CancellationToken cancellationToken)
+    private async Task ClearOwnRefusalAsync(SdOperationConnection connection, IReadOnlyList<string> lines)
     {
         if (ScpiResponseClassifier.GetLastScpiErrorLine(lines) == null
             || !TryReadErrorCount(lines, out var queued)
@@ -1660,9 +1860,10 @@ internal sealed class SdCardOperations
             return;
         }
 
+        // The count was read on this connection; a replacement's queue is not this call's to pop.
         await _host.ExecuteTextCommandAsync(
-            () => _host.Send(ScpiMessageProducer.GetSystemError),
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            () => connection.Send(ScpiMessageProducer.GetSystemError),
+            cancellationToken: connection.Token).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -2246,6 +2447,9 @@ internal sealed class SdCardOperations
     /// </exception>
     internal async Task DeleteSdCardFileAsync(string fileName, CancellationToken cancellationToken = default)
     {
+        // Bound to the connection that is up now, before the connection check: a board that
+        // replaces this one mid-call is never sent the DELete (#1151).
+        using var connection = BindToConnection(cancellationToken);
         _host.EnsureConnected();
 
         if (IsBusHeldByLog())
@@ -2259,6 +2463,7 @@ internal sealed class SdCardOperations
 
         ScpiMessageProducer.ValidateSdFileName(fileName);
 
+        connection.EnsureCurrent();
         var wasStreaming = PauseStreamingForSdOperation();
 
         try
@@ -2274,10 +2479,11 @@ internal sealed class SdCardOperations
             // The error queue is read empty first (issue #1145), so the terminator's reply is the
             // DELETE's own error, ahead of the listing's (FIFO), and not one an earlier command left.
             var exchange = await ExecuteSdExchangeAfterDrainAsync(
+                connection,
                 () =>
                 {
-                    _host.Send(ScpiMessageProducer.DeleteSdFile(fileName));
-                    _host.Send(ScpiMessageProducer.GetSdFileList);
+                    connection.Send(ScpiMessageProducer.DeleteSdFile(fileName));
+                    connection.Send(ScpiMessageProducer.GetSdFileList);
 
                     // Transport terminator, exactly as the read path sends it.
                     // Without it a reply cut short by the completion window is
@@ -2286,7 +2492,7 @@ internal sealed class SdCardOperations
                     // (pre-#796 firmware), so the status alone cannot tell them
                     // apart. This is what makes "the exchange finished" a fact
                     // rather than an assumption.
-                    _host.Send(ScpiMessageProducer.GetSystemError);
+                    connection.Send(ScpiMessageProducer.GetSystemError);
                 },
                 // Same completion window the read path uses for the same
                 // command. Without it this exchange takes the 250 ms default,
@@ -2295,8 +2501,7 @@ internal sealed class SdCardOperations
                 // arrives. That reply is refused (NoTerminator), never cached,
                 // so too short a window would make a delete report an
                 // incomplete listing for a card that answered correctly.
-                SdListCompletionTimeout,
-                cancellationToken).ConfigureAwait(false);
+                SdListCompletionTimeout).ConfigureAwait(false);
 
             if (GetDeleteExchangeError(exchange) != null)
             {
@@ -2304,21 +2509,21 @@ internal sealed class SdCardOperations
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    await Task.Delay(SdInterfaceSettleDelay, Clock, cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(SdInterfaceSettleDelay, Clock, connection.Token).ConfigureAwait(false);
 
                     exchange = await ExecuteSdExchangeAfterDrainAsync(
+                        connection,
                         () =>
                         {
-                            _host.Send(ScpiMessageProducer.DeleteSdFile(fileName));
-                            _host.Send(ScpiMessageProducer.GetSdFileList);
-                            _host.Send(ScpiMessageProducer.GetSystemError);
+                            connection.Send(ScpiMessageProducer.DeleteSdFile(fileName));
+                            connection.Send(ScpiMessageProducer.GetSdFileList);
+                            connection.Send(ScpiMessageProducer.GetSystemError);
                         },
                         // The retry needs the window as much as the first
                         // attempt: it is the same listing, and a retry that
                         // truncates hands the same partial list to the same
                         // cache.
-                        SdListCompletionTimeout,
-                        cancellationToken).ConfigureAwait(false);
+                        SdListCompletionTimeout).ConfigureAwait(false);
 
                     if (GetDeleteExchangeError(exchange) == null)
                     {
@@ -2364,16 +2569,16 @@ internal sealed class SdCardOperations
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    await Task.Delay(SdInterfaceSettleDelay, Clock, cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(SdInterfaceSettleDelay, Clock, connection.Token).ConfigureAwait(false);
 
                     exchange = await ExecuteSdExchangeAfterDrainAsync(
+                        connection,
                         () =>
                         {
-                            _host.Send(ScpiMessageProducer.GetSdFileList);
-                            _host.Send(ScpiMessageProducer.GetSystemError);
+                            connection.Send(ScpiMessageProducer.GetSdFileList);
+                            connection.Send(ScpiMessageProducer.GetSystemError);
                         },
-                        SdListCompletionTimeout,
-                        cancellationToken).ConfigureAwait(false);
+                        SdListCompletionTimeout).ConfigureAwait(false);
 
                     verdict = ClassifySdListReply(exchange);
                 }
@@ -2486,11 +2691,19 @@ internal sealed class SdCardOperations
                 throw new SdCardListIncompleteException(exchange.Lines);
             }
 
+            // The relist is the card on this call's connection; a replacement's cache is not its
+            // to set (#1151).
+            connection.EnsureCurrent();
             _sdCardFiles = SdCardFileListParser.ParseFileList(verdict.Listing);
+        }
+        catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
+        {
+            throw connection.Lost(ex);
         }
         finally
         {
-            RestoreStreamingIfNeeded(wasStreaming);
+            // Only on the connection the stream was paused on (#1151).
+            RestoreStreamingIfNeeded(wasStreaming, connection.EnsureCurrent);
         }
     }
 

@@ -1738,7 +1738,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// add to it in between. Other callers' text queries wait for the change, a second or two.
     /// </remarks>
     public Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionAsync(bool enabled, CancellationToken cancellationToken = default)
-        => RunExclusiveAsync(ct => _sdCardOperations.SetSdCardCrcProtectionAsync(enabled, ct), cancellationToken);
+        => _sdCardOperations.SetSdCardCrcProtectionExclusiveAsync(enabled, cancellationToken);
 
     /// <inheritdoc />
     public Task<bool> GetSdCardCrcProtectionAsync(CancellationToken cancellationToken = default)
