@@ -1725,13 +1725,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <inheritdoc />
     /// <remarks>
-    /// Runs under <see cref="DaqifiDevice.RunExclusiveAsync{TResult}(Func{CancellationToken, Task{TResult}}, CancellationToken)"/>:
-    /// the set and each mount attempt read the error count in one exchange and may pop their own
-    /// refusal in the next, and that pop is only safe if no other caller can drain the queue or
-    /// add to it in between. Other callers' text queries wait for the change, a second or two.
+    /// Runs under the device's exclusive operation lock: the error queue is read empty before the
+    /// set, and the <c>SYSTem:ERRor?</c> after it pops the set's own verdict (issue #1170), which
+    /// holds only if no other caller can drain the queue or add to it in between. Other callers'
+    /// text queries wait for the change, a second or two.
     /// </remarks>
     public Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionAsync(bool enabled, CancellationToken cancellationToken = default)
-        => _sdCardOperations.SetSdCardCrcProtectionExclusiveAsync(enabled, cancellationToken);
+        => _sdCardOperations.SetSdCardCrcProtectionAsync(enabled, cancellationToken);
 
     /// <inheritdoc />
     public Task<bool> GetSdCardCrcProtectionAsync(CancellationToken cancellationToken = default)
@@ -1870,6 +1870,19 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// reason as <see cref="SdInterfaceSettleDelay"/>.
     /// </remarks>
     internal virtual TimeSpan SdNoCardRecheckDelay => TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// How long a firmware v3.9.0+ SD download waits for the first byte of the device's reply
+    /// before it reads the error queue for the reason (issue #1171).
+    /// </summary>
+    /// <remarks>
+    /// Strict-SCPI firmware answers a GET with no card by sending nothing and queuing <c>-241</c>.
+    /// Over USB a quiet device already ends the read within the raw capture's 500 ms read
+    /// timeout, so a healthy GET's first byte arrives well inside this; the window matters over
+    /// WiFi/TCP, where silence otherwise lasts the whole <see cref="SdCardTransferIdleTimeout"/>.
+    /// Virtual as a test seam, for the same reason as <see cref="SdInterfaceSettleDelay"/>.
+    /// </remarks>
+    internal virtual TimeSpan SdGetFirstByteTimeout => TimeSpan.FromSeconds(3);
 
     #endregion
 
@@ -2179,6 +2192,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     TimeSpan ISdCardOperationHost.SdInterfaceSettleDelay => SdInterfaceSettleDelay;
 
     TimeSpan ISdCardOperationHost.SdNoCardRecheckDelay => SdNoCardRecheckDelay;
+
+    TimeSpan ISdCardOperationHost.SdGetFirstByteTimeout => SdGetFirstByteTimeout;
 
     Task<IReadOnlyList<string>> ISdCardOperationHost.TurnDeviceEchoOffAsync(
         CancellationToken cancellationToken,

@@ -209,6 +209,19 @@ internal sealed class SdCardFileReceiver
     }
 
     /// <summary>
+    /// How long to wait for the first byte of the reply before reporting the transfer stalled, when
+    /// that is shorter than the inactivity window; <c>null</c> (the default) leaves the inactivity
+    /// window in charge from the start.
+    /// </summary>
+    /// <remarks>
+    /// Strict-SCPI firmware answers a GET it cannot serve, a missing card among them, with no bytes
+    /// at all and queues the reason (issue #1171). A caller that can read the queue sets this so
+    /// that silence comes back as a stall promptly, for it to ask the queue why. Once any byte has
+    /// arrived the ordinary inactivity window applies.
+    /// </remarks>
+    internal TimeSpan? FirstByteTimeout { get; init; }
+
+    /// <summary>
     /// Default read buffer size, in bytes.
     /// </summary>
     private const int DefaultBufferSize = 16384;
@@ -541,6 +554,14 @@ internal sealed class SdCardFileReceiver
                     idleWindow = idleWindow is { } configured && configured < ListedEmptyFileQuietWindow
                         ? configured
                         : ListedEmptyFileQuietWindow;
+                }
+
+                // Nothing at all has arrived yet: the first-byte window, when it is the shorter.
+                if (!replyStarted
+                    && FirstByteTimeout is { } firstByte
+                    && (idleWindow is null || firstByte < idleWindow))
+                {
+                    idleWindow = firstByte;
                 }
 
                 // One inactivity window per read. Allocated per iteration rather than reset in

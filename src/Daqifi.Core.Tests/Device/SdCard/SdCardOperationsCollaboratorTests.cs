@@ -2573,6 +2573,239 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.True(calls.IndexOf("drain") < calls.IndexOf("send:SYSTem:STORage:SD:GET \"data.bin\""), string.Join(" | ", calls));
     }
 
+    // ---- #1171: no card read off the error queue when the device sends nothing ----
+
+    private const string HardwareMissing = "-241,\"Hardware missing\"";
+
+    /// <summary>
+    /// A v3.9.0+ host whose device has no card for the first <paramref name="noCardGets"/> GETs
+    /// and then sends <paramref name="payload"/>. Today's firmware says so in the reply
+    /// ("No SD Card Detected" and its <c>-200</c>); strict-SCPI firmware
+    /// (daqifi-nyquist-firmware#1274) sends nothing at all and queues <c>-241</c>.
+    /// </summary>
+    private static FakeHost HostWithNoCardOnV390(bool queueOnly, int noCardGets, byte[]? payload)
+    {
+        var host = new FakeHost();
+        host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
+        var file = payload == null ? Quiet : Concat(payload, EofMarker);
+        if (queueOnly)
+        {
+            // One capture per GET: each recheck is a capture of its own, after a queue read.
+            var captures = 0;
+            host.RawCaptureStreamFactory = () => captures++ < noCardGets ? ScriptedStream.Of() : ScriptedStream.Of(file);
+            for (var i = 0; i < noCardGets; i++)
+            {
+                host.ErrorQueuedByGet.Add(HardwareMissing);
+            }
+
+            host.ErrorQueuedByGet.Add(null);
+        }
+        else
+        {
+            // The in-band answer is rechecked inside the one capture (#1077).
+            var segments = Enumerable.Range(0, noCardGets).SelectMany(_ => new[] { NoCardReply, Quiet }).Append(file).ToArray();
+            host.RawCaptureStreamFactory = () => ScriptedStream.Of(segments);
+            for (var i = 0; i < noCardGets; i++)
+            {
+                host.ErrorQueuedByGet.Add(PoppedNoCard);
+            }
+
+            host.ErrorQueuedByGet.Add(null);
+        }
+
+        return host;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadSdCardFileAsync_NoCardOnEveryAttemptOnV390_ThrowsNotPresentAfterTheRechecks(bool queueOnly)
+    {
+        // The bug: with the device sending nothing and queuing -241, the download waited out its
+        // idle window and reported a stalled transfer, and the no-card rechecks never ran.
+        var host = HostWithNoCardOnV390(queueOnly, noCardGets: 5, payload: null);
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        await Assert.ThrowsAsync<SdCardNotPresentException>(() => ops.DownloadSdCardFileAsync("log.bin", destination));
+
+        Assert.Empty(destination.ToArray());
+        Assert.Equal(4, host.Calls.Count(c => c == "send:SYSTem:STORage:SD:GET \"log.bin\""));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadSdCardFileAsync_NoCardOnTheFirstAttemptOnV390_ThenDownloadsTheFile(bool queueOnly)
+    {
+        var payload = Encoding.ASCII.GetBytes("real log bytes");
+        var host = HostWithNoCardOnV390(queueOnly, noCardGets: 1, payload);
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        var result = await ops.DownloadSdCardFileAsync("log.bin", destination);
+
+        Assert.Equal(payload.Length, result.SizeInBytes);
+        Assert.Equal(payload, destination.ToArray());
+        Assert.Equal(2, host.Calls.Count(c => c == "send:SYSTem:STORage:SD:GET \"log.bin\""));
+        if (queueOnly)
+        {
+            // The recheck's GET went out on a queue read empty, so the -241 the first left was
+            // not its answer.
+            AssertEveryGetFollowsAnEmptyQueue(host, "log.bin");
+            Assert.Empty(host.QueuedErrors);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_NoCardOverTcpOnV390_IsReportedWithoutWaitingOutTheIdleWindow()
+    {
+        // Over TCP silence never reads as zero bytes, so only a window ends it. The first-byte
+        // window ends a reply that never started early, and the queue then says why.
+        var payload = Encoding.ASCII.GetBytes("real log bytes");
+        var host = new FakeHost
+        {
+            IsUsbConnection = false,
+            SdCardTransferIdleTimeout = TimeSpan.FromSeconds(30),
+            SdGetFirstByteTimeout = TimeSpan.FromMilliseconds(50),
+        };
+        host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
+        var captures = 0;
+        host.RawCaptureStreamFactory = () => captures++ == 0
+            ? new TimedSegmentsStream((Timeout.InfiniteTimeSpan, []))
+            : new TimedSegmentsStream((TimeSpan.Zero, Concat(payload, EofMarker)));
+        host.ErrorQueuedByGet.Add(HardwareMissing);
+        host.ErrorQueuedByGet.Add(null);
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        var result = await ops.DownloadSdCardFileAsync("log.bin", destination).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(payload, destination.ToArray());
+        Assert.Equal(payload.Length, result.SizeInBytes);
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_SilentGetOnV390WithNothingQueued_StillReportsTheStall()
+    {
+        // Silence the queue does not explain is the stall it always was.
+        var host = HostWithNoCardOnV390(queueOnly: true, noCardGets: 1, payload: null);
+        host.ErrorQueuedByGet.Clear();
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(() => ops.DownloadSdCardFileAsync("log.bin", destination));
+
+        Assert.Equal(SdCardTransferStallReason.NoDataReceived, ex.Reason);
+        Assert.Equal(1, host.Calls.Count(c => c == "send:SYSTem:STORage:SD:GET \"log.bin\""));
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_SilentGetOnV390_ReadBeforeTheGetStoppedEarly_DoesNotBlameAnOlderMinus241OnIt()
+    {
+        // The queue read ahead of the GET lost its reply, so a -241 found afterwards may be an
+        // earlier command's: the stall stands, as #959's boundary rule has it.
+        var host = HostWithNoCardOnV390(queueOnly: true, noCardGets: 1, payload: null);
+        host.DrainsThatStopEarly.Add(1);
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        await Assert.ThrowsAsync<SdCardTransferStalledException>(() => ops.DownloadSdCardFileAsync("log.bin", destination));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadSdCardFileAsync_ListedEmptyFileOnV390_DeviceReportsNoCard_ThrowsNotPresent(bool silent)
+    {
+        // A marker-only (or silent) reply with -241 queued is no card too, not an empty file.
+        var host = new FakeHost();
+        host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
+        host.EnqueueResponse("Daqifi/empty.bin 0", NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+        await ops.GetSdCardFilesAsync();
+
+        host.RawCaptureStreamFactory = () => silent ? ScriptedStream.Of() : ScriptedStream.Of(EofMarker);
+        host.ErrorQueuedByGet.Add(HardwareMissing);
+        using var destination = new MemoryStream();
+
+        var ex = await Assert.ThrowsAsync<SdCardNotPresentException>(() => ops.DownloadSdCardFileAsync("empty.bin", destination));
+
+        Assert.Equal(HardwareMissing, ex.LastScpiError);
+    }
+
+    [Fact]
+    public void ClassifySdGetOpenFailure_HardwareMissing_IsNoCard()
+    {
+        var failure = SdCardOperations.ClassifySdGetOpenFailure("log.bin", new[] { HardwareMissing });
+
+        var notPresent = Assert.IsType<SdCardNotPresentException>(failure);
+        Assert.Equal(HardwareMissing, notPresent.LastScpiError);
+    }
+
+    /// <summary>
+    /// A stream that hands out each segment after its delay, honoring the token while it waits,
+    /// as a socket does; <see cref="Timeout.InfiniteTimeSpan"/> waits until cancelled. Once the
+    /// segments run out it reads as nothing, at once.
+    /// </summary>
+    private sealed class TimedSegmentsStream(params (TimeSpan Delay, byte[] Bytes)[] segments) : Stream
+    {
+        private int _next;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (_next >= segments.Length)
+            {
+                return 0;
+            }
+
+            var (delay, bytes) = segments[_next++];
+            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            Buffer.BlockCopy(bytes, 0, buffer, offset, bytes.Length);
+            return bytes.Length;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_OverTcpOnV390_AReplyThatHasStartedIsNotCutByTheFirstByteWindow()
+    {
+        // The first-byte window applies only until the reply starts; a pause after that is the
+        // ordinary inactivity window's to judge.
+        var host = new FakeHost
+        {
+            IsUsbConnection = false,
+            SdCardTransferIdleTimeout = TimeSpan.FromSeconds(30),
+            SdGetFirstByteTimeout = TimeSpan.FromMilliseconds(50),
+        };
+        host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
+        host.RawCaptureStreamFactory = () => new TimedSegmentsStream(
+            (TimeSpan.Zero, Encoding.ASCII.GetBytes("first half ")),
+            (TimeSpan.FromMilliseconds(300), Concat(Encoding.ASCII.GetBytes("second half"), EofMarker)));
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        await ops.DownloadSdCardFileAsync("log.bin", destination);
+
+        Assert.Equal("first half second half", Encoding.ASCII.GetString(destination.ToArray()));
+    }
+
     [Fact]
     public async Task DownloadSdCardFileAsync_WhileAnotherIsParkedOnTheTransport_RefusesInsteadOfSharingIt()
     {
@@ -3034,6 +3267,9 @@ public partial class SdCardOperationsCollaboratorTests
         /// tests of the recheck schedule set it and step <see cref="TimeProvider"/> through it.
         /// </summary>
         public TimeSpan SdNoCardRecheckDelay { get; set; } = TimeSpan.Zero;
+
+        /// <summary>Production's three seconds; the tests of a reply that never starts over TCP shorten it.</summary>
+        public TimeSpan SdGetFirstByteTimeout { get; set; } = TimeSpan.FromSeconds(3);
 
         /// <summary>
         /// The clock the SD operations read (issue #637). Settable so a test can hand them a

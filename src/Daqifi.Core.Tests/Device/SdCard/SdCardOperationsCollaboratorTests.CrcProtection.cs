@@ -2,6 +2,7 @@ using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,9 +17,10 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 /// </summary>
 /// <remarks>
 /// The replies below are the shapes the v3.9.0 firmware produces: a command that pushes an error
-/// also writes it straight to the wire as <c>**ERROR: &lt;code&gt;, "..."</c>, the
-/// <c>SYSTem:ERRor:COUNt?</c> terminator Core appends answers a bare count, and
-/// <c>SYSTem:ERRor?</c> answers <c>&lt;code&gt;,"..."</c>.
+/// also writes it straight to the wire as <c>**ERROR: &lt;code&gt;, "..."</c>, and the
+/// <c>SYSTem:ERRor?</c> terminator Core appends answers <c>&lt;code&gt;,"..."</c>, popping the
+/// entry. Strict-SCPI firmware (daqifi-nyquist-firmware#1274) sends only the latter; the
+/// <see cref="CrcProtectDevice"/> tests run every outcome against both (issue #1170).
 /// </remarks>
 public partial class SdCardOperationsCollaboratorTests
 {
@@ -27,25 +29,24 @@ public partial class SdCardOperationsCollaboratorTests
     private const string ProtectQuery = "SYSTem:STORage:SD:PROTect?";
     private const string SpaceQuery = "SYSTem:STORage:SD:SPACe?";
     private const string InfoQuery = "SYSTem:STORage:SD:INFO?";
-    private const string ErrorCount = "SYSTem:ERRor:COUNt?";
 
-    /// <summary>The readiness probe's reply when the card mounts: the bench card's free and total bytes, then an empty queue's count.</summary>
-    private static readonly string[] CardReady = { "7797608448,7798738944", "0" };
+    /// <summary>The readiness probe's reply when the card mounts: the bench card's free and total bytes, then an empty queue.</summary>
+    private static readonly string[] CardReady = { "7797608448,7798738944", NoErrorTerminator };
+
+    /// <summary>What <c>SYSTem:ERRor?</c> answers when it pops a missing card's <c>-200</c>.</summary>
+    private const string PoppedNoCard = "-200,\"Execution error\"";
 
     /// <summary>
     /// The readiness probe's reply when there is no card to mount, as firmware v3.9.0 sent it on
-    /// the bench in the second after a change: the status text, the inline error, and a count
-    /// showing that error is the only one queued.
+    /// the bench in the second after a change: the status text, the inline error, and the
+    /// terminator popping that error back off the queue.
     /// </summary>
     private static readonly string[] NoCard =
     {
         "Error !! No SD Card Detected",
         "**ERROR: -200, \"Execution error\"",
-        "1",
+        PoppedNoCard,
     };
-
-    /// <summary>What <c>SYSTem:ERRor?</c> answers when it pops a missing card's <c>-200</c>.</summary>
-    private const string PoppedNoCard = "-200,\"Execution error\"";
 
     /// <summary><c>SYSTem:STORage:SD:INFO?</c> for a card initialized with CRC checking on.</summary>
     private const string CardInfoCrcOn = "3,\"SD\",\"SC64G\",8.0,305419896,2021-05,1,0";
@@ -56,18 +57,17 @@ public partial class SdCardOperationsCollaboratorTests
     /// <summary>A change the device accepts, a card that mounts at once, and that card in <paramref name="crcOn"/>'s mode.</summary>
     private static void EnqueueAppliedChange(FakeHost host, bool crcOn)
     {
-        host.EnqueueResponse("0");
+        host.EnqueueResponse(NoErrorTerminator);
         host.EnqueueResponse(CardReady);
         host.EnqueueResponse(crcOn ? CardInfoCrcOn : CardInfoCrcOff);
     }
 
-    /// <summary>A missing card's probe and the pop of its own <c>-200</c>, <paramref name="times"/> over.</summary>
+    /// <summary>A missing card's probe, <paramref name="times"/> over.</summary>
     private static void EnqueueEmptySlot(FakeHost host, int times)
     {
         for (var i = 0; i < times; i++)
         {
             host.EnqueueResponse(NoCard);
-            host.EnqueueResponse(PoppedNoCard);
         }
     }
 
@@ -85,24 +85,28 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.Equal(SdCardCrcProtectionResult.Applied, result);
 
         // No SD:ENAble and no LAN switch: the command needs SD storage OFF, and turning it on (as
-        // the file operations' bus switch does) is exactly what the firmware refuses it for. And
-        // no SYSTem:ERRor?: nothing failed, so nothing on the device's error queue is touched.
-        // No stop either: this object is not streaming, and the stop is device-wide.
+        // the file operations' bus switch does) is exactly what the firmware refuses it for.
+        // No stop either: this object is not streaming, and the stop is device-wide. The queue is
+        // read empty first, in the same exclusive block, so the SYSTem:ERRor? after the set pops
+        // the set's own verdict (#1170).
         Assert.Equal(
             new[]
             {
                 "ensure:" + DeviceFeature.SdCardCrcProtection,
+                "exclusive:begin",
+                "drain",
                 "exchange:begin",
                 "send:" + ProtectOn,
-                "send:" + ErrorCount,
+                "send:" + SystemError,
                 "exchange:end",
                 "exchange:begin",
                 "send:" + SpaceQuery,
-                "send:" + ErrorCount,
+                "send:" + SystemError,
                 "exchange:end",
                 "exchange:begin",
                 "send:" + InfoQuery,
                 "exchange:end",
+                "exclusive:end",
             },
             host.Calls);
     }
@@ -202,19 +206,18 @@ public partial class SdCardOperationsCollaboratorTests
         // -221: SD storage is on or still busy on the device (a format still running, SD turned
         // on by another connection). The firmware did not store the value.
         var host = new FakeHost();
-        host.EnqueueResponse("**ERROR: -221, \"Settings conflict\"", "1");
-        host.EnqueueResponse("-221,\"Settings conflict\"");
+        host.EnqueueResponse("**ERROR: -221, \"Settings conflict\"", "-221,\"Settings conflict\"");
         var ops = new SdCardOperations(host);
 
         var ex = await Assert.ThrowsAsync<SdCardBusyException>(
             () => ops.SetSdCardCrcProtectionAsync(true));
 
-        Assert.Equal("**ERROR: -221, \"Settings conflict\"", ex.LastScpiError);
+        Assert.Equal("-221,\"Settings conflict\"", ex.LastScpiError);
         Assert.Contains("**ERROR: -221, \"Settings conflict\"", ex.RawDeviceResponse);
 
-        // The refusal was the only queued entry, so it is popped back off rather than left for
-        // the next reader. Nothing else is sent: no card to wait for.
-        Assert.Equal(2, host.ExchangeCount);
+        // The SYSTem:ERRor? after the set popped the refusal. Nothing else is sent: no card to
+        // wait for.
+        Assert.Equal(1, host.ExchangeCount);
         Assert.Equal(1, host.Calls.Count(c => c == "send:" + SystemError));
     }
 
@@ -224,50 +227,65 @@ public partial class SdCardOperationsCollaboratorTests
         // -200 from this command means the value is stored and waits for the SD task to run
         // (standby, or WiFi streaming has the bus). It is a distinct outcome, not a failure.
         var host = new FakeHost();
-        host.EnqueueResponse("**ERROR: -200, \"Execution error\"", "1");
-        host.EnqueueResponse(PoppedNoCard);
+        host.EnqueueResponse("**ERROR: -200, \"Execution error\"", PoppedNoCard);
         var ops = new SdCardOperations(host);
 
         var result = await ops.SetSdCardCrcProtectionAsync(true);
 
         Assert.Equal(SdCardCrcProtectionResult.Pending, result);
 
-        // The set and the pop of its own -200. The SD task is not running, so there is no card
-        // to wait for.
-        Assert.Equal(2, host.ExchangeCount);
+        // The SD task is not running, so there is no card to wait for.
+        Assert.Equal(1, host.ExchangeCount);
         Assert.DoesNotContain("send:" + SpaceQuery, host.Calls);
     }
 
     [Fact]
-    public async Task SetSdCardCrcProtectionAsync_AnOlderErrorInTheQueue_IsLeftThereAndNotTakenAsThisCommandsAnswer()
+    public async Task SetSdCardCrcProtectionAsync_AnOlderErrorInTheQueue_IsReadOffFirstAndNotTakenAsThisCommandsAnswer()
     {
-        // A count of one with no error line of this command's own is an entry from something
-        // earlier. It neither turns an applied change into a refused one nor gets popped.
+        // An entry an earlier command left would be the one the set's SYSTem:ERRor? pops, and
+        // would be read as the set's refusal. The read ahead of the set takes it off first.
         var host = new FakeHost();
-        host.EnqueueResponse("1");
-        host.EnqueueResponse("7797608448,7798738944", "1");
-        host.EnqueueResponse(CardInfoCrcOn);
+        host.QueuedErrors.Add("-221,\"Settings conflict\"");
+        EnqueueAppliedChange(host, crcOn: true);
         var ops = new SdCardOperations(host);
 
         var result = await ops.SetSdCardCrcProtectionAsync(true);
 
         Assert.Equal(SdCardCrcProtectionResult.Applied, result);
-        Assert.DoesNotContain("send:" + SystemError, host.Calls);
+        Assert.Empty(host.QueuedErrors);
+        var calls = host.Calls.ToList();
+        Assert.True(calls.IndexOf("drain") < calls.IndexOf("send:" + ProtectOn), string.Join(" | ", calls));
     }
 
     [Fact]
-    public async Task SetSdCardCrcProtectionAsync_RefusedWithOlderErrorsQueued_LeavesTheQueueAlone()
+    public async Task SetSdCardCrcProtectionAsync_ReadBeforeTheSetStopsEarly_AnOlderQueueEntryIsNotHeldAgainstIt()
     {
-        // SYSTem:ERRor? pops the OLDEST entry. With two queued, popping would discard the older
-        // one and leave this refusal behind, so neither is touched.
+        // The read ahead of the set lost its reply, so the entry the set's SYSTem:ERRor? pops may
+        // be an earlier command's. With no refusal of the set's own beside it, the change goes on
+        // to the card check, which is what tells whether it took.
         var host = new FakeHost();
-        host.EnqueueResponse("**ERROR: -221, \"Settings conflict\"", "2");
+        host.DrainsThatStopEarly.Add(1);
+        host.EnqueueResponse("-221,\"Settings conflict\"");
+        host.EnqueueResponse(CardReady);
+        host.EnqueueResponse(CardInfoCrcOn);
         var ops = new SdCardOperations(host);
 
-        await Assert.ThrowsAsync<SdCardBusyException>(() => ops.SetSdCardCrcProtectionAsync(true));
+        Assert.Equal(SdCardCrcProtectionResult.Applied, await ops.SetSdCardCrcProtectionAsync(true));
+    }
 
-        Assert.Equal(1, host.ExchangeCount);
-        Assert.DoesNotContain("send:" + SystemError, host.Calls);
+    [Fact]
+    public async Task SetSdCardCrcProtectionAsync_ReadBeforeTheSetStopsEarly_TheSetsOwnVolunteeredRefusalStillCounts()
+    {
+        // A volunteered line arrives with the command that caused it, so it still decides when
+        // the queue reply cannot be pinned on the set.
+        var host = new FakeHost();
+        host.DrainsThatStopEarly.Add(1);
+        host.EnqueueResponse("**ERROR: -221, \"Settings conflict\"", "-200,\"Execution error\"");
+        var ops = new SdCardOperations(host);
+
+        var ex = await Assert.ThrowsAsync<SdCardBusyException>(() => ops.SetSdCardCrcProtectionAsync(true));
+
+        Assert.Equal("**ERROR: -221, \"Settings conflict\"", ex.LastScpiError);
     }
 
     [Fact]
@@ -291,8 +309,7 @@ public partial class SdCardOperationsCollaboratorTests
         // The backstop for a device whose reported version passed the gate but whose firmware
         // does not know the command.
         var host = new FakeHost();
-        host.EnqueueResponse("**ERROR: -113, \"Undefined header\"", "1");
-        host.EnqueueResponse("-113,\"Undefined header\"");
+        host.EnqueueResponse("**ERROR: -113, \"Undefined header\"", "-113,\"Undefined header\"");
         var ops = new SdCardOperations(host);
 
         var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(
@@ -306,15 +323,14 @@ public partial class SdCardOperationsCollaboratorTests
     public async Task SetSdCardCrcProtectionAsync_AnyOtherError_ThrowsOperationExceptionCarryingIt()
     {
         var host = new FakeHost();
-        host.EnqueueResponse("**ERROR: -224, \"Illegal parameter value\"", "1");
-        host.EnqueueResponse("-224,\"Illegal parameter value\"");
+        host.EnqueueResponse("**ERROR: -224, \"Illegal parameter value\"", "-224,\"Illegal parameter value\"");
         var ops = new SdCardOperations(host);
 
         var ex = await Assert.ThrowsAsync<SdCardOperationException>(
             () => ops.SetSdCardCrcProtectionAsync(true));
 
         Assert.IsType<SdCardOperationException>(ex);
-        Assert.Equal("**ERROR: -224, \"Illegal parameter value\"", ex.LastScpiError);
+        Assert.Equal("-224,\"Illegal parameter value\"", ex.LastScpiError);
     }
 
     [Fact]
@@ -340,8 +356,7 @@ public partial class SdCardOperationsCollaboratorTests
         // from: neither flag is set here, but the device has SD storage on and refuses (-221).
         // A stop sent first would end that recording, since the device has one stream for all.
         var host = new FakeHost();
-        host.EnqueueResponse("**ERROR: -221, \"Settings conflict\"", "1");
-        host.EnqueueResponse("-221,\"Settings conflict\"");
+        host.EnqueueResponse("**ERROR: -221, \"Settings conflict\"", "-221,\"Settings conflict\"");
         var ops = new SdCardOperations(host);
 
         await Assert.ThrowsAsync<SdCardBusyException>(() => ops.SetSdCardCrcProtectionAsync(true));
@@ -356,8 +371,7 @@ public partial class SdCardOperationsCollaboratorTests
     public async Task SetSdCardCrcProtectionAsync_Refused_StillResumesTheStream()
     {
         var host = new FakeHost { IsStreaming = true };
-        host.EnqueueResponse("**ERROR: -221, \"Settings conflict\"", "1");
-        host.EnqueueResponse("-221,\"Settings conflict\"");
+        host.EnqueueResponse("**ERROR: -221, \"Settings conflict\"", "-221,\"Settings conflict\"");
         var ops = new SdCardOperations(host);
 
         await Assert.ThrowsAsync<SdCardBusyException>(() => ops.SetSdCardCrcProtectionAsync(true));
@@ -388,7 +402,7 @@ public partial class SdCardOperationsCollaboratorTests
         // the card cannot be mounted for up to a second after that. An SD log started in that
         // window found no card and wrote no file, silently. So Applied waits for a mount to work.
         var host = new FakeHost();
-        host.EnqueueResponse("0");
+        host.EnqueueResponse(NoErrorTerminator);
         EnqueueEmptySlot(host, times: 2);
         host.EnqueueResponse(CardReady);
         host.EnqueueResponse(CardInfoCrcOn);
@@ -399,30 +413,10 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.Equal(SdCardCrcProtectionResult.Applied, result);
         Assert.Equal(3, host.Calls.Count(c => c == "send:" + SpaceQuery));
 
-        // Each failed attempt's -200 was the only queued entry, so each is popped back off
-        // rather than left for the next connect: one pop per failed attempt, none for the mount.
-        Assert.Equal(2, host.Calls.Count(c => c == "send:" + SystemError));
-        Assert.Equal(7, host.ExchangeCount);
-    }
-
-    [Fact]
-    public async Task SetSdCardCrcProtectionAsync_AFailedAttemptWithOlderErrorsQueued_LeavesThemInPlace()
-    {
-        // The device's queue already holds two entries from earlier commands. A failed attempt's
-        // -200 lands behind them, and SYSTem:ERRor? would pop the oldest of those instead, so
-        // nothing is popped and their order is kept.
-        var host = new FakeHost();
-        host.EnqueueResponse("2");
-        host.EnqueueResponse("Error !! No SD Card Detected", "**ERROR: -200, \"Execution error\"", "3");
-        host.EnqueueResponse("7797608448,7798738944", "3");
-        host.EnqueueResponse(CardInfoCrcOn);
-        var ops = new SdCardOperations(host);
-
-        var result = await ops.SetSdCardCrcProtectionAsync(true);
-
-        Assert.Equal(SdCardCrcProtectionResult.Applied, result);
-        Assert.DoesNotContain("send:" + SystemError, host.Calls);
-        Assert.Equal(4, host.ExchangeCount);
+        // Each attempt ends with SYSTem:ERRor?, which pops a failed attempt's -200 back off
+        // rather than leaving it for the next connect.
+        Assert.Equal(4, host.Calls.Count(c => c == "send:" + SystemError));
+        Assert.Equal(5, host.ExchangeCount);
     }
 
     [Fact]
@@ -432,7 +426,7 @@ public partial class SdCardOperationsCollaboratorTests
         // raw command) turned protection off again while the card was re-initializing, so the
         // card mounts unprotected: a mount alone would have reported this call's change applied.
         var host = new FakeHost();
-        host.EnqueueResponse("0");
+        host.EnqueueResponse(NoErrorTerminator);
         host.EnqueueResponse(CardReady);
         host.EnqueueResponse(CardInfoCrcOff);
         var ops = new SdCardOperations(host);
@@ -448,7 +442,7 @@ public partial class SdCardOperationsCollaboratorTests
     public async Task SetSdCardCrcProtectionAsync_AnUnreadableModeReply_MountsAndReadsAgain()
     {
         var host = new FakeHost();
-        host.EnqueueResponse("0");
+        host.EnqueueResponse(NoErrorTerminator);
         host.EnqueueResponse(CardReady);
         host.EnqueueResponse("garbage");
         host.EnqueueResponse(CardReady);
@@ -544,7 +538,7 @@ public partial class SdCardOperationsCollaboratorTests
         var clock = new FakeTimeProvider();
         var host = new FakeHost { TimeProvider = clock };
         host.AfterExchangeSetup = _ => clock.Advance(TimeSpan.FromSeconds(1));
-        host.EnqueueResponse("0");
+        host.EnqueueResponse(NoErrorTerminator);
         EnqueueEmptySlot(host, times: 10);
         var ops = new SdCardOperations(host);
 
@@ -553,7 +547,7 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.Equal(SdCardCrcProtectionResult.Pending, result);
 
         // Bounded by the four-second budget on a clock that steps a second per exchange: the
-        // set, then two attempts, each followed by the pop of its own -200.
+        // set, then four attempts, each ending with the pop of its own -200.
         Assert.Equal(5, host.ExchangeCount);
         Assert.DoesNotContain("send:" + InfoQuery, host.Calls);
     }
@@ -567,7 +561,7 @@ public partial class SdCardOperationsCollaboratorTests
         var clock = new FakeTimeProvider();
         var host = new FakeHost { TimeProvider = clock };
         host.AfterExchangeSetup = _ => clock.Advance(TimeSpan.FromSeconds(1));
-        host.EnqueueResponse("0");
+        host.EnqueueResponse(NoErrorTerminator);
         EnqueueEmptySlot(host, times: 10);
         var ops = new SdCardOperations(host);
 
@@ -593,12 +587,165 @@ public partial class SdCardOperationsCollaboratorTests
         var clock = new FakeTimeProvider();
         var host = new FakeHost { TimeProvider = clock };
         host.AfterExchangeSetup = _ => clock.Advance(TimeSpan.FromSeconds(1));
-        host.EnqueueResponse("0");
+        host.EnqueueResponse(NoErrorTerminator);
 
         var ops = new SdCardOperations(host);
 
         Assert.Equal(SdCardCrcProtectionResult.Pending, await ops.SetSdCardCrcProtectionAsync(true));
-        Assert.DoesNotContain("send:" + SystemError, host.Calls);
+        Assert.DoesNotContain("send:" + InfoQuery, host.Calls);
+    }
+
+    // ---- #1170: the same verdicts from today's texts and from the error queue alone ----
+
+    /// <summary>
+    /// A device's answers to the CRC change, attached to a <see cref="FakeHost"/>: the set queues
+    /// its refusal (if any) and, on today's firmware, also writes it to the wire as an
+    /// <c>**ERROR</c> line; <c>SYSTem:ERRor?</c> pops the oldest queued entry; the readiness probe
+    /// finds the card ready, in the mode last set, or reports no card the way the firmware does.
+    /// Strict-SCPI firmware (daqifi-nyquist-firmware#1274) prints neither the error line nor the
+    /// "No SD Card Detected" text, and queues <c>-241</c> for a missing card.
+    /// </summary>
+    private sealed class CrcProtectDevice
+    {
+        private readonly FakeHost _host;
+        private readonly bool _volunteersErrorLines;
+        private readonly List<string> _sentThisExchange = new();
+        private bool _crcOn;
+
+        public CrcProtectDevice(FakeHost host, bool volunteersErrorLines, string? setRefusal)
+        {
+            _host = host;
+            _volunteersErrorLines = volunteersErrorLines;
+            SetRefusal = setRefusal;
+            host.AfterSend = command => _sentThisExchange.Add(command);
+            host.Responder = () =>
+            {
+                var commands = _sentThisExchange.ToArray();
+                _sentThisExchange.Clear();
+                return commands.SelectMany(Answer).ToList();
+            };
+        }
+
+        /// <summary>The entry the set queues, e.g. <c>-221,"Settings conflict"</c>; null when it is accepted.</summary>
+        public string? SetRefusal { get; }
+
+        /// <summary>How many readiness probes find no card before one finds it.</summary>
+        public int ProbesWithNoCard { get; set; }
+
+        private IEnumerable<string> Answer(string command)
+        {
+            switch (command)
+            {
+                case ProtectOn:
+                case ProtectOff:
+                    if (SetRefusal == null)
+                    {
+                        _crcOn = command == ProtectOn;
+                        return [];
+                    }
+
+                    return Queue(SetRefusal);
+                case SystemError:
+                    if (_host.QueuedErrors.Count == 0)
+                    {
+                        return [NoErrorTerminator];
+                    }
+
+                    var oldest = _host.QueuedErrors[0];
+                    _host.QueuedErrors.RemoveAt(0);
+                    return [oldest];
+                case SpaceQuery:
+                    if (ProbesWithNoCard > 0)
+                    {
+                        ProbesWithNoCard--;
+                        return _volunteersErrorLines
+                            ? ["Error !! No SD Card Detected", .. Queue(PoppedNoCard)]
+                            : Queue("-241,\"Hardware missing\"");
+                    }
+
+                    return ["7797608448,7798738944"];
+                case InfoQuery:
+                    return [_crcOn ? CardInfoCrcOn : CardInfoCrcOff];
+                default:
+                    return [];
+            }
+        }
+
+        private IEnumerable<string> Queue(string entry)
+        {
+            _host.QueuedErrors.Add(entry);
+            if (!_volunteersErrorLines)
+            {
+                return [];
+            }
+
+            var comma = entry.IndexOf(',', StringComparison.Ordinal);
+            return [$"**ERROR: {entry[..comma]}, {entry[(comma + 1)..]}"];
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SetSdCardCrcProtectionAsync_Accepted_IsAppliedOnceTheCardIsBackInTheRequestedMode(bool volunteersErrorLines)
+    {
+        var host = new FakeHost();
+        _ = new CrcProtectDevice(host, volunteersErrorLines, setRefusal: null) { ProbesWithNoCard = 1 };
+        var ops = new SdCardOperations(host);
+
+        Assert.Equal(SdCardCrcProtectionResult.Applied, await ops.SetSdCardCrcProtectionAsync(true));
+
+        // The probe that found no card took its own entry back off the queue.
+        Assert.Empty(host.QueuedErrors);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SetSdCardCrcProtectionAsync_SettingsConflict_ThrowsBusy_WithOrWithoutTheErrorLine(bool volunteersErrorLines)
+    {
+        // The bug: from the queue alone, -221 read as Applied, and the card check then threw an
+        // SdCardOperationException blaming "something other than this call" (or returned Applied
+        // for a change the device refused, when the card already had that mode).
+        var host = new FakeHost();
+        _ = new CrcProtectDevice(host, volunteersErrorLines, "-221,\"Settings conflict\"");
+        var ops = new SdCardOperations(host);
+
+        var ex = await Assert.ThrowsAsync<SdCardBusyException>(() => ops.SetSdCardCrcProtectionAsync(true));
+
+        Assert.Equal("-221,\"Settings conflict\"", ex.LastScpiError);
+        Assert.Empty(host.QueuedErrors);
+        Assert.DoesNotContain("send:" + SpaceQuery, host.Calls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SetSdCardCrcProtectionAsync_StoredButNotApplied_IsPending_WithOrWithoutTheErrorLine(bool volunteersErrorLines)
+    {
+        var host = new FakeHost();
+        _ = new CrcProtectDevice(host, volunteersErrorLines, "-200,\"Execution error\"");
+        var ops = new SdCardOperations(host);
+
+        Assert.Equal(SdCardCrcProtectionResult.Pending, await ops.SetSdCardCrcProtectionAsync(true));
+
+        Assert.Empty(host.QueuedErrors);
+        Assert.DoesNotContain("send:" + SpaceQuery, host.Calls);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SetSdCardCrcProtectionAsync_UndefinedHeader_ThrowsFeatureNotSupported_WithOrWithoutTheErrorLine(bool volunteersErrorLines)
+    {
+        var host = new FakeHost();
+        _ = new CrcProtectDevice(host, volunteersErrorLines, "-113,\"Undefined header\"");
+        var ops = new SdCardOperations(host);
+
+        var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(() => ops.SetSdCardCrcProtectionAsync(true));
+
+        Assert.Equal(DeviceFeature.SdCardCrcProtection, ex.Feature);
+        Assert.Empty(host.QueuedErrors);
     }
 
     #endregion

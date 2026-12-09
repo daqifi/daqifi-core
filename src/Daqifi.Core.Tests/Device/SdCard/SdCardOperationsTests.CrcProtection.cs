@@ -65,12 +65,12 @@ public partial class SdCardOperationsTests
     {
         var device = NyquistOn("3.9.0");
         // One canned reply serves every exchange: the storage space for the mount, the card's
-        // identity with CRC on for the mode read, and an empty error queue's count for the set.
+        // identity with CRC on for the mode read, and an empty error queue for the drain and the set.
         device.CannedTextResponse = new()
         {
             "7797608448,7798738944",
             "3,\"SD\",\"SC64G\",8.0,305419896,2021-05,1,0",
-            "0",
+            "0,\"No error\"",
         };
         device.Connect();
 
@@ -107,19 +107,20 @@ public partial class SdCardOperationsTests
     }
 
     [Fact]
-    public async Task SetSdCardCrcProtectionAsync_CompetingQueueReaderBetweenCountAndPop_CannotGetIn()
+    public async Task SetSdCardCrcProtectionAsync_CompetingQueueReaderBetweenDrainAndSet_CannotGetIn()
     {
-        // The set reads the error count in one exchange and pops its own -200 in the next. Held
-        // only per exchange, the lock would let another caller drain that -200 and queue its own
-        // error after the count read 1, and the pop would then discard that caller's error. The
-        // device runs the whole change under its operation lock, so the competitor goes after.
+        // The set reads the error queue empty in one exchange and sends PROTect + SYSTem:ERRor? in
+        // the next (#1170). Held only per exchange, the lock would let another caller queue its
+        // own error in between, and the set's SYSTem:ERRor? would pop that error as the set's
+        // verdict. The device runs the whole change under its operation lock, so the competitor
+        // goes after.
         var errorQueue = new Queue<string>();
         var device = new ErrorQueueSdDevice(errorQueue);
         var popReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releasePop = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         device.BeforeExchange = async index =>
         {
-            if (index == 2) // PROTect + ERRor:COUNt?, then the pop
+            if (index == 2) // the drain's SYSTem:ERRor?, then PROTect + SYSTem:ERRor?
             {
                 popReached.SetResult();
                 await releasePop.Task.ConfigureAwait(false);
@@ -142,15 +143,14 @@ public partial class SdCardOperationsTests
         await Task.WhenAll(set, competitor).WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(SdCardCrcProtectionResult.Pending, await set);
-        Assert.Empty(await competitor);                                          // the set's -200 was already gone
+        Assert.Empty(await competitor);                                          // the set popped its own -200
         Assert.Equal(new[] { ErrorQueueSdDevice.CompetingCallersError }, errorQueue); // and the competitor's error survives
     }
 
     /// <summary>
     /// A 3.9.0 Nyquist with a FIFO SCPI error queue, answering the way the bench Nq1 does for a
     /// change it stores but cannot apply yet: <c>PROTect</c> queues a -200 and volunteers it
-    /// inline, <c>SYSTem:ERRor:COUNt?</c> reports the depth without popping, and
-    /// <c>SYSTem:ERRor?</c> pops the oldest entry. Each exchange takes the operation lock, as the
+    /// inline, and <c>SYSTem:ERRor?</c> pops the oldest entry. Each exchange takes the operation lock, as the
     /// real text exchange does (mirrors <c>WifiLinkStatusTests</c>' double).
     /// </summary>
     private sealed class ErrorQueueSdDevice : DaqifiStreamingDevice
@@ -202,8 +202,6 @@ public partial class SdCardOperationsTests
                 case "SYSTem:STORage:SD:PROTect 1":
                     _errorQueue.Enqueue("-200,\"Execution error\"");
                     return new[] { "**ERROR: -200, \"Execution error\"" };
-                case "SYSTem:ERRor:COUNt?":
-                    return new[] { _errorQueue.Count.ToString(CultureInfo.InvariantCulture) };
                 case "SYSTem:ERRor?":
                     return new[] { _errorQueue.Count > 0 ? _errorQueue.Dequeue() : "0,\"No error\"" };
                 case CompetingBadCommand:

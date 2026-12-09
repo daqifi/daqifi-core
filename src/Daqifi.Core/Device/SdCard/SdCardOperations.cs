@@ -1613,12 +1613,16 @@ internal sealed class SdCardOperations
     /// the reason that record's remarks give: a borrow is not always handed back.
     /// </para>
     /// <para>
-    /// The device's answer is read from the reply itself. Both transports write a refusal straight
-    /// to the wire as <c>**ERROR: &lt;code&gt;, ...</c> when the command pushes it, so the error
-    /// line in this exchange belongs to this command. The <c>SYSTem:ERRor:COUNt?</c> sent after it
-    /// is the terminator: its reply proves the device got past the set (which can hold its reply
-    /// for two seconds), and, unlike <c>SYSTem:ERRor?</c>, it reads the error queue without taking
-    /// anything off it. See <see cref="ClearOwnRefusalAsync"/> for what happens to a refusal.
+    /// The device's answer is read from its error queue (issue #1170): strict-SCPI firmware
+    /// (daqifi-nyquist-firmware#1274) stops printing the <c>**ERROR</c> line, and the queue is then
+    /// the only place a refusal shows up. The whole call runs under the device's exclusive
+    /// operation lock. Inside it the queue is read to "No error" first, and the set goes out
+    /// followed by <c>SYSTem:ERRor?</c>, so the entry that query pops is the set's own, and popping
+    /// it leaves the queue clean. Its reply also proves the device got past the set, which can
+    /// hold its reply for two seconds. When the read before the set did not reach "No error", a
+    /// refusal in the queue reply may be an older entry and is not held against the set
+    /// (<see cref="ErrorQueueVerdict.ReadAfterDrain"/>): the volunteered line, while firmware
+    /// still prints one, decides then.
     /// </para>
     /// <para>
     /// Calls run one at a time (<see cref="_sdProtectGate"/>), set and confirmation together, and
@@ -1627,39 +1631,31 @@ internal sealed class SdCardOperations
     /// the end of the call no log start can claim the bus.
     /// </para>
     /// <para>
-    /// Bound to the connection that is up when it is called (#1151): once that connection is
-    /// replaced it ends with <see cref="DeviceNotConnectedException"/> and sends the replacement
-    /// board nothing.
+    /// Bound to the connection that is up when it is called (#1151), before it waits for the
+    /// lock: once that connection is replaced, even while the call is queued behind another
+    /// operation, it ends with <see cref="DeviceNotConnectedException"/> and sends the replacement
+    /// board nothing (Codex review on #1167).
     /// </para>
     /// </remarks>
     internal async Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionAsync(bool enabled, CancellationToken cancellationToken = default)
     {
         using var connection = BindToConnection(cancellationToken);
-        try
-        {
-            return await SetSdCardCrcProtectionCoreAsync(enabled, connection, connection.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
-        {
-            throw connection.Lost(ex);
-        }
-    }
+        _host.EnsureConnected();
+        _host.EnsureSupported(DeviceFeature.SdCardCrcProtection);
 
-    /// <summary>
-    /// <see cref="SetSdCardCrcProtectionAsync"/> under the device's exclusive operation lock (see
-    /// <see cref="ClearOwnRefusalAsync"/> for why), bound to the connection that is up when it is
-    /// called, before it waits for that lock: a call queued behind another operation across a
-    /// reconnect ends with <see cref="DeviceNotConnectedException"/> and sends the replacement
-    /// board nothing (Codex review on #1167).
-    /// </summary>
-    internal async Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionExclusiveAsync(bool enabled, CancellationToken cancellationToken = default)
-    {
-        using var connection = BindToConnection(cancellationToken);
+        // The device takes this only with SD storage off and idle. A log this object is running
+        // has SD storage on, and turning it off to make room would end the recording, so refuse
+        // without sending anything — the answer every other SD operation gives during a log.
+        if (IsBusHeldByLog())
+        {
+            throw new SdCardBusyException(Array.Empty<string>());
+        }
+
         SdCardCrcProtectionResult result = default;
         try
         {
             await _host.RunExclusiveAsync(
-                async _ => result = await SetSdCardCrcProtectionCoreAsync(enabled, connection, connection.Token).ConfigureAwait(false),
+                async _ => result = await SetSdCardCrcProtectionCoreAsync(enabled, connection).ConfigureAwait(false),
                 connection.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
@@ -1672,23 +1668,11 @@ internal sealed class SdCardOperations
 
     /// <summary>
     /// <see cref="SetSdCardCrcProtectionAsync"/> inside the exclusive lock, bound to
-    /// <paramref name="connection"/>; <paramref name="cancellationToken"/> is its token.
+    /// <paramref name="connection"/>, whose token every wait uses.
     /// </summary>
-    private async Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionCoreAsync(
-        bool enabled, SdOperationConnection connection, CancellationToken cancellationToken)
+    private async Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionCoreAsync(bool enabled, SdOperationConnection connection)
     {
-        _host.EnsureConnected();
-        _host.EnsureSupported(DeviceFeature.SdCardCrcProtection);
-
-        // The device takes this only with SD storage off and idle. A log this object is running
-        // has SD storage on, and turning it off to make room would end the recording, so refuse
-        // without sending anything — the answer every other SD operation gives during a log.
-        if (IsBusHeldByLog())
-        {
-            throw new SdCardBusyException(Array.Empty<string>());
-        }
-
-        await _sdProtectGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _sdProtectGate.WaitAsync(connection.Token).ConfigureAwait(false);
 
         try
         {
@@ -1710,18 +1694,20 @@ internal sealed class SdCardOperations
 
             try
             {
+                // Read to "No error" first, so the entry the set's SYSTem:ERRor? pops is its own.
+                var queueWasEmpty = await ReadErrorQueueAsync(connection.EnsureCurrent, connection.Token).ConfigureAwait(false)
+                    is { ReachedEmpty: true };
+
                 var lines = await _host.ExecuteTextCommandAsync(
                     () =>
                     {
                         connection.Send(ScpiMessageProducer.SetSdCrcProtection(enabled));
-                        connection.Send(ScpiMessageProducer.GetSystemErrorCount);
+                        connection.Send(ScpiMessageProducer.GetSystemError);
                     },
                     responseTimeout: SdProtectResponseTimeout,
                     cancellationToken: connection.Token).ConfigureAwait(false);
 
-                await ClearOwnRefusalAsync(connection, lines).ConfigureAwait(false);
-
-                var result = ClassifySdCrcProtectionReply(lines);
+                var result = ClassifySdCrcProtectionReply(lines, queueWasEmpty);
                 if (result == SdCardCrcProtectionResult.Applied)
                 {
                     result = await WaitForCardInModeAsync(connection, enabled).ConfigureAwait(false);
@@ -1732,10 +1718,6 @@ internal sealed class SdCardOperations
                 // so no outcome is reported for it (Codex review on #1167).
                 connection.EnsureCurrent();
                 return result;
-            }
-            catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
-            {
-                throw connection.Lost(ex);
             }
             finally
             {
@@ -1790,11 +1772,13 @@ internal sealed class SdCardOperations
         while (true)
         {
             // Every poll is for the board the change went to: none reaches a replacement (#1151).
+            // The SYSTem:ERRor? after it takes a missing card's error back off the queue: the set
+            // left the queue empty, and this runs in the same exclusive section.
             var lines = await _host.ExecuteTextCommandAsync(
                 () =>
                 {
                     connection.Send(ScpiMessageProducer.GetSdSpace);
-                    connection.Send(ScpiMessageProducer.GetSystemErrorCount);
+                    connection.Send(ScpiMessageProducer.GetSystemError);
                 },
                 responseTimeout: TimeSpan.FromSeconds(3),
                 cancellationToken: connection.Token).ConfigureAwait(false);
@@ -1819,10 +1803,6 @@ internal sealed class SdCardOperations
 
                 // An unreadable identity line proves nothing either way; try again in the budget.
             }
-            else
-            {
-                await ClearOwnRefusalAsync(connection, lines).ConfigureAwait(false);
-            }
 
             // No delay between attempts: each exchange already waits out its own completion
             // window, which paces this at a couple of attempts a second.
@@ -1831,58 +1811,6 @@ internal sealed class SdCardOperations
                 return SdCardCrcProtectionResult.Pending;
             }
         }
-    }
-
-    /// <summary>
-    /// Takes the refusal an exchange of <see cref="SetSdCardCrcProtectionAsync"/> just caused back
-    /// off the device's error queue, but only when nothing else is queued.
-    /// </summary>
-    /// <remarks>
-    /// The queue is first-in first-out, and <c>SYSTem:ERRor?</c> pops the OLDEST entry, so with
-    /// anything older queued it would discard that entry and leave this one behind. The exchange's
-    /// <c>SYSTem:ERRor:COUNt?</c> terminator says how many entries there are: exactly one, with
-    /// this exchange's own <c>**ERROR</c> line in the reply, can only be that refusal. With older
-    /// entries everything is left in place, in order, for whoever reads the queue; the connect
-    /// handshake drains it.
-    /// <para>
-    /// The count proves ownership only if nothing else reads or adds to the queue between the
-    /// exchange that read it and the pop, which are separate exchanges. <see cref="DaqifiStreamingDevice"/>
-    /// runs the whole of <see cref="SetSdCardCrcProtectionAsync"/> under its exclusive operation
-    /// lock for that reason, as it does the WiFi link-state read.
-    /// </para>
-    /// </remarks>
-    private async Task ClearOwnRefusalAsync(SdOperationConnection connection, IReadOnlyList<string> lines)
-    {
-        if (ScpiResponseClassifier.GetLastScpiErrorLine(lines) == null
-            || !TryReadErrorCount(lines, out var queued)
-            || queued != 1)
-        {
-            return;
-        }
-
-        // The count was read on this connection; a replacement's queue is not this call's to pop.
-        await _host.ExecuteTextCommandAsync(
-            () => connection.Send(ScpiMessageProducer.GetSystemError),
-            cancellationToken: connection.Token).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Reads the <c>SYSTem:ERRor:COUNt?</c> reply: the last line that is a bare non-negative
-    /// integer. Nothing else the exchanges here can produce has that shape (the storage-space
-    /// reply has a comma, error lines have text).
-    /// </summary>
-    private static bool TryReadErrorCount(IReadOnlyList<string> lines, out int count)
-    {
-        for (var i = lines.Count - 1; i >= 0; i--)
-        {
-            if (int.TryParse(lines[i].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out count))
-            {
-                return true;
-            }
-        }
-
-        count = 0;
-        return false;
     }
 
     /// <summary>
@@ -1920,23 +1848,34 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// Turns the reply to <c>SYSTem:STORage:SD:PROTect n</c> + <c>SYSTem:ERRor:COUNt?</c> into the
+    /// Turns the reply to <c>SYSTem:STORage:SD:PROTect n</c> + <c>SYSTem:ERRor?</c> into the
     /// documented outcome of <see cref="SetSdCardCrcProtectionAsync"/>.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// The codes are the ones <c>SCPI_StorageSDProtectSet</c> pushes at firmware v3.9.0:
     /// <c>-221</c> when SD storage is on or busy (the value is not stored), and <c>-200</c> when
     /// the value is stored but the driver has not applied it within the firmware's two-second
     /// wait, because the SD task is not running. <c>-113</c> is firmware that does not know the
     /// command at all, which the version gate should already have kept from being sent.
+    /// </para>
+    /// <para>
+    /// The verdict is the queue reply's (issue #1170), the same on firmware that volunteers an
+    /// <c>**ERROR</c> line and on strict-SCPI firmware that does not. A queue reply that cannot be
+    /// pinned on the set, because the read before it stopped early, still proves the device got
+    /// past the set, so with no volunteered refusal beside it the change counts as accepted, and
+    /// the card-mode check that follows catches a change that did not take.
+    /// </para>
     /// </remarks>
-    private SdCardCrcProtectionResult ClassifySdCrcProtectionReply(IReadOnlyList<string> lines)
+    /// <param name="lines">Every line the exchange returned.</param>
+    /// <param name="queueWasEmpty">Whether the queue was read to "No error" just before the set.</param>
+    private SdCardCrcProtectionResult ClassifySdCrcProtectionReply(IReadOnlyList<string> lines, bool queueWasEmpty)
     {
-        var refusal = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
+        var verdict = ErrorQueueVerdict.ReadAfterDrain(lines, queueWasEmpty);
 
-        if (refusal == null)
+        if (!verdict.Answered)
         {
-            if (TryReadErrorCount(lines, out _))
+            if (lines.Any(ScpiResponseClassifier.IsSystemErrorReplyLine))
             {
                 return SdCardCrcProtectionResult.Applied;
             }
@@ -1946,17 +1885,19 @@ internal sealed class SdCardOperations
                 lines);
         }
 
-        if (ScpiResponseClassifier.TryExtractErrorCode(refusal, out var code))
+        if (verdict.ErrorLine is not { } refusal)
         {
-            switch (code)
-            {
-                case ScpiErrorCodeExecutionError:
-                    return SdCardCrcProtectionResult.Pending;
-                case ScpiErrorCodeSettingsConflict:
-                    throw new SdCardBusyException(lines, refusal);
-                case ScpiErrorCodeUndefinedHeader:
-                    throw _host.CreateFeatureNotSupportedException(DeviceFeature.SdCardCrcProtection, lines);
-            }
+            return SdCardCrcProtectionResult.Applied;
+        }
+
+        switch (verdict.ErrorCode)
+        {
+            case ScpiErrorCodeExecutionError:
+                return SdCardCrcProtectionResult.Pending;
+            case ScpiErrorCodeSettingsConflict:
+                throw new SdCardBusyException(lines, refusal);
+            case ScpiErrorCodeUndefinedHeader:
+                throw _host.CreateFeatureNotSupportedException(DeviceFeature.SdCardCrcProtection, lines);
         }
 
         throw new SdCardOperationException(
@@ -2986,6 +2927,8 @@ internal sealed class SdCardOperations
 
                 try
                 {
+                    var emptyRetries = 0;
+                    var noCardRechecks = 0;
                     for (var attempt = 0; ; attempt++)
                     {
                         try
@@ -2996,9 +2939,32 @@ internal sealed class SdCardOperations
                         // The same one retry as below v3.9.0 (#264), but in a capture of its own,
                         // because the queue can only be read between captures. The read gives the
                         // retry its own clean queue: the first attempt's error is not its answer.
-                        catch (SdCardEmptyTransferException) when (attempt < SD_LIST_MAX_RETRIES)
+                        catch (SdCardEmptyTransferException) when (emptyRetries < SD_LIST_MAX_RETRIES)
                         {
+                            emptyRetries++;
                             boundaryConfirmed = await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, token).ConfigureAwait(false);
+                        }
+                        // A reply that never started: strict-SCPI firmware answers a GET with no
+                        // card by sending nothing at all and queuing -241 (issue #1171). The queue
+                        // says so; a no-card answer there goes through the same recheck schedule
+                        // as today's in-band answer (#1077), each recheck in a capture of its own.
+                        // Anything else leaves the stall standing.
+                        catch (SdCardTransferStalledException stall) when (
+                            stall is { Reason: SdCardTransferStallReason.NoDataReceived, BytesReceived: 0 })
+                        {
+                            try
+                            {
+                                await ThrowIfSdGetOpenFailedAsync(fileName, boundaryConfirmed, EnsureOnStartingConnection, token).ConfigureAwait(false);
+                            }
+                            catch (SdCardNotPresentException) when (noCardRechecks < SD_NO_CARD_MAX_RECHECKS)
+                            {
+                                noCardRechecks++;
+                                await Task.Delay(SdNoCardRecheckDelay * noCardRechecks, Clock, token).ConfigureAwait(false);
+                                boundaryConfirmed = await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, token).ConfigureAwait(false);
+                                continue;
+                            }
+
+                            throw;
                         }
                     }
                 }
@@ -3057,10 +3023,16 @@ internal sealed class SdCardOperations
                     // also never surfaces silence at all — ReadAsync ignores the receive
                     // timeout — so the inactivity window is the only thing standing between a
                     // device that stopped answering and the full 30-minute budget (#327).
+                    // On v3.9.0+ a reply that never starts is ended early, so the caller can read
+                    // the error queue for the reason: strict-SCPI firmware answers a GET with no
+                    // card by sending nothing and queuing -241 (issue #1171).
                     var receiver = new SdCardFileReceiver(
                         stream,
                         zeroLengthReadMeansClosed: !_host.IsUsbConnection,
-                        idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout);
+                        idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout)
+                    {
+                        FirstByteTimeout = readsOpenFailure ? _host.SdGetFirstByteTimeout : null,
+                    };
                     var listedFileSizeBytes = TryGetListedFileSize(fileName);
                     long bytesReceived;
                     var retries = 0;
@@ -3233,6 +3205,7 @@ internal sealed class SdCardOperations
     /// </remarks>
     /// <exception cref="SdCardFileNotFoundException">The device reported -256 or -257.</exception>
     /// <exception cref="SdCardFilesystemException">The device reported -250.</exception>
+    /// <exception cref="SdCardNotPresentException">The device reported -241, no card (issue #1171).</exception>
     private async Task ThrowIfSdGetOpenFailedAsync(
         string fileName, bool boundaryConfirmed, Action beforeEachQuery, CancellationToken cancellationToken)
     {
@@ -3407,8 +3380,12 @@ internal sealed class SdCardOperations
     /// open failure at the latest command boundary. Entries with other codes are not about this
     /// file and do not change the answer. They are still carried in the exception's
     /// <see cref="DaqifiDeviceException.RawDeviceResponse"/>.
+    /// <para>
+    /// <see cref="ScpiErrorCodeHardwareMissing"/> is no card: strict-SCPI firmware queues it in
+    /// place of today's "No SD Card Detected" text (issue #1171).
+    /// </para>
     /// </remarks>
-    internal static SdCardFilesystemException? ClassifySdGetOpenFailure(
+    internal static SdCardOperationException? ClassifySdGetOpenFailure(
         string fileName, IReadOnlyList<string> queuedErrors)
     {
         for (var i = queuedErrors.Count - 1; i >= 0; i--)
@@ -3426,6 +3403,8 @@ internal sealed class SdCardOperations
                     return new SdCardFileNotFoundException(fileName, code, queuedErrors, entry);
                 case ScpiMassStorageError:
                     return new SdCardFilesystemException(queuedErrors, entry, entry);
+                case ScpiErrorCodeHardwareMissing:
+                    return new SdCardNotPresentException(queuedErrors, entry);
             }
         }
 
