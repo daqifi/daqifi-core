@@ -64,6 +64,8 @@ public sealed class SdCardLogSampleSource : ISampleSource
     private readonly IAsyncEnumerable<SdCardLogEntry> _samples;
     private readonly List<ChannelDescriptor> _channels;
     private readonly string[] _analogKeys;
+    private readonly int[] _columnChannels;
+    private readonly Dictionary<int, string[]> _keysByChannel;
     private readonly string _digitalKey;
 
     /// <summary>
@@ -116,10 +118,19 @@ public sealed class SdCardLogSampleSource : ISampleSource
     /// </para>
     /// <para>
     /// A column past the end of the list is named by its position, as the parse scales it
-    /// (<see cref="SdCardParseOptions.AnalogChannelNumbers"/>). Column names must be unique, so a
-    /// column whose number is negative, or is already the name of another column, is named after
-    /// the lowest channel number no column has. For example the list <c>[5]</c> over three columns
-    /// gives <c>AI5</c>, <c>AI1</c> and <c>AI2</c>.
+    /// (<see cref="SdCardParseOptions.AnalogChannelNumbers"/>). A column is never named after a
+    /// channel no value came from. Column names must be unique, so the second column of one channel
+    /// gets a number after its name, as <see cref="LiveStreamSampleSource"/> does: the list
+    /// <c>[1]</c> over two columns gives <c>AI1</c> and <c>AI1 2</c>, because the parse scaled both
+    /// values as AI1.
+    /// </para>
+    /// <para>
+    /// Each value is written to the column of the channel its entry names
+    /// (<see cref="SdCardLogEntry.AnalogChannelNumbers"/>), not to the column at its position. A
+    /// JSON log names the channels reading by reading, and a later reading can list them in a
+    /// different order than the first one did. A value whose channel has no column is left out and
+    /// counted in <see cref="UnmappedAnalogValueCount"/>. An entry that names no channels is
+    /// written by position.
     /// </para>
     /// </remarks>
     /// <param name="samples">
@@ -172,13 +183,33 @@ public sealed class SdCardLogSampleSource : ISampleSource
         AnalogChannelCount = analogChannelCount;
         _channels = new List<ChannelDescriptor>(analogChannelCount + 1);
         _analogKeys = new string[analogChannelCount];
-        var numbers = AnalogColumnNumbers(analogChannelCount, analogChannelNumbers);
+        _columnChannels = new int[analogChannelCount];
+        var keysByChannel = new Dictionary<int, List<string>>();
+        var takenNames = new HashSet<string>(StringComparer.Ordinal);
 
         for (var i = 0; i < analogChannelCount; i++)
         {
-            var descriptor = new ChannelDescriptor(name, serial, $"AI{numbers[i]}", ChannelType.Analog);
+            // The parse's own rule: the listed number, or the position past the end of the list.
+            var number = analogChannelNumbers != null && i < analogChannelNumbers.Count ? analogChannelNumbers[i] : i;
+            var channelName = UniqueName($"AI{number}", takenNames);
+            var descriptor = new ChannelDescriptor(name, serial, channelName, ChannelType.Analog);
             _channels.Add(descriptor);
             _analogKeys[i] = descriptor.Key;
+            _columnChannels[i] = number;
+
+            if (!keysByChannel.TryGetValue(number, out var keys))
+            {
+                keys = [];
+                keysByChannel.Add(number, keys);
+            }
+
+            keys.Add(descriptor.Key);
+        }
+
+        _keysByChannel = new Dictionary<int, string[]>(keysByChannel.Count);
+        foreach (var (number, keys) in keysByChannel)
+        {
+            _keysByChannel.Add(number, keys.ToArray());
         }
 
         var digital = new ChannelDescriptor(name, serial, DigitalChannelName, ChannelType.Digital);
@@ -300,6 +331,7 @@ public sealed class SdCardLogSampleSource : ISampleSource
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         long? previousTicks = null;
+        Dictionary<int, int>? occurrences = null;
 
         await foreach (var entry in _samples.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
@@ -330,10 +362,36 @@ public sealed class SdCardLogSampleSource : ISampleSource
                 DroppedAnalogColumns = overflow;
             }
 
-            var mapped = Math.Min(values.Count, _analogKeys.Length);
-            for (var i = 0; i < mapped; i++)
+            var numbers = entry.AnalogChannelNumbers;
+            if (numbers == null || numbers.Count != values.Count || MatchesColumnOrder(numbers))
             {
-                yield return stamp with { ChannelKey = _analogKeys[i], Value = values[i] };
+                var mapped = Math.Min(values.Count, _analogKeys.Length);
+                for (var i = 0; i < mapped; i++)
+                {
+                    yield return stamp with { ChannelKey = _analogKeys[i], Value = values[i] };
+                }
+            }
+            else
+            {
+                // The entry lists its channels in another order than the columns, so each value
+                // goes to the column of its own channel. The n-th value of one channel goes to the
+                // n-th column of that channel, which is how the columns were named.
+                occurrences ??= new Dictionary<int, int>();
+                occurrences.Clear();
+                for (var i = 0; i < values.Count; i++)
+                {
+                    occurrences.TryGetValue(numbers[i], out var seen);
+                    occurrences[numbers[i]] = seen + 1;
+
+                    if (_keysByChannel.TryGetValue(numbers[i], out var keys) && seen < keys.Length)
+                    {
+                        yield return stamp with { ChannelKey = keys[seen], Value = values[i] };
+                    }
+                    else
+                    {
+                        UnmappedAnalogValueCount++;
+                    }
+                }
             }
 
             yield return stamp;
@@ -341,50 +399,53 @@ public sealed class SdCardLogSampleSource : ISampleSource
     }
 
     /// <summary>
-    /// Gets the channel number each analog column is named after: the listed number, or the
-    /// column's position past the end of the list, made unique as the constructor documents.
+    /// Gets the number of analog values left out because their entry names a channel that no
+    /// column carries.
     /// </summary>
-    private static int[] AnalogColumnNumbers(int columnCount, IReadOnlyList<int>? listed)
+    /// <remarks>
+    /// The columns are fixed before the log is read, from the channel numbers the source was built
+    /// with. A JSON log names the channels of every reading, so a later reading can name a channel
+    /// the first one did not. Such a value is not written to another channel's column. Non-zero
+    /// means the CSV is missing readings the log holds. An entry with more values than there are
+    /// columns counts here for each value it could not place, and also in
+    /// <see cref="DroppedAnalogColumns"/>.
+    /// </remarks>
+    public long UnmappedAnalogValueCount { get; private set; }
+
+    /// <summary>
+    /// Gets whether value <c>i</c> of an entry with these channel numbers belongs in column
+    /// <c>i</c>, for every value the columns can hold.
+    /// </summary>
+    private bool MatchesColumnOrder(IReadOnlyList<int> numbers)
     {
-        var numbers = new int[columnCount];
-        var taken = new HashSet<int>();
-        var named = new bool[columnCount];
-
-        // Listed numbers first, so a column past the end of the list cannot take the name of a
-        // listed channel that comes after it.
-        var listedCount = Math.Min(columnCount, listed?.Count ?? 0);
-        for (var i = 0; i < listedCount; i++)
+        if (numbers.Count > _columnChannels.Length)
         {
-            if (listed![i] >= 0 && taken.Add(listed[i]))
+            return false;
+        }
+
+        for (var i = 0; i < numbers.Count; i++)
+        {
+            if (numbers[i] != _columnChannels[i])
             {
-                numbers[i] = listed[i];
-                named[i] = true;
+                return false;
             }
         }
 
-        var lowestFree = 0;
-        for (var i = 0; i < columnCount; i++)
+        return true;
+    }
+
+    /// <summary>
+    /// Gets <paramref name="name"/>, or the name followed by the lowest number from 2 up that no
+    /// column has, and records it as taken.
+    /// </summary>
+    private static string UniqueName(string name, HashSet<string> taken)
+    {
+        var unique = name;
+        for (var suffix = 2; !taken.Add(unique); suffix++)
         {
-            if (named[i])
-            {
-                continue;
-            }
-
-            var preferred = i < listedCount ? -1 : i;
-            if (preferred < 0 || !taken.Add(preferred))
-            {
-                while (taken.Contains(lowestFree))
-                {
-                    lowestFree++;
-                }
-
-                preferred = lowestFree;
-                taken.Add(preferred);
-            }
-
-            numbers[i] = preferred;
+            unique = $"{name} {suffix}";
         }
 
-        return numbers;
+        return unique;
     }
 }

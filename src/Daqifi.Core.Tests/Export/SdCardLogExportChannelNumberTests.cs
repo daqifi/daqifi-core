@@ -91,20 +91,21 @@ public class SdCardLogExportChannelNumberTests
     }
 
     [Fact]
-    public void ColumnPastTheEnd_WhosePositionIsAListedChannel_TakesTheLowestFreeNumber()
+    public void ColumnPastTheEnd_WhosePositionIsAListedChannel_IsThatChannelsSecondColumn()
     {
-        // [5] over eight columns: position 5 is AI5 already, so that column becomes AI0.
+        // [5] over eight columns: the parse scales a sixth value as AI5, so its column is "AI5 2".
+        // No column is named after a channel no value came from.
         var source = Source(columns: 8, numbers: [5]);
 
-        Assert.Equal(new[] { "AI5", "AI1", "AI2", "AI3", "AI4", "AI0", "AI6", "AI7", "DIO" }, Names(source));
+        Assert.Equal(new[] { "AI5", "AI1", "AI2", "AI3", "AI4", "AI5 2", "AI6", "AI7", "DIO" }, Names(source));
     }
 
     [Fact]
-    public void RepeatedOrNegativeListedNumber_TakesTheLowestFreeNumber_SoEveryKeyIsUnique()
+    public void RepeatedListedNumber_GetsASecondColumnOfThatChannel_SoEveryKeyIsUnique()
     {
-        var source = Source(columns: 4, numbers: [3, 3, -1, 0]);
+        var source = Source(columns: 3, numbers: [3, 3, 0]);
 
-        Assert.Equal(new[] { "AI3", "AI1", "AI2", "AI0", "DIO" }, Names(source));
+        Assert.Equal(new[] { "AI3", "AI3 2", "AI0", "DIO" }, Names(source));
         Assert.Equal(source.Channels.Count, source.Channels.Select(c => c.Key).Distinct().Count());
     }
 
@@ -129,6 +130,83 @@ public class SdCardLogExportChannelNumberTests
     }
 
     [Fact]
+    public async Task Bin_TwoValuesWithOneChannelNamed_NamesNoInventedChannel()
+    {
+        // The parse scales [100, 200] with AnalogChannelNumbers = [1] as AI1 and AI1 (the second
+        // by position). The export must not claim either value came from AI0.
+        using var stream = new SdCardTestFileBuilder()
+            .AddMessage(SdCardTestFileBuilder.CreateStatusMessage(analogPortNum: 2, timestampFreq: 1000, serialNumber: 42))
+            .AddMessage(SdCardTestFileBuilder.CreateStreamMessage(1000, analogIntValues: [100, 200]))
+            .Build();
+
+        var session = await new SdCardFileParser().ParseAsync(
+            stream, "log.bin", new SdCardParseOptions { AnalogChannelNumbers = [1] });
+        var source = session.AsSampleSource();
+
+        Assert.Equal(new[] { "AI1", "AI1 2", "DIO" }, Names(source));
+
+        var rows = await Collect(source);
+        Assert.Equal(100.0, rows.Single(r => r.ChannelKey == "DAQiFi Device:42:AI1").Value);
+        Assert.Equal(200.0, rows.Single(r => r.ChannelKey == "DAQiFi Device:42:AI1 2").Value);
+        Assert.DoesNotContain(rows, r => r.ChannelKey.EndsWith(":AI0", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Json_LaterReadingInAnotherOrder_WritesEachValueToItsOwnChannel()
+    {
+        // The first reading lists AI1 then AI0, so the columns are AI1, AI0. The second lists AI0
+        // then AI1; writing it by position would swap the two pins.
+        using var stream = Text(
+            "{\"ts\":1000,\"ai\":[{\"ch\":1,\"val\":10},{\"ch\":0,\"val\":20}]}",
+            "{\"ts\":1010,\"ai\":[{\"ch\":0,\"val\":30},{\"ch\":1,\"val\":40}]}");
+
+        var session = await new SdCardJsonFileParser().ParseAsync(stream, "log.json");
+        var source = session.AsSampleSource();
+
+        Assert.Equal(new[] { "AI1", "AI0", "DIO" }, Names(source));
+
+        var analog = (await Collect(source))
+            .Where(r => !r.ChannelKey.EndsWith(":DIO", StringComparison.Ordinal))
+            .Select(r => (r.ChannelKey[(r.ChannelKey.LastIndexOf(':') + 1)..], r.Value))
+            .ToArray();
+        Assert.Equal(new[] { ("AI1", 10.0), ("AI0", 20.0), ("AI0", 30.0), ("AI1", 40.0) }, analog);
+        Assert.Equal(0, source.UnmappedAnalogValueCount);
+    }
+
+    [Fact]
+    public async Task EntryNamingAChannelWithNoColumn_IsLeftOutAndCounted()
+    {
+        var source = Source(
+            columns: 2,
+            numbers: [1, 0],
+            EntryWith([0, 4], 0, 30.0, 40.0));
+
+        var rows = await Collect(source);
+
+        Assert.Equal(
+            new[] { ("DAQiFi Device:SN:AI0", 30.0), ("DAQiFi Device:SN:DIO", 0.0) },
+            rows.Select(r => (r.ChannelKey, r.Value)).ToArray());
+        Assert.Equal(1, source.UnmappedAnalogValueCount);
+    }
+
+    [Fact]
+    public async Task EntryWithARepeatedChannel_FillsThatChannelsColumnsInOrder()
+    {
+        var source = Source(columns: 3, numbers: [1, 1, 0], EntryWith([0, 1, 1], 0, 5.0, 6.0, 7.0));
+
+        var rows = await Collect(source);
+
+        Assert.Equal(
+            new[]
+            {
+                ("DAQiFi Device:SN:AI0", 5.0), ("DAQiFi Device:SN:AI1", 6.0), ("DAQiFi Device:SN:AI1 2", 7.0),
+                ("DAQiFi Device:SN:DIO", 0.0),
+            },
+            rows.Select(r => (r.ChannelKey, r.Value)).ToArray());
+        Assert.Equal(0, source.UnmappedAnalogValueCount);
+    }
+
+    [Fact]
     public async Task AveragedExport_WithRepeatedListedNumbers_DoesNotThrow()
     {
         // The averaged export builds a dictionary of channel keys, so two columns with one key
@@ -139,11 +217,21 @@ public class SdCardLogExportChannelNumberTests
         await new CsvExporter().ExportAsync(
             source, writer, new CsvExportOptions { AverageWindow = 6 });
 
-        Assert.Contains("DAQiFi Device:SN:AI2", writer.ToString(), StringComparison.Ordinal);
-        Assert.Contains("DAQiFi Device:SN:AI0", writer.ToString(), StringComparison.Ordinal);
+        Assert.Contains("DAQiFi Device:SN:AI2,", writer.ToString(), StringComparison.Ordinal);
+        Assert.Contains("DAQiFi Device:SN:AI2 2", writer.ToString(), StringComparison.Ordinal);
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────
+
+    private static SdCardLogEntry EntryWith(int[] channelNumbers, int secondsFromT0, params double[] analog) =>
+        new()
+        {
+            Timestamp = T0.AddSeconds(secondsFromT0),
+            AnalogValues = analog,
+            AnalogChannelNumbers = channelNumbers,
+            DigitalData = 0,
+            AnalogTimestamps = null
+        };
 
     private static SdCardLogSampleSource Source(int columns, int[] numbers, params SdCardLogEntry[] entries) =>
         new(Entries(entries), columns, deviceName: null, "SN", numbers);
