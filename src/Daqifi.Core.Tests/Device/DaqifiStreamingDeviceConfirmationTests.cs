@@ -576,27 +576,49 @@ public class DaqifiStreamingDeviceConfirmationTests
 
     #region Reboot
 
-    [Fact]
-    public async Task Reboot_Acknowledged_IsConfirmedAndDisconnects()
+    // Issue #1169: the verdict is the error queue's, so each case runs against today's firmware,
+    // which prints "System reset initiated" and volunteers **ERROR lines, and against strict SCPI
+    // (daqifi-nyquist-firmware#1274), which prints neither. Both must give the same result.
+    private const string NoError = "0,\"No error\"";
+
+    /// <summary><c>true</c> for today's firmware texts, <c>false</c> for the queue reply only.</summary>
+    public static TheoryData<bool> Firmwares => new() { true, false };
+
+    /// <summary>
+    /// Scripts the drain ahead of the reboot (an empty queue), then the reboot exchange's reply.
+    /// </summary>
+    private static void ScriptReboot(ScriptedDevice device, params string[] rebootReply)
+    {
+        device.Replies.Enqueue([NoError]);
+        device.Replies.Enqueue(rebootReply);
+    }
+
+    private static string[] AcceptedReply(bool todaysTexts) =>
+        todaysTexts ? [RebootAcknowledgement] : [];
+
+    [Theory]
+    [MemberData(nameof(Firmwares))]
+    public async Task Reboot_Accepted_CompletesAndDisconnects(bool todaysTexts)
     {
         var device = ConnectedDevice();
-        device.Replies.Enqueue([RebootAcknowledgement]);
+        ScriptReboot(device, AcceptedReply(todaysTexts));
 
         await device.RebootAsync();
 
-        Assert.Equal([Reboot, ErrorQuery], device.Sent);
+        Assert.Equal([ErrorQuery, Reboot, ErrorQuery], device.Sent);
         Assert.False(device.IsConnected);
     }
 
-    [Fact]
-    public async Task Reboot_WhileStreaming_StopsFirst()
+    [Theory]
+    [MemberData(nameof(Firmwares))]
+    public async Task Reboot_WhileStreaming_StopsFirst(bool todaysTexts)
     {
         var device = StreamingDevice();
-        device.Replies.Enqueue([RebootAcknowledgement]);
+        ScriptReboot(device, AcceptedReply(todaysTexts));
 
         await device.RebootAsync();
 
-        Assert.Equal([Stop, Reboot, ErrorQuery], device.Sent);
+        Assert.Equal([Stop, ErrorQuery, Reboot, ErrorQuery], device.Sent);
         Assert.False(device.IsStreaming);
         Assert.False(device.IsConnected);
     }
@@ -605,30 +627,52 @@ public class DaqifiStreamingDeviceConfirmationTests
     public async Task Reboot_AcknowledgementBehindStrayBytes_IsStillRead()
     {
         var device = ConnectedDevice();
-        device.Replies.Enqueue(["\b\u0012\u0002" + RebootAcknowledgement]);
+        ScriptReboot(device, "\b\u0012\u0002" + RebootAcknowledgement);
 
         await device.RebootAsync();
 
         Assert.False(device.IsConnected);
     }
 
-    [Fact]
-    public async Task Reboot_Refused_ThrowsTheDevicesCodeAndStaysConnected()
+    [Theory]
+    [MemberData(nameof(Firmwares))]
+    public async Task Reboot_Refused_ThrowsTheDevicesCodeAndStaysConnected(bool todaysTexts)
     {
         var device = ConnectedDevice();
-        device.Replies.Enqueue(["**ERROR: -113, \"Undefined header\"", "-113,\"Undefined header\""]);
+        ScriptReboot(device, todaysTexts
+            ? ["**ERROR: -113, \"Undefined header\"", "-113,\"Undefined header\""]
+            : ["-113,\"Undefined header\""]);
 
         var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.RebootAsync());
 
+        Assert.Equal(Reboot, failure.Command);
         Assert.Equal(-113, failure.ErrorCode);
         Assert.True(device.IsConnected);
     }
 
     [Fact]
-    public async Task Reboot_DeviceAnswersTheQueryBehindIt_DidNotReboot()
+    public async Task Reboot_AnswersNoError_DidNotReboot()
     {
-        // The entry may be an older command's, so its code is not reported as this one's.
+        // Both firmwares answer a clean queue the same way.
         var device = ConnectedDevice();
+        ScriptReboot(device, NoError);
+
+        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.RebootAsync());
+
+        Assert.Null(failure.ErrorCode);
+        Assert.Equal([NoError], failure.RawDeviceResponse);
+        Assert.Contains("instead of restarting", failure.Message, StringComparison.Ordinal);
+        Assert.True(device.IsConnected);
+    }
+
+    [Fact]
+    public async Task Reboot_QueueNotEmptiedFirst_RefusalIsNotPinnedOnTheReboot()
+    {
+        // The drain pops an older entry and then gets no answer, so an entry the query behind the
+        // reboot pops may be that older command's: it says the device is still there, not why.
+        var device = ConnectedDevice();
+        device.Replies.Enqueue(["-200,\"Execution error\""]);
+        device.Replies.Enqueue([]);
         device.Replies.Enqueue(["-200,\"Execution error\""]);
 
         var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.RebootAsync());
@@ -639,26 +683,33 @@ public class DaqifiStreamingDeviceConfirmationTests
     }
 
     [Fact]
-    public async Task Reboot_NoAnswer_ThrowsAndDisconnects()
+    public async Task Reboot_LinkDropsAfterTheCommandWentOut_IsAcceptedAndDisconnects()
     {
+        // The device drops its link 0.6 to 0.7 s after it accepts the reboot.
         var device = ConnectedDevice();
+        ScriptReboot(device);
+        device.DuringExchange = () =>
+        {
+            if (device.Sent.Contains(Reboot))
+            {
+                throw new TransportNotConnectedException("gone");
+            }
+        };
 
-        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.RebootAsync());
+        await device.RebootAsync();
 
-        Assert.Equal(Reboot, failure.Command);
-        Assert.Empty(failure.RawDeviceResponse);
         Assert.False(device.IsConnected);
     }
 
     [Fact]
-    public async Task Reboot_LinkFailsAfterTheCommandWentOut_ThrowsAndDisconnects()
+    public async Task Reboot_LinkFailsBeforeTheCommandWentOut_ThrowsAndSendsNoReboot()
     {
         var device = ConnectedDevice();
         device.DuringExchange = () => throw new TransportNotConnectedException("gone");
 
         await Assert.ThrowsAsync<TransportNotConnectedException>(() => device.RebootAsync());
 
-        Assert.False(device.IsConnected);
+        Assert.DoesNotContain(Reboot, device.Sent);
     }
 
     [Fact]
@@ -666,10 +717,14 @@ public class DaqifiStreamingDeviceConfirmationTests
     {
         using var cancellation = new CancellationTokenSource();
         var device = ConnectedDevice();
+        ScriptReboot(device);
         device.DuringExchange = () =>
         {
-            cancellation.Cancel();
-            cancellation.Token.ThrowIfCancellationRequested();
+            if (device.Sent.Contains(Reboot))
+            {
+                cancellation.Cancel();
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
         };
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => device.RebootAsync(cancellation.Token));

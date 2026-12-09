@@ -439,34 +439,33 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     void Reboot();
 
     /// <summary>
-    /// Reboots the device, and completes once the device has confirmed that it is restarting and
-    /// this side has disconnected from it.
+    /// Reboots the device, and completes once the device has gone to restart and this side has
+    /// disconnected from it.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Confirmed means the device acknowledged the command, which it does just before it resets.
-    /// It does not mean the device is back: reconnect once it is. Use <see cref="Reboot"/> to send
-    /// the command and disconnect without waiting.
+    /// A device that accepts the reboot answers nothing sent after it and drops its link, so
+    /// silence, or the link dropping, means the reboot was accepted. A device that did not reboot
+    /// is still there and answers the error-queue query sent behind the command: with its refusal,
+    /// or with no error at all. Completing does not mean the device is back: reconnect once it is.
+    /// Use <see cref="Reboot"/> to send the command and disconnect without waiting.
     /// </para>
     /// <para>
-    /// A running stream is stopped first, because the acknowledgement cannot be read out of one.
+    /// A running stream is stopped first, because the device's answer cannot be read out of one.
     /// </para>
     /// <para>
     /// Once the command has been sent the connection is closed, whether or not this throws, with
-    /// one exception: a device that answers with a refusal is still there, so it stays connected.
-    /// Without an acknowledgement the outcome is unknown and this throws. Over WiFi the device
-    /// shuts its network down immediately after acknowledging, so a lost acknowledgement does not
-    /// mean the reboot failed.
+    /// one exception: a device that answers is still there, so it stays connected.
     /// </para>
     /// </remarks>
     /// <param name="cancellationToken">
     /// A cancellation token to observe. Cancelling after the command was sent abandons the
     /// confirmation, not the reboot.
     /// </param>
-    /// <returns>A task that completes once the reboot is confirmed and the connection is closed.</returns>
+    /// <returns>A task that completes once the device has gone to restart and the connection is closed.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="DeviceCommandFailedException">
-    /// Thrown when the device refused the reboot, or did not acknowledge it.
+    /// Thrown when the device refused the reboot, or answered without restarting.
     /// </exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is cancelled.</exception>
     Task RebootAsync(CancellationToken cancellationToken = default);

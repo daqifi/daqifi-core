@@ -101,9 +101,16 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <summary>
     /// The line the firmware writes when it accepts <c>SYSTem:REboot</c> (<c>SCPI_Reset</c>),
-    /// before it begins the reset.
+    /// before it begins the reset. daqifi-nyquist-firmware#1274 removes it, so it is only extra
+    /// evidence, never required (issue #1169).
     /// </summary>
     private const string RebootAcknowledgement = "System reset initiated";
+
+    /// <summary>
+    /// Safety cap on the <c>SYSTem:ERRor?</c> queries that empty the queue before a reboot, so the
+    /// entry the query behind the reboot pops is the reboot's own.
+    /// </summary>
+    private const int RebootErrorQueueDrainCap = 16;
 
     /// <summary>
     /// What <see cref="StartStreamingAsync"/>'s last capability read left behind: the document it
@@ -1485,10 +1492,19 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <inheritdoc />
     /// <remarks>
-    /// The device writes its acknowledgement before it begins the reset and drops its link
-    /// 0.6 to 0.7 s later, so over USB the acknowledgement is read with time to spare. A device
-    /// that is asked anything after accepting a reboot never answers, so an answer to the error
-    /// queue query sent behind the reboot means the reboot did not happen.
+    /// <para>
+    /// The verdict is the error queue's (issue #1169). A device that accepts the reboot never
+    /// answers anything sent after it, and drops its link 0.6 to 0.7 s later; a device that
+    /// refused it answers the <c>SYSTem:ERRor?</c> sent behind it. So silence, or the link
+    /// dropping, means the reboot was accepted, and an answer means the device is still there:
+    /// a non-zero code is its refusal, and <c>0,"No error"</c> contradicts the reboot.
+    /// </para>
+    /// <para>
+    /// The queue is drained first, so the entry the query pops is the reboot's own. Today's
+    /// firmware also prints an acknowledgement before it resets, which daqifi-nyquist-firmware#1274
+    /// removes; while it is printed it is read as extra evidence of an accepted reboot, and the
+    /// result is the same without it.
+    /// </para>
     /// </remarks>
     public async Task RebootAsync(CancellationToken cancellationToken = default)
     {
@@ -1501,9 +1517,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         var command = ScpiMessageProducer.RebootDevice;
         var sent = false;
-        string? refusal = null;
-        string? answer = null;
-        var acknowledged = false;
+        IReadOnlyList<string> lines = Array.Empty<string>();
+        var queueEmptied = false;
 
         try
         {
@@ -1520,7 +1535,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                         responseTimeout = StoppedStateResponseTimeout;
                     }
 
-                    var lines = await ExecuteTextCommandAsync(
+                    var drain = await DrainErrorQueueUntilEmptyAsync(
+                        RebootErrorQueueDrainCap, firstResponseTimeout: null, ct).ConfigureAwait(false);
+                    queueEmptied = drain.ReachedEmpty;
+
+                    lines = await ExecuteTextCommandAsync(
                         () =>
                         {
                             Send(command);
@@ -1529,13 +1548,14 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                         },
                         responseTimeout: responseTimeout,
                         cancellationToken: ct).ConfigureAwait(false);
-
-                    acknowledged = lines.Any(line =>
-                        line.Contains(RebootAcknowledgement, StringComparison.OrdinalIgnoreCase));
-                    refusal = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
-                    answer = lines.LastOrDefault(ScpiResponseClassifier.IsSystemErrorReplyLine)?.Trim();
                 },
                 cancellationToken).ConfigureAwait(false);
+        }
+        catch (TransportNotConnectedException) when (sent)
+        {
+            // The device drops its link while restarting: that is the reboot happening.
+            await DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+            return;
         }
         catch when (sent)
         {
@@ -1545,24 +1565,30 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             throw;
         }
 
-        if (!acknowledged && (refusal ?? answer) is { } stillThere)
+        var acknowledged = lines.Any(line =>
+            line.Contains(RebootAcknowledgement, StringComparison.OrdinalIgnoreCase));
+        if (!acknowledged)
         {
-            // Only the complaint the device volunteers is about this command. The queue entry may
-            // be an older one's, so it says the device is still there and nothing about why.
-            throw refusal != null && ScpiResponseClassifier.TryExtractErrorCode(refusal, out var code) && code != 0
-                ? new DeviceCommandFailedException(command.Data, code, refusal)
-                : DeviceCommandFailedException.Contradicted(
-                    command.Data, "answered a query instead of restarting", stillThere);
+            var verdict = ErrorQueueVerdict.ReadAfterDrain(lines, queueEmptied);
+            if (verdict.IsRefusal && verdict.ErrorCode is { } code)
+            {
+                throw new DeviceCommandFailedException(command.Data, code, verdict.ErrorLine!);
+            }
+
+            // Any other answer, including a refusal that cannot be pinned on the reboot because
+            // the drain stopped early, says the device is still there and nothing about why.
+            var answer = verdict.ErrorLine
+                ?? lines.LastOrDefault(ScpiResponseClassifier.IsSystemErrorReplyLine)?.Trim();
+            if (answer != null)
+            {
+                throw DeviceCommandFailedException.Contradicted(
+                    command.Data, "answered a query instead of restarting", answer);
+            }
         }
 
         // The device drops its link while restarting, so tear down the local connection —
         // without blocking the caller, unlike Reboot()'s synchronous Disconnect().
         await DisconnectAsync(cancellationToken).ConfigureAwait(false);
-
-        if (!acknowledged)
-        {
-            throw DeviceCommandFailedException.Unconfirmed(command.Data, deviceResponse: null);
-        }
     }
 
     /// <inheritdoc />
