@@ -240,4 +240,146 @@ public partial class SdCardOperationsTests
     }
 
     #endregion
+
+    #region Entries an earlier command left on the queue (review on #1164)
+
+    [Fact]
+    public async Task GetSdCardFilesAsync_TwoStaleErrorsQueuedAndAnEmptyCompletedWalk_ReturnsAnEmptyCard()
+    {
+        // Review on #1164: a present, empty card with two -200s left by earlier commands. Each walk
+        // finished, but the terminator popped an old error and the listing threw. The queue is now
+        // read empty before the listing, so its reply is the listing's own.
+        var device = MarkerCapableDevice();
+        device.QueuedErrors.Enqueue(QueueExecutionError);
+        device.QueuedErrors.Enqueue(QueueExecutionError);
+        device.ResponseSequence.Enqueue(new List<string> { "__END_OF_LIST__ OK" });
+        device.ResponseSequence.Enqueue(new List<string> { "__END_OF_LIST__ OK" });
+        device.Connect();
+
+        var files = await device.GetSdCardFilesAsync();
+
+        Assert.Empty(files);
+        Assert.Equal(1, device.ExecuteTextCommandCallCount);
+        Assert.Empty(device.QueuedErrors);
+    }
+
+    [Fact]
+    public async Task GetSdCardFilesAsync_StaleHardwareMissingQueuedAndAnEmptyCard_ReturnsAnEmptyCard()
+    {
+        // Pre-marker firmware gives an empty card no marker at all, so only the queue read ahead of
+        // the listing keeps an old -241 from reading as "no card".
+        var device = new RetryableSdCardStreamingDevice("TestDevice");
+        device.QueuedErrors.Enqueue(QueueHardwareMissing);
+        device.Connect();
+
+        var files = await device.GetSdCardFilesAsync();
+
+        Assert.Empty(files);
+        Assert.Equal(1, device.ExecuteTextCommandCallCount);
+    }
+
+    [Fact]
+    public async Task GetSdCardFilesAsync_QueueOnlyHardwareMissingWithAnEmptyQueueBefore_StillThrowsNotPresent()
+    {
+        // The genuine case next to the stale ones: nothing was queued, and the listing's own reply
+        // is -241. Every attempt reads the queue empty first.
+        var device = new RetryableSdCardStreamingDevice("TestDevice");
+        EnqueueAbsentCard(device, new List<string> { QueueHardwareMissing });
+        device.Connect();
+
+        await Assert.ThrowsAsync<SdCardNotPresentException>(() => device.GetSdCardFilesAsync());
+
+        Assert.Equal(AbsentCardExchanges, device.ExecuteTextCommandCallCount);
+        Assert.Equal(AbsentCardExchanges, device.ErrorQueueReadCount);
+    }
+
+    [Fact]
+    public async Task GetSdCardStorageAsync_StaleHardwareMissingQueued_ReturnsTheStorageWithoutARecheck()
+    {
+        // Review on #1164: a valid 1024/4096 reply next to an old -241 went into the no-card recheck.
+        var device = new RetryableSdCardStreamingDevice("TestDevice");
+        device.QueuedErrors.Enqueue(QueueHardwareMissing);
+        device.ResponseSequence.Enqueue(new List<string> { "1024,4096" });
+        device.Connect();
+
+        var storage = await device.GetSdCardStorageAsync();
+
+        Assert.Equal(1024L, storage.FreeBytes);
+        Assert.Equal(4096L, storage.TotalBytes);
+        Assert.Equal(1, device.ExecuteTextCommandCallCount);
+    }
+
+    [Fact]
+    public async Task GetSdCardStorageAsync_HardwareMissingNextToFiguresThatParse_ReturnsTheStorageWithoutARecheck()
+    {
+        // Figures that parse are the device's answer, whatever the queue says.
+        var device = new RetryableSdCardStreamingDevice("TestDevice");
+        device.ResponseSequence.Enqueue(new List<string> { "1024,4096", QueueHardwareMissing });
+        device.Connect();
+
+        var storage = await device.GetSdCardStorageAsync();
+
+        Assert.Equal(1024L, storage.FreeBytes);
+        Assert.Equal(1, device.ExecuteTextCommandCallCount);
+    }
+
+    [Fact]
+    public async Task DeleteSdCardFileAsync_StaleErrorQueued_DeletesOnceAndDoesNotResend()
+    {
+        // An old -200 popped by the delete's terminator read as the delete being refused, and the
+        // DELETE went out again for a file the first one had removed.
+        var device = MarkerCapableDevice();
+        device.QueuedErrors.Enqueue(QueueExecutionError);
+        device.ResponseSequence.Enqueue(new List<string> { "Daqifi/keep.bin 10", "__END_OF_LIST__ OK" });
+        device.ResponseSequence.Enqueue(new List<string> { "Daqifi/keep.bin 10", "__END_OF_LIST__ OK" });
+        device.Connect();
+
+        await device.DeleteSdCardFileAsync("data.bin");
+
+        Assert.Equal(1, device.ExecuteTextCommandCallCount);
+        Assert.Single(device.SentMessages, m => m.Data.StartsWith("SYSTem:STORage:SD:DELete", System.StringComparison.Ordinal));
+        Assert.Equal("keep.bin", Assert.Single(device.SdCardFiles).FileName);
+    }
+
+    #endregion
+
+    #region Command echo (review on #1164)
+
+    [Theory]
+    [InlineData("SYSTem:STORage:SD:LIST?", "SYSTem:ERRor?")]
+    [InlineData("DAQIFI> SYSTem:STORage:SD:LIST?", "DAQIFI> SYSTem:ERRor?")]
+    public async Task GetSdCardFilesAsync_EchoedCommandsAndQueueOnlyHardwareMissing_ThrowsNotPresent(
+        string listEcho, string errorEcho)
+    {
+        // Review on #1164: with echo back on after a board reset, the echoes counted as listing
+        // entries, so a marker-capable board with no card reported an incomplete listing.
+        var device = MarkerCapableDevice();
+        EnqueueAbsentCard(device, new List<string> { listEcho, errorEcho, QueueHardwareMissing });
+        device.Connect();
+
+        var ex = await Assert.ThrowsAsync<SdCardNotPresentException>(() => device.GetSdCardFilesAsync());
+
+        Assert.Equal(AbsentCardExchanges, device.ExecuteTextCommandCallCount);
+        Assert.Equal(QueueHardwareMissing, ex.LastScpiError);
+    }
+
+    [Fact]
+    public async Task DeleteSdCardFileAsync_EchoedCommandsAndQueueOnlyHardwareMissing_ThrowsNotPresent()
+    {
+        var device = MarkerCapableDevice();
+        var reply = new List<string>
+        {
+            "SYSTem:STORage:SD:DELete \"data.bin\"",
+            "SYSTem:STORage:SD:LIST?",
+            "SYSTem:ERRor?",
+            QueueHardwareMissing,
+        };
+        device.ResponseSequence.Enqueue(reply);
+        device.ResponseSequence.Enqueue(new List<string>(reply));
+        device.Connect();
+
+        await Assert.ThrowsAsync<SdCardNotPresentException>(() => device.DeleteSdCardFileAsync("data.bin"));
+    }
+
+    #endregion
 }

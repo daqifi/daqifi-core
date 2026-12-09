@@ -35,6 +35,8 @@ public partial class SdCardOperationsTests
             new[]
             {
                 "SYSTem:StopStreamData",
+                // The error queue read empty, so the queue reply ending the exchange is its own (#1145).
+                "SYSTem:ERRor?",
                 "SYSTem:COMMunicate:LAN:ENAbled 0",
                 "SYSTem:STORage:SD:ENAble 1",
                 "SYSTem:STORage:SD:LIST?",
@@ -891,6 +893,8 @@ public partial class SdCardOperationsTests
             new[]
             {
                 "SYSTem:StopStreamData",
+                // The error queue read empty, so the queue reply ending the exchange is its own (#1145).
+                "SYSTem:ERRor?",
                 "SYSTem:COMMunicate:LAN:ENAbled 0",
                 "SYSTem:STORage:SD:ENAble 1",
                 "SYSTem:STORage:SD:DELete \"data.bin\"",
@@ -1757,7 +1761,8 @@ public partial class SdCardOperationsTests
 
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
         var listIndex = sentCommands.IndexOf("SYSTem:STORage:SD:LIST?");
-        var terminatorIndex = sentCommands.IndexOf("SYSTem:ERRor?");
+        // The last one: the first is the error-queue read ahead of the exchange (#1145).
+        var terminatorIndex = sentCommands.LastIndexOf("SYSTem:ERRor?");
         Assert.True(listIndex >= 0, "The file-list query was not sent.");
         Assert.True(terminatorIndex > listIndex, "The terminator query must be sent after the file-list query.");
     }
@@ -2066,6 +2071,8 @@ public partial class SdCardOperationsTests
             new[]
             {
                 "SYSTem:StopStreamData",
+                // The error queue read empty, so the queue reply ending the exchange is its own (#1145).
+                "SYSTem:ERRor?",
                 "SYSTem:COMMunicate:LAN:ENAbled 0",
                 "SYSTem:STORage:SD:ENAble 1",
                 "SYSTem:STORage:SD:SPACe?",
@@ -3489,6 +3496,15 @@ public partial class SdCardOperationsTests
         public Queue<List<string>> ResponseSequence { get; } = new();
         public int ExecuteTextCommandCallCount { get; private set; }
 
+        /// <summary>
+        /// The device's SCPI error queue, oldest first: entries earlier commands left. A lone
+        /// <c>SYSTem:ERRor?</c> exchange pops the oldest; once it is empty it answers "No error".
+        /// </summary>
+        public Queue<string> QueuedErrors { get; } = new();
+
+        /// <summary>How many lone <c>SYSTem:ERRor?</c> exchanges (error-queue reads) were made.</summary>
+        public int ErrorQueueReadCount { get; private set; }
+
         /// <inheritdoc cref="TestableSdCardStreamingDevice.UnterminatedAttempts"/>
         public int UnterminatedAttempts { get; set; }
 
@@ -3531,12 +3547,30 @@ public partial class SdCardOperationsTests
 
                 var sentBefore = SentMessages.Count;
                 setupAction();
+
+                // The error-queue read ahead of each SD exchange (#1145) pops this queue, not
+                // the canned SD replies, and is not counted as an SD exchange.
+                if (SdCardTestResponses.IsErrorQueueRead(SentMessages, sentBefore, prepareAsync))
+                {
+                    ErrorQueueReadCount++;
+                    return new[] { QueuedErrors.Count > 0 ? QueuedErrors.Dequeue() : SdCardTestResponses.NoErrorReply };
+                }
+
                 ExecuteTextCommandCallCount++;
                 var response = ResponseSequence.Count > 0
                     ? ResponseSequence.Dequeue()
                     : new List<string>();
-                return SdCardTestResponses.AnswerErrorQuery(
+                var answer = SdCardTestResponses.AnswerErrorQuery(
                     response, SentMessages, sentBefore, ExecuteTextCommandCallCount, UnterminatedAttempts);
+
+                // The queue is FIFO: a terminator this double appended pops an entry an earlier
+                // command left, if there is one, ahead of this exchange's "No error".
+                if (answer.Count == response.Count + 1 && QueuedErrors.Count > 0)
+                {
+                    return new List<string>(response) { QueuedErrors.Dequeue() };
+                }
+
+                return answer;
             }
             finally
             {
@@ -3575,6 +3609,18 @@ public partial class SdCardOperationsTests
     {
         /// <summary>The reply a healthy device gives to <c>SYSTem:ERRor?</c> with a clean queue.</summary>
         public const string NoErrorReply = "0,\"No error\"";
+
+        /// <summary>
+        /// Whether an exchange is a read of the error queue: it sent <c>SYSTem:ERRor?</c> alone,
+        /// with no SD bus switch, as the drain ahead of each SD exchange does (#1145).
+        /// </summary>
+        public static bool IsErrorQueueRead(
+            IReadOnlyList<IOutboundMessage<string>> sentMessages,
+            int sentBefore,
+            Func<CancellationToken, Task>? prepareAsync)
+            => prepareAsync == null
+                && sentMessages.Count - sentBefore == 1
+                && sentMessages[sentBefore].Data == ScpiMessageProducer.GetSystemError.Data;
 
         /// <summary>
         /// Appends the <c>SYSTem:ERRor?</c> reply to <paramref name="response"/> when the
@@ -3748,6 +3794,15 @@ public partial class SdCardOperationsTests
 
                 // Execute the setup action so we can capture the SCPI commands
                 setupAction();
+
+                // The error-queue read ahead of each SD exchange (#1145) pops the queue and is not
+                // counted as an SD exchange.
+                if (SdCardTestResponses.IsErrorQueueRead(SentMessages, sentBefore, prepareAsync))
+                {
+                    ErrorQueryResponseTimeouts.Add(responseTimeout);
+                    return new[] { QueuedErrors.Count > 0 ? QueuedErrors.Dequeue() : SdCardTestResponses.NoErrorReply };
+                }
+
                 _executeTextCommandCallCount++;
 
                 var sentNow = SentMessages.Skip(sentBefore).Select(m => m.Data).ToList();
@@ -3887,8 +3942,10 @@ public partial class SdCardOperationsTests
             {
                 ExchangesOfferedAFinalizePhase++;
             }
-            else
+            else if (prepareAsync != null)
             {
+                // A bus switch with no restore. The error-queue read ahead of each SD exchange
+                // (#1145) switches nothing, so it has nothing to restore.
                 ExchangesWithoutAFinalizePhase++;
             }
 
