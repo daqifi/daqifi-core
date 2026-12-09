@@ -74,6 +74,13 @@ public static class SdCardLogSessionExtensions
     /// (issue #915).
     /// </para>
     /// <para>
+    /// <b>Each analog column is named after its channel.</b> A log of AI1 and AI5 holds two values
+    /// per entry, and the export names their columns <c>AI1</c> and <c>AI5</c> from
+    /// <see cref="SdCardLogSession.AnalogChannelNumbers"/>, the same channels whose calibration the
+    /// parse applied (issue #1122). A log that names no channels is exported as <c>AI0</c>,
+    /// <c>AI1</c>… by position.
+    /// </para>
+    /// <para>
     /// Nothing is read here. The returned source enumerates the session lazily when the exporter
     /// asks it to, subject to the single-cursor rule described on
     /// <see cref="SdCardLogSampleSource"/>.
@@ -128,7 +135,8 @@ public static class SdCardLogSessionExtensions
             session.Samples,
             analogCount,
             deviceName,
-            serial)
+            serial,
+            session.AnalogChannelNumbers)
         {
             ValueUnit = valueUnit
         };

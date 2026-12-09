@@ -24,8 +24,10 @@ namespace Daqifi.Core.Export;
 /// </para>
 /// <para>
 /// <b>The layout is one column per analog channel plus one for the digital port.</b> Analog
-/// columns are named <c>AI0</c>…<c>AI(n-1)</c> and carry the entry's
-/// <see cref="SdCardLogEntry.AnalogValues"/> positionally; the digital column is named
+/// column <c>i</c> carries value <c>i</c> of the entry's <see cref="SdCardLogEntry.AnalogValues"/>
+/// and is named after the channel that value came from: <c>AI5</c> for a log of AI5 alone, when
+/// the source is given the session's <see cref="SdCardLogSession.AnalogChannelNumbers"/>. Without
+/// them the columns are named <c>AI0</c>…<c>AI(n-1)</c> by position. The digital column is named
 /// <see cref="DigitalChannelName"/> and carries <see cref="SdCardLogEntry.DigitalData"/> as its
 /// raw port value. A log records the port, not the individual pins, so splitting it into per-pin
 /// columns here would be an invention rather than a decode.
@@ -96,6 +98,61 @@ public sealed class SdCardLogSampleSource : ISampleSource
         int analogChannelCount,
         string? deviceName,
         string? deviceSerialNumber)
+        : this(samples, analogChannelCount, deviceName, deviceSerialNumber, analogChannelNumbers: null)
+    {
+    }
+
+    /// <summary>
+    /// Creates a source over a parsed log's entry stream, naming each analog column after the
+    /// channel its values came from.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// An entry holds one value per enabled channel, so the first value of a log of AI1 and AI5
+    /// is AI1 and the second is AI5. Naming the columns <c>AI0</c> and <c>AI1</c> by position put
+    /// the AI5 readings in a column called AI1 (issue #1122). With
+    /// <paramref name="analogChannelNumbers"/> column <c>i</c> is named
+    /// <c>AI{analogChannelNumbers[i]}</c>.
+    /// </para>
+    /// <para>
+    /// A column past the end of the list is named by its position, as the parse scales it
+    /// (<see cref="SdCardParseOptions.AnalogChannelNumbers"/>). Column names must be unique, so a
+    /// column whose number is negative, or is already the name of another column, is named after
+    /// the lowest channel number no column has. For example the list <c>[5]</c> over three columns
+    /// gives <c>AI5</c>, <c>AI1</c> and <c>AI2</c>.
+    /// </para>
+    /// </remarks>
+    /// <param name="samples">
+    /// The entries to read, normally <see cref="SdCardLogSession.Samples"/>. It is enumerated when
+    /// the exporter calls <see cref="StreamSamplesAsync"/>, not before.
+    /// </param>
+    /// <param name="analogChannelCount">
+    /// How many analog columns to emit, normally
+    /// <see cref="SdCardDeviceConfiguration.AnalogPortCount"/>. Zero is allowed and exports the
+    /// digital column alone.
+    /// </param>
+    /// <param name="deviceName">
+    /// The device name to build channel keys from. Null or blank becomes
+    /// <see cref="DeviceConnectionOptions.DefaultDeviceName"/>.
+    /// </param>
+    /// <param name="deviceSerialNumber">
+    /// The decimal serial number to build channel keys from. Null or blank becomes
+    /// <c>"unknown"</c>.
+    /// </param>
+    /// <param name="analogChannelNumbers">
+    /// The channel number of each analog value in an entry, normally
+    /// <see cref="SdCardLogSession.AnalogChannelNumbers"/>. Null names the columns by position.
+    /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="samples"/> is null.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="analogChannelCount"/> is negative.
+    /// </exception>
+    public SdCardLogSampleSource(
+        IAsyncEnumerable<SdCardLogEntry> samples,
+        int analogChannelCount,
+        string? deviceName,
+        string? deviceSerialNumber,
+        IReadOnlyList<int>? analogChannelNumbers)
     {
         ArgumentNullException.ThrowIfNull(samples);
 
@@ -115,10 +172,11 @@ public sealed class SdCardLogSampleSource : ISampleSource
         AnalogChannelCount = analogChannelCount;
         _channels = new List<ChannelDescriptor>(analogChannelCount + 1);
         _analogKeys = new string[analogChannelCount];
+        var numbers = AnalogColumnNumbers(analogChannelCount, analogChannelNumbers);
 
         for (var i = 0; i < analogChannelCount; i++)
         {
-            var descriptor = new ChannelDescriptor(name, serial, $"AI{i}", ChannelType.Analog);
+            var descriptor = new ChannelDescriptor(name, serial, $"AI{numbers[i]}", ChannelType.Analog);
             _channels.Add(descriptor);
             _analogKeys[i] = descriptor.Key;
         }
@@ -280,5 +338,53 @@ public sealed class SdCardLogSampleSource : ISampleSource
 
             yield return stamp;
         }
+    }
+
+    /// <summary>
+    /// Gets the channel number each analog column is named after: the listed number, or the
+    /// column's position past the end of the list, made unique as the constructor documents.
+    /// </summary>
+    private static int[] AnalogColumnNumbers(int columnCount, IReadOnlyList<int>? listed)
+    {
+        var numbers = new int[columnCount];
+        var taken = new HashSet<int>();
+        var named = new bool[columnCount];
+
+        // Listed numbers first, so a column past the end of the list cannot take the name of a
+        // listed channel that comes after it.
+        var listedCount = Math.Min(columnCount, listed?.Count ?? 0);
+        for (var i = 0; i < listedCount; i++)
+        {
+            if (listed![i] >= 0 && taken.Add(listed[i]))
+            {
+                numbers[i] = listed[i];
+                named[i] = true;
+            }
+        }
+
+        var lowestFree = 0;
+        for (var i = 0; i < columnCount; i++)
+        {
+            if (named[i])
+            {
+                continue;
+            }
+
+            var preferred = i < listedCount ? -1 : i;
+            if (preferred < 0 || !taken.Add(preferred))
+            {
+                while (taken.Contains(lowestFree))
+                {
+                    lowestFree++;
+                }
+
+                preferred = lowestFree;
+                taken.Add(preferred);
+            }
+
+            numbers[i] = preferred;
+        }
+
+        return numbers;
     }
 }
