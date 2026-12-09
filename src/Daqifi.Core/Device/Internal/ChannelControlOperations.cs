@@ -119,7 +119,11 @@ internal sealed class ChannelControlOperations
                 {
                     var before = channel.StoredDirection;
                     channel.ApplyDirection(direction);
-                    operations.NoteChange(ChannelStateChange.Direction, channel, before != channel.StoredDirection);
+                    var after = channel.StoredDirection;
+                    if (before != after)
+                    {
+                        operations.NoteChange(ChannelStateChangedEventArgs.ForDirection(channel, after));
+                    }
                 }
             }),
             recorded: operations.RaiseStateChanges);
@@ -143,7 +147,11 @@ internal sealed class ChannelControlOperations
                     channel.EnterPwm();
                 }
 
-                operations.NoteChange(ChannelStateChange.PwmEnabled, channel, before != channel.IsPwmEnabled);
+                var after = channel.IsPwmEnabled;
+                if (before != after)
+                {
+                    operations.NoteChange(ChannelStateChangedEventArgs.ForPwmEnabled(channel, after));
+                }
             }),
             recorded: operations.RaiseStateChanges);
 
@@ -155,7 +163,11 @@ internal sealed class ChannelControlOperations
                 // after are this record's own.
                 var before = channel.PwmDutyCyclePercent;
                 channel.PwmDutyCyclePercent = percent;
-                operations.NoteChange(ChannelStateChange.PwmDutyCycle, channel, before != channel.PwmDutyCyclePercent);
+                var after = channel.PwmDutyCyclePercent;
+                if (before != after)
+                {
+                    operations.NoteChange(ChannelStateChangedEventArgs.ForPwmDutyCycle(channel, after));
+                }
             },
             recorded: operations.RaiseStateChanges);
     }
@@ -171,7 +183,10 @@ internal sealed class ChannelControlOperations
             {
                 var before = PwmFrequencyHz;
                 PwmFrequencyHz = hz;
-                NoteChange(ChannelStateChange.PwmFrequency, channel: null, before != hz);
+                if (before != hz)
+                {
+                    NoteChange(ChannelStateChangedEventArgs.ForPwmFrequency(hz));
+                }
             },
             recorded: RaiseStateChanges);
     }
@@ -186,7 +201,11 @@ internal sealed class ChannelControlOperations
                 {
                     var before = channel.IsEnabled;
                     SetEnabled(channel, enabled.Contains(channel.ChannelNumber));
-                    NoteChange(ChannelStateChange.Enabled, channel, before != channel.IsEnabled);
+                    var after = channel.IsEnabled;
+                    if (before != after)
+                    {
+                        NoteChange(ChannelStateChangedEventArgs.ForEnabled(channel, after));
+                    }
                 }
             }
         }),
@@ -206,13 +225,13 @@ internal sealed class ChannelControlOperations
     /// <summary>1 while a thread is raising <see cref="_stateChanges"/>; 0 otherwise.</summary>
     private int _raisingStateChanges;
 
-    /// <summary>Queues a change to raise, when there is one.</summary>
-    private void NoteChange(ChannelStateChange change, IChannel? channel, bool changed)
+    /// <summary>
+    /// Queues a change to raise, carrying the state it changed to as it was recorded, so a later
+    /// change cannot alter what this one reports.
+    /// </summary>
+    private void NoteChange(ChannelStateChangedEventArgs change)
     {
-        if (changed)
-        {
-            _stateChanges.Enqueue(new ChannelStateChangedEventArgs(change, channel));
-        }
+        _stateChanges.Enqueue(change);
     }
 
     /// <summary>

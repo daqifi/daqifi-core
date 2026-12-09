@@ -11,7 +11,16 @@ Daqifi.Core.Device.ChannelStateChange.PwmFrequency = 4 -> Daqifi.Core.Device.Cha
 Daqifi.Core.Device.ChannelStateChangedEventArgs
 Daqifi.Core.Device.ChannelStateChangedEventArgs.Change.get -> Daqifi.Core.Device.ChannelStateChange
 Daqifi.Core.Device.ChannelStateChangedEventArgs.Channel.get -> Daqifi.Core.Channel.IChannel?
-Daqifi.Core.Device.ChannelStateChangedEventArgs.ChannelStateChangedEventArgs(Daqifi.Core.Device.ChannelStateChange change, Daqifi.Core.Channel.IChannel? channel) -> void
+Daqifi.Core.Device.ChannelStateChangedEventArgs.Direction.get -> Daqifi.Core.Channel.ChannelDirection?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.IsEnabled.get -> bool?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.IsPwmEnabled.get -> bool?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.PwmDutyCyclePercent.get -> int?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.PwmFrequencyHz.get -> int?
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForDirection(Daqifi.Core.Channel.IDigitalChannel! channel, Daqifi.Core.Channel.ChannelDirection direction) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForEnabled(Daqifi.Core.Channel.IChannel! channel, bool isEnabled) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForPwmDutyCycle(Daqifi.Core.Channel.IDigitalChannel! channel, int percent) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForPwmEnabled(Daqifi.Core.Channel.IDigitalChannel! channel, bool isPwmEnabled) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForPwmFrequency(int frequencyHz) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
 Daqifi.Core.Device.DaqifiStreamingDevice.ChannelStateChanged -> System.EventHandler<Daqifi.Core.Device.ChannelStateChangedEventArgs!>?
 Daqifi.Core.Device.DaqifiStreamingDevice.StreamFrameDecoded -> System.EventHandler<Daqifi.Core.Device.StreamFrameDecodedEventArgs!>?
 Daqifi.Core.Device.DeviceIdentityMismatchException

@@ -46,6 +46,7 @@ public class ChannelStateChangedTests
         Assert.Equal(change, raised.Change);
         Assert.Same(channel(device), raised.Channel);
         Assert.Equal(expected, raised.State);
+        Assert.Equal(expected, raised.Carried);
     }
 
     [Theory]
@@ -62,6 +63,7 @@ public class ChannelStateChangedTests
         Assert.Equal(change, raised.Change);
         Assert.Same(channel(device), raised.Channel);
         Assert.Equal(expected, raised.State);
+        Assert.Equal(expected, raised.Carried);
     }
 
     [Theory]
@@ -228,30 +230,155 @@ public class ChannelStateChangedTests
     }
 
     [Fact]
+    public async Task AFirstSubscriberThatReversesTheChange_LeavesTheSecondBothStates()
+    {
+        // Review on #1165: the second subscriber runs after the first disabled AI1 again, so the
+        // channel reads false for both events; the args still say true, then false.
+        using var device = await StateDevice.CreateAsync();
+        device.ChannelStateChanged += (_, e) =>
+        {
+            if (e.IsEnabled == true)
+            {
+                device.DisableChannel(device.Analog(1));
+            }
+        };
+        var seen = device.Watch(d => d.Analog(1).IsEnabled);
+
+        device.EnableChannel(device.Analog(1));
+
+        Assert.Equal(new object[] { true, false }, seen.Select(e => e.Carried));
+        Assert.Equal(new object[] { false, false }, seen.Select(e => e.State));
+    }
+
+    [Fact]
+    public async Task AFrequencyReversedByAFirstSubscriber_LeavesTheSecondBothValues()
+    {
+        using var device = await StateDevice.CreateAsync();
+        device.ChannelStateChanged += (_, e) =>
+        {
+            if (e.PwmFrequencyHz == 2000)
+            {
+                device.SetPwmFrequency(3000);
+            }
+        };
+        var seen = device.Watch(d => d.PwmFrequencyHz);
+
+        device.SetPwmFrequency(2000);
+
+        Assert.Equal(new object[] { 2000, 3000 }, seen.Select(e => e.Carried));
+        Assert.All(seen, e => Assert.Null(e.Channel));
+    }
+
+    [Fact]
+    public async Task ACommandFarBackInALongBacklog_IsRaisedWhenALaterFlushSendsIt()
+    {
+        // Review on #1165: one operation sends at most 64 held-back messages as it ends. The rest
+        // go out in a flush that queues for the device behind an operation already waiting, so the
+        // enable lands, and is raised, only once that operation has ended too.
+        using var device = await StateDevice.CreateAsync(backlogCap: 100);
+        var seen = device.Watch(d => d.Analog(1).IsEnabled);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = Task.Run(() => device.RunExclusiveAsync(async _ =>
+        {
+            held.SetResult();
+            await release.Task;
+        }));
+        await held.Task;
+
+        for (var i = 0; i < 64; i++)
+        {
+            device.Send(new ScpiMessage("FILLER"));
+        }
+
+        device.EnableChannel(device.Analog(1));
+
+        // Called here, not on another task, so it is waiting for the device before the first
+        // operation lets go, ahead of the flush that operation hands the rest of the backlog to.
+        var secondRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = device.RunExclusiveAsync(async _ => await secondRelease.Task);
+
+        release.SetResult();
+        await first;
+
+        Assert.Empty(seen);
+        Assert.False(device.Analog(1).IsEnabled);
+
+        secondRelease.SetResult();
+        await second;
+        await WaitUntilAsync(() => seen.Count > 0);
+
+        var raised = Assert.Single(seen);
+        Assert.Equal(true, raised.Carried);
+        Assert.Equal(true, raised.State);
+    }
+
+    [Fact]
     public void Args_CarryWhatTheyWereGiven()
     {
-        var channel = new AnalogChannel(3);
+        var analog = new AnalogChannel(3);
+        var digital = new DigitalChannel(4, isPwmCapable: true);
 
-        var args = new ChannelStateChangedEventArgs(ChannelStateChange.Enabled, channel);
+        var enabled = ChannelStateChangedEventArgs.ForEnabled(analog, true);
+        Assert.Equal(ChannelStateChange.Enabled, enabled.Change);
+        Assert.Same(analog, enabled.Channel);
+        Assert.Equal(true, Carried(enabled));
 
-        Assert.Equal(ChannelStateChange.Enabled, args.Change);
-        Assert.Same(channel, args.Channel);
-        Assert.Null(new ChannelStateChangedEventArgs(ChannelStateChange.PwmFrequency, null).Channel);
+        Assert.Equal(ChannelDirection.Output, Carried(ChannelStateChangedEventArgs.ForDirection(digital, ChannelDirection.Output)));
+        Assert.Equal(false, Carried(ChannelStateChangedEventArgs.ForPwmEnabled(digital, false)));
+        Assert.Equal(25, Carried(ChannelStateChangedEventArgs.ForPwmDutyCycle(digital, 25)));
+
+        var frequency = ChannelStateChangedEventArgs.ForPwmFrequency(1500);
+        Assert.Null(frequency.Channel);
+        Assert.Equal(1500, Carried(frequency));
+
+        Assert.Throws<ArgumentNullException>(() => ChannelStateChangedEventArgs.ForEnabled(null!, true));
+        Assert.Throws<ArgumentNullException>(() => ChannelStateChangedEventArgs.ForDirection(null!, ChannelDirection.Input));
+    }
+
+    /// <summary>Polls <paramref name="condition"/> until it holds, failing after 10 seconds.</summary>
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The condition did not hold in time.");
+            await Task.Delay(10);
+        }
     }
 
     /// <summary>One event, and the state read inside the handler.</summary>
-    private sealed record Seen(ChannelStateChange Change, IChannel? Channel, object State);
+    private sealed record Seen(ChannelStateChange Change, IChannel? Channel, object State, object Carried);
+
+    /// <summary>The state the args carry: the one property that matches the change; the rest null.</summary>
+    private static object Carried(ChannelStateChangedEventArgs e)
+    {
+        object?[] values = [e.IsEnabled, e.Direction, e.IsPwmEnabled, e.PwmDutyCyclePercent, e.PwmFrequencyHz];
+        var value = Assert.Single(values, v => v != null)!;
+        var expected = e.Change switch
+        {
+            ChannelStateChange.Enabled => e.IsEnabled,
+            ChannelStateChange.Direction => e.Direction,
+            ChannelStateChange.PwmEnabled => e.IsPwmEnabled,
+            ChannelStateChange.PwmDutyCycle => e.PwmDutyCyclePercent,
+            ChannelStateChange.PwmFrequency => (object?)e.PwmFrequencyHz,
+            _ => null,
+        };
+        Assert.Equal(expected, value);
+        return value;
+    }
 
     private sealed class StateDevice : DaqifiStreamingDevice
     {
-        private const int BacklogCap = 4;
+        private readonly int _backlogCap;
 
-        private StateDevice()
+        private StateDevice(int backlogCap)
             : base("State", new NullTransport())
         {
+            _backlogCap = backlogCap;
         }
 
-        internal override int MaxDeferredSends => BacklogCap;
+        internal override int MaxDeferredSends => _backlogCap;
 
         public bool FailNextSend { get; set; }
 
@@ -272,7 +399,7 @@ public class ChannelStateChangedTests
             DigitalPortNum = 8,
         };
 
-        public static async Task<StateDevice> CreateAsync()
+        public static async Task<StateDevice> CreateAsync(int backlogCap = 4)
         {
             Assert.True(CapabilityDocumentParser.TryParse(
                 """
@@ -282,7 +409,7 @@ public class ChannelStateChangedTests
                 """,
                 out var document));
 
-            var device = new StateDevice();
+            var device = new StateDevice(backlogCap);
             await device.ConnectAsync();
             device.UpdateMetadata(metadata => metadata.WithCapabilityDocument(document!));
             device.SyncAnalogOutputChannelsFromCapabilities();
@@ -300,7 +427,7 @@ public class ChannelStateChangedTests
                 Assert.Same(this, sender);
                 lock (seen)
                 {
-                    seen.Add(new Seen(e.Change, e.Channel, state(this)));
+                    seen.Add(new Seen(e.Change, e.Channel, state(this), Carried(e)));
                 }
             };
             return seen;
@@ -336,7 +463,7 @@ public class ChannelStateChangedTests
         /// <summary>Fills the backlog until none of what was held back is left in it.</summary>
         public void DropWhatIsHeldBack()
         {
-            for (var i = 0; i < BacklogCap; i++)
+            for (var i = 0; i < _backlogCap; i++)
             {
                 Send(new ScpiMessage("FILLER"));
             }

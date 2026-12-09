@@ -185,9 +185,18 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <para>
     /// Core records a command's state when the command goes out, not when it is called. A command
     /// sent while another caller's exclusive operation holds the device is held back, and goes out
-    /// when that operation ends; this event is how a caller knows that moment, and that the state
-    /// it reads now is the state the device has. For a command that goes out at once, it is raised
-    /// before the call returns.
+    /// later; this event is how a caller knows that moment. The args carry the state the change
+    /// went to, captured as it was recorded (see <see cref="ChannelStateChangedEventArgs"/>).
+    /// </para>
+    /// <para>
+    /// The event follows the actual send, so wait for it rather than for anything else. A command
+    /// that goes out at once is raised before the call returns, unless another thread is raising
+    /// changes at that moment (see below). A held-back command usually goes out as the operation
+    /// it waited behind ends, before that operation's <c>RunExclusiveAsync</c> call returns. But
+    /// one operation sends only a bounded number of held-back messages as it ends; the rest go out
+    /// in a later flush that takes its turn on the device like any operation, behind any already
+    /// waiting, so a command far back in a long backlog can be raised after that call has
+    /// returned, and after other operations have run.
     /// </para>
     /// <para>
     /// Raised once per change, and only for a real change: a command that sets what Core already
@@ -201,10 +210,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <para>
     /// Raised with no lock held, in the order the changes were recorded, one at a time: a change
     /// recorded on another thread while a handler runs is raised after that handler returns, on
-    /// the thread that was raising. A held-back command is raised on the thread that ends the
-    /// operation it waited behind, before that operation's <c>RunExclusiveAsync</c> call returns
-    /// and while the device is still held, so a handler must not block waiting for another device
-    /// operation. A handler can send channel commands; their changes are raised after it returns.
+    /// the thread that was raising. A held-back command is raised on the thread that sends it as
+    /// an operation ends, while the device is still held, so a handler must not block waiting for
+    /// another device operation. A handler can send channel commands; their changes are raised
+    /// after it returns.
     /// </para>
     /// <para>
     /// Each subscriber is called on its own. An exception it throws is caught and traced, and
