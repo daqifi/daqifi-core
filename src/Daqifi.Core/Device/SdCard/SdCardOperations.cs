@@ -792,6 +792,7 @@ internal sealed class SdCardOperations
                 // The verdict already ranks the conditions, so a reply that says both "no
                 // SD card" and "no directory" is NoCard and still raises
                 // SdCardNotPresentException.
+                connection.EnsureCurrent();
                 _sdCardFiles = Array.Empty<SdCardFileInfo>();
                 return _sdCardFiles;
             }
@@ -802,6 +803,11 @@ internal sealed class SdCardOperations
             }
 
             var files = SdCardFileListParser.ParseFileList(verdict.Listing);
+
+            // The listing is the card on the connection this call started on. Once that connection
+            // was replaced (during the restore, say) it is not the card on the board now up, so
+            // it is neither cached nor returned (#1151).
+            connection.EnsureCurrent();
             _sdCardFiles = files;
             return files;
         }
@@ -1410,6 +1416,8 @@ internal sealed class SdCardOperations
 
             if (SdCardSpaceParser.TryParseLines(lines, out var storage))
             {
+                // Figures for the card on this call's connection, not for a board that replaced it (#1151).
+                connection.EnsureCurrent();
                 return storage;
             }
 
@@ -1618,11 +1626,57 @@ internal sealed class SdCardOperations
     /// gate is held, because a log can start while this call waits behind another; from then to
     /// the end of the call no log start can claim the bus.
     /// </para>
+    /// <para>
+    /// Bound to the connection that is up when it is called (#1151): once that connection is
+    /// replaced it ends with <see cref="DeviceNotConnectedException"/> and sends the replacement
+    /// board nothing.
+    /// </para>
     /// </remarks>
     internal async Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionAsync(bool enabled, CancellationToken cancellationToken = default)
     {
-        // Bound to the connection that is up now, before the connection check (#1151).
         using var connection = BindToConnection(cancellationToken);
+        try
+        {
+            return await SetSdCardCrcProtectionCoreAsync(enabled, connection, connection.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
+        {
+            throw connection.Lost(ex);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="SetSdCardCrcProtectionAsync"/> under the device's exclusive operation lock (see
+    /// <see cref="ClearOwnRefusalAsync"/> for why), bound to the connection that is up when it is
+    /// called, before it waits for that lock: a call queued behind another operation across a
+    /// reconnect ends with <see cref="DeviceNotConnectedException"/> and sends the replacement
+    /// board nothing (Codex review on #1167).
+    /// </summary>
+    internal async Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionExclusiveAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        using var connection = BindToConnection(cancellationToken);
+        SdCardCrcProtectionResult result = default;
+        try
+        {
+            await _host.RunExclusiveAsync(
+                async _ => result = await SetSdCardCrcProtectionCoreAsync(enabled, connection, connection.Token).ConfigureAwait(false),
+                connection.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
+        {
+            throw connection.Lost(ex);
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// <see cref="SetSdCardCrcProtectionAsync"/> inside the exclusive lock, bound to
+    /// <paramref name="connection"/>; <paramref name="cancellationToken"/> is its token.
+    /// </summary>
+    private async Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionCoreAsync(
+        bool enabled, SdOperationConnection connection, CancellationToken cancellationToken)
+    {
         _host.EnsureConnected();
         _host.EnsureSupported(DeviceFeature.SdCardCrcProtection);
 
@@ -2631,6 +2685,9 @@ internal sealed class SdCardOperations
                 throw new SdCardListIncompleteException(exchange.Lines);
             }
 
+            // The relist is the card on this call's connection; a replacement's cache is not its
+            // to set (#1151).
+            connection.EnsureCurrent();
             _sdCardFiles = SdCardFileListParser.ParseFileList(verdict.Listing);
         }
         catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))

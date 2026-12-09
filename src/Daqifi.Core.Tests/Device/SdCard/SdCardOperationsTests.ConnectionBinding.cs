@@ -192,11 +192,89 @@ public partial class SdCardOperationsTests
                 $"after a reconnect following command {reconnectAfter} ({replacement.LastBeforeReconnect}), the {operation} sent the replacement: "
                 + string.Join(", ", replacement.SentToReplacement()));
             Assert.False(device.IsStreaming, $"the {operation} resumed a stream on the replacement after command {reconnectAfter}.");
-            if (failure != null)
+            if (reconnectAfter < commands)
             {
+                // Replaced before the operation finished, its restore included (Codex review on
+                // #1167): no result from the old card is returned, and none lands in the cache
+                // the new connection reads.
+                Assert.True(failure is DeviceNotConnectedException,
+                    $"after a reconnect following command {reconnectAfter} ({replacement.LastBeforeReconnect}), the {operation} ended with {failure?.GetType().Name ?? "success"}.");
+                Assert.Empty(device.SdCardFiles);
+            }
+            else if (failure != null)
+            {
+                // The last command is the stream restart in the operation's finally, sent after
+                // its result: the result stands, or the lost connection is reported.
                 Assert.IsType<DeviceNotConnectedException>(failure);
             }
         }
+    }
+
+    [Fact]
+    public async Task GetSdCardFilesAsync_WhenTheBoardIsReplacedDuringTheRestore_DoesNotPublishTheOldListing()
+    {
+        // Codex review on #1167: a listing of the original card completed, and the board was
+        // replaced right after the restore's SD:ENAble 0. The rest of the restore was skipped, but
+        // the call still succeeded and put original.bin in SdCardFiles for the new connection.
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        PrepareForBoundSdOperations(device);
+        device.CannedTextResponse = new() { "Daq/original.bin", "__END_OF_LIST__ OK" };
+        device.Connect();
+        var replacement = ReconnectAfter(device, ScpiMessageProducer.DisableStorageSd.Data);
+
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(
+            () => device.GetSdCardFilesAsync().WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.True(replacement.WasReplaced, "the board never reconnected, so the test proves nothing.");
+        Assert.Contains(device.SentMessages.Take(replacement.ReplacedAt), m => m.Data == ScpiMessageProducer.GetSdFileList.Data);
+        Assert.Empty(device.SdCardFiles);
+        Assert.Empty(replacement.SentToReplacement());
+    }
+
+    [Fact]
+    public async Task GetSdCardFilesAsync_WhenTheBoardStaysUp_StillPublishesTheListing()
+    {
+        // The control for the test above: the same exchange with no reconnect is cached as before.
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        PrepareForBoundSdOperations(device);
+        device.CannedTextResponse = new() { "Daq/original.bin", "__END_OF_LIST__ OK" };
+        device.Connect();
+
+        var files = await device.GetSdCardFilesAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Single(files);
+        Assert.Single(device.SdCardFiles);
+    }
+
+    [Fact]
+    public async Task SetSdCardCrcProtectionAsync_QueuedBehindAnotherOperationAcrossAReconnect_SendsTheReplacementNothing()
+    {
+        // Codex review on #1167: the change waited for the exclusive lock before it bound itself
+        // to a connection, so a call made on board A and queued behind another operation while A
+        // was replaced sent SD:PROTect 1 to board B. It is bound at the call now.
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        PrepareForBoundSdOperations(device);
+        device.Connect();
+        var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holder = device.RunExclusiveAsync(async _ =>
+        {
+            holding.SetResult();
+            await release.Task;
+        });
+        await holding.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        var change = device.SetSdCardCrcProtectionAsync(true);
+        Assert.False(change.IsCompleted);
+        device.Disconnect();
+        device.Connect();
+        var replacedAt = device.SentMessages.Count;
+        release.SetResult();
+        await holder.WaitAsync(TimeSpan.FromSeconds(30));
+
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(() => change.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal(DeviceState.Connected, device.State);
+        Assert.Empty(device.SentMessages.Skip(replacedAt));
     }
 
     /// <summary>Records what an operation sends after its board was replaced.</summary>
