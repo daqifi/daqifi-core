@@ -2253,6 +2253,7 @@ internal sealed class SdCardOperations
             // as "the delete operation failed" for a delete that had already
             // succeeded and was never re-sent.
             var deleteExchangeError = GetDeleteExchangeError(exchange);
+            var deleteExchangeLines = exchange.Lines;
 
             // The verdict on the listing that came back with the delete, from the
             // same method the read path uses (#942).
@@ -2339,13 +2340,10 @@ internal sealed class SdCardOperations
                 // verdict calls a DeviceError. The walk still finished and
                 // the file is still absent, so the delete is not to blame --
                 // the listing's own error is what is reported, below.
-                var target = System.IO.Path.GetFileName(fileName);
                 var goneFromCard = verdict.Kind != SdListVerdictKind.NoTerminator
                     && SdCardFileListParser.GetListingStatus(verdict.Listing)
                         == SdCardListingStatus.Complete
-                    && !SdCardFileListParser.ParseFileList(verdict.Listing).Any(
-                        f => string.Equals(f.FileName, target,
-                                           StringComparison.OrdinalIgnoreCase));
+                    && !ListsFile(verdict.Listing, fileName);
                 if (!goneFromCard)
                 {
                     throw new SdCardOperationException(
@@ -2353,6 +2351,19 @@ internal sealed class SdCardOperations
                         exchange.Lines,
                         deleteExchangeError);
                 }
+            }
+            else if (ErrorQueueVerdict.Read(deleteExchangeLines) is { IsRefusal: true } unattributed
+                     && ListsFile(verdict.Listing, fileName))
+            {
+                // A refusal that could not be attributed: the queue read ahead of the exchange got
+                // no usable reply, so the terminator's error may be an earlier command's and is not
+                // counted as the delete's (issue #1145). That leaves the delete unconfirmed, and the
+                // listing taken after it settles it: the file still named there means the delete
+                // did not happen. Presence proves that whether or not the listing is complete.
+                throw new SdCardOperationException(
+                    "The SD card delete operation failed: the file is still on the card: " + unattributed.ErrorLine,
+                    exchange.Lines,
+                    unattributed.ErrorLine);
             }
 
             // Same rule as the read path, with one intended difference: a
@@ -3455,6 +3466,14 @@ internal sealed class SdCardOperations
     /// </summary>
     private static string? GetDeleteExchangeError(SdExchange exchange) =>
         ScpiResponseClassifier.GetLastScpiErrorLine(exchange.Lines) ?? AttributedQueueVerdict(exchange).ErrorLine;
+
+    /// <summary>True when <paramref name="listing"/> names <paramref name="fileName"/>'s file, ignoring case.</summary>
+    private static bool ListsFile(IReadOnlyList<string> listing, string fileName)
+    {
+        var target = System.IO.Path.GetFileName(fileName);
+        return SdCardFileListParser.ParseFileList(listing).Any(
+            f => string.Equals(f.FileName, target, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>
     /// True when a listing holds a line that looks like a real result: not blank, not an error

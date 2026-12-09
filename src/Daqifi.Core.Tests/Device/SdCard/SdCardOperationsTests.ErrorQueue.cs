@@ -341,6 +341,50 @@ public partial class SdCardOperationsTests
         Assert.Equal("keep.bin", Assert.Single(device.SdCardFiles).FileName);
     }
 
+    [Fact]
+    public async Task DeleteSdCardFileAsync_UnansweredQueueReadAndQueueOnlyRefusalWithTheFileStillListed_Throws()
+    {
+        // Review on #1164: the queue read ahead of the delete got no reply, so the terminator's
+        // -200 was not attributed to the DELETE, and the delete reported success while the
+        // completed listing still held data.bin.
+        var device = MarkerCapableDevice();
+        device.UnansweredErrorQueueReads = 1;
+        device.ResponseSequence.Enqueue(new List<string>
+        {
+            "Daqifi/data.bin 10",
+            "Daqifi/keep.bin 10",
+            "__END_OF_LIST__ OK",
+            QueueExecutionError,
+        });
+        device.Connect();
+
+        var ex = await Assert.ThrowsAsync<SdCardOperationException>(() => device.DeleteSdCardFileAsync("data.bin"));
+
+        Assert.Equal(QueueExecutionError, ex.LastScpiError);
+        Assert.Empty(device.SdCardFiles);
+    }
+
+    [Fact]
+    public async Task DeleteSdCardFileAsync_UnansweredQueueReadAndAnUnattributedErrorWithTheFileGone_Deletes()
+    {
+        // The same unattributed -200, but the completed listing no longer holds the file: the
+        // delete happened, and the error is not held against it.
+        var device = MarkerCapableDevice();
+        device.UnansweredErrorQueueReads = 1;
+        device.ResponseSequence.Enqueue(new List<string>
+        {
+            "Daqifi/keep.bin 10",
+            "__END_OF_LIST__ OK",
+            QueueExecutionError,
+        });
+        device.Connect();
+
+        await device.DeleteSdCardFileAsync("data.bin");
+
+        Assert.Equal("keep.bin", Assert.Single(device.SdCardFiles).FileName);
+        Assert.Single(device.SentMessages, m => m.Data.StartsWith("SYSTem:STORage:SD:DELete", System.StringComparison.Ordinal));
+    }
+
     #endregion
 
     #region Command echo (review on #1164)

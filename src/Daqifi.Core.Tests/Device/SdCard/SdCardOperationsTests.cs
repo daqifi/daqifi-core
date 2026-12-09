@@ -3505,6 +3505,12 @@ public partial class SdCardOperationsTests
         /// <summary>How many lone <c>SYSTem:ERRor?</c> exchanges (error-queue reads) were made.</summary>
         public int ErrorQueueReadCount { get; private set; }
 
+        /// <summary>
+        /// How many of the next error-queue reads get no reply at all, so the read does not reach
+        /// "No error" and pops nothing.
+        /// </summary>
+        public int UnansweredErrorQueueReads { get; set; }
+
         /// <inheritdoc cref="TestableSdCardStreamingDevice.UnterminatedAttempts"/>
         public int UnterminatedAttempts { get; set; }
 
@@ -3553,6 +3559,12 @@ public partial class SdCardOperationsTests
                 if (SdCardTestResponses.IsErrorQueueRead(SentMessages, sentBefore, prepareAsync))
                 {
                     ErrorQueueReadCount++;
+                    if (UnansweredErrorQueueReads > 0)
+                    {
+                        UnansweredErrorQueueReads--;
+                        return Array.Empty<string>();
+                    }
+
                     return new[] { QueuedErrors.Count > 0 ? QueuedErrors.Dequeue() : SdCardTestResponses.NoErrorReply };
                 }
 
