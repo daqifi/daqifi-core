@@ -78,7 +78,10 @@ public static class SdCardLogSessionExtensions
     /// per entry, and the export names their columns <c>AI1</c> and <c>AI5</c> from
     /// <see cref="SdCardLogSession.AnalogChannelNumbers"/>, the same channels whose calibration the
     /// parse applied (issue #1122). A log that names no channels is exported as <c>AI0</c>,
-    /// <c>AI1</c>… by position.
+    /// <c>AI1</c>… by position. Each value goes to the column of the channel its own entry names,
+    /// so a JSON reading that lists its channels in another order, or names none, is not written
+    /// under another pin. A value whose channel has no column is counted in
+    /// <see cref="SdCardLogSampleSource.UnmappedAnalogValueCount"/>.
     /// </para>
     /// <para>
     /// Nothing is read here. The returned source enumerates the session lazily when the exporter
@@ -131,16 +134,32 @@ public static class SdCardLogSessionExtensions
             ? SampleValueUnits.Volts
             : SampleValueUnits.Unscaled;
 
+        // A log that names no channels is AI0, AI1… by position, and is still routed by channel:
+        // a later JSON reading can name its channels, and a value of a channel with no column is
+        // then counted rather than written under another pin.
+        var channelNumbers = session.AnalogChannelNumbers ?? PositionalChannels(analogCount);
+
         return new SdCardLogSampleSource(
             session.Samples,
             analogCount,
             deviceName,
             serial,
-            session.AnalogChannelNumbers)
+            channelNumbers)
         {
             ValueUnit = valueUnit
         };
 
         static string? Stated(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
+
+        static int[] PositionalChannels(int count)
+        {
+            var channels = new int[count];
+            for (var i = 0; i < count; i++)
+            {
+                channels[i] = i;
+            }
+
+            return channels;
+        }
     }
 }

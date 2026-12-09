@@ -55,7 +55,7 @@ public class SdCardLogExportChannelNumberTests
     [Fact]
     public async Task NonContiguousChannels_TheCsvHeaderNamesAi1AndAi5()
     {
-        var session = new SdCardLogSession("log.bin", null, Config(analogPorts: 2), Entries(Entry(0, 1.5, 5.5)))
+        var session = new SdCardLogSession("log.bin", null, Config(analogPorts: 2), Entries(EntryWith([1, 5], 0, 1.5, 5.5)))
         {
             AnalogChannelNumbers = [1, 5]
         };
@@ -120,7 +120,7 @@ public class SdCardLogExportChannelNumberTests
     [Fact]
     public async Task Values_StayInTheColumnOfTheirChannel()
     {
-        var source = Source(columns: 2, numbers: [6, 3], Entry(0, 1.0, 2.0));
+        var source = Source(columns: 2, numbers: [6, 3], EntryWith([6, 3], 0, 1.0, 2.0));
 
         var rows = await Collect(source);
 
@@ -174,6 +174,61 @@ public class SdCardLogExportChannelNumberTests
     }
 
     [Fact]
+    public async Task Json_LaterReadingWithoutChannelNumbers_IsWrittenToChannelsByPosition()
+    {
+        // The second reading names no channels, so the parse took its values as AI0, AI1. Writing
+        // it in column order (AI1, AI0) would swap the pins.
+        using var stream = Text(
+            "{\"ts\":1000,\"ai\":[{\"ch\":1,\"val\":10},{\"ch\":0,\"val\":20}]}",
+            "{\"ts\":2000,\"analog\":[30,40]}");
+
+        var session = await new SdCardJsonFileParser().ParseAsync(stream, "log.json");
+        var source = session.AsSampleSource();
+
+        var analog = (await Collect(source))
+            .Where(r => !r.ChannelKey.EndsWith(":DIO", StringComparison.Ordinal))
+            .Select(r => (r.ChannelKey[(r.ChannelKey.LastIndexOf(':') + 1)..], r.Value))
+            .ToArray();
+        Assert.Equal(new[] { ("AI1", 10.0), ("AI0", 20.0), ("AI0", 30.0), ("AI1", 40.0) }, analog);
+        Assert.Equal(0, source.UnmappedAnalogValueCount);
+    }
+
+    [Fact]
+    public async Task Json_LaterReadingOfAChannelWithNoColumn_IsCountedNotWrittenUnderAnotherPin()
+    {
+        using var stream = Text(
+            "{\"ts\":1000,\"ai\":[{\"ch\":0,\"val\":10}]}",
+            "{\"ts\":2000,\"ai\":[{\"ch\":5,\"val\":4567}]}");
+
+        var session = await new SdCardJsonFileParser().ParseAsync(stream, "log.json");
+        var source = session.AsSampleSource();
+
+        var rows = await Collect(source);
+
+        Assert.Equal(new[] { "AI0", "DIO" }, Names(source));
+        Assert.DoesNotContain(rows, r => r.Value == 4567.0);
+        Assert.Equal(1, source.UnmappedAnalogValueCount);
+        Assert.Equal(0, source.DroppedAnalogColumns);
+    }
+
+    [Fact]
+    public async Task FourArgumentConstructor_KeepsWritingByPosition_ForASparseLog()
+    {
+        // A caller of the original constructor gives no layout, so it keeps the positional
+        // columns and must keep getting the values in them.
+        using var stream = Text("ain5_ts,ain5_val", "1000,4567");
+        var session = await new SdCardCsvFileParser().ParseAsync(stream, "log.csv");
+
+        var source = new SdCardLogSampleSource(session.Samples, 1, "Bench", "42");
+        var rows = await Collect(source);
+
+        Assert.Equal(
+            new[] { ("Bench:42:AI0", 4567.0), ("Bench:42:DIO", 0.0) },
+            rows.Select(r => (r.ChannelKey, r.Value)).ToArray());
+        Assert.Equal(0, source.UnmappedAnalogValueCount);
+    }
+
+    [Fact]
     public async Task EntryNamingAChannelWithNoColumn_IsLeftOutAndCounted()
     {
         var source = Source(
@@ -211,7 +266,7 @@ public class SdCardLogExportChannelNumberTests
     {
         // The averaged export builds a dictionary of channel keys, so two columns with one key
         // would throw there; unique names keep it working.
-        var source = Source(columns: 2, numbers: [2, 2], Entry(0, 1.0, 2.0), Entry(1, 3.0, 4.0));
+        var source = Source(columns: 2, numbers: [2, 2], EntryWith([2, 2], 0, 1.0, 2.0), EntryWith([2, 2], 1, 3.0, 4.0));
 
         var writer = new StringWriter();
         await new CsvExporter().ExportAsync(

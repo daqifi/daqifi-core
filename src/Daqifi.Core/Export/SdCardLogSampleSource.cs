@@ -67,6 +67,7 @@ public sealed class SdCardLogSampleSource : ISampleSource
     private readonly string[] _analogKeys;
     private readonly int[] _columnChannels;
     private readonly Dictionary<int, string[]> _keysByChannel;
+    private readonly bool _routeByChannel;
     private readonly string _digitalKey;
 
     /// <summary>
@@ -130,8 +131,13 @@ public sealed class SdCardLogSampleSource : ISampleSource
     /// (<see cref="SdCardLogEntry.AnalogChannelNumbers"/>), not to the column at its position. A
     /// JSON log names the channels reading by reading, and a later reading can list them in a
     /// different order than the first one did. A value whose channel has no column is left out and
-    /// counted in <see cref="UnmappedAnalogValueCount"/>. An entry that names no channels is
-    /// written by position.
+    /// counted in <see cref="UnmappedAnalogValueCount"/>. An entry that names no channels holds
+    /// AI0, AI1… by position, as the parse scaled it, and its values go to those channels' columns.
+    /// </para>
+    /// <para>
+    /// With <paramref name="analogChannelNumbers"/> null the columns are named <c>AI0</c>,
+    /// <c>AI1</c>… and every value is written to the column at its position, as the four-argument
+    /// constructor always did.
     /// </para>
     /// </remarks>
     /// <param name="samples">
@@ -153,7 +159,8 @@ public sealed class SdCardLogSampleSource : ISampleSource
     /// </param>
     /// <param name="analogChannelNumbers">
     /// The channel number of each analog value in an entry, normally
-    /// <see cref="SdCardLogSession.AnalogChannelNumbers"/>. Null names the columns by position.
+    /// <see cref="SdCardLogSession.AnalogChannelNumbers"/>. Null names the columns, and writes the
+    /// values, by position.
     /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="samples"/> is null.</exception>
     /// <exception cref="ArgumentOutOfRangeException">
@@ -207,6 +214,7 @@ public sealed class SdCardLogSampleSource : ISampleSource
             keys.Add(descriptor.Key);
         }
 
+        _routeByChannel = analogChannelNumbers != null;
         _keysByChannel = new Dictionary<int, string[]>(keysByChannel.Count);
         foreach (var (number, keys) in keysByChannel)
         {
@@ -363,8 +371,9 @@ public sealed class SdCardLogSampleSource : ISampleSource
                 DroppedAnalogColumns = overflow;
             }
 
-            var numbers = entry.AnalogChannelNumbers;
-            if (numbers == null || numbers.Count != values.Count || MatchesColumnOrder(numbers))
+            // An entry that names no channels holds AI0, AI1… by position: the parse scaled it so.
+            var numbers = entry.AnalogChannelNumbers is { } named && named.Count == values.Count ? named : null;
+            if (!_routeByChannel || MatchesColumnOrder(numbers, values.Count))
             {
                 var mapped = Math.Min(values.Count, _analogKeys.Length);
                 for (var i = 0; i < mapped; i++)
@@ -374,17 +383,18 @@ public sealed class SdCardLogSampleSource : ISampleSource
             }
             else
             {
-                // The entry lists its channels in another order than the columns, so each value
-                // goes to the column of its own channel. The n-th value of one channel goes to the
-                // n-th column of that channel, which is how the columns were named.
+                // The entry's channels are in another order than the columns, so each value goes
+                // to the column of its own channel. The n-th value of one channel goes to the n-th
+                // column of that channel, which is how the columns were named.
                 occurrences ??= new Dictionary<int, int>();
                 occurrences.Clear();
                 for (var i = 0; i < values.Count; i++)
                 {
-                    occurrences.TryGetValue(numbers[i], out var seen);
-                    occurrences[numbers[i]] = seen + 1;
+                    var channel = numbers?[i] ?? i;
+                    occurrences.TryGetValue(channel, out var seen);
+                    occurrences[channel] = seen + 1;
 
-                    if (_keysByChannel.TryGetValue(numbers[i], out var keys) && seen < keys.Length)
+                    if (_keysByChannel.TryGetValue(channel, out var keys) && seen < keys.Length)
                     {
                         yield return stamp with { ChannelKey = keys[seen], Value = values[i] };
                     }
@@ -409,24 +419,26 @@ public sealed class SdCardLogSampleSource : ISampleSource
     /// the first one did not. Such a value is not written to another channel's column. Non-zero
     /// means the CSV is missing readings the log holds. An entry with more values than there are
     /// columns counts here for each value it could not place, and also in
-    /// <see cref="DroppedAnalogColumns"/>.
+    /// <see cref="DroppedAnalogColumns"/>. Always zero for a source built without channel numbers,
+    /// which writes every entry by position.
     /// </remarks>
     public long UnmappedAnalogValueCount { get; private set; }
 
     /// <summary>
-    /// Gets whether value <c>i</c> of an entry with these channel numbers belongs in column
-    /// <c>i</c>, for every value the columns can hold.
+    /// Gets whether value <c>i</c> of an entry belongs in column <c>i</c>, for each of its
+    /// <paramref name="count"/> values. <paramref name="numbers"/> null means the values are
+    /// channels 0, 1, 2… by position.
     /// </summary>
-    private bool MatchesColumnOrder(IReadOnlyList<int> numbers)
+    private bool MatchesColumnOrder(IReadOnlyList<int>? numbers, int count)
     {
-        if (numbers.Count > _columnChannels.Length)
+        if (count > _columnChannels.Length)
         {
             return false;
         }
 
-        for (var i = 0; i < numbers.Count; i++)
+        for (var i = 0; i < count; i++)
         {
-            if (numbers[i] != _columnChannels[i])
+            if ((numbers?[i] ?? i) != _columnChannels[i])
             {
                 return false;
             }
