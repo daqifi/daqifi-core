@@ -220,6 +220,25 @@ public class SdCardCsvExportTests : IDisposable
         Assert.Contains(":AI0", lines[0]);
     }
 
+    // #1122: a reading can name a channel the CSV has no column for without changing the width,
+    // so the dropped-column warning does not fire. The omitted value must still be reported.
+    [Fact]
+    public async Task ReadingOfAChannelWithNoColumn_IsReportedInTheWarning()
+    {
+        var path = Path.Combine(_directory, "daqifi_json1122.json");
+        File.WriteAllText(
+            path,
+            "{\"ts\":1000,\"ai\":[{\"ch\":0,\"val\":10}]}\n{\"ts\":2000,\"ai\":[{\"ch\":5,\"val\":4567}]}\n");
+
+        var (_, _, samples, warning) = await DaqifiAgent.ExportCsvAsync(
+            path, "log_20260812_120000.json", liveConfig: null, deviceName: null, CancellationToken.None);
+
+        Assert.Equal(2, samples);
+        Assert.NotNull(warning);
+        Assert.Contains("1 analog value(s)", warning);
+        Assert.Contains("raw file", warning);
+    }
+
     // Regression: the firmware logs in CSV too, and Core's temp file keeps the device-side
     // extension — so deriving the export path by swapping the extension names the very file being
     // read, and the export truncates its own input before it can parse it.

@@ -1237,6 +1237,16 @@ public sealed class DaqifiAgent
                   "column(s) were dropped."
                 : null;
 
+            // A reading can name a channel the CSV has no column for, with no change in width,
+            // so the dropped-column check above cannot see it (#1122).
+            if (source.UnmappedAnalogValueCount > 0)
+            {
+                var unmapped =
+                    $"The CSV is incomplete: {source.UnmappedAnalogValueCount} analog value(s) in '{deviceFileName}' are of a " +
+                    "channel the CSV has no column for, and were left out. The raw file at the returned path holds the complete recording.";
+                warning = warning is null ? unmapped : $"{warning} {unmapped}";
+            }
+
             return (csvPath, source.RowCount, source.SampleCount, warning);
         }
     }

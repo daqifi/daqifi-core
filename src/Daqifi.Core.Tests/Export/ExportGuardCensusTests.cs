@@ -137,7 +137,14 @@ public class ExportGuardCensusTests
         var record = SoleMethod(
             typeof(LiveCsvRecordingExtensions),
             nameof(LiveCsvRecordingExtensions.RecordLiveSamplesToCsvAsync));
-        var sdCardSource = SoleConstructor(typeof(SdCardLogSampleSource));
+        // The four-argument constructor delegates to this one, which holds the guard.
+        var sdCardSource = ConstructorWith(
+            typeof(SdCardLogSampleSource),
+            typeof(IAsyncEnumerable<SdCardLogEntry>),
+            typeof(int),
+            typeof(string),
+            typeof(string),
+            typeof(IReadOnlyList<int>));
 
         return
         [
@@ -342,19 +349,20 @@ public class ExportGuardCensusTests
     }
 
     /// <summary>
-    /// The one public constructor of <paramref name="type"/>. Same contract as
-    /// <see cref="SoleMethod"/>: an added overload must be named by the census rather than
-    /// silently picked for it.
+    /// The public constructor of <paramref name="type"/> with exactly these parameter types. A
+    /// type with overloads must have the census name the signature its guard lives in rather than
+    /// have one picked for it.
     /// </summary>
-    private static ConstructorInfo SoleConstructor(Type type)
+    private static ConstructorInfo ConstructorWith(Type type, params Type[] parameterTypes)
     {
-        var constructors = type.GetConstructors(BindingFlags.Public | BindingFlags.Instance);
+        var constructor = type.GetConstructor(BindingFlags.Public | BindingFlags.Instance, parameterTypes);
 
-        Assert.True(constructors.Length == 1,
-            $"Expected exactly one public {type.Name} constructor; found {constructors.Length}. " +
-            "If an overload was added, the census must resolve the specific signature its guard lives in.");
+        Assert.True(constructor != null,
+            $"Expected a public {type.Name} constructor taking " +
+            $"({string.Join(", ", parameterTypes.Select(t => t.Name))}). " +
+            "If the guard moved to another overload, the census must name that signature.");
 
-        return constructors[0];
+        return constructor;
     }
 
     /// <summary>

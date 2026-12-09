@@ -140,6 +140,8 @@ Daqifi.Core.Export.CsvExportOptions.TimeHeader.get -> string?
 Daqifi.Core.Export.CsvExportOptions.TimeHeader.init -> void
 Daqifi.Core.Export.CsvExportOptions.TimeZone.get -> System.TimeZoneInfo?
 Daqifi.Core.Export.CsvExportOptions.TimeZone.init -> void
+Daqifi.Core.Export.SdCardLogSampleSource.SdCardLogSampleSource(System.Collections.Generic.IAsyncEnumerable<Daqifi.Core.Device.SdCard.SdCardLogEntry!>! samples, int analogChannelCount, string? deviceName, string? deviceSerialNumber, System.Collections.Generic.IReadOnlyList<int>? analogChannelNumbers) -> void
+Daqifi.Core.Export.SdCardLogSampleSource.UnmappedAnalogValueCount.get -> long
 Daqifi.Core.Export.SampleRow.TimestampKind.get -> System.DateTimeKind
 Daqifi.Core.Export.SampleRow.TimestampKind.init -> void
 override Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.Message.get -> string!
