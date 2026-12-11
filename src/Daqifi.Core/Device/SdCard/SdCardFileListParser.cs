@@ -74,10 +74,14 @@ internal static class SdCardFileListParser
                 path = path.Substring(0, tokenEnd);
             }
 
-            // Strip "Daqifi/" directory prefix if present
-            if (path.StartsWith(DaqifiDirectoryPrefix, StringComparison.OrdinalIgnoreCase))
+            // The firmware lists every file as "<log directory>/<path in it>". The device opens
+            // a file as "<log directory>/<operand>", so the operand that reaches a file is the
+            // part after the log directory: "P001/rel21a.bin" for a file in a bucket folder
+            // (firmware #689). The leaf name alone reaches only a top-level file (issue #1174).
+            var hasDaqifiPrefix = path.StartsWith(DaqifiDirectoryPrefix, StringComparison.OrdinalIgnoreCase);
+            if (hasDaqifiPrefix)
             {
-                path = path.Substring(DaqifiDirectoryPrefix.Length);
+                path = path.Substring(DaqifiDirectoryPrefix.Length).TrimStart('/');
             }
 
             // Extract just the filename from the path
@@ -87,14 +91,19 @@ internal static class SdCardFileListParser
                 continue;
             }
 
-            // Skip filenames with control characters (corrupted SD card directory entries)
-            if (fileName.Any(char.IsControl))
+            // Without the "Daqifi/" prefix the log directory is not known, so the path in it is
+            // not known either: keep the leaf name, as before.
+            var relativePath = hasDaqifiPrefix ? path : fileName;
+
+            // Skip filenames with control characters (corrupted SD card directory entries).
+            // The whole relative path is checked, because it is what goes to the device.
+            if (relativePath.Any(char.IsControl))
             {
                 continue;
             }
 
             var createdDate = TryParseDateFromLogFileName(fileName);
-            files.Add(new SdCardFileInfo(fileName, createdDate, sizeInBytes));
+            files.Add(new SdCardFileInfo(fileName, createdDate, sizeInBytes) { RelativePath = relativePath });
         }
 
         return files;

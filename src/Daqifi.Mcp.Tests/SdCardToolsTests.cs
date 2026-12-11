@@ -406,6 +406,72 @@ public class SdCardFileNameResolutionTests
                 sd, "log_a.bin", listingIsAuthoritative: false, CancellationToken.None));
     }
 
+    // Core #1174: a file the firmware put in a bucket folder is opened only by its path in the log
+    // directory, so that path is what goes to the device, whichever of the two the caller passed.
+    private static SdCardFileInfo InFolder(string path) =>
+        new(path[(path.LastIndexOf('/') + 1)..], null, 100) { RelativePath = path };
+
+    [Fact]
+    public async Task BareNameOfABucketFile_ResolvesToItsPath()
+    {
+        var sd = new FakeSdCard { Cached = [File("log_a.bin"), InFolder("P001/log_b.bin")] };
+
+        Assert.Equal("P001/log_b.bin", await DaqifiAgent.ResolveFileNameAsync(
+            sd, "log_b.bin", listingIsAuthoritative: false, CancellationToken.None));
+        Assert.Equal(0, sd.ListCalls);
+    }
+
+    [Fact]
+    public async Task PathOfABucketFile_IsUsedAsIs()
+    {
+        var sd = new FakeSdCard { Cached = [InFolder("P001/dup.bin"), InFolder("P002/dup.bin")] };
+
+        Assert.Equal("P002/dup.bin", await DaqifiAgent.ResolveFileNameAsync(
+            sd, "p002/DUP.bin", listingIsAuthoritative: false, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task BareNameInTwoBuckets_IsRefusedAndNamesBothPaths()
+    {
+        var sd = new FakeSdCard
+        {
+            Cached = [InFolder("P001/dup.bin"), InFolder("P002/dup.bin")],
+            Fresh = [InFolder("P001/dup.bin"), InFolder("P002/dup.bin")],
+        };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DaqifiAgent.ResolveFileNameAsync(
+                sd, "dup.bin", listingIsAuthoritative: true, CancellationToken.None));
+
+        Assert.Contains("More than one file", ex.Message);
+        Assert.Contains("P001/dup.bin", ex.Message);
+        Assert.Contains("P002/dup.bin", ex.Message);
+        Assert.Equal(1, sd.ListCalls);
+    }
+
+    [Fact]
+    public async Task BareNameAtTheTopAndInABucket_IsTheTopLevelFile()
+    {
+        // The device opens a bare name at the top of the log directory, so that is the file the
+        // name means.
+        var sd = new FakeSdCard { Cached = [InFolder("P001/dup.bin"), File("dup.bin")] };
+
+        Assert.Equal("dup.bin", await DaqifiAgent.ResolveFileNameAsync(
+            sd, "dup.bin", listingIsAuthoritative: true, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task NameOnNeitherListing_NamesTheFilesByTheirPaths()
+    {
+        var sd = new FakeSdCard { Fresh = [File("log_a.bin"), InFolder("P001/log_b.bin")] };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DaqifiAgent.ResolveFileNameAsync(
+                sd, "typo.bin", listingIsAuthoritative: false, CancellationToken.None));
+
+        Assert.Contains("P001/log_b.bin", ex.Message);
+    }
+
     private sealed class FakeSdCard : ISdCardOperations
     {
         public IReadOnlyList<SdCardFileInfo> Cached { get; init; } = [];
