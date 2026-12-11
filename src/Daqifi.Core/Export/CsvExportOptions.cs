@@ -13,7 +13,7 @@ public sealed class CsvExportOptions
 
     /// <summary>
     /// When <see langword="true"/>, the time column contains seconds elapsed since the first sample
-    /// (formatted to 3 decimal places). When <see langword="false"/>, it contains an ISO 8601
+    /// (formatted to 7 decimal places, the 100 ns resolution of a tick, for example <c>0.0002842</c>). When <see langword="false"/>, it contains an ISO 8601
     /// round-trip timestamp with its UTC offset (<c>DateTimeOffset.ToString("O")</c>), for example
     /// <c>2026-12-07T10:00:00.0000000-07:00</c>, in <see cref="TimeZone"/>.
     /// </summary>
