@@ -142,8 +142,8 @@ public class CsvExporterTimeZoneAndHeaderTests
 
         var lines = await ExportLinesAsync(source, new CsvExportOptions { TimeZone = Minus7, UseRelativeTime = true });
 
-        Assert.Equal("0.000,1", lines[1]);
-        Assert.Equal("1.000,2", lines[2]);
+        Assert.Equal("0.0000000,1", lines[1]);
+        Assert.Equal("1.0000000,2", lines[2]);
     }
 
     [Fact]

@@ -105,8 +105,8 @@ public class LiveStreamSampleSourceTests
             new[]
             {
                 "Relative Time (s),Dev:SN:Temp (AI0) (V),Dev:SN:Temp (AI3) (V)",
-                "0.000,1,30",
-                "1.000,2,40",
+                "0.0000000,1,30",
+                "1.0000000,2,40",
             },
             lines);
     }

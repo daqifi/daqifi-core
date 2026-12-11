@@ -67,7 +67,7 @@ public class SdCardLogExportChannelNumberTests
         Assert.Equal(
             "Relative Time (s),DAQiFi Device:SN:AI1 (unscaled),DAQiFi Device:SN:AI5 (unscaled),DAQiFi Device:SN:DIO",
             lines[0].TrimEnd('\r'));
-        Assert.Equal("0.000,1.5,5.5,0", lines[1].TrimEnd('\r'));
+        Assert.Equal("0.0000000,1.5,5.5,0", lines[1].TrimEnd('\r'));
     }
 
     [Fact]

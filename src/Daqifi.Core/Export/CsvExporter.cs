@@ -322,10 +322,23 @@ public sealed class CsvExporter
             return $"INVALID({ticks})";
 
         if (useRelativeTime)
-            return ((ticks - firstTicks) / (double)TimeSpan.TicksPerSecond).ToString("F3", CultureInfo.InvariantCulture);
+            return FormatRelative(ticks, firstTicks);
 
         return FormatAbsolute(ticks, kind, zone);
     }
+
+    /// <summary>
+    /// Writes the seconds since the first sample with 7 decimal places: one digit per 100 ns tick,
+    /// the same resolution as the absolute time. 3 decimal places gave rows the same time at any
+    /// rate above 1 kHz (issue #1181).
+    /// </summary>
+    /// <remarks>
+    /// The arithmetic is in <see cref="decimal"/>, so the result is exact (no binary rounding of a
+    /// <see cref="double"/>) and the difference cannot overflow when the first sample has an
+    /// invalid (negative) tick value.
+    /// </remarks>
+    private static string FormatRelative(long ticks, long firstTicks) =>
+        (((decimal)ticks - firstTicks) / TimeSpan.TicksPerSecond).ToString("F7", CultureInfo.InvariantCulture);
 
     /// <summary>
     /// Writes the time with its UTC offset in <paramref name="zone"/>, so a reader in any other
