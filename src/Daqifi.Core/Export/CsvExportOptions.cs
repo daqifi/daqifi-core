@@ -21,9 +21,26 @@ public sealed class CsvExportOptions
 
     /// <summary>
     /// When <see langword="null"/>, every sample is written as its own row (grouped by timestamp tick).
-    /// When set to a positive integer <em>N</em>, samples are accumulated in a rolling window of <em>N</em>
-    /// total samples (across all channels) and one averaged row is written per window.
+    /// When set to a positive integer <em>N</em>, one averaged row is written for each <em>N</em>
+    /// rows of that export: each cell is the mean of the channel's samples in those <em>N</em>
+    /// timestamps.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <em>N</em> counts timestamps, not samples. A timestamp that holds a sample of each of six
+    /// channels is one row, so <em>N</em> = 5 averages five rows of each channel, whatever the
+    /// channel count. A window never splits a timestamp.
+    /// </para>
+    /// <para>
+    /// The time of an averaged row is the time of the last timestamp in its window. The last
+    /// window can hold fewer than <em>N</em> timestamps; it is written all the same. A channel
+    /// with no sample in a window gets an empty cell in that row.
+    /// </para>
+    /// <para>
+    /// In 2.1.0 and earlier, <em>N</em> counted the samples of all channels together, so a source with
+    /// more than one channel got rows of raw values with an empty cell in each.
+    /// </para>
+    /// </remarks>
     public int? AverageWindow { get; init; }
 
     /// <summary>
