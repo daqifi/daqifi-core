@@ -1404,12 +1404,16 @@
                   "null"
                 ],
                 "format": "date-time"
+              },
+              "path": {
+                "type": "string"
               }
             },
             "required": [
               "fileName",
               "sizeBytes",
-              "createdDate"
+              "createdDate",
+              "path"
             ]
           }
         }

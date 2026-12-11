@@ -1078,7 +1078,7 @@ public sealed class DaqifiAgent
 
     /// <summary>
     /// Confirms the file is actually on the card before a transfer is attempted, and returns the
-    /// name exactly as the card spells it.
+    /// file's path in the log directory exactly as the card spells it (Core #1174).
     /// </summary>
     /// <remarks>
     /// Asking the firmware for a file that is not there produces no answer at all: the transfer
@@ -1104,7 +1104,9 @@ public sealed class DaqifiAgent
     internal static async Task<string> ResolveFileNameAsync(
         ISdCardOperations sd, string fileName, bool listingIsAuthoritative, CancellationToken cancellationToken)
     {
-        var match = Match(sd.SdCardFiles, fileName);
+        // An ambiguous name in the cached listing is checked against a fresh one too: a file
+        // deleted since may have made it unique.
+        var match = Match(sd.SdCardFiles, fileName, out _);
         if (match is not null)
         {
             return match;
@@ -1127,25 +1129,48 @@ public sealed class DaqifiAgent
             return fileName;
         }
 
-        match = Match(files, fileName);
+        match = Match(files, fileName, out var candidates);
         if (match is not null)
         {
             return match;
         }
 
+        if (candidates.Count > 1)
+        {
+            throw new InvalidOperationException(
+                $"More than one file on the SD card is named '{fileName}'. Pass the path of the one you mean: "
+                + string.Join(", ", candidates.Select(f => f.RelativePath)) + ".");
+        }
+
         var available = files.Count == 0
             ? "The card is empty."
-            : "On the card: " + string.Join(", ", files.Take(20).Select(f => f.FileName))
+            : "On the card: " + string.Join(", ", files.Take(20).Select(f => f.RelativePath))
               + (files.Count > 20 ? $", and {files.Count - 20} more (call list_sd_files for all of them)." : ".");
 
         throw new InvalidOperationException($"There is no file named '{fileName}' on the SD card. {available}");
 
         // Matched without case sensitivity because the card's filesystem is not case-sensitive,
-        // and the name that comes back is the card's own spelling — the firmware is handed what it
-        // put in the listing rather than whatever the caller typed.
-        static string? Match(IReadOnlyList<SdCardFileInfo> files, string fileName) => files
-            .FirstOrDefault(f => string.Equals(f.FileName, fileName, StringComparison.OrdinalIgnoreCase))
-            ?.FileName;
+        // and what comes back is the card's own spelling of the file's path in the log directory —
+        // the firmware is handed what it put in the listing rather than whatever the caller typed.
+        // The path is what reaches a file in a bucket folder (Core #1174), so a caller's bare file
+        // name is taken only when one entry carries it: two buckets can hold the same name.
+        static string? Match(
+            IReadOnlyList<SdCardFileInfo> files, string fileName, out IReadOnlyList<SdCardFileInfo> byName)
+        {
+            byName = Array.Empty<SdCardFileInfo>();
+
+            var byPath = files.FirstOrDefault(
+                f => string.Equals(f.RelativePath, fileName, StringComparison.OrdinalIgnoreCase));
+            if (byPath is not null)
+            {
+                return byPath.RelativePath;
+            }
+
+            byName = files
+                .Where(f => string.Equals(f.FileName, fileName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            return byName.Count == 1 ? byName[0].RelativePath : null;
+        }
     }
 
     /// <summary>

@@ -46,6 +46,21 @@ public class SdCardToolContractTests
         Assert.Null(b.CreatedDate);
     }
 
+    [Fact]
+    public async Task ListSdFiles_ReportsEachFilesPathInTheLogDirectory()
+    {
+        // Core #1174: a file in a bucket folder is downloaded and deleted by its path, so the
+        // listing has to say what that path is.
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFiles.Add(new SdCardFileInfo("log_a.bin"));
+        device.SdFiles.Add(new SdCardFileInfo("log_b.bin") { RelativePath = "P001/log_b.bin" });
+
+        var listing = await agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
+
+        Assert.Equal(new[] { "log_a.bin", "P001/log_b.bin" }, listing.Files.Select(f => f.Path));
+        Assert.Equal(new[] { "log_a.bin", "log_b.bin" }, listing.Files.Select(f => f.FileName));
+    }
+
     [Theory]
     [InlineData("list")]
     [InlineData("storage")]

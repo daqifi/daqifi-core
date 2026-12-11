@@ -1,1 +1,3 @@
 #nullable enable
+Daqifi.Core.Device.SdCard.SdCardFileInfo.RelativePath.get -> string!
+Daqifi.Core.Device.SdCard.SdCardFileInfo.RelativePath.init -> void

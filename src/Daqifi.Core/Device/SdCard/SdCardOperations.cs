@@ -3175,11 +3175,13 @@ internal sealed class SdCardOperations
 
         foreach (var file in listedFiles)
         {
-            // FAT names are case-insensitive. The listing keeps only the leaf name, so the
-            // same name can appear twice from different directories; that is ambiguous and
-            // an over-confident size here would wave through the very failure (a wedged
-            // subsystem serving nothing) the empty-transfer guard exists to catch.
-            if (!string.Equals(file.FileName, fileName, StringComparison.OrdinalIgnoreCase))
+            // Matched on the path the device opens, not the leaf name: two bucket folders can
+            // hold the same leaf name, and a leaf name that only a bucket holds is not the file a
+            // GET of that name reaches (issue #1174). FAT names are case-insensitive, so two
+            // entries can still match; that is ambiguous and an over-confident size here would
+            // wave through the very failure (a wedged subsystem serving nothing) the
+            // empty-transfer guard exists to catch.
+            if (!string.Equals(file.RelativePath, fileName, StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
@@ -3913,13 +3915,14 @@ internal sealed class SdCardOperations
     private static string? GetDeleteExchangeError(SdExchange exchange) =>
         ScpiResponseClassifier.GetLastScpiErrorLine(exchange.Lines) ?? AttributedQueueVerdict(exchange).ErrorLine;
 
-    /// <summary>True when <paramref name="listing"/> names <paramref name="fileName"/>'s file, ignoring case.</summary>
-    private static bool ListsFile(IReadOnlyList<string> listing, string fileName)
-    {
-        var target = System.IO.Path.GetFileName(fileName);
-        return SdCardFileListParser.ParseFileList(listing).Any(
-            f => string.Equals(f.FileName, target, StringComparison.OrdinalIgnoreCase));
-    }
+    /// <summary>
+    /// True when <paramref name="listing"/> names <paramref name="fileName"/>'s file, ignoring
+    /// case. Matched on the path in the log directory, so a file with the same leaf name in
+    /// another bucket folder is not taken for it (issue #1174).
+    /// </summary>
+    private static bool ListsFile(IReadOnlyList<string> listing, string fileName) =>
+        SdCardFileListParser.ParseFileList(listing).Any(
+            f => string.Equals(f.RelativePath, fileName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// True when a listing holds a line that looks like a real result: not blank, not an error

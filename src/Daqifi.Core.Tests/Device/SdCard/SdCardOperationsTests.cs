@@ -2976,13 +2976,15 @@ public partial class SdCardOperationsTests
     [Fact]
     public async Task DownloadSdCardFileAsync_AmbiguousListedName_FallsBackToConservativeBehavior()
     {
-        // Arrange — the listing keeps only leaf names, so the same name can appear twice from
-        // different directories with different sizes. Trusting the first 0 would wave through
+        // Arrange — FAT names are case-insensitive, so a name can match two listed entries that
+        // differ only in case, with different sizes. Trusting the first 0 would wave through
         // exactly the wedged-subsystem failure the empty-transfer guard exists to catch, so an
-        // ambiguous name is treated as "size unknown".
+        // ambiguous name is treated as "size unknown". (A file of the same name in another
+        // folder is not ambiguous since #1174: the entries are matched on their path in the log
+        // directory.)
         var device = new TestableRetryDownloadDevice(Array.Empty<byte>(), Array.Empty<byte>());
         device.ListingLines.Add("Daqifi/data.bin 0");
-        device.ListingLines.Add("Daqifi/archive/data.bin 4096");
+        device.ListingLines.Add("Daqifi/DATA.bin 4096");
         device.Connect();
         await device.GetSdCardFilesAsync();
 

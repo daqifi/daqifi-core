@@ -214,6 +214,7 @@ public class SdCardFileListParserTests
         // Assert
         Assert.Single(result);
         Assert.Equal("log_20240115_103000.bin", result[0].FileName);
+        Assert.Equal("subdir/log_20240115_103000.bin", result[0].RelativePath);
     }
 
     [Fact]
@@ -435,5 +436,71 @@ public class SdCardFileListParserTests
         Assert.Equal(2, result.Count);
         Assert.Equal("log_20240115_103000.bin", result[0].FileName);
         Assert.Equal("log_20240116_120000.bin", result[1].FileName);
+    }
+    // ---- issue #1174: files in a bucket folder (firmware #689) ----------
+
+    [Fact]
+    public void ParseFileList_WithBucketFolders_KeepsThePathInTheLogDirectory()
+    {
+        // The bench listing from issue #1174, plus a second bucket that holds a file with the
+        // same name as one in P001.
+        var lines = new[]
+        {
+            "DAQiFi/log_20261207_111438.bin 10288",
+            "DAQiFi/P001/log_20261208_211934.bin 6338",
+            "DAQiFi/P001/rel21a.bin 6338",
+            "DAQiFi/P002/rel21a.bin 12",
+            "__END_OF_LIST__ OK",
+        };
+
+        var result = SdCardFileListParser.ParseFileList(lines);
+
+        Assert.Equal(
+            new[] { "log_20261207_111438.bin", "P001/log_20261208_211934.bin", "P001/rel21a.bin", "P002/rel21a.bin" },
+            result.Select(f => f.RelativePath));
+
+        // The display name stays the bare file name.
+        Assert.Equal(
+            new[] { "log_20261207_111438.bin", "log_20261208_211934.bin", "rel21a.bin", "rel21a.bin" },
+            result.Select(f => f.FileName));
+        Assert.Equal(new long?[] { 10288, 6338, 6338, 12 }, result.Select(f => f.SizeInBytes));
+        Assert.Equal(new DateTime(2026, 12, 8, 21, 19, 34), result[1].CreatedDate);
+    }
+
+    [Theory]
+    [InlineData("log_20240115_103000.bin")]
+    [InlineData("Daqifi/log_20240115_103000.bin")]
+    [InlineData("DAQiFi/log_20240115_103000.bin 12")]
+    public void ParseFileList_WithTopLevelFile_PathIsTheFileName(string line)
+    {
+        var file = Assert.Single(SdCardFileListParser.ParseFileList(new[] { line }));
+
+        Assert.Equal("log_20240115_103000.bin", file.FileName);
+        Assert.Equal("log_20240115_103000.bin", file.RelativePath);
+    }
+
+    [Fact]
+    public void ParseFileList_WithoutTheDaqifiPrefix_KeepsOnlyTheFileName()
+    {
+        // Without the known log directory in front, which part of the path is the log directory
+        // is not known, so the path is the file name, as it was before #1174.
+        var file = Assert.Single(SdCardFileListParser.ParseFileList(new[] { "Other/P001/a.bin 3" }));
+
+        Assert.Equal("a.bin", file.FileName);
+        Assert.Equal("a.bin", file.RelativePath);
+    }
+
+    [Fact]
+    public void ParseFileList_WithControlCharacterInTheBucketFolderName_SkipsFile()
+    {
+        // The whole path goes to the device, so a corrupt folder name is as unusable as a
+        // corrupt file name.
+        var result = SdCardFileListParser.ParseFileList(new[]
+        {
+            "DAQiFi/P\u0001001/a.bin 3",
+            "DAQiFi/P001/b.bin 4",
+        });
+
+        Assert.Equal("P001/b.bin", Assert.Single(result).RelativePath);
     }
 }
