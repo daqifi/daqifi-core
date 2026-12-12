@@ -569,7 +569,7 @@ internal sealed class StreamFrameDecoder
     /// includes the frame it is being told about — a documented guarantee.
     /// </remarks>
     /// <param name="reason">Why the frame was withheld.</param>
-    /// <param name="frame">The frame that was withheld.</param>
+    /// <param name="frame">The withheld frame, or null if its timestamp was torn.</param>
     /// <param name="analogValueCount">The number of analog values the frame carried.</param>
     /// <param name="enabledAnalogChannelCount">
     /// The number of enabled analog channels to report. Passed in rather than re-derived so it

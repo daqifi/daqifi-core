@@ -59,7 +59,7 @@ internal class WireMessage : IInboundMessage<WireMessage>
     internal string? Line { get; }
 
     /// <summary>
-    /// The exchange <see cref="Line"/> was framed for, or <c>null</c> when this is a protobuf frame.
+    /// The exchange <see cref="Line"/> was framed for, or <c>null</c> for a protobuf frame or a discard.
     /// </summary>
     internal TextReplyCapture? Capture { get; }
 
