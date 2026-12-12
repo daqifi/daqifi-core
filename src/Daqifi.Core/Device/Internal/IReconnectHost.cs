@@ -69,6 +69,12 @@ internal interface IReconnectHost
     DeviceIdentity CurrentIdentity { get; }
 
     /// <summary>
+    /// Whether initialization already requires the same serial as the lost session
+    /// before sending any setup commands. Otherwise the supervisor must check it.
+    /// </summary>
+    bool InitializationVerifiesIdentity(DeviceIdentity identityAtDrop) => false;
+
+    /// <summary>
     /// Asks the board on a freshly opened transport which unit it is, without changing anything on
     /// it: no stream stop, no power or format command, no channel or metadata update. Only the
     /// status request goes out, and the reply is read from that message's own fields, so nothing

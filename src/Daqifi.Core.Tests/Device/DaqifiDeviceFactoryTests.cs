@@ -591,6 +591,36 @@ public class DaqifiDeviceFactoryTests
 
     #endregion
 
+    [Fact]
+    public void ExpectedSerialNumber_ZeroIsNeverAcceptedAsARequiredIdentity()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DeviceConnectionOptions { ExpectedSerialNumber = 0 });
+    }
+
+    [Fact]
+    public async Task ConnectFromDeviceInfoAsync_WiFi_CarriesTheExpectedSerialThroughDeferredInitialization()
+    {
+        await WithLoopbackListenerAsync(async port =>
+        {
+            var info = new TestDeviceInfo
+            {
+                ConnectionType = ConnectionType.Wifi,
+                IpAddress = IPAddress.Loopback,
+                Port = port
+            };
+            var options = new DeviceConnectionOptions
+            {
+                ConnectionRetry = BareConnect.ConnectionRetry,
+                InitializeDevice = false,
+                ExpectedSerialNumber = 1234
+            };
+
+            await using var device = await DaqifiDeviceFactory.ConnectFromDeviceInfoAsync(info, options);
+            options.ExpectedSerialNumber = null;
+            Assert.Equal(1234UL, device.ExpectedSerialNumber);
+        });
+    }
+
     #region Console keep-alive (issue #1105)
 
     [Fact]
