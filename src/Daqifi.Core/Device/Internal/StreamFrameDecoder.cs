@@ -629,7 +629,7 @@ internal sealed class StreamFrameDecoder
     /// includes the frame it is being told about — a documented guarantee.
     /// </remarks>
     /// <param name="reason">Why the frame was withheld.</param>
-    /// <param name="frame">The frame that was withheld.</param>
+    /// <param name="frame">The withheld frame, or null if its timestamp was torn.</param>
     /// <param name="analogValueCount">The number of analog values the frame carried.</param>
     /// <param name="enabledAnalogChannelCount">
     /// The number of enabled analog channels to report. Passed in rather than re-derived so it
@@ -637,14 +637,22 @@ internal sealed class StreamFrameDecoder
     /// </param>
     private void RaiseStreamFrameDiscarded(
         StreamFrameDiscardReason reason,
-        DaqifiOutMessage frame,
+        DaqifiOutMessage? frame,
         int analogValueCount,
         int enabledAnalogChannelCount)
     {
         Interlocked.Increment(ref _discardedStreamFrameCount);
 
         _host.RaiseStreamFrameDiscarded(new StreamFrameDiscardedEventArgs(
-            reason, frame.MsgTimeStamp, analogValueCount, enabledAnalogChannelCount));
+            reason, frame?.MsgTimeStamp ?? 0, analogValueCount, enabledAnalogChannelCount));
+    }
+
+    internal void ReportTornFrame(int analogCount)
+    {
+        if (_host.IsStreaming)
+        {
+            RaiseStreamFrameDiscarded(StreamFrameDiscardReason.TornFrame, null, analogCount, GetActiveAnalogChannels().Length);
+        }
     }
 
     /// <summary>

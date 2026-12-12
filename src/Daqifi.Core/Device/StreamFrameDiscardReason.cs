@@ -64,4 +64,10 @@ public enum StreamFrameDiscardReason
     /// payload exists, the raw and decoded events still carry the digital data alone.
     /// </summary>
     InvalidAnalogData,
+
+    /// <summary>
+    /// A shortened live frame consumed the next frame's header. Its timestamp
+    /// cannot be recovered, so the whole frame is withheld and reported with timestamp zero.
+    /// </summary>
+    TornFrame = 3,
 }
