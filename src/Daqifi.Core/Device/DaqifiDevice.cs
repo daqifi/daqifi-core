@@ -5656,7 +5656,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// line framed for one exchange can never be counted as another's (issue #900).
     /// </remarks>
     /// <param name="message">The parsed message.</param>
-    private void OnInboundMessageParsed(IInboundMessage<WireMessage> message)
+    internal void OnInboundMessageParsed(IInboundMessage<WireMessage> message)
     {
         var wire = message.Data;
         if (wire.Frame is { } frame)
@@ -5679,6 +5679,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         {
             wire.Capture?.Deliver(line);
         }
+        else if (wire is WireMessage.TornFrame torn)
+        {
+            OnTornFrame(torn.AnalogCount);
+        }
     }
+
+    internal virtual void OnTornFrame(int analogCount) { }
 }
 

@@ -1,1 +1,2 @@
 #nullable enable
+Daqifi.Core.Device.StreamFrameDiscardReason.TornFrame = 3 -> Daqifi.Core.Device.StreamFrameDiscardReason

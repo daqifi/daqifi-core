@@ -17,6 +17,12 @@ internal enum ProtobufFrameStep
     Frame,
 
     /// <summary>
+    /// A live frame ended two bytes early. Only its analog count is usable.
+    /// The offset points at the next frame's intact length prefix.
+    /// </summary>
+    TornFrame,
+
+    /// <summary>
     /// No frame begins at the offset that was stepped from. The parser advanced past bytes it
     /// has ruled out — a malformed or implausible length prefix, or a body that would not
     /// deserialize — and the caller should step again from the reported offset. No frame is

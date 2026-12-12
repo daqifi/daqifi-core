@@ -1318,6 +1318,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         _frameDecoder.ProcessFrame(message);
     }
 
+    internal override void OnTornFrame(int analogCount) => _frameDecoder.ReportTornFrame(analogCount);
+
     /// <summary>
     /// Raises <see cref="StreamFrameDiscarded"/> for a frame the decoder withheld. Subscriber
     /// exceptions are isolated, mirroring <see cref="RaiseGapDetected"/>.

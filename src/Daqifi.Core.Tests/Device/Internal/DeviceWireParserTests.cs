@@ -50,26 +50,67 @@ public class DeviceWireParserTests
         Assert.All(messages, m => Assert.Null(m.Capture));
     }
 
-    [Fact]
-    public void TornCounter_LeavesTheNextFrameIntactAtEveryReadBoundary()
+    [Theory]
+    [InlineData(16, 0, false, 0x18)] // original unconnected board
+    [InlineData(16, 8, false, 0x20)] // would add an analog timestamp offset
+    [InlineData(16, 16, false, 0x28)]
+    [InlineData(8, 0, false, 0x10)] // would add a ninth count
+    [InlineData(16, 4, false, 0x1C)] // invalid tag
+    [InlineData(1, 0, false, 0x08)] // would overwrite the timestamp
+    [InlineData(1, 1, false, 0x0A)]
+    [InlineData(16, 7, true, 0x28)]
+    public void TornCounter_LeavesTheNextFrameIntactAtEveryReadBoundary(
+        int inputs, int withSignal, bool digital, int length)
     {
-        var torn = Convert.FromHexString("1808D3FA0E1210001600000000100000100000000000001808");
-        var next = new DaqifiOutMessage { MsgTimeStamp = 4_015_324_281 };
-        next.AnalogInData.Add(new int[16]);
-        var data = Concat(torn[..^2], Delimited(next));
+        var frame = new DaqifiOutMessage { MsgTimeStamp = 4_014_321_321 + 83 * 11_940 };
+        frame.AnalogInData.Add(Enumerable.Range(0, inputs).Select(i => i < withSignal ? 100 : 0));
+        if (digital)
+        {
+            frame.DigitalData = ByteString.CopyFrom(0x80, 0x01);
+            frame.DigitalPortDir = ByteString.CopyFrom(0xFF, 0x00);
+        }
+
+        var original = Delimited(frame);
+        var next = frame.Clone();
+        next.MsgTimeStamp = length == 8 ? 4_000_000u : frame.MsgTimeStamp + 11_940;
+        Assert.Equal(length, next.CalculateSize());
+        var data = Concat(original[..2], original[4..], Delimited(next));
 
         for (var split = 1; split < data.Length; split++)
         {
             var parser = new DeviceWireParser();
-            var first = parser.ParseMessages(data[..split], out var consumed).ToArray();
-            Assert.Empty(first);
+            var first = parser.ParseMessages(data[..split], out var consumed);
             var last = parser.ParseMessages(data[consumed..], out var remaining);
-            Assert.Equal(next, Assert.Single(last).Data.Frame);
+            Assert.Collection(first.Concat(last),
+                m => Assert.Equal(inputs, Assert.IsType<WireMessage.TornFrame>(m.Data).AnalogCount),
+                m => Assert.Equal(next, m.Data.Frame));
             Assert.Equal(data.Length, consumed + remaining);
         }
     }
 
+    [Fact]
+    public void TornCounter_RecoversAllSingleByteVarintTags()
+    {
+        var torn = Convert.FromHexString("1008D3FA0E12080000000000000000");
+        for (var length = 8; length < 128; length += 8)
+        {
+            var next = new DaqifiOutMessage { MsgTimeStamp = 4_000_000 };
+            next.AnalogInData.Add(new int[length - 7]);
+            Assert.Equal(length, next.CalculateSize());
+
+            var data = Concat(torn, Delimited(next));
+            var messages = new DeviceWireParser().ParseMessages(data, out var consumed);
+            Assert.Collection(messages,
+                m => Assert.Equal(8, Assert.IsType<WireMessage.TornFrame>(m.Data).AnalogCount),
+                m => Assert.Equal(next, m.Data.Frame));
+            Assert.Equal(data.Length, consumed);
+        }
+    }
+
     [Theory]
+    [InlineData("06080112021008")]
+    [InlineData("06080112022008")]
+    [InlineData("0A0801120200002A022808")] // inside digital data
     [InlineData("06080112021808")] // the last two analog counts
     [InlineData("0B080112021808D23E021808")] // inside an unknown length-delimited field
     [InlineData("0B0801120200001D00001808")] // unpacked float

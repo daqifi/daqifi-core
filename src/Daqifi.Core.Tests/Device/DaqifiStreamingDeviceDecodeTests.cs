@@ -1,6 +1,7 @@
 using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device;
+using Daqifi.Core.Device.Internal;
 using Daqifi.Core.Tests.TestSupport;
 using Google.Protobuf;
 using System;
@@ -743,6 +744,43 @@ public class DaqifiStreamingDeviceDecodeTests
 
         Assert.Equal(new[] { 1f, 2f }, Assert.Single(rawFrames).AnalogInDataFloat);
         Assert.Equal(1, classified);
+    }
+
+    [Fact]
+    public void TornCounter_ReportsOneDiscardWithAnUnknownTimestampBeforeTheNextReading()
+    {
+        using var device = CreateStreamingDevice(analogCount: 8);
+        for (var n = 0; n < 8; n++) AnalogChannel(device, n).SetEnabled(true);
+        device.StartStreaming();
+
+        var discards = new List<(long Count, StreamFrameDiscardedEventArgs Args)>();
+        device.StreamFrameDiscarded += (_, e) => discards.Add((device.DiscardedStreamFrameCount, e));
+        var raw = new List<DaqifiOutMessage>();
+        device.MessageReceived += (_, e) => raw.Add(e.Message);
+
+        // Declared length 16, actual length 14. The next length (0x10) would
+        // otherwise be accepted as an extra unpacked ADC reading.
+        var torn = Convert.FromHexString("1008D3FA0E12080000000000000000");
+        var parser = new DeviceWireParser();
+        var messages = parser.ParseMessages(torn.Concat(new byte[] { 0x10, 0x08 }).ToArray(), out var consumed);
+        device.OnInboundMessageParsed(Assert.Single(messages));
+
+        Assert.Equal(torn.Length, consumed);
+        var (count, args) = Assert.Single(discards);
+        Assert.Equal(1, count);
+        Assert.Equal(StreamFrameDiscardReason.TornFrame, args.Reason);
+        Assert.Equal(0u, args.DeviceTimestamp);
+        Assert.Equal(8, args.AnalogValueCount);
+        Assert.Equal(8, args.EnabledAnalogChannelCount);
+        Assert.Empty(raw);
+        Assert.Null(AnalogChannel(device, 0).ActiveSample);
+
+        var next = new DaqifiOutMessage { MsgTimeStamp = 4_015_324_281 };
+        next.AnalogInData.Add(new int[8]);
+        device.InvokeStreamMessage(next);
+        Assert.Equal(next, Assert.Single(raw));
+        Assert.Equal(next.MsgTimeStamp, AnalogChannel(device, 0).ActiveSample!.DeviceTimestamp);
+        Assert.Equal(1, device.DiscardedStreamFrameCount);
     }
 
     [Fact]

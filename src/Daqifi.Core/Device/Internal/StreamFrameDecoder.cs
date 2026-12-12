@@ -577,14 +577,22 @@ internal sealed class StreamFrameDecoder
     /// </param>
     private void RaiseStreamFrameDiscarded(
         StreamFrameDiscardReason reason,
-        DaqifiOutMessage frame,
+        DaqifiOutMessage? frame,
         int analogValueCount,
         int enabledAnalogChannelCount)
     {
         Interlocked.Increment(ref _discardedStreamFrameCount);
 
         _host.RaiseStreamFrameDiscarded(new StreamFrameDiscardedEventArgs(
-            reason, frame.MsgTimeStamp, analogValueCount, enabledAnalogChannelCount));
+            reason, frame?.MsgTimeStamp ?? 0, analogValueCount, enabledAnalogChannelCount));
+    }
+
+    internal void ReportTornFrame(int analogCount)
+    {
+        if (_host.IsStreaming)
+        {
+            RaiseStreamFrameDiscarded(StreamFrameDiscardReason.TornFrame, null, analogCount, GetActiveAnalogChannels().Length);
+        }
     }
 
     /// <summary>

@@ -21,6 +21,7 @@ public sealed class StreamFrameDiscardedEventArgs : EventArgs
 
     /// <summary>
     /// Gets the raw device tick counter value carried by the discarded frame.
+    /// For <see cref="StreamFrameDiscardReason.TornFrame"/> the counter is unknown and reported as zero.
     /// </summary>
     public uint DeviceTimestamp { get; }
 

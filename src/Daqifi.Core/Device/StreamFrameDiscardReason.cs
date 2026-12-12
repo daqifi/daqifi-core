@@ -58,4 +58,9 @@ public enum StreamFrameDiscardReason
     /// </para>
     /// </remarks>
     StaleLeftoverFrame,
+    /// <summary>
+    /// A shortened live frame consumed the next frame's header. Its timestamp
+    /// cannot be recovered, so the whole frame is withheld and reported with timestamp zero.
+    /// </summary>
+    TornFrame = 3,
 }

@@ -475,7 +475,10 @@ public class StreamFrameDecoderTests
         var frames = parser.ParseMessages(data, out var consumed);
         foreach (var parsed in frames)
         {
-            decoder.ProcessFrame(parsed.Data.Frame!);
+            if (parsed.Data.Frame is { } good)
+            {
+                decoder.ProcessFrame(good);
+            }
         }
 
         Assert.Equal(data.Length, consumed);
