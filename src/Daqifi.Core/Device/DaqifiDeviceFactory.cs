@@ -280,6 +280,7 @@ public static class DaqifiDeviceFactory
             DeviceName = deviceName,
             ConnectionRetry = effectiveOptions.ConnectionRetry,
             InitializeDevice = effectiveOptions.InitializeDevice,
+            ExpectedSerialNumber = effectiveOptions.ExpectedSerialNumber,
             ChannelPopulationTimeout = effectiveOptions.ChannelPopulationTimeout,
             PreserveActiveStream = effectiveOptions.PreserveActiveStream,
             ConsoleKeepAliveInterval = effectiveOptions.ConsoleKeepAliveInterval,
@@ -370,7 +371,9 @@ public static class DaqifiDeviceFactory
     {
         return transport is TcpStreamTransport tcp
             ? new NetworkStreamingDevice(options.DeviceName, tcp, options.Logger)
-            : new DaqifiStreamingDevice(options.DeviceName, transport, options.Logger);
+                { ExpectedSerialNumber = options.ExpectedSerialNumber }
+            : new DaqifiStreamingDevice(options.DeviceName, transport, options.Logger)
+                { ExpectedSerialNumber = options.ExpectedSerialNumber };
     }
 
     /// <summary>

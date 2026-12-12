@@ -92,7 +92,8 @@ internal sealed class DeviceWireParser : IMessageParser<WireMessage>
                 offset,
                 anyFrameRead: messages.Count > 0,
                 out var frame,
-                out var nextOffset);
+                out var nextOffset,
+                liveWire: true);
             if (step == ProtobufFrameStep.EndOfBuffer)
             {
                 break;
@@ -104,6 +105,10 @@ internal sealed class DeviceWireParser : IMessageParser<WireMessage>
             if (step == ProtobufFrameStep.Frame)
             {
                 messages.Add(WireMessage.ForFrame(frame!));
+            }
+            else if (step == ProtobufFrameStep.TornFrame)
+            {
+                messages.Add(new WireMessage.TornFrame(frame!.AnalogInData.Count));
             }
         }
 

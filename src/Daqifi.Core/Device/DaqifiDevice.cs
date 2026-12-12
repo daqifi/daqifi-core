@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -584,6 +585,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </para>
     /// </remarks>
     public bool PreserveActiveStream { get; set; }
+
+    // Snapshot the factory option for the lifetime of this device, including deferred
+    // initialization and any later sessions opened on it.
+    internal ulong? ExpectedSerialNumber { get; init; }
 
     /// <summary>
     /// Where this device is in its life. Written only by <see cref="TryCommitTransition"/> and
@@ -3763,22 +3768,39 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     DeviceIdentity IReconnectHost.CurrentIdentity => DeviceIdentity.ForReconnectCheck(Metadata);
 
     /// <inheritdoc />
-    async Task<DeviceIdentity> IReconnectHost.ReadIdentityAsync(CancellationToken cancellationToken)
+    bool IReconnectHost.InitializationVerifiesIdentity(DeviceIdentity identityAtDrop) =>
+        ExpectedSerialNumber is { } serial
+        && identityAtDrop.SerialNumber == serial.ToString(CultureInfo.InvariantCulture);
+
+    /// <inheritdoc />
+    Task<DeviceIdentity> IReconnectHost.ReadIdentityAsync(CancellationToken cancellationToken) =>
+        ReadIdentityAsync(DefaultChannelPopulationTimeout, cancellationToken);
+
+    private async Task<DeviceIdentity> ReadIdentityAsync(
+        TimeSpan timeout, CancellationToken cancellationToken, long? initializationTicket = null)
     {
-        // Issue #1110. The board has to say which unit it is before InitializeAsync runs, because
+        // Issues #1110 and #1196. The board has to identify itself before setup because
         // initialization stops a running stream, sets the power state and the stream format, and
         // rewrites the metadata and channels — none of which belongs on a board that turns out to
         // be a different one. SYSInfoPB? only reads, in any power state.
         //
-        // The handler sees status frames only and touches nothing but this wait. Teardown left
-        // the field null, so the board's frames were being dropped before this, and are again
-        // after: InitializeAsync builds its own handler. Cleared only if still ours, so a handler
+        // The handler sees status frames only and touches nothing but this wait.
+        // InitializeAsync builds its own handler. Cleared only if still ours, so a handler
         // installed by anything that overtook this probe is never taken away.
         var reported = new TaskCompletionSource<DeviceIdentity>(TaskCreationOptions.RunContinuationsAsynchronously);
         var probe = new ProtobufProtocolHandler(
             statusMessageHandler: message => reported.TrySetResult(DeviceIdentity.FromStatus(message)));
 
-        _protocolHandler = probe;
+        lock (_lifecycleTransitionLock)
+        {
+            if (initializationTicket is { } ticket && ticket != _lifecycleVersion)
+            {
+                throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
+            }
+
+            _protocolHandler = probe;
+        }
+
         try
         {
             var clock = _timeProvider;
@@ -3786,7 +3808,13 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
             while (true)
             {
-                var remaining = DefaultChannelPopulationTimeout - clock.GetElapsedTime(startedAt);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (initializationTicket is { } ticket && !OwnsInitialization(ticket))
+                {
+                    throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
+                }
+
+                var remaining = timeout - clock.GetElapsedTime(startedAt);
                 if (remaining <= TimeSpan.Zero)
                 {
                     break;
@@ -3811,7 +3839,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             }
 
             throw new TimeoutException(
-                $"Device '{Name}' sent no status within {DefaultChannelPopulationTimeout.TotalSeconds:0.#} s, "
+                $"Device '{Name}' sent no status within {timeout.TotalSeconds:0.###} s, "
                 + "so it could not be identified.");
         }
         finally
@@ -4213,6 +4241,27 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // instance. The decision belongs to this operation, so it lives on the stack rather
             // than in a field.
             var preserveActiveStream = PreserveActiveStream;
+
+            // A discovered address may have changed hands since the last reply (#1196).
+            // Even stopping an orphaned stream must wait for this check on this connection.
+            if (ExpectedSerialNumber is { } serial)
+            {
+                var reported = await ReadIdentityAsync(
+                    effectiveChannelPopulationTimeout, cancellationToken, ticket).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!OwnsInitialization(ticket))
+                {
+                    throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
+                }
+
+                // Both values are firmware uint64s in decimal. Never reinterpret an all-digit
+                // serial as hexadecimal, or fall back to matching a different discriminator.
+                var expected = serial.ToString(CultureInfo.InvariantCulture);
+                if (reported.SerialNumber != expected)
+                {
+                    throw new DeviceIdentityMismatchException(Name, expected, reported);
+                }
+            }
 
             // Stop a stream the board may still be running from an earlier session, and wait for
             // its frames to end, before anything below reads a reply (issue #1096). Without a
@@ -5656,7 +5705,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// line framed for one exchange can never be counted as another's (issue #900).
     /// </remarks>
     /// <param name="message">The parsed message.</param>
-    private void OnInboundMessageParsed(IInboundMessage<WireMessage> message)
+    internal void OnInboundMessageParsed(IInboundMessage<WireMessage> message)
     {
         var wire = message.Data;
         if (wire.Frame is { } frame)
@@ -5679,6 +5728,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         {
             wire.Capture?.Deliver(line);
         }
+        else if (wire is WireMessage.TornFrame torn)
+        {
+            OnTornFrame(torn.AnalogCount);
+        }
     }
+
+    internal virtual void OnTornFrame(int analogCount) { }
 }
 

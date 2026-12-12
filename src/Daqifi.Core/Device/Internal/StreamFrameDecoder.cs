@@ -457,6 +457,30 @@ internal sealed class StreamFrameDecoder
         }
         else
         {
+            // #1186: a damaged packed list can contain the start of the next packet. Once
+            // one count is impossible, even the apparently valid entries have no reliable
+            // channel positions. Check before publishing *any* of it, including the raw event.
+            if (HasImpossibleAdcCount(message))
+            {
+                RaiseStreamFrameDiscarded(
+                    StreamFrameDiscardReason.InvalidAnalogData,
+                    message,
+                    message.AnalogInData.Count,
+                    GetActiveAnalogChannels().Length);
+
+                // Keep an independent digital port snapshot. Never edit the caller's protobuf
+                // object, and do not let a discard handler pass this data into a new session.
+                if (message.DigitalData.Length == 0 || !IsSessionStillRunning(generation))
+                {
+                    return;
+                }
+
+                message = message.Clone();
+                message.AnalogInData.Clear();
+                message.AnalogInDataFloat.Clear();
+                message.AnalogInDataTs.Clear();
+            }
+
             // Preserve the raw-frame MessageReceived event so existing consumers that hand-demux
             // the protobuf frame keep working unchanged.
             _host.RaiseRawStreamFrame(message);
@@ -497,6 +521,42 @@ internal sealed class StreamFrameDecoder
         {
             _host.RaiseStreamFrameDecoded(decoded);
         }
+    }
+
+    /// <summary>
+    /// Checks the wire representation, independently of enabled-channel count, calibration
+    /// and engineering units. Short frames are valid during changes to the channel mask.
+    /// </summary>
+    private bool HasImpossibleAdcCount(DaqifiOutMessage message)
+    {
+        var counts = message.AnalogInData;
+        if (counts.Count == 0)
+        {
+            return false;
+        }
+
+        // Firmware v3.9.1, services/streaming.c: MC12b is unsigned, AD7609 is signed
+        // 18-bit but the test-pattern and pipeline modes also emit unsigned codes.
+        // NQ2 and unidentified boards use the protocol's 24-bit ceiling (field 2 of
+        // DaqifiOutMessage.proto), allowing either signed or unsigned converters. The
+        // fallback FullScaleCount when status omits the resolution is not a wire limit.
+        var (minimum, maximum) = _host.Metadata.DeviceType switch
+        {
+            DeviceType.Nyquist1 => (0, 4095),
+            DeviceType.Nyquist3 => (-131072, 262143),
+            _ => (-8388608, 16777215)
+        };
+
+        for (var i = 0; i < counts.Count; i++)
+        {
+            var value = counts[i];
+            if (value < minimum || value > maximum)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -569,7 +629,7 @@ internal sealed class StreamFrameDecoder
     /// includes the frame it is being told about — a documented guarantee.
     /// </remarks>
     /// <param name="reason">Why the frame was withheld.</param>
-    /// <param name="frame">The frame that was withheld.</param>
+    /// <param name="frame">The withheld frame, or null if its timestamp was torn.</param>
     /// <param name="analogValueCount">The number of analog values the frame carried.</param>
     /// <param name="enabledAnalogChannelCount">
     /// The number of enabled analog channels to report. Passed in rather than re-derived so it
@@ -577,14 +637,22 @@ internal sealed class StreamFrameDecoder
     /// </param>
     private void RaiseStreamFrameDiscarded(
         StreamFrameDiscardReason reason,
-        DaqifiOutMessage frame,
+        DaqifiOutMessage? frame,
         int analogValueCount,
         int enabledAnalogChannelCount)
     {
         Interlocked.Increment(ref _discardedStreamFrameCount);
 
         _host.RaiseStreamFrameDiscarded(new StreamFrameDiscardedEventArgs(
-            reason, frame.MsgTimeStamp, analogValueCount, enabledAnalogChannelCount));
+            reason, frame?.MsgTimeStamp ?? 0, analogValueCount, enabledAnalogChannelCount));
+    }
+
+    internal void ReportTornFrame(int analogCount)
+    {
+        if (_host.IsStreaming)
+        {
+            RaiseStreamFrameDiscarded(StreamFrameDiscardReason.TornFrame, null, analogCount, GetActiveAnalogChannels().Length);
+        }
     }
 
     /// <summary>

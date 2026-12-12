@@ -136,7 +136,8 @@ internal class ProtobufMessageParser : IMessageParser<DaqifiOutMessage>
         int offset,
         bool anyFrameRead,
         out DaqifiOutMessage? frame,
-        out int nextOffset)
+        out int nextOffset,
+        bool liveWire = false)
     {
         frame = null;
         nextOffset = offset;
@@ -311,8 +312,20 @@ internal class ProtobufMessageParser : IMessageParser<DaqifiOutMessage>
             // ParseFrom(ReadOnlySpan) avoids the per-attempt byte[] copy, which matters
             // because byte-by-byte resync over a garbage buffer can call this many times
             // before finding (or failing to find) a valid frame.
-            frame = DaqifiOutMessage.Parser.ParseFrom(remainingData.Slice(prefixBytes, messageLength));
+            var body = remainingData.Slice(prefixBytes, messageLength);
             nextOffset = offset + prefixBytes + messageLength;
+
+            // #1187: two missing counter bytes can put the next length and timestamp tag
+            // inside this frame. A length of 0x10 even appends a ninth value to an 8-input
+            // row. Check before parsing so an invalid tag (e.g. 0x1C) recovers just as well.
+            if (liveWire && body is [0x08, .., >= 5 and < 128, 0x08] && IsTornAnalogFrame(body[..^2]))
+            {
+                frame = DaqifiOutMessage.Parser.ParseFrom(body[..^2]); // only for the actual count
+                nextOffset -= 2;
+                return ProtobufFrameStep.TornFrame;
+            }
+
+            frame = DaqifiOutMessage.Parser.ParseFrom(body);
             return ProtobufFrameStep.Frame;
         }
         catch (Exception)
@@ -505,6 +518,34 @@ internal class ProtobufMessageParser : IMessageParser<DaqifiOutMessage>
             {
                 return false;
             }
+        }
+
+        return true;
+    }
+
+    // The Nyquist fast encoder writes a timestamp followed by packed ADC counts
+    // and optional digital bytes (fields 5 and 37). Require the suspected header to
+    // start at a field boundary: those same two bytes inside a value are ordinary data.
+    private static bool IsTornAnalogFrame(ReadOnlySpan<byte> payload)
+    {
+        var position = 1;
+        if (!TryReadVarint(payload, ref position, out _, out _)
+            || position >= payload.Length || payload[position] != 0x12)
+        {
+            return false;
+        }
+
+        while (position < payload.Length)
+        {
+            if (!TryReadVarint(payload, ref position, out var tag, out _)
+                || tag is not (0x12 or 0x2A or 0x12A)
+                || !TryReadVarint(payload, ref position, out var size, out _)
+                || size > (ulong)(payload.Length - position))
+            {
+                return false;
+            }
+
+            position += (int)size;
         }
 
         return true;

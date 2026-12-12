@@ -1,3 +1,7 @@
 #nullable enable
+Daqifi.Core.Device.DeviceConnectionOptions.ExpectedSerialNumber.get -> ulong?
+Daqifi.Core.Device.DeviceConnectionOptions.ExpectedSerialNumber.set -> void
 Daqifi.Core.Device.SdCard.SdCardFileInfo.RelativePath.get -> string!
 Daqifi.Core.Device.SdCard.SdCardFileInfo.RelativePath.init -> void
+Daqifi.Core.Device.StreamFrameDiscardReason.InvalidAnalogData = 2 -> Daqifi.Core.Device.StreamFrameDiscardReason
+Daqifi.Core.Device.StreamFrameDiscardReason.TornFrame = 3 -> Daqifi.Core.Device.StreamFrameDiscardReason

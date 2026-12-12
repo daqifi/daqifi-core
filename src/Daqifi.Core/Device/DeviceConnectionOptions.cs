@@ -33,6 +33,37 @@ public class DeviceConnectionOptions
     public bool InitializeDevice { get; set; } = true;
 
     /// <summary>
+    /// Gets or sets the nonzero numeric firmware serial that the device must report before
+    /// initialization may change its state. The default, <c>null</c>, skips the check.
+    /// </summary>
+    /// <remarks>
+    /// On the same open transport, initialization asks only <c>SYSTem:SYSInfoPB?</c> until
+    /// it can confirm the serial. A missing or different serial in a status raises
+    /// <see cref="DeviceIdentityMismatchException"/>. No status within the channel population
+    /// timeout raises <see cref="TimeoutException"/>. The normal wait for channels has a
+    /// separate budget of the same duration. The check also runs on later initializations.
+    /// With <see cref="InitializeDevice"/> set to <c>false</c>, the connection is unverified
+    /// until the caller awaits <see cref="DaqifiDevice.InitializeAsync"/>. Do not issue
+    /// commands before that call succeeds.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">Zero means no serial was reported.</exception>
+    public ulong? ExpectedSerialNumber
+    {
+        get => _expectedSerialNumber;
+        set
+        {
+            if (value == 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), "An expected serial number must be nonzero.");
+            }
+
+            _expectedSerialNumber = value;
+        }
+    }
+
+    private ulong? _expectedSerialNumber;
+
+    /// <summary>
     /// Gets or sets the maximum time device initialization waits for the device to report its
     /// channel configuration before failing with a <see cref="TimeoutException"/>.
     /// Only applies when <see cref="InitializeDevice"/> is true. Must be positive; a non-positive

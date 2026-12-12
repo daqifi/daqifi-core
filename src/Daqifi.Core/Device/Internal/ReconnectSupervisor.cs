@@ -359,7 +359,9 @@ internal sealed class ReconnectSupervisor
                 // and stream format, so a board that is not the lost one is asked which unit it
                 // is and nothing else (issue #1110). A mismatch fails this attempt like any other
                 // failure; the next one may find the right board back on the port.
-                if (options.RequireSameIdentity)
+                // A device pinned to that same serial already checks it before setup (#1196).
+                // Do not request a second full status reply from the board in that case.
+                if (options.RequireSameIdentity && !_host.InitializationVerifiesIdentity(identityAtDrop))
                 {
                     var reported = await _host.ReadIdentityAsync(cancellationToken).ConfigureAwait(false);
                     if (!identityAtDrop.Matches(reported))
