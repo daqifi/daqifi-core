@@ -40,7 +40,7 @@ public sealed record SdCardParseProgress
 
     /// <summary>
     /// Gets whether a CSV row or binary protobuf frame at the end of the file was
-    /// incomplete and dropped. Complete readings before it are still available.
+    /// dropped as incomplete. Complete readings before it are still available.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -57,8 +57,11 @@ public sealed record SdCardParseProgress
     /// </para>
     /// <para>
     /// A binary log sets this when EOF leaves a partial length prefix or payload (#1194).
-    /// This flag describes the final frame, which may include several values. It cannot
-    /// detect a file cut exactly between frames. Read the final progress report after fully
+    /// If a terminal zero run starts inside the last frame and extends past its declared
+    /// end, the parser also omits and flags that frame. A zero-filled cut and a genuine
+    /// zero value with extra padding are indistinguishable. A complete frame with zeros
+    /// ending exactly at EOF is kept. A cut precisely between frames cannot be detected.
+    /// Read the final progress report after fully
     /// enumerating the samples, or after parsing a forward-only binary stream.
     /// </para>
     /// <para>

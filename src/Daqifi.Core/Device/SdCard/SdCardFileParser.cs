@@ -287,6 +287,8 @@ internal sealed class SdCardFileParser
         var carry = Array.Empty<byte>();
         long totalBytesRead = 0;
         var messagesRead = 0;
+        DaqifiOutMessage? zeroEndingFrame = null;
+        var paddedCut = false;
 
         while (true)
         {
@@ -306,6 +308,25 @@ internal sealed class SdCardFileParser
 
             // Strip end-of-file marker if present at the tail
             chunk = StripEndOfFileMarker(chunk);
+
+            // A zero run may fill the missing part of a packed field. Hold just the
+            // last frame if it ends within that run. Later nonzero data rules out a
+            // terminal run, so even a long zero-filled gap inside the file is harmless.
+            var zeroStart = chunk.AsSpan().LastIndexOfAnyExcept((byte)0) + 1;
+            if (zeroStart > 0)
+            {
+                paddedCut = false;
+                if (zeroEndingFrame != null)
+                {
+                    messagesRead++;
+                    yield return zeroEndingFrame;
+                    zeroEndingFrame = null;
+                }
+            }
+            else if (zeroEndingFrame != null && chunk.Length > 0)
+            {
+                paddedCut = true;
+            }
 
             var consumed = 0;
             var framesFromChunk = 0;
@@ -330,13 +351,30 @@ internal sealed class SdCardFileParser
                     break;
                 }
 
-                consumed = nextOffset;
-
                 if (step != ProtobufFrameStep.Frame)
                 {
+                    // A cut in the header can become invalid when padded, so resync
+                    // would consume all evidence of it. Check the unpadded prefix.
+                    if (consumed < zeroStart && zeroStart < chunk.Length && !paddedCut)
+                    {
+                        paddedCut = ProtobufMessageParser.StepFrame(
+                            chunk.AsSpan(0, zeroStart), consumed, framesFromChunk > 0, out _, out _)
+                            == ProtobufFrameStep.EndOfBuffer;
+                    }
+                    consumed = nextOffset;
                     continue;
                 }
 
+                consumed = nextOffset;
+                if (consumed > zeroStart)
+                {
+                    zeroEndingFrame = frame;
+                    paddedCut = consumed < chunk.Length;
+                    consumed = chunk.Length;
+                    break;
+                }
+
+                paddedCut = false;
                 framesFromChunk++;
                 messagesRead++;
                 yield return frame!;
@@ -363,13 +401,21 @@ internal sealed class SdCardFileParser
             });
         }
 
+        // An exact fit is a legitimate zero-valued reading. Only excess zeros
+        // spanning the boundary make the last record suspect.
+        if (zeroEndingFrame != null && !paddedCut)
+        {
+            messagesRead++;
+            yield return zeroEndingFrame;
+        }
+
         // Try to parse any remaining carry bytes (may contain a partial final message)
-        if (carry.Length > 0)
+        if (carry.Length > 0 || paddedCut || zeroEndingFrame != null)
         {
             var offset = 0;
             var framesFromCarry = 0;
 
-            while (true)
+            while (offset < carry.Length)
             {
                 var step = parser.TryReadFrame(carry, offset, framesFromCarry > 0, out var frame, out var nextOffset);
                 if (step == ProtobufFrameStep.EndOfBuffer)
@@ -399,7 +445,7 @@ internal sealed class SdCardFileParser
                 BytesRead = totalBytesRead,
                 TotalBytes = totalBytes,
                 MessagesRead = messagesRead,
-                TruncatedFinalRow = carry.AsSpan(offset).ContainsAnyExcept((byte)0xFF)
+                TruncatedFinalRow = paddedCut || carry.AsSpan(offset).ContainsAnyExcept((byte)0xFF)
             });
         }
     }

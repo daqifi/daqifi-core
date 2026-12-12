@@ -94,6 +94,96 @@ public class SdCardBinaryTailTests
         Assert.False(_reports[^1].TruncatedFinalRow);
     }
 
+    private static byte[] FloatFrame(float[] values)
+    {
+        using var frame = new SdCardTestFileBuilder()
+            .AddMessage(SdCardTestFileBuilder.CreateStreamMessage(timestamp: 100_000, analogFloatValues: values))
+            .Build();
+        return frame.ToArray();
+    }
+
+    [Theory]
+    [InlineData(8, 1)]
+    [InlineData(8, 7)]
+    [InlineData(8, 65536)]
+    [InlineData(16, 37)]
+    public async Task ZeroFillCannotSupplyTheMissingBytesOfTheLastFrame(int width, int size)
+    {
+        var frame = FloatFrame(Enumerable.Range(0, width).Select(i => i + 0.5f).ToArray());
+        Assert.Equal(7 + width * sizeof(float), frame.Length);
+        for (var cut = 1; cut < frame.Length; cut++)
+        {
+            _reports.Clear();
+            var bytes = Log([.. frame[..cut], .. new byte[512]]);
+            using var file = new MemoryStream(bytes);
+            var session = await SdCardLogFile.ParseAsync(file, "log.bin", Options(size));
+            Assert.Equal(1, await ReadAllAsync(session));
+            Assert.True(_reports[^1].TruncatedFinalRow, $"Cut at byte {cut} of {frame.Length}");
+            Assert.Equal(1, _reports[^1].MessagesRead);
+            Assert.Equal(bytes.Length, _reports[^1].BytesRead);
+            Assert.DoesNotContain(_reports.SkipLast(1), p => p.TruncatedFinalRow);
+        }
+    }
+
+    [Fact]
+    public async Task ForwardOnlyPaddedCutDoesNotInventReadingsInTheLastOfTwoHundredFrames()
+    {
+        var frame = FloatFrame(Enumerable.Range(0, 8).Select(i => i + 0.5f).ToArray());
+        var bytes = Enumerable.Range(0, 199).SelectMany(_ => frame).Concat(frame[..20]).Concat(new byte[512]).ToArray();
+        using var file = new ForwardOnlyStream(bytes);
+        var session = await SdCardLogFile.ParseAsync(file, "log.bin", Options(13));
+        var count = 0;
+        await foreach (var sample in session.Samples)
+        {
+            Assert.Equal(7.5, sample.AnalogValues[7]);
+            count++;
+        }
+        Assert.Equal(199, count);
+        Assert.True(_reports[^1].TruncatedFinalRow);
+        Assert.Equal(199, _reports[^1].MessagesRead);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(65536)]
+    public async Task LegitimateZeroReadingsAndInteriorPaddingSurvive(int size)
+    {
+        var zero = FloatFrame(new float[8]);
+        using var file = new MemoryStream(Log([.. zero, .. new byte[512], .. zero]));
+        var session = await SdCardLogFile.ParseAsync(file, "log.bin", Options(size));
+        Assert.Equal(3, await ReadAllAsync(session));
+        Assert.False(_reports[^1].TruncatedFinalRow);
+        Assert.Equal(3, _reports[^1].MessagesRead);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(65536)]
+    public async Task CompleteFrameFollowedByPaddingOnlyIsNotTruncated(int size)
+    {
+        using var file = new MemoryStream(Log([.. FinalFrame, .. new byte[512]]));
+        var session = await SdCardLogFile.ParseAsync(file, "log.bin", Options(size));
+        Assert.Equal(2, await ReadAllAsync(session));
+        Assert.False(_reports[^1].TruncatedFinalRow);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(512, true)]
+    public async Task OnlyExcessZerosSpanningTheFrameBoundaryAreAmbiguous(int extra, bool suspect)
+    {
+        var frame = FloatFrame([0.5f, 0f]);
+        var bytes = Log([.. frame, .. new byte[extra]]);
+        using var file = new MemoryStream(bytes);
+        // Split the read exactly at the boundary between the measurement and padding.
+        var session = await SdCardLogFile.ParseAsync(file, "log.bin", Options(bytes.Length - extra));
+        Assert.Equal(suspect ? 1 : 2, await ReadAllAsync(session));
+        Assert.Equal(suspect, _reports[^1].TruncatedFinalRow);
+    }
+
     [Fact]
     public async Task PathReopensAndReportsTheCurrentFileOnly()
     {
