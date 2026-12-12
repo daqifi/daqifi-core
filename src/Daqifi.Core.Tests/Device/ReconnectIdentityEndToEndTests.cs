@@ -48,6 +48,28 @@ public class ReconnectIdentityEndToEndTests
         Assert.Equal("9090539562006014104", device.Metadata.SerialNumber);
     }
 
+    [Fact]
+    public async Task InitialProbe_RecognizesStatusAfterAnEchoedQueryBeforeEchoIsDisabled()
+    {
+        // A Nyquist console with echo enabled prepends the request to the binary
+        // reply. Include enough payload to exercise the framer's resynchronization.
+        var board = new Board(LostBoardSerial);
+        var status = board.Status();
+        status.HostName = new string('N', 64);
+        using var data = new MemoryStream();
+        data.Write("SYSTem:SYSInfoPB?\r\n"u8);
+        status.WriteDelimitedTo(data);
+        data.Write("\r\nDAQIFI> "u8);
+        using var transport = new SwappableBoardTransport(board with { RawStatus = data.ToArray() });
+        using var device = new BoardDevice(transport) { ExpectedSerialNumber = OtherBoardSerial };
+        await device.ConnectAsync();
+
+        var mismatch = await Assert.ThrowsAsync<DeviceIdentityMismatchException>(() => device.InitializeAsync());
+
+        Assert.Equal(LostBoardSerial.ToString(), mismatch.ActualIdentity.SerialNumber);
+        Assert.Equal("SYSTem:SYSInfoPB?", Assert.Single(transport.Commands));
+    }
+
     [Theory]
     [InlineData(OtherBoardSerial)]
     [InlineData(0UL)]
@@ -112,6 +134,53 @@ public class ReconnectIdentityEndToEndTests
 
         Assert.Equal("SYSTem:StopStreamData", transport.Commands[0]);
         Assert.Equal(DeviceState.Ready, device.State);
+    }
+
+    [Fact]
+    public async Task WithBothIdentityChecks_TheSameBoardIsQueriedOnceBeforeTakeover()
+    {
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial));
+        using var device = new BoardDevice(transport)
+        {
+            ExpectedSerialNumber = LostBoardSerial,
+            ReconnectOptions = Policy(maxAttempts: 1)
+        };
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+
+        var reconnected = WaitFor<ReconnectedEventArgs>(h => device.Reconnected += h);
+        transport.SimulateDrop();
+        await reconnected;
+
+        var commands = transport.CommandsSinceDrop;
+        var stop = commands.IndexOf("SYSTem:StopStreamData");
+        Assert.Equal(1, stop);
+        Assert.Equal("SYSTem:SYSInfoPB?", commands[0]);
+        Assert.Contains("SYSTem:SYSInfoPB?", commands.Skip(stop + 1));
+    }
+
+    [Theory]
+    [InlineData(OtherBoardSerial)]
+    [InlineData(0UL)]
+    public async Task WithBothIdentityChecks_AnUnconfirmedSerialIsRefusedEvenWithTheSameMac(ulong reported)
+    {
+        byte[] mac = [0x02, 0x12, 0x34, 0x56, 0x78, 0x90];
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial, mac));
+        using var device = new BoardDevice(transport)
+        {
+            ExpectedSerialNumber = LostBoardSerial,
+            ReconnectOptions = Policy(maxAttempts: 1)
+        };
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+
+        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
+        transport.BoardOnPort = new Board(reported, mac);
+        transport.SimulateDrop();
+        var result = await failed;
+
+        Assert.IsType<DeviceIdentityMismatchException>(result.LastError);
+        Assert.Equal("SYSTem:SYSInfoPB?", Assert.Single(transport.CommandsSinceDrop));
     }
 
     [Fact]

@@ -3768,6 +3768,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     DeviceIdentity IReconnectHost.CurrentIdentity => DeviceIdentity.ForReconnectCheck(Metadata);
 
     /// <inheritdoc />
+    bool IReconnectHost.InitializationVerifiesIdentity(DeviceIdentity identityAtDrop) =>
+        ExpectedSerialNumber is { } serial
+        && identityAtDrop.SerialNumber == serial.ToString(CultureInfo.InvariantCulture);
+
+    /// <inheritdoc />
     Task<DeviceIdentity> IReconnectHost.ReadIdentityAsync(CancellationToken cancellationToken) =>
         ReadIdentityAsync(DefaultChannelPopulationTimeout, cancellationToken);
 
