@@ -191,18 +191,8 @@ public sealed class TimestampProcessor : ITimestampProcessor
             // Calculate clock cycles between messages, handling rollover
             var previousDeviceTimestamp = state.PreviousDeviceTimestamp;
             var rollover = previousDeviceTimestamp > deviceTimestamp;
-            uint clockCyclesBetweenMessages;
-
-            if (rollover)
-            {
-                // Rollover detected: timestamp wrapped from uint.MaxValue to 0
-                var cyclesToMax = uint.MaxValue - previousDeviceTimestamp;
-                clockCyclesBetweenMessages = cyclesToMax + deviceTimestamp;
-            }
-            else
-            {
-                clockCyclesBetweenMessages = deviceTimestamp - previousDeviceTimestamp;
-            }
+            // Unsigned subtraction counts the step from uint.MaxValue to zero too (#1190).
+            var clockCyclesBetweenMessages = unchecked(deviceTimestamp - previousDeviceTimestamp);
 
             var secondsBetweenMessages = clockCyclesBetweenMessages * tickPeriod;
 
