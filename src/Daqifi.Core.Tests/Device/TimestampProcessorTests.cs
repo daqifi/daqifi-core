@@ -143,22 +143,40 @@ public class TimestampProcessorTests
         Assert.True(result.WasRollover);
     }
 
-    [Fact]
-    public void ProcessTimestamp_Rollover_CalculatesCorrectClockCycles()
+    [Theory]
+    [InlineData(uint.MaxValue, 0u, 1u)]
+    [InlineData(uint.MaxValue - 1000u, 1000u, 2001u)]
+    public void ProcessTimestamp_Rollover_CalculatesCorrectClockCycles(uint previous, uint current, uint expectedCycles)
     {
-        // Arrange
         var processor = new TimestampProcessor();
-        const uint nearMax = uint.MaxValue - 1000;
-        const uint afterRollover = 1000;
-        // Expected cycles: (uint.MaxValue - nearMax) + afterRollover = 1000 + 1000 = 2000
-        const uint expectedCycles = 2000u;
+        processor.ProcessTimestamp(TestDeviceId, previous);
+        var result = processor.ProcessTimestamp(TestDeviceId, current);
 
-        // Act
-        processor.ProcessTimestamp(TestDeviceId, nearMax);
-        var result = processor.ProcessTimestamp(TestDeviceId, afterRollover);
-
-        // Assert
+        Assert.True(result.WasRollover);
         Assert.Equal(expectedCycles, result.ClockCyclesBetweenMessages);
+        Assert.Equal(expectedCycles * TimestampProcessor.DefaultTickPeriod, result.SecondsBetweenMessages);
+    }
+
+    [Fact]
+    public void ProcessTimestamp_At100Hz_StaysExactlyTenMillisecondsApartAcrossTwoWraps()
+    {
+        // #1190: the Galaxy A16 capture held 11,869 frames. Choose a starting phase that
+        // crosses zero at the same two intervals as the capture (after frames 1,380 and 11,606).
+        const uint period = Clock42MHz / 100;
+        var counter = uint.MaxValue - 1_379 * period - 100_000u;
+        var (processor, _) = Create42MHzProcessor();
+        var previous = processor.ProcessTimestamp(TestDeviceId, counter);
+        var wraps = 0;
+        for (var i = 1; i < 11_869; i++)
+        {
+            counter = unchecked(counter + period);
+            var current = processor.ProcessTimestamp(TestDeviceId, counter);
+            if (current.WasRollover) wraps++;
+            Assert.Equal(period, current.ClockCyclesBetweenMessages);
+            Assert.Equal(TimeSpan.FromMilliseconds(10), current.Timestamp - previous.Timestamp);
+            previous = current;
+        }
+        Assert.Equal(2, wraps);
     }
 
     [Fact]
@@ -280,6 +298,7 @@ public class TimestampProcessorTests
         var second = processor.ProcessTimestamp(TestDeviceId, Ticks42MHz(69.0));
 
         Assert.True(second.WasRollover);
+        Assert.Equal(Ticks42MHz(70) + 1, second.ClockCyclesBetweenMessages);
         Assert.InRange(second.SecondsBetweenMessages, 69.99, 70.01);
     }
 
@@ -313,6 +332,7 @@ public class TimestampProcessorTests
         var second = processor.ProcessTimestamp(TestDeviceId, previous - Ticks42MHz(0.002));
 
         Assert.True(second.WasRollover);
+        Assert.Equal(Ticks42MHz(0.002), second.ClockCyclesBetweenMessages);
         Assert.InRange(second.SecondsBetweenMessages, -0.0021, -0.0019);
     }
 
