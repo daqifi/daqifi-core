@@ -1,4 +1,5 @@
 using Daqifi.Core.Device;
+using Daqifi.Core.Device.SdCard;
 using Microsoft.Extensions.Time.Testing;
 
 namespace Daqifi.Core.Tests.Device;
@@ -143,22 +144,161 @@ public class TimestampProcessorTests
         Assert.True(result.WasRollover);
     }
 
-    [Fact]
-    public void ProcessTimestamp_Rollover_CalculatesCorrectClockCycles()
+    [Theory]
+    [InlineData(uint.MaxValue, 0u, 1u)]
+    [InlineData(uint.MaxValue - 1000u, 1000u, 2001u)]
+    public void ProcessTimestamp_Rollover_CalculatesCorrectClockCycles(uint previous, uint current, uint expectedCycles)
     {
-        // Arrange
         var processor = new TimestampProcessor();
-        const uint nearMax = uint.MaxValue - 1000;
-        const uint afterRollover = 1000;
-        // Expected cycles: (uint.MaxValue - nearMax) + afterRollover = 1000 + 1000 = 2000
-        const uint expectedCycles = 2000u;
+        processor.ProcessTimestamp(TestDeviceId, previous);
+        var result = processor.ProcessTimestamp(TestDeviceId, current);
 
-        // Act
-        processor.ProcessTimestamp(TestDeviceId, nearMax);
-        var result = processor.ProcessTimestamp(TestDeviceId, afterRollover);
-
-        // Assert
+        Assert.True(result.WasRollover);
         Assert.Equal(expectedCycles, result.ClockCyclesBetweenMessages);
+        Assert.Equal(expectedCycles * TimestampProcessor.DefaultTickPeriod, result.SecondsBetweenMessages);
+    }
+
+    [Fact]
+    public void ProcessTimestamp_At100Hz_StaysExactlyTenMillisecondsApartAcrossTwoWraps()
+    {
+        // #1190: the Galaxy A16 capture held 11,869 frames. Choose a starting phase that
+        // crosses zero at the same two intervals as the capture (after frames 1,380 and 11,606).
+        const uint period = Clock42MHz / 100;
+        var counter = uint.MaxValue - 1_379 * period - 100_000u;
+        var (processor, _) = Create42MHzProcessor();
+        var previous = processor.ProcessTimestamp(TestDeviceId, counter);
+        var wraps = 0;
+        for (var i = 1; i < 11_869; i++)
+        {
+            counter = unchecked(counter + period);
+            var current = processor.ProcessTimestamp(TestDeviceId, counter);
+            if (current.WasRollover) wraps++;
+            Assert.Equal(period, current.ClockCyclesBetweenMessages);
+            Assert.Equal(TimeSpan.FromMilliseconds(10), current.Timestamp - previous.Timestamp);
+            previous = current;
+        }
+        Assert.Equal(2, wraps);
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(3_000)]
+    [InlineData(22_000)]
+    public void ProcessTimestamp_FractionalIntervals_MatchCumulativeCyclesAcrossWrap(int rate)
+    {
+        var (processor, _) = Create42MHzProcessor();
+        const uint start = uint.MaxValue - 2_000;
+        var first = processor.ProcessTimestamp(TestDeviceId, start);
+        long previous = 0;
+        for (var i = 1; i <= rate; i++)
+        {
+            // A 42 MHz counter alternates 1909 and 1910 cycles at 22 kHz.
+            var cycles = (long)i * Clock42MHz / rate;
+            var frame = processor.ProcessTimestamp(TestDeviceId, unchecked((uint)(start + cycles)));
+            Assert.Equal(cycles * TimeSpan.TicksPerSecond / Clock42MHz, (frame.Timestamp - first.Timestamp).Ticks);
+            Assert.Equal((uint)(cycles - previous), frame.ClockCyclesBetweenMessages);
+            Assert.Equal((cycles - previous) / (double)Clock42MHz, frame.SecondsBetweenMessages, 14);
+            previous = cycles;
+        }
+    }
+
+    [Fact]
+    public void ProcessTimestamp_LiveAndCardOffsetsAgreeAcrossAWrap()
+    {
+        var (processor, _) = Create42MHzProcessor();
+        var card = SdCardTimestampReconstructor.ForTimestampFrequency(Clock42MHz);
+        const uint start = uint.MaxValue - 5_000;
+        var anchor = processor.ProcessTimestamp(TestDeviceId, start).Timestamp;
+        card.Advance(start, anchor);
+        // Start with the longer 22 kHz step and compare fractional offsets on either side
+        // of zero. The exact-tick boundary in the SD parser is covered separately by #1192.
+        for (var frame = 1; frame <= 10; frame++)
+        {
+            var cycles = (uint)(frame * 1909 + 1);
+            var counter = unchecked(start + cycles);
+            var live = processor.ProcessTimestamp(TestDeviceId, counter);
+            Assert.Equal(card.Advance(counter, anchor), live.Timestamp);
+        }
+    }
+
+    [Fact]
+    public void ProcessTimestamp_LargeCumulativeCycleCount_DoesNotOverflowTheTickConversion()
+    {
+        // Seven hours at 42 MHz exceeds long.MaxValue when scaled by TicksPerSecond.
+        var (processor, _) = Create42MHzProcessor();
+        const int seconds = 7 * 3600;
+        var first = processor.ProcessTimestamp(TestDeviceId, 0);
+        for (long i = 1; i <= seconds; i++)
+        {
+            var frame = processor.ProcessTimestamp(TestDeviceId, unchecked((uint)(Clock42MHz * i)));
+            Assert.Equal(i * TimeSpan.TicksPerSecond, (frame.Timestamp - first.Timestamp).Ticks);
+        }
+    }
+
+    [Fact]
+    public void ProcessTimestamp_FractionalOutOfOrderStep_RestoresTheEarlierTimestamp()
+    {
+        var (processor, _) = Create42MHzProcessor();
+        var anchor = processor.ProcessTimestamp(TestDeviceId, 100).Timestamp;
+        var earlier = processor.ProcessTimestamp(TestDeviceId, 106).Timestamp;
+        var later = processor.ProcessTimestamp(TestDeviceId, 109).Timestamp;
+        Assert.Equal(anchor.AddTicks(1), earlier);
+        Assert.Equal(anchor.AddTicks(2), later);
+
+        var reordered = processor.ProcessTimestamp(TestDeviceId, 106);
+        Assert.Equal(earlier, reordered.Timestamp);
+        Assert.Equal(3u, reordered.ClockCyclesBetweenMessages);
+        Assert.Equal(-3.0 / Clock42MHz, reordered.SecondsBetweenMessages, 14);
+        Assert.Equal(anchor.AddTicks(-1), processor.ProcessTimestamp(TestDeviceId, 95).Timestamp);
+        Assert.Equal(later, processor.ProcessTimestamp(TestDeviceId, 109).Timestamp);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Reset_DiscardsFractionalTimeAndKeepsClock(bool allDevices)
+    {
+        var (processor, _) = Create42MHzProcessor();
+        processor.ProcessTimestamp(TestDeviceId, 0);
+        processor.ProcessTimestamp(TestDeviceId, 4);
+        if (allDevices) processor.ResetAll();
+        else processor.Reset(TestDeviceId);
+
+        var start = processor.ProcessTimestamp(TestDeviceId, 100);
+        Assert.True(start.IsFirstMessage);
+        Assert.False(start.UsedFallbackTickPeriod);
+        Assert.Equal(start.Timestamp, processor.ProcessTimestamp(TestDeviceId, 101).Timestamp);
+        Assert.Equal(start.Timestamp.AddTicks(1), processor.ProcessTimestamp(TestDeviceId, 105).Timestamp);
+    }
+
+    [Theory]
+    [InlineData(TimestampProcessor.DefaultTickPeriod, 5, 1)]
+    [InlineData(1.25e-7, 4, 5)]
+    [InlineData(1.625e-7, 8, 13)]
+    public void ProcessTimestamp_FallbackAlsoAccumulatesFractions(double period, int steps, int ticks)
+    {
+        var processor = new TimestampProcessor(period);
+        var first = processor.ProcessTimestamp(TestDeviceId, 0);
+        for (uint i = 1; i < steps; i++) processor.ProcessTimestamp(TestDeviceId, i);
+        var last = processor.ProcessTimestamp(TestDeviceId, (uint)steps);
+        Assert.True(last.UsedFallbackTickPeriod);
+        Assert.Equal(first.Timestamp.AddTicks(ticks), last.Timestamp);
+    }
+
+    [Fact]
+    public void SetTimestampFrequency_ReanchorsOnlyWhenTheClockChanges()
+    {
+        var processor = new TimestampProcessor();
+        var first = processor.ProcessTimestamp(TestDeviceId, 0);
+        var fallback = processor.ProcessTimestamp(TestDeviceId, 100);
+        Assert.Equal(first.Timestamp.AddTicks(20), fallback.Timestamp);
+        processor.SetTimestampFrequency(TestDeviceId, Clock42MHz);
+        processor.ProcessTimestamp(TestDeviceId, 104);
+        processor.SetTimestampFrequency(TestDeviceId, Clock42MHz);
+        var configured = processor.ProcessTimestamp(TestDeviceId, 121);
+        Assert.Equal(fallback.Timestamp.AddTicks(5), configured.Timestamp);
+        processor.SetTimestampFrequency(TestDeviceId, 0);
+        Assert.Equal(configured.Timestamp.AddTicks(1), processor.ProcessTimestamp(TestDeviceId, 126).Timestamp);
     }
 
     [Fact]
@@ -280,6 +420,7 @@ public class TimestampProcessorTests
         var second = processor.ProcessTimestamp(TestDeviceId, Ticks42MHz(69.0));
 
         Assert.True(second.WasRollover);
+        Assert.Equal(Ticks42MHz(70) + 1, second.ClockCyclesBetweenMessages);
         Assert.InRange(second.SecondsBetweenMessages, 69.99, 70.01);
     }
 
@@ -313,6 +454,7 @@ public class TimestampProcessorTests
         var second = processor.ProcessTimestamp(TestDeviceId, previous - Ticks42MHz(0.002));
 
         Assert.True(second.WasRollover);
+        Assert.Equal(Ticks42MHz(0.002), second.ClockCyclesBetweenMessages);
         Assert.InRange(second.SecondsBetweenMessages, -0.0021, -0.0019);
     }
 
