@@ -5,9 +5,8 @@ namespace Daqifi.Core.Device;
 /// by <see cref="DaqifiStreamingDevice.StreamFrameDiscarded"/>.
 /// </summary>
 /// <remarks>
-/// Every value here describes a device-side defect that host-side protection papers over, so a
-/// discard is never a Core bug report — it is Core telling you the wire carried something the
-/// device should not have sent.
+/// A discard identifies what Core could not safely publish. It does not determine whether
+/// the device, transport or parser damaged a payload.
 /// </remarks>
 public enum StreamFrameDiscardReason
 {
@@ -58,4 +57,11 @@ public enum StreamFrameDiscardReason
     /// </para>
     /// </remarks>
     StaleLeftoverFrame,
+
+    /// <summary>
+    /// A raw ADC count was outside the board's code space. The packed analog payload cannot
+    /// be assigned to channels reliably, so none of it is published. If a separate digital
+    /// payload exists, the raw and decoded events still carry the digital data alone.
+    /// </summary>
+    InvalidAnalogData,
 }
