@@ -1,1 +1,3 @@
 #nullable enable
+Daqifi.Core.Device.DeviceConnectionOptions.ExpectedSerialNumber.get -> ulong?
+Daqifi.Core.Device.DeviceConnectionOptions.ExpectedSerialNumber.set -> void

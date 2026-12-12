@@ -1,12 +1,12 @@
 namespace Daqifi.Core.Device;
 
 /// <summary>
-/// Reports that a reconnect attempt reached a device that is not the one that was lost, so the
-/// attempt was refused (issue #1110).
+/// Reports that the connected device did not confirm the required identity.
 /// </summary>
 /// <remarks>
-/// Raised only when <see cref="ReconnectOptions.RequireSameIdentity"/> is set. Like the other
-/// failures of a background reconnect it is never thrown to a caller: it arrives as
+/// Thrown by initialization when <see cref="DeviceConnectionOptions.ExpectedSerialNumber"/>
+/// is set and the reported serial is missing or different. During a background reconnect,
+/// including a failed <see cref="ReconnectOptions.RequireSameIdentity"/> check, it arrives as
 /// <see cref="ReconnectAttemptEventArgs.PreviousError"/> on the next attempt, and as
 /// <see cref="ReconnectFailedEventArgs.LastError"/> if it ended the final one.
 /// <see cref="DaqifiDeviceException.RawDeviceResponse"/> is always empty here.
@@ -33,11 +33,20 @@ public class DeviceIdentityMismatchException : DaqifiDeviceException
         ActualIdentity = actualIdentity;
     }
 
-    /// <summary>Gets the name of the device whose session was being restored.</summary>
+    internal DeviceIdentityMismatchException(string deviceName, string expectedSerial, DeviceIdentity actual)
+        : base($"Device '{deviceName}' did not confirm the expected serial number {expectedSerial} "
+            + $"(reported {actual}). Initialization was refused.")
+    {
+        DeviceName = deviceName;
+        ExpectedIdentity = DeviceIdentity.Create(expectedSerial);
+        ActualIdentity = actual;
+    }
+
+    /// <summary>Gets the name of the device being connected.</summary>
     public string DeviceName { get; }
 
     /// <summary>
-    /// Gets the identity the session had when the connection dropped. <see cref="DeviceIdentity.IsEmpty"/>
+    /// Gets the identity required by the connection or reconnect. <see cref="DeviceIdentity.IsEmpty"/>
     /// when it was never known.
     /// </summary>
     public DeviceIdentity ExpectedIdentity { get; }

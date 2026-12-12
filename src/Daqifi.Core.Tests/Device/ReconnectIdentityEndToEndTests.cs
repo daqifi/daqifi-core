@@ -31,6 +31,90 @@ public class ReconnectIdentityEndToEndTests
     };
 
     [Fact]
+    public async Task InitialConnection_OnlyTakesControlAfterTheExpectedSerialAnswersOnThatTransport()
+    {
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial, StreamingOnOpen: true));
+        using var device = new BoardDevice(transport) { ExpectedSerialNumber = LostBoardSerial };
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+
+        var commands = transport.Commands;
+        Assert.Equal("SYSTem:SYSInfoPB?", commands[0]);
+        var stop = commands.IndexOf("SYSTem:StopStreamData");
+        Assert.True(stop > 0, string.Join(" | ", commands));
+        Assert.All(commands.Take(stop), command => Assert.Equal("SYSTem:SYSInfoPB?", command));
+        Assert.Contains("SYSTem:SYSInfoPB?", commands.Skip(stop + 1));
+        Assert.Equal(DeviceState.Ready, device.State);
+        Assert.Equal("9090539562006014104", device.Metadata.SerialNumber);
+    }
+
+    [Theory]
+    [InlineData(OtherBoardSerial)]
+    [InlineData(0UL)]
+    public async Task InitialConnection_DifferentOrMissingSerialNeverChangesTheBoard(ulong actual)
+    {
+        using var transport = new SwappableBoardTransport(new Board(actual, StreamingOnOpen: true));
+        var options = new DeviceConnectionOptions { ExpectedSerialNumber = LostBoardSerial };
+        using (var device = DaqifiDeviceFactory.CreateDevice(transport, options))
+        {
+            await device.ConnectAsync();
+            var failure = await Assert.ThrowsAsync<DeviceIdentityMismatchException>(() => device.InitializeAsync());
+            Assert.Equal("9090539562006014104", failure.ExpectedIdentity.SerialNumber);
+            Assert.Equal(actual == 0 ? null : "1234567890", failure.ActualIdentity.SerialNumber);
+            Assert.Equal(DeviceState.InitializationFailed, device.State);
+        }
+
+        Assert.NotEmpty(transport.Commands);
+        Assert.All(transport.Commands, command => Assert.Equal("SYSTem:SYSInfoPB?", command));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InitialConnection_MalformedOrAbsentStatusTimesOutWithOnlyQueries(bool malformed)
+    {
+        var board = new Board(LostBoardSerial) { RawStatus = malformed ? [1, 0xff] : [] };
+        using var transport = new SwappableBoardTransport(board);
+        using var device = new BoardDevice(transport) { ExpectedSerialNumber = LostBoardSerial };
+        await device.ConnectAsync();
+
+        await Assert.ThrowsAsync<TimeoutException>(() => device.InitializeAsync(TimeSpan.FromMilliseconds(300)));
+
+        Assert.Equal(DeviceState.InitializationFailed, device.State);
+        Assert.NotEmpty(transport.Commands);
+        Assert.All(transport.Commands, command => Assert.Equal("SYSTem:SYSInfoPB?", command));
+    }
+
+    [Fact]
+    public async Task CancelledInitialProbe_LeavesTheConnectionUninitializedAndTheBoardUntouched()
+    {
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial) { RawStatus = [] });
+        using var device = new BoardDevice(transport) { ExpectedSerialNumber = LostBoardSerial };
+        await device.ConnectAsync();
+        using var cancellation = new CancellationTokenSource();
+
+        var initialization = device.InitializeAsync(cancellationToken: cancellation.Token);
+        await transport.FirstCommand.Task.WaitAsync(EventTimeout);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => initialization);
+
+        Assert.Equal(DeviceState.Connected, device.State);
+        Assert.All(transport.Commands, command => Assert.Equal("SYSTem:SYSInfoPB?", command));
+    }
+
+    [Fact]
+    public async Task InitialConnection_WithoutAnExpectedSerialKeepsTheOriginalCommandOrder()
+    {
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial));
+        using var device = new BoardDevice(transport);
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+
+        Assert.Equal("SYSTem:StopStreamData", transport.Commands[0]);
+        Assert.Equal(DeviceState.Ready, device.State);
+    }
+
+    [Fact]
     public async Task TheSameBoardComingBack_IsIdentifiedBeforeItIsInitialized_AndReconnected()
     {
         using var transport = new SwappableBoardTransport(new Board(LostBoardSerial));
@@ -150,6 +234,8 @@ public class ReconnectIdentityEndToEndTests
     /// sends a stream frame every 10 ms until it is sent <c>StopStreamData</c>.</param>
     private sealed record Board(ulong SerialNumber, byte[]? MacAddress = null, bool StreamingOnOpen = false)
     {
+        public byte[]? RawStatus { get; init; }
+
         public static byte[] StreamFrame()
         {
             var frame = new DaqifiOutMessage { MsgTimeStamp = 1 };
@@ -204,6 +290,13 @@ public class ReconnectIdentityEndToEndTests
 
         /// <summary>The board the next open reaches.</summary>
         public Board BoardOnPort { get; set; } = initialBoard;
+
+        public TaskCompletionSource FirstCommand { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public List<string> Commands
+        {
+            get { lock (_gate) { return _commands.ToList(); } }
+        }
 
         /// <summary>Every command the boards received after <see cref="SimulateDrop"/>.</summary>
         public List<string> CommandsSinceDrop
@@ -290,6 +383,7 @@ public class ReconnectIdentityEndToEndTests
             lock (_gate)
             {
                 _commands.Add(command);
+                FirstCommand.TrySetResult();
             }
         }
 
@@ -375,6 +469,11 @@ public class ReconnectIdentityEndToEndTests
                 case "SYSTem:ERRor?":
                     return Encoding.ASCII.GetBytes("0,\"No error\"\r\n");
                 case "SYSTem:SYSInfoPB?":
+                    if (board.RawStatus is { } raw)
+                    {
+                        return raw.Length == 0 ? null : raw;
+                    }
+
                     using (var buffer = new MemoryStream())
                     {
                         if (_streaming)

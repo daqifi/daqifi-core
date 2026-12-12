@@ -203,6 +203,27 @@ Pre-configured presets:
 > was already streaming from that unit, its data stops, silently.
 > See [Connecting stops any stream already running](#connecting-stops-any-stream-already-running).
 
+### Verify a selected board before taking control
+
+An address can change hands after discovery. If the selected unit has a known nonzero
+firmware serial, pass its unsigned numeric value when connecting.
+
+```csharp
+var options = new DeviceConnectionOptions { ExpectedSerialNumber = 9090539562006014104UL };
+await using var device = await DaqifiDeviceFactory.ConnectFromDeviceInfoAsync(info, options);
+```
+
+Initialization first reads `SYSTem:SYSInfoPB?` on the very same transport. A missing or
+different serial in a status raises `DeviceIdentityMismatchException`. No valid status
+within the channel population timeout raises `TimeoutException`. The normal wait for
+channels has its own timeout after the check. Until a match, initialization leaves any
+running stream, power state and stream format alone. A match still allows normal takeover.
+Leaving the option unset preserves existing behavior.
+
+With `InitializeDevice = false` the factory opens an **unverified** connection. Await
+`device.InitializeAsync()` before sending commands and dispose the device on failure.
+The serial requirement follows the device through subsequent initializations.
+
 ## Usage Examples
 
 ### Device Discovery and Connection
@@ -749,7 +770,7 @@ catch (DaqifiDeviceException ex)
 | `DeviceDiagnosticsException` and its subclass | A diagnostics query that failed or could not be read |
 | `WifiNotInitializedException` | A WiFi chip that is not initialized yet |
 | `DeviceReconnectFailedException` | Automatic reconnect gave up (on `ErrorOccurred`, never thrown) |
-| `DeviceIdentityMismatchException` | A reconnect attempt reached a different board (with `RequireSameIdentity`; on the reconnect events, never thrown) |
+| `DeviceIdentityMismatchException` | Initialization could not confirm `ExpectedSerialNumber`, or a reconnect failed its identity check (reported on the reconnect events) |
 
 Connection failures keep the framework type they always had, and need their own `catch`:
 `DeviceNotConnectedException` (`InvalidOperationException`), `ChannelPopulationTimeoutException`
