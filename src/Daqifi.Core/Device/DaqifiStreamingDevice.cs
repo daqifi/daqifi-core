@@ -151,8 +151,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     private sealed record CapabilityRead(CapabilityDocument? Document, int AnalogInputCount);
 
     /// <summary>
-    /// Raised when a stream frame was withheld from consumers because the device should not have
-    /// sent it — a malformed leading frame, or one latched from the previous session.
+    /// Raised when a stream frame or its analog payload was withheld from consumers. For
+    /// <see cref="StreamFrameDiscardReason.InvalidAnalogData"/> the digital part, if present,
+    /// still reaches both the raw and decoded events without the damaged analog data.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -183,7 +184,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <para>
     /// Raised on the message-consumer thread, the thread that raises
     /// <see cref="IChannel.SampleReceived"/>, with no lock held. A frame that raises nothing:
-    /// one withheld from consumers (see <see cref="StreamFrameDiscarded"/>), one whose decode
+    /// one withheld in full (see <see cref="StreamFrameDiscarded"/>), one whose decode
     /// failed (see <see cref="DecodeFailureCount"/>), one with no analog or digital payload,
     /// any frame that arrives while the device is not streaming, and a frame whose streaming
     /// session ended while it was being delivered: a handler that stops streaming, or stops and
@@ -245,7 +246,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public event EventHandler<ChannelStateChangedEventArgs>? ChannelStateChanged;
 
     /// <summary>
-    /// Gets the number of stream frames withheld from consumers since the current streaming
+    /// Gets the number of stream frames withheld in whole or in part since the current streaming
     /// session began. A healthy stream on firmware without the device-side defects leaves it at
     /// zero; on firmware 3.7.2 it is typically one, for the malformed leading frame.
     /// </summary>

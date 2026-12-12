@@ -1,1 +1,2 @@
 #nullable enable
+Daqifi.Core.Device.StreamFrameDiscardReason.InvalidAnalogData = 2 -> Daqifi.Core.Device.StreamFrameDiscardReason

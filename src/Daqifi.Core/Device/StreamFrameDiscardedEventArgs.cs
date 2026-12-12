@@ -3,8 +3,8 @@ using System;
 namespace Daqifi.Core.Device;
 
 /// <summary>
-/// Carries information about a stream frame that <see cref="DaqifiStreamingDevice"/> withheld
-/// from its consumers because the device should not have sent it.
+/// Describes a stream frame whose payload <see cref="DaqifiStreamingDevice"/> withheld
+/// in whole or in part. See <see cref="Reason"/> for what was withheld.
 /// </summary>
 /// <remarks>
 /// This exists so a discard is never invisible. Silently dropping a frame is the right thing to
