@@ -1,0 +1,142 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Daqifi.Core.Device.SdCard;
+using Xunit;
+
+namespace Daqifi.Core.Tests.Device.SdCard;
+
+public class SdCardBinaryTailTests
+{
+    // A real final frame from a Nyquist 1 at 100 Hz (#1194). The five-byte prefix of this
+    // ten-byte frame is the cut that originally looked like a successful, complete import.
+    private static readonly byte[] FinalFrame = Convert.FromHexString("0908E1D2CDF203120112");
+
+    private static byte[] Log(byte[] tail)
+    {
+        using var file = new SdCardTestFileBuilder()
+            .AddMessage(SdCardTestFileBuilder.CreateStreamMessage(timestamp: 1000, analogFloatValues: new[] { 1f }))
+            .AddRawBytes(tail)
+            .Build();
+        return file.ToArray();
+    }
+
+    private readonly List<SdCardParseProgress> _reports = new();
+
+    private SdCardParseOptions Options(int size) => new()
+    {
+        BufferSize = size,
+        Progress = new SynchronousProgress<SdCardParseProgress>(_reports.Add)
+    };
+
+    private static async Task<int> ReadAllAsync(SdCardLogSession session)
+    {
+        var count = 0;
+        await foreach (var sample in session.Samples)
+        {
+            if (count == 0) Assert.Equal(1d, Assert.Single(sample.AnalogValues));
+            count++;
+        }
+        return count;
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(7)]
+    [InlineData(65536)]
+    public async Task EveryCutPreservesCompleteFramesAndReportsOnlyAtEof(int bufferSize)
+    {
+        for (var length = 0; length <= FinalFrame.Length; length++)
+        {
+            _reports.Clear();
+            using var stream = new MemoryStream(Log(FinalFrame[..length]));
+            var session = await SdCardLogFile.ParseAsync(stream, "log.bin", Options(bufferSize));
+            Assert.Empty(_reports);
+            Assert.Equal(length == FinalFrame.Length ? 2 : 1, await ReadAllAsync(session));
+            Assert.Equal(length > 0 && length < FinalFrame.Length, _reports[^1].TruncatedFinalRow);
+            Assert.Equal(stream.Length, _reports[^1].BytesRead);
+            Assert.Equal(0, _reports[^1].RowsSkipped);
+            Assert.DoesNotContain(_reports.SkipLast(1), report => report.TruncatedFinalRow);
+        }
+    }
+
+    [Theory]
+    [InlineData("8001", true)] // length 128 without a body
+    [InlineData("80", true)]   // a cut multi-byte length prefix
+    [InlineData("00000000", false)]
+    [InlineData("FFFFFFFFFFFFFFFF", false)]
+    [InlineData("0D0A", false)]
+    public async Task ForwardOnlyStreamDistinguishesPrefixesAndPadding(string hex, bool truncated)
+    {
+        using var stream = new ForwardOnlyStream(Log(Convert.FromHexString(hex)));
+        var session = await SdCardLogFile.ParseAsync(stream, "log.bin", Options(1));
+        Assert.Equal(1, await ReadAllAsync(session));
+        Assert.Equal(truncated, _reports[^1].TruncatedFinalRow);
+        Assert.Equal(-1, _reports[^1].TotalBytes);
+    }
+
+    [Theory]
+    [InlineData(1, "")]
+    [InlineData(4, "")]
+    [InlineData(65536, "")]
+    [InlineData(1, "\r\n")]
+    [InlineData(4, "\r\n")]
+    [InlineData(65536, "\r\n")]
+    public async Task TransferMarkerIsNotAPartialFrame(int size, string ending)
+    {
+        using var stream = new MemoryStream(Log(Encoding.ASCII.GetBytes("__END_OF_FILE__" + ending)));
+        var session = await SdCardLogFile.ParseAsync(stream, "log.bin", Options(size));
+        Assert.Equal(1, await ReadAllAsync(session));
+        Assert.False(_reports[^1].TruncatedFinalRow);
+    }
+
+    [Fact]
+    public async Task PathReopensAndReportsTheCurrentFileOnly()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.bin");
+        try
+        {
+            await File.WriteAllBytesAsync(path, Log(FinalFrame[..5]));
+            var session = await SdCardLogFile.ParseFileAsync(path, Options(3));
+            Assert.Empty(_reports);
+            Assert.Equal(1, await ReadAllAsync(session));
+            Assert.True(_reports[^1].TruncatedFinalRow);
+            Assert.Equal(new FileInfo(path).Length, _reports[^1].TotalBytes);
+
+            await File.WriteAllBytesAsync(path, Log(FinalFrame));
+            Assert.Equal(2, await ReadAllAsync(session));
+            Assert.False(_reports[^1].TruncatedFinalRow);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task CancellationDoesNotReportATruncatedTail()
+    {
+        using var source = new CancellationTokenSource();
+        using var stream = new MemoryStream(Log(FinalFrame[..5]));
+        var options = Options(65536) with
+        {
+            Progress = new SynchronousProgress<SdCardParseProgress>(report =>
+            {
+                _reports.Add(report);
+                source.Cancel();
+            })
+        };
+        var session = await SdCardLogFile.ParseAsync(stream, "log.bin", options, source.Token);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReadAllAsync(session));
+        Assert.DoesNotContain(_reports, report => report.TruncatedFinalRow);
+    }
+
+    private sealed class ForwardOnlyStream(byte[] data) : MemoryStream(data)
+    {
+        public override bool CanSeek => false;
+    }
+}
