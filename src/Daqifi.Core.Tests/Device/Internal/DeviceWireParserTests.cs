@@ -50,6 +50,39 @@ public class DeviceWireParserTests
         Assert.All(messages, m => Assert.Null(m.Capture));
     }
 
+    [Fact]
+    public void TornCounter_LeavesTheNextFrameIntactAtEveryReadBoundary()
+    {
+        var torn = Convert.FromHexString("1808D3FA0E1210001600000000100000100000000000001808");
+        var next = new DaqifiOutMessage { MsgTimeStamp = 4_015_324_281 };
+        next.AnalogInData.Add(new int[16]);
+        var data = Concat(torn[..^2], Delimited(next));
+
+        for (var split = 1; split < data.Length; split++)
+        {
+            var parser = new DeviceWireParser();
+            var first = parser.ParseMessages(data[..split], out var consumed).ToArray();
+            Assert.Empty(first);
+            var last = parser.ParseMessages(data[consumed..], out var remaining);
+            Assert.Equal(next, Assert.Single(last).Data.Frame);
+            Assert.Equal(data.Length, consumed + remaining);
+        }
+    }
+
+    [Theory]
+    [InlineData("06080112021808")] // the last two analog counts
+    [InlineData("0B080112021808D23E021808")] // inside an unknown length-delimited field
+    [InlineData("0B0801120200001D00001808")] // unpacked float
+    [InlineData("0C0801120200001A0400001808")] // packed float
+    public void HeaderBytesInsideAField_AreData(string hex)
+    {
+        var data = Convert.FromHexString(hex);
+        var expected = DaqifiOutMessage.Parser.ParseFrom(data[1..]);
+        var messages = new DeviceWireParser().ParseMessages(data, out var consumed);
+        Assert.Equal(expected, Assert.Single(messages).Data.Frame);
+        Assert.Equal(data.Length, consumed);
+    }
+
     [Theory]
     [InlineData("whole frames")]
     [InlineData("partial trailing frame")]

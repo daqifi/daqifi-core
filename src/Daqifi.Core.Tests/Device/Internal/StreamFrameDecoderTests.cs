@@ -444,6 +444,81 @@ public class StreamFrameDecoderTests
             (ai0.ActiveSample!.Timestamp - beforeGap).TotalSeconds, gapSeconds - 0.001, gapSeconds + 0.001);
     }
 
+    [Theory]
+    [InlineData(4_014_321_321u, "1808D3FA0E1210001600000000100000100000000000001808")] // captured on USB
+    [InlineData(3_661_123_120u, "18089DD20D12100018000000001000000E0000000000001808")] // original #1187, reconstructed
+    public void WireFrame_MissingTwoCounterBytes_DoesNotInsertAnExtraCounterPeriod(uint before, string hex)
+    {
+        // #1187: the reader stalls, then receives a burst. The torn frame's declared length
+        // covers the first two bytes of the next frame. Google.Protobuf accepts its full row
+        // of 16 valid readings and quietly treats the extra varint as an unknown field.
+        const uint period = 11_940;
+        var (host, channels) = MaskedAnalogHost(Enumerable.Range(0, 16).ToArray());
+        var clock = new FakeTimeProvider();
+        var decoder = new StreamFrameDecoder(host, clock);
+        decoder.BeginSession(42_000_000, streamingFrequencyHz: 3518);
+        var samples = Collect(channels[0]);
+        int[] row = new int[16];
+        decoder.ProcessFrame(RawCountFrame(before - period, row));
+        decoder.ProcessFrame(RawCountFrame(before, row));
+        clock.Advance(TimeSpan.FromSeconds(20));
+
+        var torn = Convert.FromHexString(hex);
+        var after = before + 84 * period;
+        using var burst = new MemoryStream();
+        burst.Write(torn.AsSpan(0, torn.Length - 2));
+        RawCountFrame(after, row).WriteDelimitedTo(burst);
+        RawCountFrame(after + period, row).WriteDelimitedTo(burst);
+        var data = burst.ToArray();
+        Assert.Equal(torn, data[..torn.Length]);
+        var parser = new DeviceWireParser();
+        var frames = parser.ParseMessages(data, out var consumed);
+        foreach (var parsed in frames)
+        {
+            decoder.ProcessFrame(parsed.Data.Frame!);
+        }
+
+        Assert.Equal(data.Length, consumed);
+        Assert.Equal(new uint?[] { before - period, before, after, after + period }, samples.Select(s => s.DeviceTimestamp));
+        Assert.Equal(after, host.LastGap!.DeviceTimestamp);
+        Assert.Equal(84 * period / 42_000_000d, host.LastGap.SecondsSincePreviousMessage, 7);
+        Assert.InRange((samples[^1].Timestamp - samples[1].Timestamp).TotalSeconds, 0.02416, 0.02417);
+    }
+
+    [Theory]
+    [InlineData(1, 15, 0)] // a real wrap delivered in one burst
+    [InlineData(1000, 15, 15)]
+    [InlineData(1, 70, 70)] // more than half a 42 MHz counter period
+    [InlineData(1000, -1, 0)] // an out-of-order frame
+    public void WireFrame_TheSameSmallCounterInAnIntactFrame_KeepsItsTiming(
+        int rateHz, int stepSeconds, int hostSeconds)
+    {
+        const uint counter = 245_075;
+        const uint frequency = 42_000_000;
+        var before = unchecked(counter - (uint)(stepSeconds * frequency));
+        var (host, channels) = MaskedAnalogHost(Enumerable.Range(0, 16).ToArray());
+        var clock = new FakeTimeProvider();
+        var decoder = new StreamFrameDecoder(host, clock);
+        decoder.BeginSession(frequency, rateHz);
+        int[] row = new int[16];
+        decoder.ProcessFrame(RawCountFrame(before - frequency / (uint)rateHz, row));
+        decoder.ProcessFrame(RawCountFrame(before, row));
+        var previous = channels[0].ActiveSample!.Timestamp;
+        clock.Advance(TimeSpan.FromSeconds(hostSeconds));
+
+        using var buffer = new MemoryStream();
+        RawCountFrame(counter, row).WriteDelimitedTo(buffer);
+        var data = buffer.ToArray();
+        var message = Assert.Single(new DeviceWireParser().ParseMessages(data, out var consumed));
+        Assert.Equal(data.Length, consumed);
+        decoder.ProcessFrame(message.Data.Frame!);
+
+        var sample = channels[0].ActiveSample!;
+        Assert.Equal(counter, sample.DeviceTimestamp);
+        Assert.Equal(stepSeconds, (sample.Timestamp - previous).TotalSeconds, 5);
+        Assert.Equal(stepSeconds > 0, host.LastGap is not null);
+    }
+
     [Fact]
     public void BeginSession_ResetsTheGapDetector()
     {

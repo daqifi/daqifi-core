@@ -293,7 +293,7 @@ internal class ProtobufMessageParser : IMessageParser<DaqifiOutMessage>
             }
 
             if (!anyFrameRead
-                && !BodyPrefixIsWellFormed(remainingData.Slice(prefixBytes), messageLength))
+                && !BodyPrefixIsWellFormed(remainingData.Slice(prefixBytes), messageLength, out _))
             {
                 var nextFrameIndex = FindNextParseableFrameStart(data, offset + 1);
                 if (nextFrameIndex >= 0)
@@ -311,8 +311,24 @@ internal class ProtobufMessageParser : IMessageParser<DaqifiOutMessage>
             // ParseFrom(ReadOnlySpan) avoids the per-attempt byte[] copy, which matters
             // because byte-by-byte resync over a garbage buffer can call this many times
             // before finding (or failing to find) a valid frame.
-            frame = DaqifiOutMessage.Parser.ParseFrom(remainingData.Slice(prefixBytes, messageLength));
+            var body = remainingData.Slice(prefixBytes, messageLength);
+            frame = DaqifiOutMessage.Parser.ParseFrom(body);
             nextOffset = offset + prefixBytes + messageLength;
+
+            // #1187: a torn counter shortened a 16-input frame by two bytes. Its declared
+            // length swallowed the next frame's length (24) and timestamp tag (8). Protobuf
+            // reads 18 08 as an unknown varint on field 3, which in DAQiFi is repeated float
+            // (packed or fixed32). The false counter then adds a full period to the session.
+            // Walk fields only for this suffix: the same bytes inside a value are valid data.
+            if (body is [.., 0x18, 0x08] && frame.AnalogInData.Count > 0
+                && BodyPrefixIsWellFormed(body, messageLength, out var lastTag)
+                && lastTag == messageLength - 2)
+            {
+                frame = null;
+                nextOffset -= 2; // Let the next step read the intact header, even across reads.
+                return ProtobufFrameStep.Resync;
+            }
+
             return ProtobufFrameStep.Frame;
         }
         catch (Exception)
@@ -451,13 +467,15 @@ internal class ProtobufMessageParser : IMessageParser<DaqifiOutMessage>
     /// Field numbers are not checked against <see cref="DaqifiOutMessage"/>'s, so a field
     /// added by newer firmware still walks.
     /// </remarks>
-    private static bool BodyPrefixIsWellFormed(ReadOnlySpan<byte> body, int declaredLength)
+    private static bool BodyPrefixIsWellFormed(ReadOnlySpan<byte> body, int declaredLength, out int lastTag)
     {
+        lastTag = -1;
         var position = 0;
         var end = Math.Min(body.Length, declaredLength);
 
         while (position < end)
         {
+            lastTag = position;
             if (!TryReadVarint(body, ref position, out var tag, out var tagTruncated))
             {
                 return tagTruncated;
