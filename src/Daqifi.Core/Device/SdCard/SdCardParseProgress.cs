@@ -39,8 +39,8 @@ public sealed record SdCardParseProgress
     public int RowsSkipped { get; init; }
 
     /// <summary>
-    /// Gets a value indicating whether the file's last data row did not match the header's column
-    /// count, and was therefore dropped as the truncated tail of a recording.
+    /// Gets whether a CSV row or binary protobuf frame at the end of the file was
+    /// incomplete and dropped. Complete readings before it are still available.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -56,10 +56,16 @@ public sealed record SdCardParseProgress
     /// live path draws between a recording that ran its duration and one that was cancelled.
     /// </para>
     /// <para>
-    /// Only the last row. A short row in the middle of a file is a parse problem rather than a
+    /// A binary log sets this when EOF leaves a partial length prefix or payload (#1194).
+    /// This flag describes the final frame, which may include several values. It cannot
+    /// detect a file cut exactly between frames. Read the final progress report after fully
+    /// enumerating the samples, or after parsing a forward-only binary stream.
+    /// </para>
+    /// <para>
+    /// For CSV this means the last row did not match the header's column count.
+    /// A short row in the middle of a file is a parse problem rather than a
     /// truncated tail, and is counted in <see cref="RowsSkipped"/> with the other rows the parser
-    /// could not read. Reported by the CSV path; the final progress report of an enumeration
-    /// carries the answer for the whole file.
+    /// could not read.
     /// </para>
     /// </remarks>
     public bool TruncatedFinalRow { get; init; }

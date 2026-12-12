@@ -295,6 +295,7 @@ internal sealed class SdCardFileParser
             var bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length, ct).ConfigureAwait(false);
             if (bytesRead == 0)
             {
+                ct.ThrowIfCancellationRequested();
                 break;
             }
 
@@ -311,6 +312,15 @@ internal sealed class SdCardFileParser
 
             while (true)
             {
+                // A transfer marker split between reads starts with two underscores. The
+                // protobuf resync would discard the first and strand a plausible, incomplete
+                // frame at EOF. Retain a possible marker at a frame boundary until resolved.
+                if (consumed < chunk.Length && chunk[consumed] == EndOfFileMarker[0] &&
+                    EndOfFileMarker.AsSpan().StartsWith(chunk.AsSpan(consumed)))
+                {
+                    break;
+                }
+
                 // The parser only applies its leading-noise recovery before the first frame of
                 // a buffer, so framesFromChunk has to be per-chunk — exactly what the count of
                 // a whole-chunk parse used to say.
@@ -379,11 +389,17 @@ internal sealed class SdCardFileParser
                 yield return frame!;
             }
 
+            // EndOfBuffer with bytes still pending means the decoder needs more of a
+            // length prefix or payload. Only a real EOF makes that a cut record (#1194).
+            // Zero padding and CR LF were consumed by resync. An erased tail of all FF
+            // bytes can look like an unfinished varint, so do not flag it either.
+            ct.ThrowIfCancellationRequested();
             progress?.Report(new SdCardParseProgress
             {
                 BytesRead = totalBytesRead,
                 TotalBytes = totalBytes,
-                MessagesRead = messagesRead
+                MessagesRead = messagesRead,
+                TruncatedFinalRow = carry.AsSpan(offset).ContainsAnyExcept((byte)0xFF)
             });
         }
     }
