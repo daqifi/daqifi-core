@@ -36,7 +36,7 @@ namespace Daqifi.Core.Communication.Transport;
 /// disconnect and never a loss.
 /// </para>
 /// </remarks>
-public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink, IStreamClosureSink
+public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink, IStreamSessionSource
 {
     /// <summary>
     /// Idle time, in seconds, before TCP keep-alive probing starts on an established connection.
@@ -518,11 +518,10 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink,
         _watchdog.RecordFault(error);
     }
 
-    void IStreamClosureSink.ReportStreamClosed(Stream stream, Exception error)
+    TransportConnectionWatchdog.Session? IStreamSessionSource.GetReaderSession(Stream stream)
     {
-        // The watchdog is armed with the NetworkStream itself, even across a reconnect.
-        _watchdog.DeclareLost(new TransportNotConnectedException(
-            $"TCP transport ({ConnectionInfo}): the stream closed.", error), stream);
+        var session = _watchdog.CurrentSession;
+        return ReferenceEquals(session?.Handle, stream) ? session : null;
     }
 
     /// <inheritdoc />

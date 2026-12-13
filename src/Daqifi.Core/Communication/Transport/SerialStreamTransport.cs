@@ -68,7 +68,7 @@ namespace Daqifi.Core.Communication.Transport;
 /// path whose timing the SCPI exchanges depend on.
 /// </para>
 /// </remarks>
-public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSink, IStreamClosureSink
+public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSink, IStreamSessionSource
 {
     /// <summary>
     /// Default cadence at which an established connection is checked for the continued presence of
@@ -697,30 +697,24 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
         _watchdog.RecordFault(error);
     }
 
-    void IStreamClosureSink.ReportStreamClosed(Stream stream, Exception error)
+    TransportConnectionWatchdog.Session? IStreamSessionSource.GetReaderSession(Stream stream)
     {
-        // The watchdog is armed with the port, not its stream. A late report from a
-        // previous reader cannot speak for a replacement port with a different stream.
-        if (_watchdog.ArmedSession is not SerialPort port)
+        var session = _watchdog.CurrentSession;
+        if (session?.Handle is not SerialPort port)
         {
-            return;
+            return null;
         }
 
         try
         {
-            if (!ReferenceEquals(port.BaseStream, stream))
-            {
-                return;
-            }
+            return ReferenceEquals(port.BaseStream, stream) ? session : null;
         }
         catch (InvalidOperationException)
         {
-            // BaseStream is unavailable on a closed port. That is itself conclusive, and
-            // DeclareLost still ignores an intentional disconnect or a replaced session.
+            // The port closed before we could obtain BaseStream. The watchdog still
+            // owns this closed session until a detector wins the race to report it.
+            return session;
         }
-
-        _watchdog.DeclareLost(new TransportNotConnectedException(
-            $"Serial transport ({_portName}): the stream closed.", error), port);
     }
 
     /// <inheritdoc />

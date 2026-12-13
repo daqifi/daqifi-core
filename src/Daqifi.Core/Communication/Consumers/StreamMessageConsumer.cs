@@ -16,6 +16,8 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
     private readonly Stream _stream;
     private readonly IMessageParser<T> _messageParser;
     private readonly ITransportHealthSink? _healthSink;
+    private readonly TransportConnectionWatchdog.Session? _session;
+    private readonly bool _sessionRequired;
     private readonly byte[] _buffer;
     private readonly List<byte> _messageBuffer;
 
@@ -111,7 +113,16 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
     {
         _stream = stream ?? throw new ArgumentNullException(nameof(stream));
         _messageParser = messageParser ?? throw new ArgumentNullException(nameof(messageParser));
-        _healthSink = healthSink;
+        if (healthSink is IStreamSessionSource source)
+        {
+            _sessionRequired = true;
+            _session = source.GetReaderSession(stream);
+            _healthSink = _session;
+        }
+        else
+        {
+            _healthSink = healthSink;
+        }
         _buffer = new byte[bufferSize];
         _messageBuffer = new List<byte>();
     }
@@ -427,6 +438,10 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
         }
     }
 
+    // Windows can keep CanRead true even after an unplug. A disarmed or replaced
+    // transport session is conclusive regardless of what the driver reports next.
+    private bool ReaderActive => _isRunning && (!_sessionRequired || _session is { IsActive: true });
+
     /// <summary>
     /// Background thread method that continuously reads and processes messages.
     /// </summary>
@@ -435,7 +450,7 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
         var closedObservations = 0;
         try
         {
-            while (_isRunning)
+            while (ReaderActive)
             {
                 try
                 {
@@ -515,6 +530,12 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                         }
 
                         continue;
+                    }
+
+                    // A blocked read may finish after another detector has ended this session.
+                    if (!ReaderActive)
+                    {
+                        break;
                     }
 
                     if (bytesRead == 0)
@@ -622,16 +643,16 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
     /// </summary>
     private bool ReportClosedStream(Exception error, ref int observations, int backoffMs)
     {
-        if (!_isRunning)
+        if (!ReaderActive)
         {
             return false;
         }
 
-        if (_healthSink is IStreamClosureSink sink)
+        if (_session != null)
         {
             try
             {
-                sink.ReportStreamClosed(_stream, error);
+                _session.ReportStreamClosed(error);
             }
             catch
             {
@@ -658,13 +679,18 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
     /// </summary>
     private bool ReportStreamFault(Exception error)
     {
-        if (!_isRunning)
+        if (!ReaderActive)
         {
             return false;
         }
 
         SafeReportIoFault(error);
         SafeRaiseError(error);
+        if (!ReaderActive)
+        {
+            return false;
+        }
+
         Thread.Sleep(ErrorBackoffMs);
         return true;
     }

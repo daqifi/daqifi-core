@@ -161,6 +161,62 @@ public class ConnectionLossEscalationTests
     }
 
     [Fact]
+    public void SerialReader_StopsAtTheFaultThresholdEvenWhenTheStreamStillClaimsItCanRead()
+    {
+        // Windows can keep returning CanRead after USB removal while every Read throws.
+        using var transport = new SerialStreamTransport("COM-test",
+            new SerialTransportOptions { LivenessCheckInterval = TimeSpan.Zero });
+        transport.SetSerialPortForTesting(new System.IO.Ports.SerialPort("COM-test"));
+        transport.StartDropDetection();
+        var drops = 0;
+        transport.StatusChanged += (_, e) =>
+        {
+            if (e.Error != null)
+            {
+                Interlocked.Increment(ref drops);
+            }
+        };
+
+        using var stream = new FailableStream { FailReads = true };
+        using var consumer = new StreamMessageConsumer<string>(
+            stream, new LineBasedMessageParser(), healthSink: transport);
+        consumer.Start();
+        WaitUntil.That(() => Volatile.Read(ref drops) != 0, "the watchdog never detected the unplug");
+        WaitUntil.That(() => !consumer.IsRunning, "the reader kept throwing after Lost", TimeSpan.FromSeconds(2));
+
+        Assert.True(stream.CanRead);
+        Assert.Equal(TransportConnectionWatchdog.ConsecutiveFaultThreshold, stream.ReadCount);
+        Assert.Equal(1, Volatile.Read(ref drops));
+    }
+
+    [Fact]
+    public void SerialReader_StopsWhenPresencePollingLosesAnOtherwiseIdlePort()
+    {
+        var present = true;
+        using var transport = new SerialStreamTransport("COM-test",
+            new SerialTransportOptions { LivenessCheckInterval = TimeSpan.FromHours(1) })
+        {
+            PortPresenceProbe = _ => Volatile.Read(ref present)
+        };
+        transport.SetSerialPortForTesting(new System.IO.Ports.SerialPort("COM-test"));
+        transport.StartDropDetection();
+
+        using var stream = new FailableStream();
+        stream.FailOnce();
+        using var consumer = new StreamMessageConsumer<string>(
+            stream, new LineBasedMessageParser(), healthSink: transport);
+        consumer.Start();
+        WaitUntil.That(() => stream.ReadCount >= 3, "reader did not continue after a transient failure");
+        Assert.True(consumer.IsRunning);
+
+        Volatile.Write(ref present, false);
+        transport.PollLivenessForTesting();
+        transport.PollLivenessForTesting();
+        Assert.False(transport.IsLivenessMonitorActive);
+        WaitUntil.That(() => !consumer.IsRunning, "the idle reader kept polling after Lost", TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
     public void UnreadableStream_StopsWithoutASinkOrAnExplicitDisconnect()
     {
         using var stream = new UnreadableStream();

@@ -129,7 +129,7 @@ public class TcpStreamTransportDropDetectionTests
         // Leave the reader active during teardown. The disarmed watchdog must ignore
         // the terminal signal and the reader must exit without an explicit Stop.
         WaitUntil.That(() => !consumer.IsRunning, "the reader never retired after disconnect");
-        Assert.True(Volatile.Read(ref readerFaults) >= 1);
+        Assert.Equal(0, Volatile.Read(ref readerFaults));
 
         lock (drops)
         {
