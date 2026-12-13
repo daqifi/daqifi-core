@@ -432,6 +432,7 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
     /// </summary>
     private void ProcessMessages()
     {
+        var closedObservations = 0;
         try
         {
             while (_isRunning)
@@ -465,16 +466,11 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                         continue;
                     }
 
-                    // A stream that reports itself unreadable never becomes readable again — that is a
-                    // closed or disposed stream, not a momentary lull. Report it instead of spinning
-                    // here forever producing no data, no error and no status change, which is the
-                    // failure mode issue #377 was filed for. Backed off at the same cadence as a
-                    // failing read so the escalation timing matches.
                     if (!canRead)
                     {
                         var unreadable = new IOException(
                             "The stream is no longer readable; the underlying connection has been closed.");
-                        if (!ReportStreamFault(unreadable))
+                        if (!ReportClosedStream(unreadable, ref closedObservations, ErrorBackoffMs))
                         {
                             break;
                         }
@@ -529,13 +525,9 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                         // legitimately return 0 for "nothing right now" and must not be escalated.
                         if (_stream is NetworkStream)
                         {
-                            // Same teardown rule as every other fault path, and the short back-off this
-                            // path has always used — an orderly peer shutdown is detected in tens of
-                            // milliseconds rather than half a second (issue #382).
-                            if (!ReportStreamFault(
-                                    new EndOfStreamException(
-                                        "The remote endpoint closed the connection (a socket read returned 0 bytes)."),
-                                    backoffMs: NoDataBackoffMs))
+                            var eof = new EndOfStreamException(
+                                "The remote endpoint closed the connection (a socket read returned 0 bytes).");
+                            if (!ReportClosedStream(eof, ref closedObservations, NoDataBackoffMs))
                             {
                                 break;
                             }
@@ -600,6 +592,9 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
             {
                 _messageBuffer.Clear();
             }
+
+            // A terminal read ends the loop even when nobody has called Stop.
+            _isRunning = false;
         }
     }
 
@@ -622,34 +617,46 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
     private const int NoDataBackoffMs = 10;
 
     /// <summary>
-    /// Reports a stream-level failure to the transport and to subscribers, then backs off.
+    /// Retire a reader on a terminal signal (#1176). A transport that only implements the
+    /// original health sink still needs a bounded run of observed faults to detect loss (#382).
     /// </summary>
-    /// <param name="error">The failure that was observed.</param>
-    /// <param name="backoffMs">How long to pause before the next iteration.</param>
-    /// <returns>
-    /// <c>true</c> to keep reading; <c>false</c> when a stop has already been requested, in which
-    /// case nothing was reported and the caller must leave the loop immediately.
-    /// </returns>
-    /// <remarks>
-    /// <para>
-    /// Every fault path routes through here so the teardown rule is stated once. A failure observed
-    /// after <see cref="_isRunning"/> has been cleared is teardown, not a device problem: closing a
-    /// handle is <em>supposed</em> to make the in-flight read fail, and the stream going unreadable
-    /// is what a deliberate <c>Disconnect</c> looks like from in here. Reporting it would put a
-    /// phantom "the connection died" into a consumer's diagnostics and into the transport's health
-    /// sink on every intentional disconnect, and the back-off would delay this thread's exit —
-    /// making the stop's bounded join more likely to time out, which has its own knock-on effects.
-    /// </para>
-    /// <para>
-    /// This is the same rule the loop's outer catch follows; keeping the two consistent is the
-    /// point. Note it was never enough on its own to let a deliberate disconnect be reported as a
-    /// lost connection: a <c>continue</c> re-tests the loop condition, so at most one failure can
-    /// ever be reported after a stop, against an escalation threshold of five consecutive — and the
-    /// transports disarm their watchdog before they touch the handle. This closes the diagnostic
-    /// noise, not a hole in that guarantee.
-    /// </para>
-    /// </remarks>
-    private bool ReportStreamFault(Exception error, int backoffMs = ErrorBackoffMs)
+    private bool ReportClosedStream(Exception error, ref int observations, int backoffMs)
+    {
+        if (!_isRunning)
+        {
+            return false;
+        }
+
+        if (_healthSink is IStreamClosureSink sink)
+        {
+            try
+            {
+                sink.ReportStreamClosed(_stream, error);
+            }
+            catch
+            {
+                // A throwing sink must not keep a dead reader alive or hide the original error.
+            }
+        }
+        else if (_healthSink != null)
+        {
+            SafeReportIoFault(error);
+            if (++observations < TransportConnectionWatchdog.ConsecutiveFaultThreshold)
+            {
+                Thread.Sleep(backoffMs);
+                return true;
+            }
+        }
+
+        SafeRaiseError(error);
+        return false;
+    }
+
+    /// <summary>
+    /// Back off on a potentially recoverable fault. As with definitive closure, a failure
+    /// observed after Stop cleared the running flag is expected teardown noise.
+    /// </summary>
+    private bool ReportStreamFault(Exception error)
     {
         if (!_isRunning)
         {
@@ -658,7 +665,7 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
 
         SafeReportIoFault(error);
         SafeRaiseError(error);
-        Thread.Sleep(backoffMs);
+        Thread.Sleep(ErrorBackoffMs);
         return true;
     }
 

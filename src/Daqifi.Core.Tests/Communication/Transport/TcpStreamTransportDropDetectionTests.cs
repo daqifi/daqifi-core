@@ -43,6 +43,8 @@ public class TcpStreamTransportDropDetectionTests
 
         using var consumer = new StreamMessageConsumer<string>(
             transport.Stream, new LineBasedMessageParser(), healthSink: transport);
+        var errors = new List<Exception>();
+        consumer.ErrorOccurred += (_, e) => errors.Add(e.Error);
         consumer.Start();
 
         // The peer goes away. The reader loop is the only thing that can notice.
@@ -59,7 +61,38 @@ public class TcpStreamTransportDropDetectionTests
 
         Assert.IsType<TransportNotConnectedException>(drop.Error);
 
-        consumer.StopSafely(timeoutMs: 2000);
+        // No Disconnect or Stop. The reader must retire on its own after the peer's FIN.
+        WaitUntil.That(() => !consumer.IsRunning, "reader kept polling a closed socket", TimeSpan.FromSeconds(2));
+        Assert.IsType<EndOfStreamException>(Assert.Single(errors));
+    }
+
+    [Fact]
+    public async Task AnOldReader_SeeingACloseAfterTheNextConnect_LeavesTheNewConnectionAlone()
+    {
+        using var listener = new LoopbackListener();
+        using var transport = new TcpStreamTransport(IPAddress.Loopback, listener.Port);
+        await transport.ConnectAsync();
+        using var first = listener.AcceptOne();
+        using var oldReader = new StreamMessageConsumer<string>(
+            transport.Stream, new LineBasedMessageParser(), healthSink: transport);
+
+        await transport.DisconnectAsync();
+        await transport.ConnectAsync();
+        using var next = listener.AcceptOne();
+        using var reader = new StreamMessageConsumer<string>(
+            transport.Stream, new LineBasedMessageParser(), healthSink: transport);
+        using var delivered = new ManualResetEventSlim();
+        reader.MessageReceived += (_, _) => delivered.Set();
+        reader.Start();
+
+        // An old reader can return from a stalled call after the transport reopens.
+        // Run the readability check on exactly that old, disposed handle.
+        oldReader.Start();
+        WaitUntil.That(() => !oldReader.IsRunning || !transport.IsConnected,
+            "old reader did not finish", TimeSpan.FromSeconds(2));
+        Assert.True(transport.IsConnected);
+        next.GetStream().Write("reply\r\n"u8);
+        Assert.True(delivered.Wait(TimeSpan.FromSeconds(5)), "replacement reader did not receive data");
     }
 
     [Fact]
@@ -93,13 +126,10 @@ public class TcpStreamTransportDropDetectionTests
 
         await transport.DisconnectAsync();
 
-        // Tearing down the socket makes the reader loop fail repeatedly; none of that may be
-        // reported as a drop on top of the disconnect the caller asked for. Wait until the
-        // reader has seen enough failures that a wrongly-armed watchdog would have fired.
-        WaitUntil.That(
-            () => Volatile.Read(ref readerFaults) >= TransportConnectionWatchdog.ConsecutiveFaultThreshold,
-            "the reader never observed the closed socket");
-        consumer.StopSafely(timeoutMs: 2000);
+        // Leave the reader active during teardown. The disarmed watchdog must ignore
+        // the terminal signal and the reader must exit without an explicit Stop.
+        WaitUntil.That(() => !consumer.IsRunning, "the reader never retired after disconnect");
+        Assert.True(Volatile.Read(ref readerFaults) >= 1);
 
         lock (drops)
         {

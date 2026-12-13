@@ -33,7 +33,8 @@ namespace Daqifi.Core.Communication.Transport;
 /// report failures, and five consecutive failures with no successful transfer in between are
 /// treated as a drop. Under traffic this reports within a few hundred milliseconds; a single
 /// failed read that then recovers never disconnects, and a read or write that merely hits its
-/// timeout is not a failure at all.
+/// timeout is not a failure at all. A stream that has become unreadable is reported immediately.
+/// A zero-byte serial read remains an ordinary idle read.
 /// </description></item>
 /// </list>
 /// <para>
@@ -67,7 +68,7 @@ namespace Daqifi.Core.Communication.Transport;
 /// path whose timing the SCPI exchanges depend on.
 /// </para>
 /// </remarks>
-public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSink
+public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSink, IStreamClosureSink
 {
     /// <summary>
     /// Default cadence at which an established connection is checked for the continued presence of
@@ -694,6 +695,32 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     {
         ArgumentNullException.ThrowIfNull(error);
         _watchdog.RecordFault(error);
+    }
+
+    void IStreamClosureSink.ReportStreamClosed(Stream stream, Exception error)
+    {
+        // The watchdog is armed with the port, not its stream. A late report from a
+        // previous reader cannot speak for a replacement port with a different stream.
+        if (_watchdog.ArmedSession is not SerialPort port)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!ReferenceEquals(port.BaseStream, stream))
+            {
+                return;
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // BaseStream is unavailable on a closed port. That is itself conclusive, and
+            // DeclareLost still ignores an intentional disconnect or a replaced session.
+        }
+
+        _watchdog.DeclareLost(new TransportNotConnectedException(
+            $"Serial transport ({_portName}): the stream closed.", error), port);
     }
 
     /// <inheritdoc />

@@ -234,7 +234,7 @@ internal sealed class TransportConnectionWatchdog : IDisposable
 
     /// <summary>
     /// Declares the armed connection lost at once, for a signal that is already conclusive on its
-    /// own: the device's console stopped answering its keep-alive (issue #1105).
+    /// own, such as a confirmed stream closure or an unanswered console keep-alive.
     /// </summary>
     /// <param name="error">Why the connection is treated as lost.</param>
     /// <param name="session">
