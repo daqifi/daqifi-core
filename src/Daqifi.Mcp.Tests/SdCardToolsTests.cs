@@ -126,21 +126,30 @@ public class SdCardAgentGuardTests
         Assert.Contains("not a valid SD file name", deleteEx.Message);
     }
 
-    // The card is a flat list — the firmware has no notion of a directory — so a name with a
-    // separator in it is a caller that assumed one, and saying that is more use than the listing
-    // pre-flight's "there is no file named 'logs/old.bin'" (#919).
+    // Reject paths that could escape the log directory or refer to a different file
+    // after normalization. Validation must run before the listing or a transfer (#919).
     [Theory]
-    [InlineData("logs/old.bin")]
     [InlineData("/log.bin")]
     [InlineData("logs\\old.bin")]
     [InlineData("..\\..\\etc\\passwd")]
-    public async Task FileNamesWithAPathSeparator_AreRefusedAndSayWhy(string fileName)
+    [InlineData("logs//old.bin")]
+    [InlineData("logs/")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("./old.bin")]
+    [InlineData("../old.bin")]
+    [InlineData("logs/./old.bin")]
+    [InlineData("logs/../old.bin")]
+    [InlineData("logs/..")]
+    [InlineData("C:/logs/old.bin")]
+    public async Task UnsafeSdPaths_AreRefusedAndSayWhy(string fileName)
     {
         var deleteEx = await Assert.ThrowsAsync<InvalidOperationException>(
             () => NewAgent().DeleteSdFileAsync("serial:NOPE", fileName, CancellationToken.None));
 
         Assert.Contains("not a valid SD file name", deleteEx.Message);
-        Assert.Contains("no folders", deleteEx.Message);
+        Assert.Contains("relative path", deleteEx.Message);
+        Assert.Contains("list_sd_files", deleteEx.Message);
         // Before the device is looked up at all: there is no name here worth connecting for.
         Assert.DoesNotContain("connect_device", deleteEx.Message);
 

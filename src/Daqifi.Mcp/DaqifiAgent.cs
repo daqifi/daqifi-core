@@ -1169,7 +1169,9 @@ public sealed class DaqifiAgent
             byName = files
                 .Where(f => string.Equals(f.FileName, fileName, StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            return byName.Count == 1 ? byName[0].RelativePath : null;
+            // The caller supplied only the leaf. Check the path supplied by the card
+            // before using it in a download or delete command too.
+            return byName.Count == 1 ? RequireFileName(byName[0].RelativePath) : null;
         }
     }
 
@@ -1313,9 +1315,8 @@ public sealed class DaqifiAgent
     /// full of newlines with "there is no file called &lt;several lines of garbage&gt;" instead of
     /// the plain "that is not a valid file name" the caller can act on.
     /// <para>
-    /// Path separators are refused for the same reason. The card is a flat list — the firmware has
-    /// no notion of a directory — so <c>logs/old.bin</c> can only ever be a caller that assumed one,
-    /// and saying that is more use than the listing pre-flight's "there is no file named ...".
+    /// The firmware opens a bucket file by its forward-slash path relative to the log directory.
+    /// Check that format on every host without normalizing the path into a different file.
     /// </para>
     /// </remarks>
     private static string RequireFileName(string? fileName)
@@ -1336,14 +1337,15 @@ public sealed class DaqifiAgent
                     + "(including newlines and tabs) are not allowed. Call list_sd_files and pass a "
                     + "name exactly as it is listed.");
             }
+        }
 
-            if (c is '/' or '\\')
-            {
-                throw new InvalidOperationException(
-                    $"'{trimmed}' is not a valid SD file name: the card is a flat list with no "
-                    + "folders, so a name cannot contain '/' or '\\'. Call list_sd_files and pass a "
-                    + "name exactly as it is listed.");
-            }
+        // Split preserves empty segments, including leading and trailing slashes.
+        if (trimmed.Contains('\\') || trimmed.Contains(":/", StringComparison.Ordinal) ||
+            trimmed.Split('/').Any(segment => segment.Trim() is "" or "." or ".."))
+        {
+            throw new InvalidOperationException(
+                "That is not a valid SD file name. Pass a relative path from list_sd_files, "
+                + "using forward slashes and no drive, empty, '.' or '..' segments.");
         }
 
         return trimmed;

@@ -291,6 +291,26 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
         return Task.CompletedTask;
     }
 
+    internal List<string> DownloadedFiles { get; } = new();
+
+    Task<SdCardDownloadResult> ISdCardOperations.DownloadSdCardFileAsync(
+        string fileName, IProgress<SdCardTransferProgress>? progress, CancellationToken cancellationToken)
+    {
+        if (SdFailure is { } failure)
+        {
+            return Task.FromException<SdCardDownloadResult>(failure);
+        }
+
+        DownloadedFiles.Add(fileName);
+        return Task.FromResult(new SdCardDownloadResult
+        {
+            FileName = fileName,
+            FilePath = Path.Combine(Path.GetTempPath(), "fake-download.bin"),
+            SizeInBytes = 0,
+            Duration = TimeSpan.Zero,
+        });
+    }
+
     // Deliberately forgiving, exactly like the firmware: a name that is not on the card is
     // accepted and reported as a success. Anything that keeps a mistyped name from reaching the
     // card has to be above this line.
@@ -302,7 +322,7 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
         }
 
         DeletedFiles.Add(fileName);
-        SdFiles.RemoveAll(f => string.Equals(f.FileName, fileName, StringComparison.OrdinalIgnoreCase));
+        SdFiles.RemoveAll(f => string.Equals(f.RelativePath, fileName, StringComparison.OrdinalIgnoreCase));
         return Task.CompletedTask;
     }
 

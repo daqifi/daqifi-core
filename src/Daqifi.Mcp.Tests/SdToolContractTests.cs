@@ -62,6 +62,71 @@ public class SdCardToolContractTests
     }
 
     [Theory]
+    [InlineData("P001/x.bin")]
+    [InlineData("logs/old.bin")]
+    public async Task ListedPath_CanBeDownloadedAndDeleted(string path)
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFiles.Add(new SdCardFileInfo(Path.GetFileName(path)) { RelativePath = path });
+        var listing = await agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var listedPath = Assert.Single(listing.Files).Path;
+
+        var download = await agent.DownloadSdFileAsync(AgentHarness.DeviceId, listedPath, false, CancellationToken.None);
+        var deletion = await agent.DeleteSdFileAsync(AgentHarness.DeviceId, listedPath, CancellationToken.None);
+
+        Assert.Equal(path, download.FileName);
+        Assert.Equal(path, Assert.Single(device.DownloadedFiles));
+        Assert.Equal(path, deletion.FileName);
+        Assert.Equal(path, Assert.Single(device.DeletedFiles));
+        Assert.Empty(device.SdFiles);
+    }
+
+    [Fact]
+    public async Task AmbiguousName_RequiresAPathAndOnlyTheChosenBucketIsAffected()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        const string first = "P001/dup.bin";
+        const string second = "P002/dup.bin";
+        device.SdFiles.Add(new SdCardFileInfo("dup.bin") { RelativePath = first });
+        device.SdFiles.Add(new SdCardFileInfo("dup.bin") { RelativePath = second });
+
+        var downloadError = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => agent.DownloadSdFileAsync(AgentHarness.DeviceId, "dup.bin", false, CancellationToken.None));
+        var deleteError = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => agent.DeleteSdFileAsync(AgentHarness.DeviceId, "dup.bin", CancellationToken.None));
+
+        foreach (var error in new[] { downloadError, deleteError })
+        {
+            Assert.Contains(first, error.Message);
+            Assert.Contains(second, error.Message);
+        }
+        Assert.Empty(device.DownloadedFiles);
+        Assert.Empty(device.DeletedFiles);
+
+        await agent.DownloadSdFileAsync(AgentHarness.DeviceId, second, false, CancellationToken.None);
+        await agent.DeleteSdFileAsync(AgentHarness.DeviceId, second, CancellationToken.None);
+
+        Assert.Equal(second, Assert.Single(device.DownloadedFiles));
+        Assert.Equal(second, Assert.Single(device.DeletedFiles));
+        Assert.Equal(first, Assert.Single(device.SdFiles).RelativePath);
+    }
+
+    [Fact]
+    public async Task AValidLeafCannotSelectAnUnsafePathFromTheCard()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFiles.Add(new SdCardFileInfo("x.bin") { RelativePath = "../x.bin" });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => agent.DownloadSdFileAsync(AgentHarness.DeviceId, "x.bin", false, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => agent.DeleteSdFileAsync(AgentHarness.DeviceId, "x.bin", CancellationToken.None));
+
+        Assert.Empty(device.DownloadedFiles);
+        Assert.Empty(device.DeletedFiles);
+    }
+
+    [Theory]
     [InlineData("list")]
     [InlineData("storage")]
     public async Task ABusyCard_IsReportedAsSomethingTheAgentCanActOn(string tool)
