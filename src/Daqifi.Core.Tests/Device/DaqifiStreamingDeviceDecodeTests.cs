@@ -664,8 +664,10 @@ public class DaqifiStreamingDeviceDecodeTests
         Assert.Null(dio1.ActiveSample);
     }
 
-    [Fact]
-    public void Decode_AnalogAndDigitalSession_WithWarmupFrame_GivesEqualSampleCountsPerChannel()
+    [Theory]
+    [InlineData(true)]  // One analog value for two inputs (#1093).
+    [InlineData(false)] // Digital snapshot only (#1175).
+    public void Decode_AnalogAndDigitalSession_WithWarmupFrame_GivesEqualSampleCountsPerChannel(bool hasAnalogValue)
     {
         // Issue #1093, the bench shape: AI0 + AI1 + DIO0, a short first frame, then full frames.
         // Every channel must get the same number of samples, and the first time point must carry
@@ -690,7 +692,10 @@ public class DaqifiStreamingDeviceDecodeTests
         device.GapDetected += (_, e) => gaps.Add(e);
 
         var warmup = new DaqifiOutMessage { MsgTimeStamp = 1000 };
-        warmup.AnalogInDataFloat.Add(0.1f);
+        if (hasAnalogValue)
+        {
+            warmup.AnalogInDataFloat.Add(0.1f);
+        }
         warmup.DigitalData = ByteString.CopyFrom(new byte[] { 0b1 });
         device.InvokeStreamMessage(warmup);
 

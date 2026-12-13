@@ -86,6 +86,90 @@ public class StreamFrameDecoderTests
         Assert.Null(di0.ActiveSample);
     }
 
+    [Theory]
+    [InlineData(250, 2, 2503)]
+    [InlineData(1000, 4, 30016)]
+    public void MixedStart_FirstFrameWithoutAnalog_IsCountedAndWithheld(int rate, int width, int fullFrames)
+    {
+        // Reconstruct #1175's Nq1 runs: DIO0 alone, then one sample per input per trigger.
+        const uint clock = 42_000_000;
+        uint period = clock / (uint)rate;
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        var analog = new List<List<IDataSample>>();
+        for (var i = 0; i < width; i++)
+        {
+            analog.Add(Collect(host.AddAnalog(i, enabled: true)));
+        }
+        var digital = Collect(host.AddDigital(0, enabled: true));
+        var decoder = new StreamFrameDecoder(host);
+        var discards = new List<StreamFrameDiscardedEventArgs>();
+        host.OnDiscard = discards.Add;
+        decoder.BeginSession(clock, rate);
+
+        var warmup = new DaqifiOutMessage { MsgTimeStamp = period, DigitalData = ByteString.CopyFrom(1, 0) };
+        decoder.ProcessFrame(warmup);
+
+        Assert.Equal(new[] { "discard" }, host.Calls);
+        var discard = Assert.Single(discards);
+        Assert.Equal(StreamFrameDiscardReason.PartialAnalogFrame, discard.Reason);
+        Assert.Equal(period, discard.DeviceTimestamp);
+        Assert.Equal(0, discard.AnalogValueCount);
+        Assert.Equal(width, discard.EnabledAnalogChannelCount);
+        Assert.Empty(digital);
+        Assert.Empty(host.Decoded);
+
+        var counts = new int[width];
+        for (uint i = 1; i <= fullFrames; i++)
+        {
+            var frame = RawCountFrame((i + 1) * period, counts);
+            frame.DigitalData = ByteString.CopyFrom(0, 0);
+            decoder.ProcessFrame(frame);
+        }
+
+        Assert.Equal(1, decoder.DiscardedStreamFrameCount);
+        Assert.Equal(fullFrames + 1, decoder.AdmittedStreamFrameCount);
+        Assert.Equal(fullFrames, host.Decoded.Count);
+        Assert.Equal(fullFrames, digital.Count);
+        Assert.Equal(2 * period, digital[0].DeviceTimestamp);
+        Assert.Equal(0, digital[0].Value);
+        var times = digital.ConvertAll(sample => sample.DeviceTimestamp);
+        Assert.All(analog, samples => Assert.Equal(times, samples.ConvertAll(sample => sample.DeviceTimestamp)));
+        Assert.Null(host.LastGap);
+    }
+
+    [Theory]
+    [InlineData(true, false)]  // Full first trigger, followed by a digital-only trigger.
+    [InlineData(false, true)]  // Independent digital event, even before the first analog trigger.
+    [InlineData(false, false)] // Only the first unmarked digital-only trigger is ambiguous.
+    public void MixedStart_PreservesDigitalEventsAndSubsequentDigitalOnlyFrames(bool fullFirst, bool independent)
+    {
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        host.AddAnalog(0, enabled: true);
+        var digital = Collect(host.AddDigital(0, enabled: true));
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+
+        var first = new DaqifiOutMessage { MsgTimeStamp = 100, DigitalData = ByteString.CopyFrom(1) };
+        if (fullFirst)
+        {
+            first.AnalogInData.Add(150);
+        }
+        if (independent)
+        {
+            first.DigitalDataTs.Add(17);
+        }
+        decoder.ProcessFrame(first);
+        decoder.ProcessFrame(new DaqifiOutMessage { MsgTimeStamp = 200, DigitalData = ByteString.CopyFrom(0) });
+        var combined = RawCountFrame(300, 150);
+        combined.DigitalData = ByteString.CopyFrom(1);
+        decoder.ProcessFrame(combined);
+
+        var expected = fullFirst || independent ? new uint[] { 100, 200, 300 } : new uint[] { 200, 300 };
+        Assert.Equal(expected, digital.ConvertAll(sample => sample.DeviceTimestamp!.Value));
+        Assert.Equal(expected, host.Decoded.ConvertAll(frame => frame.DeviceTimestamp));
+        Assert.Equal(3 - expected.Length, decoder.DiscardedStreamFrameCount);
+    }
+
     [Fact]
     public void StaleLeftoverFrame_IsNeitherReRaisedNorDecoded()
     {
