@@ -235,11 +235,34 @@ public sealed class CsvExporter
         long? firstTicks = null;
         long lastTick = 0;
         var lastKind = DateTimeKind.Unspecified;
-        var windowCount = 0;
+        // Timestamps (rows of the all-samples export) in the current window, not samples: one
+        // timestamp holds a sample of each channel, so a count of samples closed a window in the
+        // middle of a timestamp and split its values over two rows.
+        var windowRows = 0;
         var processed = 0L;
 
         await foreach (var sample in source.StreamSamplesAsync(cancellationToken).ConfigureAwait(false))
         {
+            // A new timestamp starts a row of the all-samples export (the same rule as
+            // ExportAllSamplesAsync). When the window already holds a full set of rows, write it
+            // before this sample goes into the next one.
+            if (!firstTicks.HasValue || sample.TimestampTicks != lastTick)
+            {
+                if (windowRows == window)
+                {
+                    await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, lastKind, firstTicks!.Value, options, zone).ConfigureAwait(false);
+
+                    foreach (var key in channelKeys)
+                    {
+                        totals[key] = 0.0;
+                        counts[key] = 0;
+                    }
+                    windowRows = 0;
+                }
+
+                windowRows++;
+            }
+
             firstTicks ??= sample.TimestampTicks;
             lastTick = sample.TimestampTicks;
             lastKind = sample.TimestampKind;
@@ -250,27 +273,13 @@ public sealed class CsvExporter
                 counts[sample.ChannelKey]++;
             }
 
-            windowCount++;
             processed++;
-
-            if (windowCount >= window)
-            {
-                await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, lastKind, firstTicks.Value, options, zone).ConfigureAwait(false);
-
-                foreach (var key in channelKeys)
-                {
-                    totals[key] = 0.0;
-                    counts[key] = 0;
-                }
-                windowCount = 0;
-
-                ReportProgress(progress, processed, totalSamples);
-            }
+            ReportProgress(progress, processed, totalSamples);
         }
 
-        // Flush any trailing samples that didn't fill a complete window.
-        if (windowCount > 0 && firstTicks.HasValue)
-            await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, lastKind, firstTicks.Value, options, zone).ConfigureAwait(false);
+        // Flush the last window, full or not.
+        if (windowRows > 0)
+            await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, lastKind, firstTicks!.Value, options, zone).ConfigureAwait(false);
 
         progress?.Report(100);
     }

@@ -394,7 +394,7 @@ public class CsvExporterTests
     [Fact]
     public async Task Export_AverageWindow_MultipleChannels_AveragedPerChannel()
     {
-        // Window=2: sample1 ch1=10, sample2 ch2=20 → one averaged row
+        // Window=2: timestamp T0 has ch1=10, timestamp T1 has ch2=20 → one averaged row
         var samples = new[]
         {
             new SampleRow(T0, Ch1.Key, 10.0),
@@ -465,6 +465,75 @@ public class CsvExporterTests
         var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true, AverageWindow = 2 });
 
         Assert.StartsWith("0.500,", lines[1]);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(5)]
+    [InlineData(10)]
+    [InlineData(12)]
+    [InlineData(13)]
+    public async Task Export_AverageWindow_SixChannels_WritesOneRowPerNTimestamps(int window)
+    {
+        // Six channels sampled together at 12 timestamps, as one device frame gives them. N counts
+        // timestamps: each averaged row is the mean of N rows of the all-samples export, with no
+        // empty cell, whatever the channel count (daqifi-app#997: N counted samples of all channels).
+        const int rowCount = 12;
+        var channels = Enumerable.Range(0, 6)
+            .Select(c => new ChannelDescriptor("DevA", "SN001", $"AI{c}", ChannelType.Analog))
+            .ToList();
+        static double Value(int row, int channel) => row * 10.0 + channel;
+        var samples = Enumerable.Range(0, rowCount)
+            .SelectMany(r => channels.Select((ch, c) =>
+                new SampleRow(T0 + r * 10 * TimeSpan.TicksPerMillisecond, ch.Key, Value(r, c))))
+            .ToList();
+        var source = new InMemorySampleSource(channels, samples);
+        var options = new CsvExportOptions { TimeZone = TimeZoneInfo.Utc };
+        var (allLines, _) = await ExportToLinesAsync(source, options);
+
+        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { TimeZone = TimeZoneInfo.Utc, AverageWindow = window });
+
+        var expectedRows = (rowCount + window - 1) / window;
+        Assert.Equal(1 + expectedRows, lines.Length);
+        for (var k = 0; k < expectedRows; k++)
+        {
+            var first = k * window;
+            var last = Math.Min(rowCount, first + window) - 1;
+            var parts = lines[1 + k].Split(',');
+            Assert.Equal(1 + channels.Count, parts.Length);
+
+            // The time of the last timestamp in the window, as the all-samples export writes it.
+            Assert.Equal(allLines[1 + last].Split(',')[0], parts[0]);
+            for (var c = 0; c < channels.Count; c++)
+            {
+                var mean = Enumerable.Range(first, last - first + 1).Average(r => Value(r, c));
+                Assert.Equal(mean.ToString("G", CultureInfo.InvariantCulture), parts[1 + c]);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Export_AverageWindow_NeverSplitsATimestamp()
+    {
+        // Ch2 has a sample only at T1. With N=2 the first window is T0 and T1 (Ch1 averaged, Ch2's
+        // one sample), and the partial last window is T2 alone (Ch2 empty). A window of two SAMPLES
+        // closed after Ch1@T1 and wrote Ch2@T1 in a second row with T2.
+        var samples = new[]
+        {
+            new SampleRow(T0, Ch1.Key, 1.0),
+            new SampleRow(T1, Ch1.Key, 3.0),
+            new SampleRow(T1, Ch2.Key, 20.0),
+            new SampleRow(T2, Ch1.Key, 5.0),
+        };
+        var source = new InMemorySampleSource([Ch1, Ch2], samples);
+        var (allLines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true });
+
+        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true, AverageWindow = 2 });
+
+        Assert.Equal(3, lines.Length);
+        Assert.Equal([allLines[2].Split(',')[0], "2", "20"], lines[1].Split(','));
+        Assert.Equal([allLines[3].Split(',')[0], "5", ""], lines[2].Split(','));
     }
 
     // ── Progress reporting ───────────────────────────────────────────────────
