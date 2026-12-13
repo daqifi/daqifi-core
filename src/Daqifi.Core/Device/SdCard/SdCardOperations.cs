@@ -2540,13 +2540,34 @@ internal sealed class SdCardOperations
             // here, where the error line IS the answer to "did the delete
             // happen?". Reproduced: a card holding fileA and fileB, a DELETE
             // refused twice, returned success with fileA still in the cache.
-            // Positive proof the file is gone: a terminated reply whose walk the device itself
-            // marked Complete, and the file not in it. The attributed-error branch below explains
-            // why anything less does not count.
+            var listedFiles = SdCardFileListParser.ParseFileList(verdict.Listing);
+            var stillListed = listedFiles.Any(
+                f => string.Equals(f.RelativePath, fileName, StringComparison.OrdinalIgnoreCase));
             var goneFromCard = verdict.Kind != SdListVerdictKind.NoTerminator
                 && SdCardFileListParser.GetListingStatus(verdict.Listing)
                     == SdCardListingStatus.Complete
-                && !ListsFile(verdict.Listing, fileName);
+                && !stillListed;
+
+            // A refused bare name can be a caller passing FileName for a bucket file.
+            // Absence at the root does not prove that file was deleted. Report its
+            // actual path(s), but never retry a destructive operation on a different path.
+            var queueVerdict = ErrorQueueVerdict.Read(deleteExchangeLines);
+            if (goneFromCard && !fileName.Contains('/') && (deleteExchangeError != null || queueVerdict.IsRefusal))
+            {
+                var paths = listedFiles
+                    .Where(f => string.Equals(f.FileName, fileName, StringComparison.OrdinalIgnoreCase))
+                    .Select(f => f.RelativePath)
+                    .ToArray();
+                if (paths.Length > 0)
+                {
+                    var error = deleteExchangeError ?? queueVerdict.ErrorLine;
+                    throw new SdCardOperationException(
+                        $"The SD card delete operation failed: {error}. "
+                        + $"Use the listed relative path of the file you intend to delete: {string.Join(", ", paths)}.",
+                        exchange.Lines,
+                        error);
+                }
+            }
 
             if (deleteExchangeError != null)
             {
@@ -2588,8 +2609,7 @@ internal sealed class SdCardOperations
                         deleteExchangeError);
                 }
             }
-            else if (ErrorQueueVerdict.Read(deleteExchangeLines) is { IsRefusal: true } unattributed
-                     && !goneFromCard)
+            else if (queueVerdict.IsRefusal && !goneFromCard)
             {
                 // A refusal that could not be attributed: the queue read ahead of the exchange got
                 // no usable reply, so the terminator's error may be an earlier command's and is not
@@ -2599,11 +2619,11 @@ internal sealed class SdCardOperations
                 // walk the device did not mark Complete (pre-marker firmware, or a walk cut short)
                 // proves nothing either way, so the delete stays unconfirmed and the cache is kept.
                 throw new SdCardOperationException(
-                    (ListsFile(verdict.Listing, fileName)
+                    (stillListed
                         ? "The SD card delete operation failed: the file is still on the card: "
-                        : "The SD card delete operation could not be confirmed: ") + unattributed.ErrorLine,
+                        : "The SD card delete operation could not be confirmed: ") + queueVerdict.ErrorLine,
                     exchange.Lines,
-                    unattributed.ErrorLine);
+                    queueVerdict.ErrorLine);
             }
 
             // Same rule as the read path, with one intended difference: a
@@ -2639,7 +2659,7 @@ internal sealed class SdCardOperations
             // The relist is the card on this call's connection; a replacement's cache is not its
             // to set (#1151).
             connection.EnsureCurrent();
-            _sdCardFiles = SdCardFileListParser.ParseFileList(verdict.Listing);
+            _sdCardFiles = listedFiles;
         }
         catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
         {
@@ -3914,15 +3934,6 @@ internal sealed class SdCardOperations
     /// </summary>
     private static string? GetDeleteExchangeError(SdExchange exchange) =>
         ScpiResponseClassifier.GetLastScpiErrorLine(exchange.Lines) ?? AttributedQueueVerdict(exchange).ErrorLine;
-
-    /// <summary>
-    /// True when <paramref name="listing"/> names <paramref name="fileName"/>'s file, ignoring
-    /// case. Matched on the path in the log directory, so a file with the same leaf name in
-    /// another bucket folder is not taken for it (issue #1174).
-    /// </summary>
-    private static bool ListsFile(IReadOnlyList<string> listing, string fileName) =>
-        SdCardFileListParser.ParseFileList(listing).Any(
-            f => string.Equals(f.RelativePath, fileName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// True when a listing holds a line that looks like a real result: not blank, not an error

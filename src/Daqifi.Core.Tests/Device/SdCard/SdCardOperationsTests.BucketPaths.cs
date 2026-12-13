@@ -16,6 +16,67 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 public partial class SdCardOperationsTests
 {
     [Fact]
+    public async Task DeleteSdCardFileAsync_RefusedBareNameOfBucketFile_ReportsItsPath()
+    {
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        const string error = "**ERROR: -200,\"Execution error\"";
+        device.CannedTextResponse = new List<string>
+        {
+            error,
+            "DAQiFi/P001/only.bin 12",
+            "__END_OF_LIST__ OK",
+        };
+        device.Connect();
+
+        var ex = await Assert.ThrowsAsync<SdCardOperationException>(
+            () => device.DeleteSdCardFileAsync("ONLY.bin"));
+
+        Assert.Equal(error, ex.LastScpiError);
+        Assert.Contains("P001/only.bin", ex.Message);
+        Assert.Empty(device.SdCardFiles);
+        Assert.DoesNotContain(device.SentMessages, m => m.Data.Contains("P001/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DeleteSdCardFileAsync_UnattributedRefusalOfBareName_ReportsBothBucketPaths()
+    {
+        var device = MarkerCapableDevice();
+        device.UnansweredErrorQueueReads = 1;
+        device.ResponseSequence.Enqueue(new List<string>
+        {
+            "DAQiFi/P001/only.bin 12",
+            "DAQiFi/P002/ONLY.bin 13",
+            "__END_OF_LIST__ OK",
+            QueueExecutionError,
+        });
+        device.Connect();
+
+        var ex = await Assert.ThrowsAsync<SdCardOperationException>(
+            () => device.DeleteSdCardFileAsync("only.bin"));
+
+        Assert.Equal(QueueExecutionError, ex.LastScpiError);
+        Assert.Contains("P001/only.bin", ex.Message);
+        Assert.Contains("P002/ONLY.bin", ex.Message);
+        Assert.Empty(device.SdCardFiles);
+    }
+
+    [Fact]
+    public async Task DeleteSdCardFileAsync_AcceptedTopLevelDelete_LeavesSameNamedBucketFileListed()
+    {
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.CannedTextResponse = new List<string>
+        {
+            "DAQiFi/P001/only.bin 12",
+            "__END_OF_LIST__ OK",
+        };
+        device.Connect();
+
+        await device.DeleteSdCardFileAsync("only.bin");
+
+        Assert.Equal("P001/only.bin", Assert.Single(device.SdCardFiles).RelativePath);
+    }
+
+    [Fact]
     public async Task DeleteSdCardFileAsync_BucketFile_ASameNamedFileInAnotherBucketDoesNotCountAsStillThere()
     {
         // The error line has no origin, so the listing decides. P001/dup.bin is not in it;
