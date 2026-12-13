@@ -106,11 +106,7 @@ internal sealed class SdCardOperations
     private const int SdLogStartQueueReadAttempts = 2;
 
     /// <summary>
-    /// Firmware status text for a missing card. Not SCPI-shaped, so
-    /// <see cref="ScpiResponseClassifier.IsErrorResponseLine"/> is what classifies it and this
-    /// is the substring both <see cref="GetSdCardListError"/> and
-    /// <see cref="ExplainsItsOwnMissingEndMarker"/> look for — single-sourced so the two cannot
-    /// disagree about which replies already account for themselves.
+    /// The text <see cref="GetSdCardListError"/> recognizes as a missing card.
     /// </summary>
     private const string NoSdCardMarker = "No SD Card Detected";
 
@@ -123,10 +119,8 @@ internal sealed class SdCardOperations
     private const int ScpiErrorCodeHardwareMissing = -241;
 
     /// <summary>
-    /// Firmware status text for a directory the walk could not open. Single-sourced for the
-    /// same reason as <see cref="NoSdCardMarker"/>; note the line carries a bracketed
-    /// <c>[Error:n]</c> prefix rather than an <c>ERROR</c> token, so the SCPI classifiers do
-    /// not match it and the substring is the only handle on it.
+    /// The firmware prefixes this text with <c>[Error:n]</c>, which the SCPI classifiers
+    /// do not recognize, so directory errors need a substring match.
     /// </summary>
     private const string DirectoryOpenFailureMarker = "Failed to open directory";
 
@@ -611,8 +605,7 @@ internal sealed class SdCardOperations
     /// <exception cref="SdCardListIncompleteException">
     /// Thrown when the listing cannot be trusted as complete — the <c>SYSTem:ERRor?</c> terminator
     /// never came back, or the device's <c>__END_OF_LIST__</c> marker reported the walk as
-    /// incomplete or failed. Distinguishing this from a genuinely empty card is the whole point
-    /// of the checks described in the remarks (closes #396).
+    /// incomplete or failed, or a required marker was missing.
     /// </exception>
     /// <remarks>
     /// <para>
@@ -622,9 +615,8 @@ internal sealed class SdCardOperations
     /// looks like, so the marker alone cannot prove the device answered. Core closes that gap by
     /// appending a <c>SYSTem:ERRor?</c> query to the same text exchange: the transport delivers in
     /// order and the firmware does not process the next command until the listing has been handed
-    /// to the output, so receiving the reply proves both that the device is answering and that the
-    /// listing ahead of it is complete. Its absence means the response is incomplete, and the
-    /// caller gets an exception instead of a plausible-looking empty list.
+    /// to the output. The terminator proves the listing reply arrived, even when the device
+    /// stopped walking the directory early. Its absence means the response is incomplete.
     /// </para>
     /// <para>
     /// The terminator is only meaningful if it cannot be confused with a late reply to an
@@ -659,10 +651,9 @@ internal sealed class SdCardOperations
     /// device does emit one, in the same reply and ahead of the terminator, so a reply that
     /// closed without a marker is a walk that never reached its own end: the listing path
     /// retries it once and then raises <see cref="SdCardListIncompleteException"/> rather than
-    /// hand back the entries it did get as the card's contents. A reply that explains its own
-    /// missing marker — no card, an unreadable directory, any firmware status text — keeps its
-    /// more specific answer from <see cref="GetSdCardListError"/> instead, and is not
-    /// retried as incomplete (closes #887).
+    /// hand back the entries it did get as the card's contents. Specific errors such as a
+    /// missing card or an unreadable directory take precedence. An error alongside entries
+    /// cannot stand in for the missing marker (#887, #1180).
     /// </para>
     /// <para>
     /// A "No SD Card Detected" answer is asked again up to three times, over about 6 s, before
@@ -751,7 +742,7 @@ internal sealed class SdCardOperations
 
                 // One verdict for the reply, from the same method the delete path's relist
                 // uses, so the two cannot disagree about what a good listing is (#942). An
-                // unexplained missing marker is read again for the same reason a SCPI error is:
+                // absent marker is read again for the same reason a SCPI error is:
                 // on firmware that emits one it means the directory walk did not finish, and a
                 // walk cut short by the shared SPI bus being briefly unavailable is exactly the
                 // transient this loop exists for.
@@ -1064,65 +1055,6 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// True when a listing carries no end-of-listing marker on firmware that emits one, and
-    /// nothing else in the reply accounts for its absence — the shape that
-    /// <see cref="GetSdCardFilesAsync"/> must not report as the card's contents (closes #887).
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Three conditions, each load-bearing. <see cref="SdCardListingStatus.Unterminated"/> is
-    /// the only status the device cannot have told us anything with. The
-    /// <see cref="DeviceFeature.SdListingEndMarker"/> gate is what makes that silence mean
-    /// something: below firmware v3.8.0 a listing simply stops, so every reply on those
-    /// versions is unterminated and an empty card would otherwise start throwing. And a reply
-    /// that already explains itself — <c>Error !! No SD Card Detected</c>, a filesystem error,
-    /// any other firmware status text — is left to <see cref="GetSdCardListError"/>, which
-    /// has a more specific answer than "incomplete" and reaches it without a retry.
-    /// </para>
-    /// <para>
-    /// Read through <see cref="IDeviceOperationHost.Supports"/> on each call rather than cached,
-    /// for the reason ADR 0001 gives: the firmware version arrives with the device's metadata
-    /// and a collaborator built during construction would have cached the answer from before it
-    /// did.
-    /// </para>
-    /// </remarks>
-    /// <param name="listing">The listing lines, already split from the transport terminator.</param>
-    /// <param name="status">The listing's status per <see cref="SdCardFileListParser.GetListingStatus"/>.</param>
-    private bool IsUnexplainedMissingListingEndMarker(
-        IReadOnlyList<string> listing,
-        SdCardListingStatus status)
-    {
-        if (status != SdCardListingStatus.Unterminated)
-        {
-            return false;
-        }
-
-        if (!_host.Supports(DeviceFeature.SdListingEndMarker))
-        {
-            return false;
-        }
-
-        return !ExplainsItsOwnMissingEndMarker(listing);
-    }
-
-    /// <summary>
-    /// True when a reply already says why it carries no end-of-listing marker, so
-    /// <see cref="GetSdCardListError"/> has a more specific answer than "incomplete" and
-    /// reaches it without a retry. Covers every condition that helper ranks: the two
-    /// firmware status texts, which are not SCPI-shaped and so have to be matched by substring
-    /// (<see cref="DirectoryOpenFailureMarker"/> is prefixed <c>[Error:n]</c> and matches no
-    /// classifier at all), and any SCPI error or other <c>Error !!</c> status line.
-    /// </summary>
-    private static bool ExplainsItsOwnMissingEndMarker(IReadOnlyList<string> lines)
-    {
-        return lines.Any(line =>
-            !string.IsNullOrWhiteSpace(line)
-            && (ScpiResponseClassifier.IsErrorResponseLine(line)
-                || line.IndexOf(NoSdCardMarker, StringComparison.OrdinalIgnoreCase) >= 0
-                || line.IndexOf(DirectoryOpenFailureMarker, StringComparison.OrdinalIgnoreCase) >= 0));
-    }
-
-    /// <summary>
     /// What a reply to <c>SYSTem:STORage:SD:LISt?</c> turned out to be. One value per way
     /// a listing can be judged, in the order <see cref="ClassifySdListReply"/> tests them.
     /// </summary>
@@ -1149,7 +1081,7 @@ internal sealed class SdCardOperations
         /// <summary>The device's end-of-listing marker says the walk stopped early.</summary>
         DeviceIncomplete,
 
-        /// <summary>No end-of-listing marker, on firmware that sends one, and nothing in the reply explains why.</summary>
+        /// <summary>No end-of-listing marker on firmware that sends one.</summary>
         MarkerMissing,
 
         /// <summary>The listing is whole.</summary>
@@ -1192,8 +1124,8 @@ internal sealed class SdCardOperations
         /// <summary>
         /// The reply is of a kind that is often transient, so it is worth one more read before
         /// it is acted on: a reply that did not finish, a walk that did not reach its end, or a
-        /// SCPI error (frequently the -200 of a bus that was still settling). A usable listing
-        /// that carries a stray SCPI error is read again too, and accepted if the error persists.
+        /// SCPI error (frequently the -200 of a bus that was still settling). An error can
+        /// coexist with an otherwise complete listing, but cannot make a short walk usable.
         /// </summary>
         internal bool ShouldReadAgain =>
             Kind == SdListVerdictKind.NoTerminator
@@ -1288,13 +1220,11 @@ internal sealed class SdCardOperations
                 new SdCardListIncompleteException(lines));
         }
 
-        // No marker at all, on firmware that emits one, and nothing in the reply to explain
-        // why. The transport terminator proves the device answered, so the marker's absence is
-        // not a lost reply -- it is a walk that never reached its own end, and the entries in
-        // hand (often none) are not the card's contents. Reporting them as the answer is how a
-        // card holding five files was rendered as "SD card OK, 0 files" with nothing raising a
-        // problem (closes #887).
-        if (IsUnexplainedMissingListingEndMarker(listing, status))
+        // Specific device errors have already returned above. A timeout can leave real
+        // entries followed by **ERROR and no marker (#1180). The error explains why the
+        // walk stopped, but only the marker proves it finished. Older firmware never sends
+        // the marker, so keep the transport terminator sufficient there (#887).
+        if (status == SdCardListingStatus.Unterminated && _host.Supports(DeviceFeature.SdListingEndMarker))
         {
             return new SdListVerdict(
                 SdListVerdictKind.MarkerMissing,
@@ -2532,14 +2462,9 @@ internal sealed class SdCardOperations
             // The DELETE's own outcome, judged before anything about the
             // listing. The retry loop above exits either way, so a delete the
             // device refused on BOTH attempts arrives here with its error line
-            // intact -- and the listing's verdict alone will not catch it: a
-            // SCPI error is not held against a reply that also carries
-            // real entries, which is the normal case (you deleted one file, the
-            // others are still there). That escape is right for the read path,
-            // where a stray error has no bearing on the listing; it is wrong
-            // here, where the error line IS the answer to "did the delete
-            // happen?". Reproduced: a card holding fileA and fileB, a DELETE
-            // refused twice, returned success with fileA still in the cache.
+            // intact. An otherwise complete listing can include the other files
+            // and a SCPI error from the delete. Check the target itself before
+            // reporting success or a failed list.
             var listedFiles = SdCardFileListParser.ParseFileList(verdict.Listing);
             var stillListed = listedFiles.Any(
                 f => string.Equals(f.RelativePath, fileName, StringComparison.OrdinalIgnoreCase));
@@ -2638,22 +2563,6 @@ internal sealed class SdCardOperations
             if (!verdict.IsUsable)
             {
                 throw verdict.Error!;
-            }
-
-            // One rule this path keeps tighter than the read path. On firmware
-            // that sends the end marker, a listing with entries, a SCPI error
-            // line and no marker is usable to the verdict: the error line
-            // counts as the explanation for the missing marker (#887, read
-            // path). Here the same reply is a walk that may have stopped
-            // early, about to replace the cache a caller reads next to learn
-            // what the delete left behind, so it is refused and the cache is
-            // kept.
-            if (verdict.HasScpiError
-                && SdCardFileListParser.GetListingStatus(verdict.Listing)
-                    == SdCardListingStatus.Unterminated
-                && _host.Supports(DeviceFeature.SdListingEndMarker))
-            {
-                throw new SdCardListIncompleteException(exchange.Lines);
             }
 
             // The relist is the card on this call's connection; a replacement's cache is not its
@@ -3840,9 +3749,8 @@ internal sealed class SdCardOperations
     /// device reported (no SD card, filesystem error, generic SCPI error), or null when
     /// there is none. Returned rather than thrown so <see cref="ClassifySdListReply"/> can
     /// rank it and each caller can decide what to do with it.
-    /// If any non-error/non-empty line is present, callers proceed to parse — even
-    /// if SCPI error lines are interleaved — so a successful directory listing is
-    /// never masked by stray transient errors.
+    /// A reply with entries and an interleaved SCPI error still has to pass the listing
+    /// status and firmware checks in <see cref="ClassifySdListReply"/>.
     /// </summary>
     private static SdCardOperationException? GetSdCardListError(IReadOnlyList<string> lines)
     {
@@ -3883,7 +3791,7 @@ internal sealed class SdCardOperations
         }
 
         // If any line looks like a real result (non-empty, not an error or
-        // firmware status line), hand off to the parser. Stray interleaved
+        // firmware status line), let the marker checks decide. Stray interleaved
         // error lines are still parsed away by SdCardFileListParser.
         //
         // The end-of-listing marker is framing, not a result. Counting it as
