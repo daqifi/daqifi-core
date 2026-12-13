@@ -29,6 +29,14 @@ public sealed class SdCardRecording
     /// supplied by the caller or auto-generated as <c>log_YYYYMMDD_HHMMSS</c> with the
     /// format-appropriate extension.
     /// </summary>
+    /// <remarks>
+    /// This is the name, not always the path the device can open. When the log directory holds
+    /// its maximum number of entries, the firmware writes the file into a bucket folder
+    /// (<c>P001/</c>, <c>P002/</c>, firmware #689), and only the device decides which one. To
+    /// download or delete the log, list the card after the log stops and use the
+    /// <see cref="SdCardFileInfo.RelativePath"/> of the entry whose
+    /// <see cref="SdCardFileInfo.FileName"/> is this name (issue #1174).
+    /// </remarks>
     public string FileName { get; }
 
     /// <summary>
