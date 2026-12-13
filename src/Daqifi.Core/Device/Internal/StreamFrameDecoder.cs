@@ -114,12 +114,14 @@ internal sealed class StreamFrameDecoder
     /// first-value baselining, gap detection, and export). Such a leading short frame yields no
     /// samples at all: its analog payload is malformed, and its digital payload is withheld with
     /// it so that the first emitted time point carries both analog and digital samples (issue
-    /// #1093) — the same digital state arrives one sample period later in the first full frame.
+    /// #1093). On firmware 3.9.1 the first trigger of a mixed stream can have no analog
+    /// values at all (#1175). See <see cref="ShouldSuppressPartialAnalog"/> for its scope.
     /// Its timestamp still anchors the session clock and still feeds gap detection. This holds
     /// until the first full frame arrives, bounded by <see cref="MaxSuppressedWarmupFrames"/>.
     /// A digital-only start never arms the guard, so its frames are not affected.
     /// </summary>
     private bool _awaitingFirstFullAnalogFrame;
+    private bool _digitalEnabledAtStart;
 
     /// <summary>
     /// Count of leading short-analog frames suppressed in the current session; capped by
@@ -242,7 +244,7 @@ internal sealed class StreamFrameDecoder
         // Reads the device directly rather than through the decode path's cache: this runs on
         // the caller's thread (see the class remarks), and the cache fields belong to the
         // consumer thread. Once per session, so there is nothing to save here anyway.
-        _awaitingFirstFullAnalogFrame = CountEnabledAnalogChannels(_host.SnapshotChannels()) > 0;
+        (_awaitingFirstFullAnalogFrame, _digitalEnabledAtStart) = EnabledInputs(_host.SnapshotChannels());
         _suppressedWarmupFrameCount = 0;
         Interlocked.Exchange(ref _decodeFailureCount, 0);
 
@@ -431,7 +433,7 @@ internal sealed class StreamFrameDecoder
     /// <param name="generation">The session generation the frame arrived under.</param>
     private void EmitStreamFrame(DaqifiOutMessage message, long generation)
     {
-        Interlocked.Increment(ref _admittedStreamFrameCount);
+        var admitted = Interlocked.Increment(ref _admittedStreamFrameCount);
 
         var suppressAnalog = false;
         var analogValueCount = 0;
@@ -440,7 +442,7 @@ internal sealed class StreamFrameDecoder
         if (_awaitingFirstFullAnalogFrame)
         {
             suppressAnalog = ShouldSuppressPartialAnalog(
-                message, out analogValueCount, out enabledAnalogChannelCount);
+                message, admitted == 1, out analogValueCount, out enabledAnalogChannelCount);
         }
 
         if (suppressAnalog)
@@ -574,6 +576,7 @@ internal sealed class StreamFrameDecoder
     /// wide capture, reintroducing issue #351 at a width plausible enough to go unnoticed.
     /// </remarks>
     /// <param name="message">The frame about to be delivered.</param>
+    /// <param name="isFirstFrame">Whether this is the first frame admitted by the session gate.</param>
     /// <param name="analogValueCount">The number of analog values the frame carried.</param>
     /// <param name="enabledAnalogChannelCount">
     /// The number of enabled analog channels the decision was made against. Handed back so the
@@ -583,15 +586,18 @@ internal sealed class StreamFrameDecoder
     /// <returns><c>true</c> when the frame's analog values must be withheld.</returns>
     private bool ShouldSuppressPartialAnalog(
         DaqifiOutMessage message,
+        bool isFirstFrame,
         out int analogValueCount,
         out int enabledAnalogChannelCount)
     {
         analogValueCount = CountAnalogValues(message);
         enabledAnalogChannelCount = 0;
 
-        // A frame with no analog payload says nothing about the warmup frame either way, so the
-        // guard stays armed for the first analog-bearing frame.
-        if (analogValueCount == 0)
+        // Mixed Nyquist inputs share a trigger, but the first one can carry only the
+        // digital snapshot (#1175). Never wait for analog at the expense of a sub-rate
+        // stream: keep every later digital-only frame and any independently timed event.
+        if (analogValueCount == 0 && (!isFirstFrame || !_digitalEnabledAtStart
+            || message.DigitalData.Length == 0 || message.DigitalDataTs.Count != 0))
         {
             return false;
         }
@@ -811,19 +817,18 @@ internal sealed class StreamFrameDecoder
     }
 
     /// <summary>
-    /// The number of enabled analog channels in a channel snapshot.
+    /// Which input types are enabled at session start, from one channel snapshot.
     /// </summary>
-    private static int CountEnabledAnalogChannels(IReadOnlyList<IChannel> channels)
+    private static (bool Analog, bool Digital) EnabledInputs(IReadOnlyList<IChannel> channels)
     {
-        var count = 0;
+        var analog = false;
+        var digital = false;
         foreach (var channel in channels)
         {
-            if (channel.IsEnabled && channel is AnalogChannel)
-            {
-                count++;
-            }
+            analog |= channel is AnalogChannel { IsEnabled: true };
+            digital |= channel is DigitalChannel { IsEnabled: true };
         }
-        return count;
+        return (analog, digital);
     }
 
     /// <summary>
