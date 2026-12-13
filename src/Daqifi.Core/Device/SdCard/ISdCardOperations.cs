@@ -64,10 +64,9 @@ public interface ISdCardOperations
     /// it did answer and its own end-of-listing marker reported the walk as incomplete or failed
     /// (<c>__END_OF_LIST__</c> with <c>INCOMPLETE</c>, <c>FAILED</c>, or any status other than
     /// <c>OK</c>; firmware #794), or — on firmware that emits that marker, v3.8.0 and above —
-    /// the reply carried no marker at all with nothing to explain its absence, which is a walk
-    /// that never reached its own end (closes #887). An empty result therefore always means an
-    /// empty card — never an unreachable device or a walk the device itself called short — so
-    /// callers can render it as such (closes #396).
+    /// the listing lacks the required marker. Even if an error line follows real entries,
+    /// the walk may have stopped early (#1180). The last complete listing stays cached.
+    /// More specific device errors, such as a missing card, still take precedence.
     /// <para>
     /// One case stays outside what Core can see: firmware that answers
     /// <c>__END_OF_LIST__ OK</c> with no entries while the directory was in fact unreadable is

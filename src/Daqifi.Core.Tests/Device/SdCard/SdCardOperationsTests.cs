@@ -1285,6 +1285,75 @@ public partial class SdCardOperationsTests
         Assert.Contains("log_20261103_204314.bin", string.Join("\n", ex.RawDeviceResponse));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GetSdCardFilesAsync_MarkerCapableFirmwarePartialWalkFailsTwice_ThrowsAndKeepsTheCache(
+        bool queuedError)
+    {
+        // Firmware #1440 ends a timed-out walk with an in-band error and no marker.
+        // The transport terminator, even one that says "No error", cannot finish the walk.
+        var device = MarkerCapableDevice();
+        device.ResponseSequence.Enqueue(new List<string>
+        {
+            "DAQiFi/first.bin 100",
+            "DAQiFi/second.bin 200",
+            "__END_OF_LIST__ OK",
+        });
+        const string error = "**ERROR: -200,\"Execution error\"";
+        var partial = new List<string> { "DAQiFi/first.bin 100", "", error };
+        if (queuedError)
+        {
+            partial.Add(QueueExecutionError);
+        }
+        device.ResponseSequence.Enqueue(new List<string>(partial));
+        device.ResponseSequence.Enqueue(new List<string>(partial));
+        device.Connect();
+        await device.GetSdCardFilesAsync();
+
+        var ex = await Assert.ThrowsAsync<SdCardListIncompleteException>(() => device.GetSdCardFilesAsync());
+
+        Assert.Equal(3, device.ExecuteTextCommandCallCount); // initial listing, refresh, one retry
+        Assert.Contains(error, ex.RawDeviceResponse);
+        Assert.Equal(new[] { "first.bin", "second.bin" }, device.SdCardFiles.Select(f => f.FileName));
+    }
+
+    [Fact]
+    public async Task GetSdCardFilesAsync_MarkerCapableFirmwarePartialWalkThenSuccess_CachesOnlyTheRetry()
+    {
+        var device = MarkerCapableDevice();
+        device.ResponseSequence.Enqueue(new List<string>
+        {
+            "DAQiFi/partial.bin 10", "**ERROR: -200,\"Execution error\"", QueueExecutionError,
+        });
+        device.ResponseSequence.Enqueue(new List<string> { "DAQiFi/good.bin 20", "__END_OF_LIST__ OK" });
+        device.Connect();
+
+        var files = await device.GetSdCardFilesAsync();
+
+        Assert.Equal(2, device.ExecuteTextCommandCallCount);
+        Assert.Equal("good.bin", Assert.Single(files).FileName);
+        Assert.Equal("good.bin", Assert.Single(device.SdCardFiles).FileName);
+    }
+
+    [Fact]
+    public async Task GetSdCardFilesAsync_PersistentScpiErrorWithACompleteListing_ReturnsTheFiles()
+    {
+        var device = MarkerCapableDevice();
+        var complete = new List<string>
+        {
+            "**ERROR: -200,\"Execution error\"", "DAQiFi/good.bin 20", "__END_OF_LIST__ OK",
+        };
+        device.ResponseSequence.Enqueue(new List<string>(complete));
+        device.ResponseSequence.Enqueue(new List<string>(complete));
+        device.Connect();
+
+        var files = await device.GetSdCardFilesAsync();
+
+        Assert.Equal(2, device.ExecuteTextCommandCallCount);
+        Assert.Equal("good.bin", Assert.Single(files).FileName);
+    }
+
     [Fact]
     public async Task GetSdCardFilesAsync_MarkerCapableFirmwareMissesTheMarkerOnce_RetriesAndSucceeds()
     {
@@ -1518,9 +1587,8 @@ public partial class SdCardOperationsTests
     {
         // The delete's own exchange reports no error but stops short of the marker, so the
         // list is read again -- and the relist comes back with a SCPI error, one entry and
-        // still no __END_OF_LIST__. The read path accepts that shape (the error line counts
-        // as the reason the marker is missing, #887); after a delete it is a walk that may
-        // have stopped early, and it must not replace the cache.
+        // still no __END_OF_LIST__. As in the read path (#1180), a walk that may
+        // have stopped early must not replace the cache.
         var device = MarkerCapableDevice();
         device.ResponseSequence.Enqueue(new List<string>
         {
@@ -1704,17 +1772,20 @@ public partial class SdCardOperationsTests
     [Fact]
     public async Task GetSdCardFilesAsync_WithFilesAndInterleavedError_ReturnsFiles()
     {
-        // Arrange - response contains both files and an SCPI error line.
-        // The presence of any error line triggers a retry (existing behavior),
-        // so we enqueue the same mixed payload twice. After all retries exhaust,
-        // because file lines are present, we still hand off to the parser and
-        // ignore the stray error line — issue #181 keeps this behavior intact.
+        // Firmware before 3.8.0 never supplies a marker. Preserve the #181 behavior
+        // when a stray error accompanies real entries on both attempts.
         var mixed = new List<string>
         {
             "Daqifi/log_20240115_103000.bin",
             "**ERROR: -200, \"Execution error\""
         };
         var device = new RetryableSdCardStreamingDevice("TestDevice");
+        device.UpdateMetadata(metadata => metadata with
+        {
+            DeviceType = DeviceType.Nyquist1,
+            FirmwareVersion = "3.7.2",
+            Capabilities = DeviceCapabilities.FromDeviceType(DeviceType.Nyquist1)
+        });
         device.ResponseSequence.Enqueue(new List<string>(mixed));
         device.ResponseSequence.Enqueue(new List<string>(mixed));
         device.Connect();

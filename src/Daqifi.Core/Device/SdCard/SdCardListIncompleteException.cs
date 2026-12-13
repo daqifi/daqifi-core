@@ -24,9 +24,9 @@ namespace Daqifi.Core.Device.SdCard;
 /// marker (<c>__END_OF_LIST__</c>, firmware #794) is anything but <c>OK</c>. <c>FAILED</c> means
 /// the directory could not be opened. <c>INCOMPLETE</c>, and any other status word, means the
 /// walk skipped entries — <see cref="SdCardFileListParser.GetListingStatus"/> treats an
-/// unrecognized word as incomplete. A missing marker on a reply the terminator already closed
-/// is the pre-#794 firmware and is not this exception: the exchange completed, and the device
-/// simply cannot say whether the walk finished.
+/// unrecognized word as incomplete. On firmware v3.8.0 and later a missing marker can signal a
+/// short walk, even when the reply includes entries and an error line. Earlier firmware never
+/// sends the marker, so its absence alone cannot tell Core that the walk stopped early.
 /// </para>
 /// <para>
 /// A caller seeing this should treat the listing as unknown, not empty. Typical causes of a
