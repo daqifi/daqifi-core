@@ -503,6 +503,43 @@ public partial class SdCardOperationsTests
         Assert.Equal(new[] { "SYSTem:STORage:SD:ENAble 0", "SYSTem:COMMunicate:LAN:ENAbled 1" }, sent.TakeLast(2));
     }
 
+    public static TheoryData<string, string[], string[]?> FormatRefusedWhileAnEarlierFormatRuns() => new()
+    {
+        // The earlier format is running, then done: this call's refusal is reported once it is over.
+        { "running then done, queue only", new[] { "1,40", QueueExecutionError }, new[] { "2,100" } },
+        { "running then done, today's texts", new[] { "**ERROR: -200, \"Execution error\"", "1,40", QueueExecutionError }, new[] { "2,100" } },
+        // The earlier format has just finished: its "done" is not this call's result.
+        { "already done, queue only", new[] { "2,100", QueueExecutionError }, null },
+    };
+
+    [Theory]
+    [MemberData(nameof(FormatRefusedWhileAnEarlierFormatRuns))]
+    public async Task FormatSdCardAsync_RefusedWhileAnEarlierFormatRuns_ReportsTheRefusalNotTheEarlierResult(
+        string scenario, string[] firstReply, string[]? laterReply)
+    {
+        // Codex review on #1138: the device refuses a second format while one runs, and FORmat?
+        // reports the earlier one. Its "running" made the queue's refusal look stale, and its
+        // "done" was reported as this call's success.
+        var device = new RetryableSdCardStreamingDevice("TestDevice");
+        device.ResponseSequence.Enqueue(firstReply.ToList());
+        if (laterReply != null)
+        {
+            device.ResponseSequence.Enqueue(laterReply.ToList());
+        }
+
+        device.Connect();
+
+        var ex = await Assert.ThrowsAsync<SdCardOperationException>(() => device.FormatSdCardAsync());
+
+        Assert.Contains("refused", ex.Message, System.StringComparison.Ordinal);
+        Assert.Equal(firstReply.FirstOrDefault(l => l.StartsWith("**ERROR", System.StringComparison.Ordinal)) ?? QueueExecutionError, ex.LastScpiError);
+
+        // The bus stayed with the card until the earlier format was over, then was handed back.
+        Assert.Equal(laterReply == null ? 1 : 2, device.ExecuteTextCommandCallCount);
+        Assert.Equal(new[] { "SYSTem:STORage:SD:ENAble 0", "SYSTem:COMMunicate:LAN:ENAbled 1" }, device.SentMessages.Select(m => m.Data).TakeLast(2));
+        Assert.False(string.IsNullOrEmpty(scenario));
+    }
+
     [Fact]
     public async Task FormatSdCardAsync_QueueRefusalAfterADrainThatDidNotEmptyTheQueue_IsNotPinnedOnTheFormat()
     {

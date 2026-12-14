@@ -2896,7 +2896,10 @@ internal sealed class SdCardOperations
         /// <summary>The device reported the format failed.</summary>
         Failed,
 
-        /// <summary>The device refused the format: an error, then idle with no run in between.</summary>
+        /// <summary>
+        /// The device refused the format: an in-band error, then idle with no run in between; or a
+        /// refusal the error queue confirmed, reported once any earlier format it reports is over.
+        /// </summary>
         Refused,
 
         /// <summary>The device refused the format because no card is fitted.</summary>
@@ -3033,6 +3036,7 @@ internal sealed class SdCardOperations
         var start = Clock.GetTimestamp();
         var reply = firstReply;
         string? refusal = null;
+        string? confirmedRefusal = null;
         var sawRunning = false;
 
         while (true)
@@ -3064,6 +3068,16 @@ internal sealed class SdCardOperations
                 }
 
                 refusal = error ?? refusal;
+
+                // A refusal the queue confirmed, the drain having read it empty first, is this
+                // call's own whatever the status says next: the device refuses a second format
+                // while one runs, and FORmat? then reports the earlier one (Codex review on #1138).
+                // So the wait goes on while that format runs, keeping the bus, and the refusal is
+                // reported once it is over, never that format's result.
+                if (refused && ScpiResponseClassifier.IsSystemErrorReplyLine(verdict.ErrorLine!))
+                {
+                    confirmedRefusal ??= error;
+                }
             }
 
             if (TryReadFormatStatus(reply, out var status))
@@ -3071,6 +3085,10 @@ internal sealed class SdCardOperations
                 if (status == SdFormatStatusRunning)
                 {
                     sawRunning = true;
+                }
+                else if (confirmedRefusal != null)
+                {
+                    return (SdFormatOutcome.Refused, reply, confirmedRefusal);
                 }
                 else if (status == SdFormatStatusFailed)
                 {
@@ -3087,7 +3105,9 @@ internal sealed class SdCardOperations
             }
             else if (IsUndefinedHeaderReply(reply))
             {
-                return (SdFormatOutcome.StatusUnknown, reply, null);
+                return confirmedRefusal != null
+                    ? (SdFormatOutcome.Refused, reply, confirmedRefusal)
+                    : (SdFormatOutcome.StatusUnknown, reply, null);
             }
 
             if (Clock.GetElapsedTime(start) >= SdFormatCompletionTimeout)
