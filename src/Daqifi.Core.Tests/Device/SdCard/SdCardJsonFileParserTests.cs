@@ -716,7 +716,8 @@ public sealed class SdCardJsonFileParserTests
             AnalogPortCount = 1,
             DigitalPortCount = 0,
             TimestampFrequencyHz = 50_000_000,
-            DeviceSerialNumber = "OTHER",
+            // Same board: an override from another board is refused outright (issue #1100).
+            DeviceSerialNumber = "9090539562006014104",
             DevicePartNumber = "OTHER",
             FirmwareVersion = "3.8.0",
             CalibrationValues = null

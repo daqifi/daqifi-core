@@ -46,6 +46,86 @@ public class SdCardToolContractTests
         Assert.Null(b.CreatedDate);
     }
 
+    [Fact]
+    public async Task ListSdFiles_ReportsEachFilesPathInTheLogDirectory()
+    {
+        // Core #1174: a file in a bucket folder is downloaded and deleted by its path, so the
+        // listing has to say what that path is.
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFiles.Add(new SdCardFileInfo("log_a.bin"));
+        device.SdFiles.Add(new SdCardFileInfo("log_b.bin") { RelativePath = "P001/log_b.bin" });
+
+        var listing = await agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
+
+        Assert.Equal(new[] { "log_a.bin", "P001/log_b.bin" }, listing.Files.Select(f => f.Path));
+        Assert.Equal(new[] { "log_a.bin", "log_b.bin" }, listing.Files.Select(f => f.FileName));
+    }
+
+    [Theory]
+    [InlineData("P001/x.bin")]
+    [InlineData("logs/old.bin")]
+    public async Task ListedPath_CanBeDownloadedAndDeleted(string path)
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFiles.Add(new SdCardFileInfo(Path.GetFileName(path)) { RelativePath = path });
+        var listing = await agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var listedPath = Assert.Single(listing.Files).Path;
+
+        var download = await agent.DownloadSdFileAsync(AgentHarness.DeviceId, listedPath, false, CancellationToken.None);
+        var deletion = await agent.DeleteSdFileAsync(AgentHarness.DeviceId, listedPath, CancellationToken.None);
+
+        Assert.Equal(path, download.FileName);
+        Assert.Equal(path, Assert.Single(device.DownloadedFiles));
+        Assert.Equal(path, deletion.FileName);
+        Assert.Equal(path, Assert.Single(device.DeletedFiles));
+        Assert.Empty(device.SdFiles);
+    }
+
+    [Fact]
+    public async Task AmbiguousName_RequiresAPathAndOnlyTheChosenBucketIsAffected()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        const string first = "P001/dup.bin";
+        const string second = "P002/dup.bin";
+        device.SdFiles.Add(new SdCardFileInfo("dup.bin") { RelativePath = first });
+        device.SdFiles.Add(new SdCardFileInfo("dup.bin") { RelativePath = second });
+
+        var downloadError = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => agent.DownloadSdFileAsync(AgentHarness.DeviceId, "dup.bin", false, CancellationToken.None));
+        var deleteError = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => agent.DeleteSdFileAsync(AgentHarness.DeviceId, "dup.bin", CancellationToken.None));
+
+        foreach (var error in new[] { downloadError, deleteError })
+        {
+            Assert.Contains(first, error.Message);
+            Assert.Contains(second, error.Message);
+        }
+        Assert.Empty(device.DownloadedFiles);
+        Assert.Empty(device.DeletedFiles);
+
+        await agent.DownloadSdFileAsync(AgentHarness.DeviceId, second, false, CancellationToken.None);
+        await agent.DeleteSdFileAsync(AgentHarness.DeviceId, second, CancellationToken.None);
+
+        Assert.Equal(second, Assert.Single(device.DownloadedFiles));
+        Assert.Equal(second, Assert.Single(device.DeletedFiles));
+        Assert.Equal(first, Assert.Single(device.SdFiles).RelativePath);
+    }
+
+    [Fact]
+    public async Task AValidLeafCannotSelectAnUnsafePathFromTheCard()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFiles.Add(new SdCardFileInfo("x.bin") { RelativePath = "../x.bin" });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => agent.DownloadSdFileAsync(AgentHarness.DeviceId, "x.bin", false, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => agent.DeleteSdFileAsync(AgentHarness.DeviceId, "x.bin", CancellationToken.None));
+
+        Assert.Empty(device.DownloadedFiles);
+        Assert.Empty(device.DeletedFiles);
+    }
+
     [Theory]
     [InlineData("list")]
     [InlineData("storage")]

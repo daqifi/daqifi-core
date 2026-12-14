@@ -46,7 +46,9 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 /// The fake host below throws <see cref="NotSupportedException"/> for every member outside this
 /// block's remit, so a change that reaches for the channels lock or the metadata fails loudly
 /// instead of passing quietly. The error-queue drain is in its remit since #959: a download that
-/// comes back empty on firmware v3.9.0+ reads the device's queued reason through it.
+/// comes back empty on firmware v3.9.0+ reads the device's queued reason through it. The channel
+/// snapshot is in it since #1100: an SD log start records the channel set and sets the digital
+/// port enable from it.
 /// </para>
 /// </remarks>
 public partial class SdCardOperationsCollaboratorTests
@@ -194,6 +196,10 @@ public partial class SdCardOperationsCollaboratorTests
             new[]
             {
                 "send:" + StopStreaming,
+                // The error queue is read empty in the same exclusive block, so the queue
+                // reply ending the exchange is its own (#1145).
+                "exclusive:begin",
+                "drain",
                 "exchange:begin",
                 "send:" + DisableLan,
                 "send:" + EnableSd,
@@ -202,6 +208,7 @@ public partial class SdCardOperationsCollaboratorTests
                 "send:" + DisableSd,
                 "send:" + EnableLan,
                 "exchange:end",
+                "exclusive:end",
                 // Outside the exchange, and read-only: whether this firmware emits an
                 // end-of-listing marker decides how much the reply can be trusted, not what
                 // was sent (#887).
@@ -987,9 +994,12 @@ public partial class SdCardOperationsCollaboratorTests
         var start = ops.StartSdCardLoggingAsync("session.bin", cancellationToken: cts.Token);
         host.EnqueueResponse("1024");
 
+        // The start stops the live stream itself before it reads the error queue (#1086); what
+        // matters is that this call adds no stop of its own.
+        var sentByStart = host.Calls.Count;
         await ops.SetSdCardMinimumFreeSpaceAsync(1024);
 
-        Assert.DoesNotContain("send:SYSTem:StopStreamData", host.Calls);
+        Assert.DoesNotContain("send:SYSTem:StopStreamData", host.Calls.Skip(sentByStart));
 
         await cts.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => start);
@@ -1189,6 +1199,10 @@ public partial class SdCardOperationsCollaboratorTests
             new[]
             {
                 "send:" + StopStreaming,
+                // The error queue is read empty in the same exclusive block, so the queue
+                // reply ending the exchange is its own (#1145).
+                "exclusive:begin",
+                "drain",
                 "exchange:begin",
                 "send:" + DisableLan,
                 "send:" + EnableSd,
@@ -1198,6 +1212,7 @@ public partial class SdCardOperationsCollaboratorTests
                 "send:" + DisableSd,
                 "send:" + EnableLan,
                 "exchange:end",
+                "exclusive:end",
                 // Outside the exchange, and read-only, exactly as on the read path: the
                 // relist is judged by the same verdict, so it asks the same question
                 // about the end-of-listing marker (#942).
@@ -1311,10 +1326,19 @@ public partial class SdCardOperationsCollaboratorTests
     #region Start sequence cleanup and gating (#941)
 
     /// <summary>
-    /// The start sequence: five commands, each followed by a cancellable
-    /// spacing delay, then the start itself.
+    /// The start sequence on a device with digital channels: six commands (the digital port enable
+    /// is the sixth, #1100), each followed by a cancellable spacing delay, then the start itself.
     /// </summary>
-    private const int SpacedStartCommands = 5;
+    private const int SpacedStartCommands = 6;
+
+    /// <summary>A host whose device has described one analog and one digital channel, both off.</summary>
+    private static FakeHost HostWithChannels()
+    {
+        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
+        host.Channels.Add(new AnalogChannel(0));
+        host.Channels.Add(new DigitalChannel(0));
+        return host;
+    }
 
     [Theory]
     [InlineData(1)]
@@ -1322,6 +1346,7 @@ public partial class SdCardOperationsCollaboratorTests
     [InlineData(3)]
     [InlineData(4)]
     [InlineData(5)]
+    [InlineData(6)]
     public async Task StartSdCardLoggingAsync_CanceledAfterEachCommand_SendsTheStopSequenceAndThrows(
         int commandsBeforeCancel)
     {
@@ -1330,7 +1355,7 @@ public partial class SdCardOperationsCollaboratorTests
         // to the card in a text format — while Core reported an idle device.
         using var cts = new CancellationTokenSource();
         var sent = 0;
-        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
+        var host = HostWithChannels();
         host.AfterSend = _ =>
         {
             if (++sent == commandsBeforeCancel)
@@ -1343,9 +1368,11 @@ public partial class SdCardOperationsCollaboratorTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => ops.StartSdCardLoggingAsync("data.csv", format: SdCardLogFormat.Csv, cts.Token));
 
+        // The drain that empties the error queue comes before the first command (#1086).
         var calls = host.Calls;
-        Assert.Equal(commandsBeforeCancel + StopSequence.Length, calls.Count);
-        Assert.Equal(StopSequence, calls.Skip(commandsBeforeCancel));
+        Assert.Equal("drain", calls[0]);
+        Assert.Equal(1 + commandsBeforeCancel + StopSequence.Length, calls.Count);
+        Assert.Equal(StopSequence, calls.Skip(1 + commandsBeforeCancel));
         Assert.DoesNotContain(calls, c => c.StartsWith("send:SYSTem:StartStreamData", StringComparison.Ordinal));
         Assert.False(host.IsLoggingToSdCard);
         Assert.False(host.IsStreaming);
@@ -1355,13 +1382,15 @@ public partial class SdCardOperationsCollaboratorTests
     public async Task StartSequence_HasTheNumberOfSpacedCommandsTheCancellationTheoryCovers()
     {
         // Keeps the theory above honest: if a command is added to the sequence, the theory must
-        // gain a case for cancelling after it.
-        var host = new FakeHost { TimeProvider = new NoWaitTimeProvider() };
+        // gain a case for cancelling after it. The two drains around the sequence are not sends.
+        var host = HostWithChannels();
         var ops = new SdCardOperations(host);
 
         await ops.StartSdCardLoggingAsync("data.bin");
 
-        Assert.Equal(SpacedStartCommands + 1, host.Calls.Count);
+        var calls = host.Calls;
+        Assert.Equal(SpacedStartCommands + 1, calls.Count(c => c.StartsWith("send:", StringComparison.Ordinal)));
+        Assert.Equal(SpacedStartCommands + 3, calls.Count);
     }
 
     [Theory]
@@ -1409,7 +1438,7 @@ public partial class SdCardOperationsCollaboratorTests
             () => ops.StartSdCardLoggingAsync("data.bin"));
 
         Assert.Same(failure, thrown);
-        Assert.Equal(new[] { "send:" + DisableLan }, host.Calls);
+        Assert.Equal(new[] { "drain", "send:" + DisableLan }, host.Calls);
 
         host.AfterSend = null;
         host.ThrowOnEverySend = null;
@@ -1432,7 +1461,7 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.False(start.IsCompleted);
         Assert.False(host.IsLoggingToSdCard);
         var sentByStart = host.Calls;
-        Assert.Equal(new[] { "send:" + DisableLan }, sentByStart);
+        Assert.Equal(new[] { "drain", "send:" + DisableLan }, sentByStart);
 
         // Bounded, because an operation that is wrongly admitted parks on the same stopped
         // clock: the bound turns that regression into a failure rather than a hung run.
@@ -1644,8 +1673,11 @@ public partial class SdCardOperationsCollaboratorTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => ops.StartSdCardLoggingAsync("data.bin", cancellationToken: cts.Token));
 
+        // The start stops the live stream itself before it reads the error queue (#1086).
         Assert.Equal(
-            new[] { "send:" + DisableLan }.Concat(StopSequence).Append("send:SYSTem:StartStreamData 100"),
+            new[] { "send:" + StopStreaming, "drain", "send:" + DisableLan }
+                .Concat(StopSequence)
+                .Append("send:SYSTem:StartStreamData 100"),
             host.Calls);
         Assert.Equal(1, host.StartStreamingCallCount);
         Assert.True(host.IsStreaming);
@@ -2252,11 +2284,14 @@ public partial class SdCardOperationsCollaboratorTests
         };
         var before = host.Calls.Count;
 
-        await ops.GetSdCardFilesAsync().WaitAsync(ParkedTestBudget);
+        // The list is bound to the connection it started on (#1151), so it ends too, sending nothing.
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(
+            () => ops.GetSdCardFilesAsync().WaitAsync(ParkedTestBudget));
 
-        var handBack = host.Calls.Skip(before).TakeWhile(c => c != "send:" + StopStreaming).ToList();
+        var handBack = host.Calls.Skip(before).ToList();
         Assert.Contains("send:" + DisableSd, handBack);
         Assert.DoesNotContain("send:" + EnableLan, handBack);
+        Assert.DoesNotContain("send:" + StopStreaming, handBack);
         Assert.Equal(0, host.StartStreamingCallCount);
         Assert.False(host.IsStreaming);
     }
@@ -2822,9 +2857,10 @@ public partial class SdCardOperationsCollaboratorTests
         var getIndexes = Enumerable.Range(0, calls.Count).Where(i => calls[i] == get).ToList();
         Assert.NotEmpty(getIndexes);
 
-        var begin = calls.IndexOf("exclusive:begin");
-        var end = calls.IndexOf("exclusive:end");
-        Assert.True(begin >= 0 && begin < calls.IndexOf("drain") && calls.LastIndexOf("drain") < end, trace);
+        // The download's own exclusive block: a listing ahead of it has one of its own (#1145).
+        var begin = calls.LastIndexOf("exclusive:begin", getIndexes[0]);
+        var end = calls.IndexOf("exclusive:end", begin);
+        Assert.True(begin >= 0 && begin < calls.IndexOf("drain", begin) && calls.LastIndexOf("drain") < end, trace);
 
         var previous = begin;
         foreach (var i in getIndexes)
@@ -3058,15 +3094,17 @@ public partial class SdCardOperationsCollaboratorTests
         var ops = new SdCardOperations(host);
         await ops.GetSdCardFilesAsync();
 
+        // The listing reads the queue too (#1145); only the download's reads are counted.
+        var listingDrains = host.Calls.Count(c => c == "drain");
         host.RawCaptureStreamFactory = () => ScriptedStream.Of(EofMarker);
         host.QueuedErrors.Add("-256,\"File name not found\"");
-        host.DrainsThatStopEarly.Add(1);
+        host.DrainsThatStopEarly.Add(listingDrains + 1);
         using var destination = new MemoryStream();
 
         var result = await ops.DownloadSdCardFileAsync("empty.bin", destination);
 
         Assert.Equal(0, result.SizeInBytes);
-        Assert.Equal(2, host.Calls.Count(c => c == "drain"));
+        Assert.Equal(2, host.Calls.Count(c => c == "drain") - listingDrains);
 
         // The read after the GET still ran, so the stale entry is not left to trip the next
         // connect (#898).
@@ -3127,13 +3165,15 @@ public partial class SdCardOperationsCollaboratorTests
         var ops = new SdCardOperations(host);
         await ops.GetSdCardFilesAsync();
 
+        // The listing reads the queue too (#1145); only the download's reads are counted.
+        var listingDrains = host.Calls.Count(c => c == "drain");
         host.RawCaptureStreamFactory = () => ScriptedStream.Of(EofMarker);
         using var destination = new MemoryStream();
 
         var result = await ops.DownloadSdCardFileAsync("empty.bin", destination);
 
         Assert.Equal(0, result.SizeInBytes);
-        Assert.Equal(2, host.Calls.Count(c => c == "drain"));
+        Assert.Equal(2, host.Calls.Count(c => c == "drain") - listingDrains);
     }
 
     [Fact]
@@ -3156,6 +3196,289 @@ public partial class SdCardOperationsCollaboratorTests
         var calls = host.Calls.ToList();
         Assert.Equal(1, calls.Count(c => c == "drain"));
         Assert.True(calls.IndexOf("drain") < calls.IndexOf("send:SYSTem:STORage:SD:GET \"data.bin\""), string.Join(" | ", calls));
+    }
+
+    // ---- #1171: no card read off the error queue when the device sends nothing ----
+
+    private const string HardwareMissing = "-241,\"Hardware missing\"";
+
+    /// <summary>
+    /// A v3.9.0+ host whose device has no card for the first <paramref name="noCardGets"/> GETs
+    /// and then sends <paramref name="payload"/>. Today's firmware says so in the reply
+    /// ("No SD Card Detected" and its <c>-200</c>); strict-SCPI firmware
+    /// (daqifi-nyquist-firmware#1274) sends nothing at all and queues <c>-241</c>.
+    /// </summary>
+    private static FakeHost HostWithNoCardOnV390(bool queueOnly, int noCardGets, byte[]? payload)
+    {
+        var host = new FakeHost();
+        host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
+        var file = payload == null ? Quiet : Concat(payload, EofMarker);
+        if (queueOnly)
+        {
+            // One capture per GET: each recheck is a capture of its own, after a queue read.
+            var captures = 0;
+            host.RawCaptureStreamFactory = () => captures++ < noCardGets ? ScriptedStream.Of() : ScriptedStream.Of(file);
+            for (var i = 0; i < noCardGets; i++)
+            {
+                host.ErrorQueuedByGet.Add(HardwareMissing);
+            }
+
+            host.ErrorQueuedByGet.Add(null);
+        }
+        else
+        {
+            // The in-band answer is rechecked inside the one capture (#1077).
+            var segments = Enumerable.Range(0, noCardGets).SelectMany(_ => new[] { NoCardReply, Quiet }).Append(file).ToArray();
+            host.RawCaptureStreamFactory = () => ScriptedStream.Of(segments);
+            for (var i = 0; i < noCardGets; i++)
+            {
+                host.ErrorQueuedByGet.Add(PoppedNoCard);
+            }
+
+            host.ErrorQueuedByGet.Add(null);
+        }
+
+        return host;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadSdCardFileAsync_NoCardOnEveryAttemptOnV390_ThrowsNotPresentAfterTheRechecks(bool queueOnly)
+    {
+        // The bug: with the device sending nothing and queuing -241, the download waited out its
+        // idle window and reported a stalled transfer, and the no-card rechecks never ran.
+        var host = HostWithNoCardOnV390(queueOnly, noCardGets: 5, payload: null);
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        await Assert.ThrowsAsync<SdCardNotPresentException>(() => ops.DownloadSdCardFileAsync("log.bin", destination));
+
+        Assert.Empty(destination.ToArray());
+        Assert.Equal(4, host.Calls.Count(c => c == "send:SYSTem:STORage:SD:GET \"log.bin\""));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadSdCardFileAsync_NoCardOnTheFirstAttemptOnV390_ThenDownloadsTheFile(bool queueOnly)
+    {
+        var payload = Encoding.ASCII.GetBytes("real log bytes");
+        var host = HostWithNoCardOnV390(queueOnly, noCardGets: 1, payload);
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        var result = await ops.DownloadSdCardFileAsync("log.bin", destination);
+
+        Assert.Equal(payload.Length, result.SizeInBytes);
+        Assert.Equal(payload, destination.ToArray());
+        Assert.Equal(2, host.Calls.Count(c => c == "send:SYSTem:STORage:SD:GET \"log.bin\""));
+        if (queueOnly)
+        {
+            // The recheck's GET went out on a queue read empty, so the -241 the first left was
+            // not its answer.
+            AssertEveryGetFollowsAnEmptyQueue(host, "log.bin");
+            Assert.Empty(host.QueuedErrors);
+        }
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_NoCardOverTcpOnV390_IsReadOffTheQueueOnceTheIdleWindowEndsTheSilence()
+    {
+        // Over TCP silence never reads as zero bytes, so only the idle window ends it. The queue
+        // then says why, and the recheck downloads the file.
+        var payload = Encoding.ASCII.GetBytes("real log bytes");
+        var host = new FakeHost
+        {
+            IsUsbConnection = false,
+            SdCardTransferIdleTimeout = TimeSpan.FromMilliseconds(100),
+        };
+        host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
+        var captures = 0;
+        host.RawCaptureStreamFactory = () => captures++ == 0
+            ? new TimedSegmentsStream((Timeout.InfiniteTimeSpan, []))
+            : new TimedSegmentsStream((TimeSpan.Zero, Concat(payload, EofMarker)));
+        host.ErrorQueuedByGet.Add(HardwareMissing);
+        host.ErrorQueuedByGet.Add(null);
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        var result = await ops.DownloadSdCardFileAsync("log.bin", destination).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(payload, destination.ToArray());
+        Assert.Equal(payload.Length, result.SizeInBytes);
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_SilentGetOnV390WithNothingQueued_StillReportsTheStall()
+    {
+        // Silence the queue does not explain is the stall it always was.
+        var host = HostWithNoCardOnV390(queueOnly: true, noCardGets: 1, payload: null);
+        host.ErrorQueuedByGet.Clear();
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(() => ops.DownloadSdCardFileAsync("log.bin", destination));
+
+        Assert.Equal(SdCardTransferStallReason.NoDataReceived, ex.Reason);
+        Assert.Equal(1, host.Calls.Count(c => c == "send:SYSTem:STORage:SD:GET \"log.bin\""));
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_SilentGetOnV390_ReadBeforeTheGetStoppedEarly_DoesNotBlameAnOlderMinus241OnIt()
+    {
+        // The queue read ahead of the GET lost its reply, so a -241 found afterwards may be an
+        // earlier command's: the stall stands, as #959's boundary rule has it.
+        var host = HostWithNoCardOnV390(queueOnly: true, noCardGets: 1, payload: null);
+        host.DrainsThatStopEarly.Add(1);
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        await Assert.ThrowsAsync<SdCardTransferStalledException>(() => ops.DownloadSdCardFileAsync("log.bin", destination));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadSdCardFileAsync_ListedEmptyFileOnV390_DeviceReportsNoCard_ThrowsNotPresent(bool silent)
+    {
+        // A marker-only (or silent) reply with -241 queued is no card too, not an empty file.
+        var host = new FakeHost();
+        host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
+        host.EnqueueResponse("Daqifi/empty.bin 0", NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+        await ops.GetSdCardFilesAsync();
+
+        host.RawCaptureStreamFactory = () => silent ? ScriptedStream.Of() : ScriptedStream.Of(EofMarker);
+        host.ErrorQueuedByGet.Add(HardwareMissing);
+        using var destination = new MemoryStream();
+
+        var ex = await Assert.ThrowsAsync<SdCardNotPresentException>(() => ops.DownloadSdCardFileAsync("empty.bin", destination));
+
+        Assert.Equal(HardwareMissing, ex.LastScpiError);
+
+        // After the same rechecks every other no-card answer gets (Codex review on #1173).
+        Assert.Equal(4, host.Calls.Count(c => c == "send:SYSTem:STORage:SD:GET \"empty.bin\""));
+        Assert.Empty(destination.ToArray());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadSdCardFileAsync_ListedEmptyFileOnV390_NoCardOnceThenTheMarker_DownloadsTheEmptyFile(bool silent)
+    {
+        // Codex review on #1173: a stale card-detect answer on the first GET of a file listed as
+        // empty is rechecked like any other no-card answer, so the second GET's bare marker
+        // completes the legitimate empty download.
+        var host = new FakeHost();
+        host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
+        host.EnqueueResponse("Daqifi/empty.bin 0", NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+        await ops.GetSdCardFilesAsync();
+
+        var captures = 0;
+        host.RawCaptureStreamFactory = () => captures++ == 0 && silent ? ScriptedStream.Of() : ScriptedStream.Of(EofMarker);
+        host.ErrorQueuedByGet.Add(HardwareMissing);
+        host.ErrorQueuedByGet.Add(null);
+        using var destination = new MemoryStream();
+
+        var result = await ops.DownloadSdCardFileAsync("empty.bin", destination);
+
+        Assert.Equal(0, result.SizeInBytes);
+        Assert.Empty(destination.ToArray());
+        Assert.Equal(2, host.Calls.Count(c => c == "send:SYSTem:STORage:SD:GET \"empty.bin\""));
+        Assert.Empty(host.QueuedErrors);
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_OverTcpOnV390_AReplyStartingLateButInsideTheCallersIdleWindow_Downloads()
+    {
+        // Codex review on #1173: with the caller allowing 10 s of silence and nothing queued, a
+        // reply whose first byte comes at 3.6 s is a healthy slow start. Silence alone does not
+        // end the transfer before the caller's window does.
+        var payload = Encoding.ASCII.GetBytes("real log bytes");
+        var host = new FakeHost { IsUsbConnection = false };
+        host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
+        host.RawCaptureStreamFactory = () => new TimedSegmentsStream((TimeSpan.FromSeconds(3.6), Concat(payload, EofMarker)));
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        var result = await ops.DownloadSdCardFileAsync(
+            "log.bin", destination, null, new SdCardDownloadOptions { IdleTimeout = TimeSpan.FromSeconds(10) }, CancellationToken.None);
+
+        Assert.Equal(payload, destination.ToArray());
+        Assert.Equal(payload.Length, result.SizeInBytes);
+        Assert.Equal(1, host.Calls.Count(c => c == "send:SYSTem:STORage:SD:GET \"log.bin\""));
+    }
+
+    [Fact]
+    public void ClassifySdGetOpenFailure_HardwareMissing_IsNoCard()
+    {
+        var failure = SdCardOperations.ClassifySdGetOpenFailure("log.bin", new[] { HardwareMissing });
+
+        var notPresent = Assert.IsType<SdCardNotPresentException>(failure);
+        Assert.Equal(HardwareMissing, notPresent.LastScpiError);
+    }
+
+    /// <summary>
+    /// A stream that hands out each segment after its delay, honoring the token while it waits,
+    /// as a socket does; <see cref="Timeout.InfiniteTimeSpan"/> waits until cancelled. Once the
+    /// segments run out it reads as nothing, at once.
+    /// </summary>
+    private sealed class TimedSegmentsStream(params (TimeSpan Delay, byte[] Bytes)[] segments) : Stream
+    {
+        private int _next;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (_next >= segments.Length)
+            {
+                return 0;
+            }
+
+            var (delay, bytes) = segments[_next++];
+            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            Buffer.BlockCopy(bytes, 0, buffer, offset, bytes.Length);
+            return bytes.Length;
+        }
+
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_OverTcpOnV390_APauseAfterTheReplyHasStartedIsNotCut()
+    {
+        // A pause after the reply has started is the ordinary inactivity window's to judge.
+        var host = new FakeHost
+        {
+            IsUsbConnection = false,
+            SdCardTransferIdleTimeout = TimeSpan.FromSeconds(30),
+        };
+        host.SupportedFeatures.Add(DeviceFeature.SdGetOpenFailureError);
+        host.RawCaptureStreamFactory = () => new TimedSegmentsStream(
+            (TimeSpan.Zero, Encoding.ASCII.GetBytes("first half ")),
+            (TimeSpan.FromMilliseconds(300), Concat(Encoding.ASCII.GetBytes("second half"), EofMarker)));
+        var ops = new SdCardOperations(host);
+        using var destination = new MemoryStream();
+
+        await ops.DownloadSdCardFileAsync("log.bin", destination);
+
+        Assert.Equal("first half second half", Encoding.ASCII.GetString(destination.ToArray()));
     }
 
     [Fact]
@@ -3690,8 +4013,9 @@ public partial class SdCardOperationsCollaboratorTests
         /// <summary>What each echo-off exchange answers, in turn; echo off once they run out.</summary>
         public Queue<Func<IReadOnlyList<string>>> EchoOffReplies { get; } = new();
 
-        public Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+        public Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
         {
+            beforeEachSend?.Invoke();
             Record("echo-off");
             return Task.FromResult(EchoOffReplies.TryDequeue(out var reply) ? reply() : (IReadOnlyList<string>)["-1"]);
         }
@@ -3919,7 +4243,15 @@ public partial class SdCardOperationsCollaboratorTests
             IsStreaming = true;
         }
         public void Disconnect() => throw new NotSupportedException();
-        public IReadOnlyList<IChannel> SnapshotChannels() => throw new NotSupportedException();
+
+        /// <summary>
+        /// The device's channels, as <see cref="SnapshotChannels"/> hands them out. The SD log start
+        /// reads them for the channel set it records and the digital port enable it sends (#1100).
+        /// Empty by default: a device that has not described its channels yet.
+        /// </summary>
+        public List<IChannel> Channels { get; } = new();
+
+        public IReadOnlyList<IChannel> SnapshotChannels() => Channels.ToArray();
         public void WithChannelsLock(Action action) => throw new NotSupportedException();
 
         /// <summary>
@@ -3938,15 +4270,29 @@ public partial class SdCardOperationsCollaboratorTests
         /// </summary>
         public HashSet<int> DrainsThatStopEarly { get; } = new();
 
+        /// <summary>
+        /// The drains (1-based, in order) the device answers but whose reply is lost: the device
+        /// takes everything off the queue, and the drain reads nothing and reports that it did not
+        /// reach "No error".
+        /// </summary>
+        public HashSet<int> DrainsThatEmptyTheQueueAndLoseTheReply { get; } = new();
+
         /// <summary>The read cap each drain asked for, in order.</summary>
         public List<int> DrainCaps { get; } = new();
 
+        /// <summary>The wait for the first reply each drain asked for, in order.</summary>
+        public List<TimeSpan?> DrainFirstResponseTimeouts { get; } = new();
+
         public Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(
             int maxIterations,
-            CancellationToken cancellationToken = default)
+            TimeSpan? firstResponseTimeout,
+            CancellationToken cancellationToken = default,
+            Action? beforeEachQuery = null)
         {
+            beforeEachQuery?.Invoke();
             Record("drain");
             DrainCaps.Add(maxIterations);
+            DrainFirstResponseTimeouts.Add(firstResponseTimeout);
 
             if (ThrowOnDrain != null)
             {
@@ -3955,6 +4301,12 @@ public partial class SdCardOperationsCollaboratorTests
 
             if (DrainsThatStopEarly.Contains(DrainCaps.Count))
             {
+                return Task.FromResult(new ErrorQueueDrainResult(Array.Empty<string>(), ReachedEmpty: false));
+            }
+
+            if (DrainsThatEmptyTheQueueAndLoseTheReply.Contains(DrainCaps.Count))
+            {
+                QueuedErrors.Clear();
                 return Task.FromResult(new ErrorQueueDrainResult(Array.Empty<string>(), ReachedEmpty: false));
             }
 

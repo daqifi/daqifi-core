@@ -11,7 +11,7 @@ namespace Daqifi.Core.Device.Internal;
 /// <para>
 /// The device used to run two readers, one per kind, and swap them around every text exchange
 /// (issue #900). One reader that frames both needs one message type that can be either, and this
-/// is it. Exactly one of <see cref="Frame"/> and <see cref="Line"/> is set.
+/// is it. A <see cref="TornFrame"/> carries only a discard notice and sets neither property.
 /// </para>
 /// <para>
 /// It is its own <see cref="IInboundMessage{T}"/>, so a protobuf frame costs one allocation on the
@@ -19,7 +19,7 @@ namespace Daqifi.Core.Device.Internal;
 /// around a wrapper.
 /// </para>
 /// </remarks>
-internal sealed class WireMessage : IInboundMessage<WireMessage>
+internal class WireMessage : IInboundMessage<WireMessage>
 {
     private WireMessage(DaqifiOutMessage? frame, string? line, TextReplyCapture? capture)
     {
@@ -49,19 +49,28 @@ internal sealed class WireMessage : IInboundMessage<WireMessage>
             capture ?? throw new ArgumentNullException(nameof(capture)));
 
     /// <summary>
-    /// The protobuf frame, or <c>null</c> when this is a reply line.
+    /// The protobuf frame, or <c>null</c> for a reply line or a torn frame.
     /// </summary>
     internal DaqifiOutMessage? Frame { get; }
 
     /// <summary>
-    /// The reply line, or <c>null</c> when this is a protobuf frame.
+    /// The reply line, or <c>null</c> for a protobuf frame or a discard.
     /// </summary>
     internal string? Line { get; }
 
     /// <summary>
-    /// The exchange <see cref="Line"/> was framed for, or <c>null</c> when this is a protobuf frame.
+    /// The exchange <see cref="Line"/> was framed for, or <c>null</c> for a protobuf frame or a discard.
     /// </summary>
     internal TextReplyCapture? Capture { get; }
+
+    /// <summary>
+    /// Deliver a discard in wire order, outside the reader's buffer lock. Keep the extra
+    /// count off the per-sample allocation and never pass on the damaged timestamp.
+    /// </summary>
+    internal sealed class TornFrame(int analogCount) : WireMessage(null, null, null)
+    {
+        internal int AnalogCount { get; } = analogCount;
+    }
 
     /// <inheritdoc />
     WireMessage IInboundMessage<WireMessage>.Data => this;

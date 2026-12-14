@@ -28,6 +28,9 @@ public class DaqifiDeviceExceptionTests
         [typeof(ProducerThreadNotExitedException)] = typeof(InvalidOperationException),
         [typeof(FirmwareUpdateException)] = typeof(Exception),
         [typeof(AmbiguousBootloaderTargetException)] = typeof(FirmwareUpdateException),
+
+        // A parse of a file on disk with the wrong board's override: no device and no reply.
+        [typeof(SdCardConfigurationMismatchException)] = typeof(ArgumentException),
     };
 
     private static IEnumerable<Type> PublicExceptions =>
@@ -82,6 +85,7 @@ public class DaqifiDeviceExceptionTests
         new DeviceDiagnosticsCorruptedResponseException("failed", ["reply"]),
         new SdCardOperationException("failed", ["reply"]),
         new SdCardNotPresentException(["reply"]),
+        new SdCardLogStartRefusedException("log.bin", ["reply"]),
         new WifiNotInitializedException("reply"),
     };
 

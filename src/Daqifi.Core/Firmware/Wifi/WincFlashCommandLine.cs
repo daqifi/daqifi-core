@@ -70,6 +70,9 @@ internal readonly record struct WincFlashCommand(string FileName, string Argumen
 /// </remarks>
 internal static class WincFlashCommandLine
 {
+    /// <summary>The placeholder for the firmware version in the argument template.</summary>
+    internal const string VersionPlaceholder = "{version}";
+
     /// <summary>Characters that make <c>cmd.exe</c> read a value as syntax.</summary>
     private static readonly char[] CmdQuoteTriggers =
         [' ', '\t', '&', '|', '<', '>', '^', '(', ')', ',', ';', '='];
@@ -85,15 +88,19 @@ internal static class WincFlashCommandLine
     /// </summary>
     /// <param name="toolPath">Full path of the flash tool.</param>
     /// <param name="argumentsTemplate">
-    /// The argument template, with the <c>{port}</c> and <c>{firmwarePath}</c> placeholders. The
-    /// template itself is the caller's own switches and is used as written; only the values that
-    /// go into the placeholders are quoted.
+    /// The argument template, with the <c>{port}</c>, <c>{firmwarePath}</c> and <c>{version}</c>
+    /// placeholders. The template itself is the caller's own switches and is used as written;
+    /// only the values that go into the placeholders are quoted.
     /// </param>
     /// <param name="port">The serial port for <c>{port}</c>.</param>
     /// <param name="firmwarePath">The firmware path for <c>{firmwarePath}</c>.</param>
     /// <param name="throughWindowsShell">
     /// <see langword="true"/> to run the tool through <c>cmd.exe</c>, which a <c>.cmd</c> or
     /// <c>.bat</c> tool on Windows needs.
+    /// </param>
+    /// <param name="version">
+    /// The firmware version for <c>{version}</c>: the release folder the WINC tool flashes, for
+    /// example <c>19.7.7</c> (issue #1113). Quoted by the same rules as <c>{port}</c>.
     /// </param>
     /// <returns>The program to start and its whole command line.</returns>
     /// <exception cref="InvalidOperationException">
@@ -105,7 +112,8 @@ internal static class WincFlashCommandLine
         string argumentsTemplate,
         string port,
         string firmwarePath,
-        bool throughWindowsShell)
+        bool throughWindowsShell,
+        string? version = null)
     {
         ArgumentNullException.ThrowIfNull(toolPath);
         ArgumentNullException.ThrowIfNull(argumentsTemplate);
@@ -113,7 +121,16 @@ internal static class WincFlashCommandLine
         var quotedPort = QuoteValue(port, "serial port", throughWindowsShell);
         var quotedFirmwarePath = QuoteValue(firmwarePath, "firmware path", throughWindowsShell);
 
-        var toolArguments = argumentsTemplate
+        // The version is quoted only when the template asks for it, so a template without the
+        // placeholder never refuses a version it does not use.
+        var toolArguments = argumentsTemplate.Contains(VersionPlaceholder, StringComparison.Ordinal)
+            ? argumentsTemplate.Replace(
+                VersionPlaceholder,
+                QuoteValue(version, "firmware version", throughWindowsShell),
+                StringComparison.Ordinal)
+            : argumentsTemplate;
+
+        toolArguments = toolArguments
             .Replace("{port}", quotedPort, StringComparison.Ordinal)
             .Replace("{firmwarePath}", quotedFirmwarePath, StringComparison.Ordinal);
 

@@ -1753,6 +1753,7 @@ public class FirmwareUpdateServiceTests
                 () => service.UpdateWifiModuleAsync(
                     new FakeStreamingDevice("COM8"),
                     firmwareDir,
+                    TestWifiOptions,
                     progress: RecordingProgress(reports, throwOnFailed: false)));
         }
         finally
@@ -1805,6 +1806,7 @@ public class FirmwareUpdateServiceTests
                 () => service.UpdateWifiModuleAsync(
                     new FakeStreamingDevice("COM8"),
                     firmwareDir,
+                    TestWifiOptions,
                     progress: RecordingProgress(reports, throwOnFailed: fromProgressSink)));
         }
         finally
@@ -1863,6 +1865,7 @@ public class FirmwareUpdateServiceTests
                 () => service.UpdateWifiModuleAsync(
                     device,
                     firmwareDir,
+                    TestWifiOptions,
                     progress: RecordingProgress(reports, throwOnFailed: fromProgressSink),
                     cancellationToken: cts.Token));
         }
@@ -2090,7 +2093,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             await service.UpdateWifiModuleAsync(
-                device, firmwareDir, progress: new CapturingProgress<FirmwareUpdateProgress>(progressEvents));
+                device, firmwareDir, TestWifiOptions, progress: new CapturingProgress<FirmwareUpdateProgress>(progressEvents));
         }
         finally
         {
@@ -2147,6 +2150,8 @@ public class FirmwareUpdateServiceTests
         File.WriteAllText(Path.Combine(firmwareDir, "winc_flash_tool.cmd"), "@echo off");
         try
         {
+            // No options: a board that is already current needs no flash and so no version, as
+            // before {version} existed.
             await service.UpdateWifiModuleAsync(device, firmwareDir);
         }
         finally
@@ -2155,6 +2160,110 @@ public class FirmwareUpdateServiceTests
         }
 
         Assert.Equal(FirmwareUpdateState.Complete, service.CurrentState);
+    }
+
+    [Fact]
+    public async Task UpdateWifiModuleAsync_WhenAlreadyCurrentWithDefaultOptions_CompletesWithoutAVersion()
+    {
+        // An existing caller passes no options. With the board and the latest release both at
+        // 19.5.4 no flash is needed, so the call completes without entering update mode, exactly
+        // as it did before the default arguments asked for /v {version}.
+        var downloadService = new FakeFirmwareDownloadService
+        {
+            LatestWifiRelease = new FirmwareReleaseInfo
+            {
+                Version = new FirmwareVersion(19, 5, 4, 0, null, 0),
+                TagName = "19.5.4",
+                IsPreRelease = false
+            }
+        };
+        var device = new FakeWifiChipInfoStreamingDevice("COM9", chipInfo: new WifiChipInfo
+        {
+            ChipId = 1234,
+            FirmwareVersion = "19.5.4",
+            BuildDate = "Jan  8 2019"
+        });
+        var externalProcessRunner = new FakeExternalProcessRunner();
+        var service = new FirmwareUpdateService(
+            new FakeHidTransport(),
+            downloadService,
+            externalProcessRunner,
+            NullLogger<FirmwareUpdateService>.Instance,
+            new FakeBootloaderProtocol([[0x10]]),
+            new FakeHidDeviceEnumerator([]),
+            CreateFastOptions());
+
+        var firmwareDir = CreateTempDirectory();
+        File.WriteAllText(Path.Combine(firmwareDir, "winc_flash_tool.cmd"), "@echo off");
+        try
+        {
+            await service.UpdateWifiModuleAsync(device, firmwareDir);
+        }
+        finally
+        {
+            Directory.Delete(firmwareDir, recursive: true);
+        }
+
+        Assert.Equal(FirmwareUpdateState.Complete, service.CurrentState);
+        Assert.DoesNotContain("SYSTem:COMMUnicate:LAN:FWUpdate", device.SentCommands);
+        Assert.True(device.IsConnected);
+        Assert.Equal(0, externalProcessRunner.RunCount);
+    }
+
+    [Fact]
+    public async Task UpdateWifiModuleAsync_WhenAFlashIsNeededButNoVersionGiven_RefusesBeforeUpdateMode()
+    {
+        // The board is behind the latest release, so a flash is needed, and the default
+        // arguments need the version for /v. The call is refused after the version check and
+        // before anything puts the board into update mode.
+        var downloadService = new FakeFirmwareDownloadService
+        {
+            LatestWifiRelease = new FirmwareReleaseInfo
+            {
+                Version = new FirmwareVersion(19, 7, 7, 0, null, 0),
+                TagName = "19.7.7",
+                IsPreRelease = false
+            }
+        };
+        var device = new FakeWifiChipInfoStreamingDevice("COM9", chipInfo: new WifiChipInfo
+        {
+            ChipId = 1234,
+            FirmwareVersion = "19.5.4",
+            BuildDate = "Jan  8 2019"
+        });
+        var externalProcessRunner = new FakeExternalProcessRunner();
+        var options = CreateFastOptions();
+        // Below the board's version would skip the flash on its own, so keep it out of the way.
+        options.MinimumSupportedWifiFirmwareVersion = new FirmwareVersion(19, 9, 0, 0, null, 0);
+        var service = new FirmwareUpdateService(
+            new FakeHidTransport(),
+            downloadService,
+            externalProcessRunner,
+            NullLogger<FirmwareUpdateService>.Instance,
+            new FakeBootloaderProtocol([[0x10]]),
+            new FakeHidDeviceEnumerator([]),
+            options);
+
+        var firmwareDir = CreateTempDirectory();
+        File.WriteAllText(Path.Combine(firmwareDir, "winc_flash_tool.cmd"), "@echo off");
+        try
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(
+                () => service.UpdateWifiModuleAsync(device, firmwareDir));
+
+            Assert.Equal("options", error.ParamName);
+            Assert.Contains(nameof(WifiUpdateOptions.FirmwareVersion), error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(firmwareDir, recursive: true);
+        }
+
+        Assert.DoesNotContain("SYSTem:COMMUnicate:LAN:FWUpdate", device.SentCommands);
+        Assert.DoesNotContain("SYSTem:COMMunicate:LAN:APPLY", device.SentCommands);
+        Assert.True(device.IsConnected);
+        Assert.Equal(0, externalProcessRunner.RunCount);
+        Assert.Equal(FirmwareUpdateState.Idle, service.CurrentState);
     }
 
     [Fact]
@@ -2191,7 +2300,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir, cancellationToken: cts.Token));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions, cancellationToken: cts.Token));
         }
         finally
         {
@@ -2396,7 +2505,7 @@ public class FirmwareUpdateServiceTests
 
         try
         {
-            await service.UpdateWifiModuleAsync(device, firmwareDir, progress: progress);
+            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions, progress: progress);
         }
         finally
         {
@@ -2472,7 +2581,7 @@ public class FirmwareUpdateServiceTests
 
         try
         {
-            await service.UpdateWifiModuleAsync(device, firmwareDir);
+            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions);
         }
         finally
         {
@@ -2544,7 +2653,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir, cancellationToken: cts.Token));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions, cancellationToken: cts.Token));
         }
         finally
         {
@@ -2615,7 +2724,7 @@ public class FirmwareUpdateServiceTests
 
         try
         {
-            await service.UpdateWifiModuleAsync(device, firmwareDir);
+            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions);
         }
         finally
         {
@@ -2717,7 +2826,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir, cancellationToken: cts.Token));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions, cancellationToken: cts.Token));
         }
         finally
         {
@@ -2797,7 +2906,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir, cancellationToken: cts.Token));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions, cancellationToken: cts.Token));
         }
         finally
         {
@@ -2855,7 +2964,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir, cancellationToken: cts.Token));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions, cancellationToken: cts.Token));
         }
         finally
         {
@@ -2925,7 +3034,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             var exception = await Assert.ThrowsAsync<FirmwareUpdateException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions));
 
             // The structural discriminator: the state itself, not the Operation progress string.
             Assert.Equal(FirmwareUpdateState.ReconnectingAfterFlash, exception.FailedState);
@@ -2974,7 +3083,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             var exception = await Assert.ThrowsAsync<FirmwareUpdateException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions));
 
             Assert.Equal(FirmwareUpdateState.Programming, exception.FailedState);
             Assert.Equal(FirmwareUpdateState.Failed, service.CurrentState);
@@ -3020,7 +3129,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             var exception = await Assert.ThrowsAsync<FirmwareUpdateException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions));
 
             // The recovery must not swallow or reshape the real failure.
             Assert.Equal(FirmwareUpdateState.Programming, exception.FailedState);
@@ -3098,7 +3207,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir, cancellationToken: cts.Token));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions, cancellationToken: cts.Token));
 
             Assert.Equal(FirmwareUpdateState.Failed, service.CurrentState);
 
@@ -3174,7 +3283,7 @@ public class FirmwareUpdateServiceTests
             // The original cancellation still surfaces — the recovery must never turn into the
             // exception the caller sees.
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir, cancellationToken: cts.Token));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions, cancellationToken: cts.Token));
 
             Assert.Equal(
                 [
@@ -3195,12 +3304,14 @@ public class FirmwareUpdateServiceTests
     }
 
     [Fact]
-    public async Task UpdateWifiModuleAsync_WhenRecoveryBudgetExpiresWaitingForReconnect_SendsNoBridgeExit()
+    public async Task UpdateWifiModuleAsync_WhenRecoveryBudgetExpiresWaitingForReconnect_SendsTheBridgeExitOnTheRawPort()
     {
-        // The one thing the budget does bound: a transport that never comes back. Prep hands the
-        // port to the flash tool, the flash fails, and the device then refuses every reconnect —
-        // the recovery must give up after the budget instead of waiting forever, and must not
-        // pretend to send commands down a transport that is not there.
+        // A transport that never comes back. Prep hands the port to the flash tool, the flash
+        // fails, and the device then refuses every reconnect — which is exactly what a board left
+        // in transparent mode does, because it answers nothing. The recovery must give up on the
+        // managed connection after the budget, must not pretend to send commands down a transport
+        // that is not there, and must send the exit on the raw port instead (#1114). Before that
+        // fix it logged and stopped, leaving the board looking dead until a power cycle.
         var device = new FakeStreamingDevice("COM14")
         {
             // Consumed one per Connect() attempt; far more than the budget allows, so the
@@ -3208,9 +3319,17 @@ public class FirmwareUpdateServiceTests
             ConnectFailuresBeforeSuccess = int.MaxValue
         };
 
+        var rawExits = new List<string>();
         var options = CreateFastOptions();
         // Also the ReconnectingAfterFlash budget, which is what bounds the recovery.
         options.VerifyingTimeout = TimeSpan.FromMilliseconds(50);
+        options.RawWifiBridgeExit = (port, _) =>
+        {
+            // Only after the managed connection was given its whole budget.
+            Assert.True(device.ConnectAttempts >= 1);
+            rawExits.Add(port);
+            return Task.CompletedTask;
+        };
 
         var externalProcessRunner = new FakeExternalProcessRunner
         {
@@ -3237,14 +3356,14 @@ public class FirmwareUpdateServiceTests
         try
         {
             var exception = await Assert.ThrowsAsync<FirmwareUpdateException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions));
 
             // The flash failure, not the recovery's timeout, is what the caller sees.
             Assert.Equal(FirmwareUpdateState.Programming, exception.FailedState);
 
             // Prep's power-on, LAN:FWUpdate and the apply that enters the bridge, and nothing after
-            // them: the recovery gave up in the reconnect wait, so neither half of the bridge exit
-            // was sent down a dead transport.
+            // them on the managed connection: neither half of the bridge exit went down a dead
+            // transport.
             Assert.Equal(
                 [
                     "SYSTem:POWer:STATe 1",
@@ -3252,7 +3371,150 @@ public class FirmwareUpdateServiceTests
                     "SYSTem:COMMunicate:LAN:APPLY"
                 ],
                 device.SentCommands);
-            Assert.True(device.ConnectAttempts >= 1);
+
+            // The exit went out once, on the device's own port.
+            Assert.Equal(["COM14"], rawExits);
+            Assert.False(device.IsConnected);
+        }
+        finally
+        {
+            Directory.Delete(firmwareDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task UpdateWifiModuleAsync_WithTheDefaultArgumentsButNoVersion_RefusesBeforeTouchingTheDevice(string? version)
+    {
+        // The default tool arguments pass /v {version}, and the WINC tool exits without
+        // programming when it is not told which release folder to flash (#1113). Starting anyway
+        // would put the board into update mode for a flash that cannot program, so the call is
+        // refused up front, naming the option that fixes it.
+        var device = new FakeStreamingDevice("COM16");
+        var externalProcessRunner = new FakeExternalProcessRunner();
+        var service = new FirmwareUpdateService(
+            new FakeHidTransport(),
+            new FakeFirmwareDownloadService(),
+            externalProcessRunner,
+            NullLogger<FirmwareUpdateService>.Instance,
+            new FakeBootloaderProtocol([[0x10]]),
+            new FakeHidDeviceEnumerator([]),
+            CreateFastOptions());
+
+        var firmwareDir = CreateTempDirectory();
+        File.WriteAllText(Path.Combine(firmwareDir, "winc_flash_tool.cmd"), "@echo off");
+
+        try
+        {
+            var error = await Assert.ThrowsAsync<ArgumentException>(
+                () => service.UpdateWifiModuleAsync(
+                    device,
+                    firmwareDir,
+                    new WifiUpdateOptions { SkipVersionCheck = true, FirmwareVersion = version }));
+
+            Assert.Equal("options", error.ParamName);
+            Assert.Contains(nameof(WifiUpdateOptions.FirmwareVersion), error.Message, StringComparison.Ordinal);
+            Assert.Contains(nameof(WifiFirmwareDownloadResult), error.Message, StringComparison.Ordinal);
+
+            Assert.Empty(device.SentCommands);
+            Assert.Equal(0, device.DisconnectCalls);
+            Assert.Equal(0, externalProcessRunner.RunCount);
+            Assert.Equal(FirmwareUpdateState.Idle, service.CurrentState);
+        }
+        finally
+        {
+            Directory.Delete(firmwareDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task UpdateWifiModuleAsync_PassesTheVersionToTheFlashToolAsSlashV()
+    {
+        // The package Core downloads names its version, and the default arguments hand it to the
+        // tool so "download with Core, flash with Core" works with Core's defaults (#1113).
+        var device = new FakeStreamingDevice("COM17");
+        var externalProcessRunner = new FakeExternalProcessRunner
+        {
+            NextResult = new ExternalProcessResult(
+                0,
+                timedOut: false,
+                TimeSpan.FromMilliseconds(10),
+                ["Operation completed successfully"],
+                [])
+        };
+        var service = new FirmwareUpdateService(
+            new FakeHidTransport(),
+            new FakeFirmwareDownloadService(),
+            externalProcessRunner,
+            NullLogger<FirmwareUpdateService>.Instance,
+            new FakeBootloaderProtocol([[0x10]]),
+            new FakeHidDeviceEnumerator([]),
+            CreateFastOptions());
+
+        var firmwareDir = CreateTempDirectory();
+        File.WriteAllText(Path.Combine(firmwareDir, "winc_flash_tool.cmd"), "@echo off");
+
+        try
+        {
+            await service.UpdateWifiModuleAsync(
+                device,
+                firmwareDir,
+                new WifiUpdateOptions { SkipVersionCheck = true, FirmwareVersion = "19.7.7" });
+
+            Assert.NotNull(externalProcessRunner.LastRequest);
+            Assert.Contains(
+                "/p COM17 /d WINC1500 /v 19.7.7 /k /e /i aio /w",
+                externalProcessRunner.LastRequest!.Arguments,
+                StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(firmwareDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task UpdateWifiModuleAsync_WithATemplateThatTakesNoVersion_NeedsNone()
+    {
+        // A host that writes its own arguments without {version} (daqifi-app spells the version
+        // into the template itself) keeps working without the new option.
+        var device = new FakeStreamingDevice("COM18");
+        var externalProcessRunner = new FakeExternalProcessRunner
+        {
+            NextResult = new ExternalProcessResult(
+                0,
+                timedOut: false,
+                TimeSpan.FromMilliseconds(10),
+                ["Operation completed successfully"],
+                [])
+        };
+        var options = CreateFastOptions();
+        options.WifiFlashToolArgumentsTemplate = "/p {port} /d WINC1500 /v 19.7.7 /k /e /i aio /w";
+        var service = new FirmwareUpdateService(
+            new FakeHidTransport(),
+            new FakeFirmwareDownloadService(),
+            externalProcessRunner,
+            NullLogger<FirmwareUpdateService>.Instance,
+            new FakeBootloaderProtocol([[0x10]]),
+            new FakeHidDeviceEnumerator([]),
+            options);
+
+        var firmwareDir = CreateTempDirectory();
+        File.WriteAllText(Path.Combine(firmwareDir, "winc_flash_tool.cmd"), "@echo off");
+
+        try
+        {
+            await service.UpdateWifiModuleAsync(
+                device,
+                firmwareDir,
+                new WifiUpdateOptions { SkipVersionCheck = true });
+
+            Assert.Contains(
+                "/p COM18 /d WINC1500 /v 19.7.7 /k /e /i aio /w",
+                externalProcessRunner.LastRequest!.Arguments,
+                StringComparison.Ordinal);
         }
         finally
         {
@@ -3292,7 +3554,7 @@ public class FirmwareUpdateServiceTests
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
             var exception = await Assert.ThrowsAsync<FirmwareUpdateException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions));
 
             stopwatch.Stop();
 
@@ -3341,7 +3603,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             var exception = await Assert.ThrowsAsync<FirmwareUpdateException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions));
 
             Assert.Equal(FirmwareUpdateState.Programming, exception.FailedState);
             Assert.Equal(FirmwareUpdateState.Failed, service.CurrentState);
@@ -3388,7 +3650,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             await Assert.ThrowsAsync<FirmwareUpdateException>(
-                () => service.UpdateWifiModuleAsync(device, firmwareDir));
+                () => service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions));
             Assert.Equal(1, externalProcessRunner.RunCount);
         }
         finally
@@ -3434,7 +3696,7 @@ public class FirmwareUpdateServiceTests
 
         try
         {
-            await service.UpdateWifiModuleAsync(device, firmwareDir);
+            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions);
         }
         finally
         {
@@ -3481,7 +3743,7 @@ public class FirmwareUpdateServiceTests
 
         try
         {
-            await service.UpdateWifiModuleAsync(device, firmwareDir);
+            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions);
         }
         finally
         {
@@ -3527,7 +3789,7 @@ public class FirmwareUpdateServiceTests
 
         try
         {
-            await service.UpdateWifiModuleAsync(device, firmwareDir, progress: progress);
+            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions, progress: progress);
         }
         finally
         {
@@ -3579,7 +3841,7 @@ public class FirmwareUpdateServiceTests
 
         try
         {
-            await service.UpdateWifiModuleAsync(device, firmwareDir, progress: progress);
+            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions, progress: progress);
         }
         finally
         {
@@ -3629,7 +3891,7 @@ public class FirmwareUpdateServiceTests
 
         try
         {
-            await service.UpdateWifiModuleAsync(device, firmwareDir);
+            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions);
         }
         finally
         {
@@ -3667,7 +3929,7 @@ public class FirmwareUpdateServiceTests
 
         try
         {
-            await service.UpdateWifiModuleAsync(device, firmwareDir);
+            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions);
         }
         finally
         {
@@ -3718,7 +3980,7 @@ public class FirmwareUpdateServiceTests
 
         try
         {
-            await service.UpdateWifiModuleAsync(device, firmwareDir);
+            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions);
         }
         finally
         {
@@ -3759,7 +4021,7 @@ public class FirmwareUpdateServiceTests
 
         try
         {
-            await service.UpdateWifiModuleAsync(device, firmwareDir);
+            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions);
         }
         finally
         {
@@ -4696,7 +4958,7 @@ public class FirmwareUpdateServiceTests
             await service.UpdateWifiModuleAsync(
                 device,
                 firmwareDir,
-                new WifiUpdateOptions { SkipVersionCheck = true });
+                new WifiUpdateOptions { SkipVersionCheck = true, FirmwareVersion = "19.7.7" });
         }
         finally
         {
@@ -4783,7 +5045,7 @@ public class FirmwareUpdateServiceTests
         try
         {
             using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            await service.UpdateWifiModuleAsync(device, firmwareDir, progress: progress)
+            await service.UpdateWifiModuleAsync(device, firmwareDir, TestWifiOptions, progress: progress)
                 .WaitAsync(timeoutCts.Token);
         }
         catch (OperationCanceledException) when (!reentryAttempted)
@@ -6001,9 +6263,17 @@ public class FirmwareUpdateServiceTests
             PowerOnWifiModuleSettleDelay = TimeSpan.Zero,
             // Same reasoning for the transparent-mode exit settle: the fake device has no
             // bridge to leave. Tests that exercise the wait itself set it explicitly.
-            PostUsbTransparentModeExitDelay = TimeSpan.Zero
+            PostUsbTransparentModeExitDelay = TimeSpan.Zero,
+            // Never a real serial port from a unit test. Tests that care replace it with a recorder.
+            RawWifiBridgeExit = (_, _) => Task.CompletedTask
         };
     }
+
+    /// <summary>
+    /// The update options every WiFi flash test passes: the default flash tool arguments pass the
+    /// version as <c>/v {version}</c>, so a flash without one is refused before it starts (#1113).
+    /// </summary>
+    private static readonly WifiUpdateOptions TestWifiOptions = new() { FirmwareVersion = "19.7.7" };
 
     private static string CreateTempFile()
     {

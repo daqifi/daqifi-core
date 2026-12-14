@@ -178,6 +178,37 @@ internal sealed class SdCardFileReceiver
     private readonly TimeSpan? _idleTimeout;
 
     /// <summary>
+    /// The last exception a transfer read of the source stream failed with, when that failure is
+    /// the link going away (<see cref="IOException"/> or <see cref="ObjectDisposedException"/>);
+    /// <c>null</c> when none has. See <see cref="IsTransportReadFailure"/>.
+    /// </summary>
+    private Exception? _transportReadFailure;
+
+    /// <summary>
+    /// Whether <paramref name="exception"/> is the very exception a transfer read of the source
+    /// stream failed with because the link went away, as opposed to a destination write, a
+    /// cancellation, or anything else that ended the transfer (#1102). Compared by reference, so
+    /// a read failure the receiver handled itself (the end-of-file confirmation treats one as
+    /// closure) and a later, unrelated failure are never confused.
+    /// </summary>
+    internal bool IsTransportReadFailure(Exception exception)
+        => ReferenceEquals(exception, Volatile.Read(ref _transportReadFailure));
+
+    /// <summary>
+    /// Exception filter for a transfer read: records a link-loss failure for
+    /// <see cref="IsTransportReadFailure"/> and never catches anything.
+    /// </summary>
+    private bool RecordTransportReadFailure(Exception exception)
+    {
+        if (exception is IOException or ObjectDisposedException)
+        {
+            Volatile.Write(ref _transportReadFailure, exception);
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Default read buffer size, in bytes.
     /// </summary>
     private const int DefaultBufferSize = 16384;
@@ -541,6 +572,12 @@ internal sealed class SdCardFileReceiver
                     // cancellation reaches the linked token, and an idle window expiring in that
                     // moment must still be reported as the deadline.
                     return await EndWithoutTerminatorAsync(SdCardTransferStallReason.NoDataReceived, idleWindow, ex).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (RecordTransportReadFailure(ex))
+                {
+                    // Never entered: the filter only records a read the link's loss failed, so the
+                    // download can report it as the closed transport it is (#1102).
+                    throw;
                 }
 
                 // A read can complete without ever having observed the token: System.IO.Ports'

@@ -21,6 +21,7 @@ Daqifi.Core.Channel.AnalogChannel.MinimumValue.get -> double
 Daqifi.Core.Channel.AnalogChannel.MinimumValue.set -> void
 Daqifi.Core.Channel.AnalogChannel.Name.get -> string!
 Daqifi.Core.Channel.AnalogChannel.Name.set -> void
+Daqifi.Core.Channel.AnalogChannel.PhysicalName.get -> string!
 Daqifi.Core.Channel.AnalogChannel.PortRange.get -> double
 Daqifi.Core.Channel.AnalogChannel.PortRange.set -> void
 Daqifi.Core.Channel.AnalogChannel.SampleReceived -> System.EventHandler<Daqifi.Core.Channel.SampleReceivedEventArgs!>?
@@ -40,6 +41,7 @@ Daqifi.Core.Channel.AnalogOutputChannel.Name.get -> string!
 Daqifi.Core.Channel.AnalogOutputChannel.Name.set -> void
 Daqifi.Core.Channel.AnalogOutputChannel.OutputVoltage.get -> double?
 Daqifi.Core.Channel.AnalogOutputChannel.PendingVoltage.get -> double?
+Daqifi.Core.Channel.AnalogOutputChannel.PhysicalName.get -> string!
 Daqifi.Core.Channel.AnalogOutputChannel.RangeIsAssumed.get -> bool
 Daqifi.Core.Channel.AnalogOutputChannel.ResolutionBits.get -> int
 Daqifi.Core.Channel.AnalogOutputChannel.SampleReceived -> System.EventHandler<Daqifi.Core.Channel.SampleReceivedEventArgs!>?
@@ -90,6 +92,7 @@ Daqifi.Core.Channel.DigitalChannel.IsPwmEnabled.get -> bool
 Daqifi.Core.Channel.DigitalChannel.Mode.get -> Daqifi.Core.Channel.DigitalPinMode
 Daqifi.Core.Channel.DigitalChannel.Name.get -> string!
 Daqifi.Core.Channel.DigitalChannel.Name.set -> void
+Daqifi.Core.Channel.DigitalChannel.PhysicalName.get -> string!
 Daqifi.Core.Channel.DigitalChannel.PwmDutyCyclePercent.get -> int
 Daqifi.Core.Channel.DigitalChannel.SampleReceived -> System.EventHandler<Daqifi.Core.Channel.SampleReceivedEventArgs!>?
 Daqifi.Core.Channel.DigitalChannel.Type.get -> Daqifi.Core.Channel.ChannelType
@@ -129,6 +132,7 @@ Daqifi.Core.Channel.IChannel.Direction.get -> Daqifi.Core.Channel.ChannelDirecti
 Daqifi.Core.Channel.IChannel.IsEnabled.get -> bool
 Daqifi.Core.Channel.IChannel.Name.get -> string!
 Daqifi.Core.Channel.IChannel.Name.set -> void
+Daqifi.Core.Channel.IChannel.PhysicalName.get -> string!
 Daqifi.Core.Channel.IChannel.SampleReceived -> System.EventHandler<Daqifi.Core.Channel.SampleReceivedEventArgs!>?
 Daqifi.Core.Channel.IChannel.Type.get -> Daqifi.Core.Channel.ChannelType
 Daqifi.Core.Channel.IDataSample
@@ -384,6 +388,7 @@ Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MaximumLatency.get -> System.Ti
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MaximumLatency.init -> void
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeanLatency.get -> System.TimeSpan
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeanLatency.init -> void
+Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MeasuredSampleRateHz.get -> double
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MinimumLatency.get -> System.TimeSpan
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.MinimumLatency.init -> void
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.StartedAt.get -> System.DateTime
@@ -642,6 +647,8 @@ Daqifi.Core.Device.ChannelAcquisitionStatistics.MinimumValue.get -> double
 Daqifi.Core.Device.ChannelAcquisitionStatistics.MinimumValue.init -> void
 Daqifi.Core.Device.ChannelAcquisitionStatistics.Name.get -> string!
 Daqifi.Core.Device.ChannelAcquisitionStatistics.Name.init -> void
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.get -> long
+Daqifi.Core.Device.ChannelAcquisitionStatistics.NonFiniteSampleCount.init -> void
 Daqifi.Core.Device.ChannelAcquisitionStatistics.OutOfOrderSampleCount.get -> long
 Daqifi.Core.Device.ChannelAcquisitionStatistics.OutOfOrderSampleCount.init -> void
 Daqifi.Core.Device.ChannelAcquisitionStatistics.SampleCount.get -> long
@@ -657,6 +664,20 @@ Daqifi.Core.Device.ChannelPopulationTimeoutException.IsDeviceResponding.get -> b
 Daqifi.Core.Device.ChannelPopulationTimeoutException.RawDeviceResponse.get -> System.Collections.Generic.IReadOnlyList<string!>!
 Daqifi.Core.Device.ChannelPopulationTimeoutException.StreamInterface.get -> int?
 Daqifi.Core.Device.ChannelPopulationTimeoutException.UnreadableResponseLines.get -> int
+Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChange.Direction = 1 -> Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChange.Enabled = 0 -> Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChange.PwmDutyCycle = 3 -> Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChange.PwmEnabled = 2 -> Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChange.PwmFrequency = 4 -> Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChangedEventArgs
+Daqifi.Core.Device.ChannelStateChangedEventArgs.Change.get -> Daqifi.Core.Device.ChannelStateChange
+Daqifi.Core.Device.ChannelStateChangedEventArgs.Channel.get -> Daqifi.Core.Channel.IChannel?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.Direction.get -> Daqifi.Core.Channel.ChannelDirection?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.IsEnabled.get -> bool?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.IsPwmEnabled.get -> bool?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.PwmDutyCyclePercent.get -> int?
+Daqifi.Core.Device.ChannelStateChangedEventArgs.PwmFrequencyHz.get -> int?
 Daqifi.Core.Device.ChannelsPopulatedEventArgs
 Daqifi.Core.Device.ChannelsPopulatedEventArgs.AnalogChannelCount.get -> int
 Daqifi.Core.Device.ChannelsPopulatedEventArgs.Channels.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.IChannel!>!
@@ -730,8 +751,11 @@ Daqifi.Core.Device.DaqifiDeviceRegistry.Remove(string! key) -> bool
 Daqifi.Core.Device.DaqifiDeviceRegistry.TryGet(string! key, out Daqifi.Core.Device.DeviceRegistration? registration) -> bool
 Daqifi.Core.Device.DaqifiDeviceRegistry.TryGetDevice(string! key, out Daqifi.Core.Device.DaqifiStreamingDevice? device) -> bool
 Daqifi.Core.Device.DaqifiStreamingDevice
+Daqifi.Core.Device.DaqifiStreamingDevice.ChannelStateChanged -> System.EventHandler<Daqifi.Core.Device.ChannelStateChangedEventArgs!>?
 Daqifi.Core.Device.DaqifiStreamingDevice.CheckSdCardSpaceAsync(Daqifi.Core.Device.SdCard.SdCardCaptureEstimate? plannedCapture = null, long minimumFreeBytes = 104857600, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardSpaceCheckResult!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.ClearSystemLogAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Daqifi.Core.Device.DaqifiStreamingDevice.ConsoleKeepAliveInterval.get -> System.TimeSpan
+Daqifi.Core.Device.DaqifiStreamingDevice.ConsoleKeepAliveInterval.set -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.CurrentMaximumSampleRateHz.get -> int
 Daqifi.Core.Device.DaqifiStreamingDevice.DaqifiStreamingDevice(string! name) -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.DaqifiStreamingDevice(string! name, Daqifi.Core.Communication.Transport.IStreamTransport! transport, Microsoft.Extensions.Logging.ILogger? logger = null) -> void
@@ -742,7 +766,9 @@ Daqifi.Core.Device.DaqifiStreamingDevice.DisableAllChannels() -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.DisableChannel(Daqifi.Core.Channel.IChannel! channel) -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.DiscardedStreamFrameCount.get -> long
 Daqifi.Core.Device.DaqifiStreamingDevice.DownloadSdCardFileAsync(string! fileName, System.IO.Stream! destinationStream, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
+Daqifi.Core.Device.DaqifiStreamingDevice.DownloadSdCardFileAsync(string! fileName, System.IO.Stream! destinationStream, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress, Daqifi.Core.Device.SdCard.SdCardDownloadOptions! options, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.DownloadSdCardFileAsync(string! fileName, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
+Daqifi.Core.Device.DaqifiStreamingDevice.DownloadSdCardFileAsync(string! fileName, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress, Daqifi.Core.Device.SdCard.SdCardDownloadOptions! options, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.DrainSystemLogAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.Diagnostics.SystemLogEntry!>!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.DroppedLiveSampleCount.get -> long
 Daqifi.Core.Device.DaqifiStreamingDevice.EnableChannel(Daqifi.Core.Channel.IChannel! channel) -> void
@@ -750,6 +776,7 @@ Daqifi.Core.Device.DaqifiStreamingDevice.EnableChannels(System.Collections.Gener
 Daqifi.Core.Device.DaqifiStreamingDevice.FactoryResetNetworkAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.FormatSdCardAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.GapDetected -> System.EventHandler<Daqifi.Core.Device.TimestampGapEventArgs!>?
+Daqifi.Core.Device.DaqifiStreamingDevice.GetActiveIpAddressAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Net.IPAddress?>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetActiveWifiModeAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.Network.WifiMode?>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetAnalogOutputAsync(Daqifi.Core.Channel.IAnalogOutputChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetCommandHistoryAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
@@ -802,6 +829,7 @@ Daqifi.Core.Device.DaqifiStreamingDevice.StartStreamingAsync(System.Threading.Ca
 Daqifi.Core.Device.DaqifiStreamingDevice.StopSdCardLoggingAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.StopStreaming() -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.StopStreamingAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Daqifi.Core.Device.DaqifiStreamingDevice.StreamFrameDecoded -> System.EventHandler<Daqifi.Core.Device.StreamFrameDecodedEventArgs!>?
 Daqifi.Core.Device.DaqifiStreamingDevice.StreamFrameDiscarded -> System.EventHandler<Daqifi.Core.Device.StreamFrameDiscardedEventArgs!>?
 Daqifi.Core.Device.DaqifiStreamingDevice.StreamSamplesAsync(int? bufferCapacity = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Daqifi.Core.Channel.LiveSample!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.TestSystemLogAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
@@ -839,6 +867,8 @@ Daqifi.Core.Device.DeviceConnectionOptions.ChannelPopulationTimeout.get -> Syste
 Daqifi.Core.Device.DeviceConnectionOptions.ChannelPopulationTimeout.set -> void
 Daqifi.Core.Device.DeviceConnectionOptions.ConnectionRetry.get -> Daqifi.Core.Communication.Transport.ConnectionRetryOptions?
 Daqifi.Core.Device.DeviceConnectionOptions.ConnectionRetry.set -> void
+Daqifi.Core.Device.DeviceConnectionOptions.ConsoleKeepAliveInterval.get -> System.TimeSpan?
+Daqifi.Core.Device.DeviceConnectionOptions.ConsoleKeepAliveInterval.set -> void
 Daqifi.Core.Device.DeviceConnectionOptions.DeviceConnectionOptions() -> void
 Daqifi.Core.Device.DeviceConnectionOptions.DeviceName.get -> string!
 Daqifi.Core.Device.DeviceConnectionOptions.DeviceName.set -> void
@@ -893,6 +923,11 @@ Daqifi.Core.Device.DeviceIdentity.MacAddress.get -> string?
 Daqifi.Core.Device.DeviceIdentity.Matches(Daqifi.Core.Device.DeviceIdentity? other) -> bool
 Daqifi.Core.Device.DeviceIdentity.MergeWith(Daqifi.Core.Device.DeviceIdentity? fallback) -> Daqifi.Core.Device.DeviceIdentity!
 Daqifi.Core.Device.DeviceIdentity.SerialNumber.get -> string?
+Daqifi.Core.Device.DeviceIdentityMismatchException
+Daqifi.Core.Device.DeviceIdentityMismatchException.ActualIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
+Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceIdentityMismatchException(string! deviceName, Daqifi.Core.Device.DeviceIdentity! expectedIdentity, Daqifi.Core.Device.DeviceIdentity! actualIdentity) -> void
+Daqifi.Core.Device.DeviceIdentityMismatchException.DeviceName.get -> string!
+Daqifi.Core.Device.DeviceIdentityMismatchException.ExpectedIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
 Daqifi.Core.Device.DeviceMetadata
 Daqifi.Core.Device.DeviceMetadata.<Clone>$() -> Daqifi.Core.Device.DeviceMetadata!
 Daqifi.Core.Device.DeviceMetadata.Capabilities.get -> Daqifi.Core.Device.DeviceCapabilities!
@@ -993,6 +1028,7 @@ Daqifi.Core.Device.DeviceType.Nyquist2 = 2 -> Daqifi.Core.Device.DeviceType
 Daqifi.Core.Device.DeviceType.Nyquist3 = 3 -> Daqifi.Core.Device.DeviceType
 Daqifi.Core.Device.DeviceType.Unknown = 0 -> Daqifi.Core.Device.DeviceType
 Daqifi.Core.Device.DeviceTypeDetector
+Daqifi.Core.Device.DeviceTypeExtensions
 Daqifi.Core.Device.Diagnostics.DeviceDiagnosticsCorruptedResponseException
 Daqifi.Core.Device.Diagnostics.DeviceDiagnosticsCorruptedResponseException.DeviceDiagnosticsCorruptedResponseException(string! message, System.Collections.Generic.IReadOnlyList<string!>! rawDeviceResponse, System.Exception? innerException = null) -> void
 Daqifi.Core.Device.Diagnostics.DeviceDiagnosticsException
@@ -1075,6 +1111,14 @@ Daqifi.Core.Device.Discovery.AllTransportsDeviceFinder.DeviceDiscovered -> Syste
 Daqifi.Core.Device.Discovery.AllTransportsDeviceFinder.DiscoverAsync(System.TimeSpan? timeout = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.Discovery.IDeviceInfo!>!>!
 Daqifi.Core.Device.Discovery.AllTransportsDeviceFinder.DiscoveryCompleted -> System.EventHandler?
 Daqifi.Core.Device.Discovery.AllTransportsDeviceFinder.Dispose() -> void
+Daqifi.Core.Device.Discovery.BusySerialPort
+Daqifi.Core.Device.Discovery.BusySerialPort.<Clone>$() -> Daqifi.Core.Device.Discovery.BusySerialPort!
+Daqifi.Core.Device.Discovery.BusySerialPort.BusySerialPort() -> void
+Daqifi.Core.Device.Discovery.BusySerialPort.Equals(Daqifi.Core.Device.Discovery.BusySerialPort? other) -> bool
+Daqifi.Core.Device.Discovery.BusySerialPort.Holders.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.Discovery.SerialPortHolder>!
+Daqifi.Core.Device.Discovery.BusySerialPort.Holders.init -> void
+Daqifi.Core.Device.Discovery.BusySerialPort.PortName.get -> string!
+Daqifi.Core.Device.Discovery.BusySerialPort.PortName.init -> void
 Daqifi.Core.Device.Discovery.ConnectionType
 Daqifi.Core.Device.Discovery.ConnectionType.Hid = 3 -> Daqifi.Core.Device.Discovery.ConnectionType
 Daqifi.Core.Device.Discovery.ConnectionType.Serial = 2 -> Daqifi.Core.Device.Discovery.ConnectionType
@@ -1130,6 +1174,10 @@ Daqifi.Core.Device.Discovery.DeviceInfo.DevicePath.init -> void
 Daqifi.Core.Device.Discovery.DeviceInfo.Equals(Daqifi.Core.Device.Discovery.DeviceInfo? other) -> bool
 Daqifi.Core.Device.Discovery.DeviceInfo.FirmwareVersion.get -> string!
 Daqifi.Core.Device.Discovery.DeviceInfo.FirmwareVersion.init -> void
+Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.get -> string?
+Daqifi.Core.Device.Discovery.DeviceInfo.FriendlyName.init -> void
+Daqifi.Core.Device.Discovery.DeviceInfo.HostName.get -> string?
+Daqifi.Core.Device.Discovery.DeviceInfo.HostName.init -> void
 Daqifi.Core.Device.Discovery.DeviceInfo.IpAddress.get -> System.Net.IPAddress?
 Daqifi.Core.Device.Discovery.DeviceInfo.IpAddress.init -> void
 Daqifi.Core.Device.Discovery.DeviceInfo.IsPowerOn.get -> bool
@@ -1142,6 +1190,8 @@ Daqifi.Core.Device.Discovery.DeviceInfo.MacAddress.get -> string?
 Daqifi.Core.Device.Discovery.DeviceInfo.MacAddress.init -> void
 Daqifi.Core.Device.Discovery.DeviceInfo.Name.get -> string!
 Daqifi.Core.Device.Discovery.DeviceInfo.Name.init -> void
+Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.get -> string?
+Daqifi.Core.Device.Discovery.DeviceInfo.PartNumber.init -> void
 Daqifi.Core.Device.Discovery.DeviceInfo.Port.get -> int?
 Daqifi.Core.Device.Discovery.DeviceInfo.Port.init -> void
 Daqifi.Core.Device.Discovery.DeviceInfo.PortName.get -> string?
@@ -1162,6 +1212,8 @@ Daqifi.Core.Device.Discovery.DiscoveryPassOutcome.Completed = 0 -> Daqifi.Core.D
 Daqifi.Core.Device.Discovery.DiscoveryPassOutcome.Failed = 2 -> Daqifi.Core.Device.Discovery.DiscoveryPassOutcome
 Daqifi.Core.Device.Discovery.DiscoveryPassOutcome.TimedOut = 1 -> Daqifi.Core.Device.Discovery.DiscoveryPassOutcome
 Daqifi.Core.Device.Discovery.DiscoveryPassReport
+Daqifi.Core.Device.Discovery.DiscoveryPassReport.BusyPorts.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.Discovery.BusySerialPort!>!
+Daqifi.Core.Device.Discovery.DiscoveryPassReport.BusyPorts.init -> void
 Daqifi.Core.Device.Discovery.DiscoveryPassReport.DevicesSeen.get -> int
 Daqifi.Core.Device.Discovery.DiscoveryPassReport.DevicesSeen.init -> void
 Daqifi.Core.Device.Discovery.DiscoveryPassReport.DiscoveryPassReport() -> void
@@ -1192,12 +1244,15 @@ Daqifi.Core.Device.Discovery.IDeviceInfo
 Daqifi.Core.Device.Discovery.IDeviceInfo.ConnectionType.get -> Daqifi.Core.Device.Discovery.ConnectionType
 Daqifi.Core.Device.Discovery.IDeviceInfo.DevicePath.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.FirmwareVersion.get -> string!
+Daqifi.Core.Device.Discovery.IDeviceInfo.FriendlyName.get -> string?
+Daqifi.Core.Device.Discovery.IDeviceInfo.HostName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.IpAddress.get -> System.Net.IPAddress?
 Daqifi.Core.Device.Discovery.IDeviceInfo.IsPowerOn.get -> bool
 Daqifi.Core.Device.Discovery.IDeviceInfo.LocalInterfaceAddress.get -> System.Net.IPAddress?
 Daqifi.Core.Device.Discovery.IDeviceInfo.LocationKey.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.MacAddress.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.Name.get -> string!
+Daqifi.Core.Device.Discovery.IDeviceInfo.PartNumber.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.Port.get -> int?
 Daqifi.Core.Device.Discovery.IDeviceInfo.PortName.get -> string?
 Daqifi.Core.Device.Discovery.IDeviceInfo.SerialNumber.get -> string!
@@ -1209,7 +1264,16 @@ Daqifi.Core.Device.Discovery.MdnsDeviceFinder.ServiceType.get -> string!
 Daqifi.Core.Device.Discovery.SerialDeviceFinder
 Daqifi.Core.Device.Discovery.SerialDeviceFinder.SerialDeviceFinder() -> void
 Daqifi.Core.Device.Discovery.SerialDeviceFinder.SerialDeviceFinder(int baudRate) -> void
+Daqifi.Core.Device.Discovery.SerialPortHolder
+Daqifi.Core.Device.Discovery.SerialPortHolder.Equals(Daqifi.Core.Device.Discovery.SerialPortHolder other) -> bool
+Daqifi.Core.Device.Discovery.SerialPortHolder.ProcessId.get -> int
+Daqifi.Core.Device.Discovery.SerialPortHolder.ProcessId.init -> void
+Daqifi.Core.Device.Discovery.SerialPortHolder.ProcessName.get -> string!
+Daqifi.Core.Device.Discovery.SerialPortHolder.ProcessName.init -> void
+Daqifi.Core.Device.Discovery.SerialPortHolder.SerialPortHolder() -> void
 Daqifi.Core.Device.Discovery.WifiDeviceFinder
+Daqifi.Core.Device.Discovery.WifiDeviceFinder.UnicastTargets.get -> System.Collections.Generic.IReadOnlyList<System.Net.IPAddress!>!
+Daqifi.Core.Device.Discovery.WifiDeviceFinder.UnicastTargets.set -> void
 Daqifi.Core.Device.Discovery.WifiDeviceFinder.WifiDeviceFinder() -> void
 Daqifi.Core.Device.Discovery.WifiDeviceFinder.WifiDeviceFinder(int discoveryPort) -> void
 Daqifi.Core.Device.DuplicateCheckPhase
@@ -1314,6 +1378,7 @@ Daqifi.Core.Device.Network.INetworkConfigurable.FactoryResetNetworkAsync(System.
 Daqifi.Core.Device.Network.INetworkConfigurable.LoadNetworkConfigurationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.Network.INetworkConfigurable.UpdateNetworkConfigurationAsync(Daqifi.Core.Device.Network.NetworkConfiguration! configuration, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.Network.IWifiLinkStatusProvider
+Daqifi.Core.Device.Network.IWifiLinkStatusProvider.GetActiveIpAddressAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Net.IPAddress?>!
 Daqifi.Core.Device.Network.IWifiLinkStatusProvider.GetActiveWifiModeAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.Network.WifiMode?>!
 Daqifi.Core.Device.Network.IWifiLinkStatusProvider.GetWifiLinkStateAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.Network.WifiLinkState>!
 Daqifi.Core.Device.Network.NetworkConfiguration
@@ -1374,6 +1439,10 @@ Daqifi.Core.Device.ReconnectOptions.MaximumAttempts.set -> void
 Daqifi.Core.Device.ReconnectOptions.MaximumDelay.get -> System.TimeSpan
 Daqifi.Core.Device.ReconnectOptions.MaximumDelay.set -> void
 Daqifi.Core.Device.ReconnectOptions.ReconnectOptions() -> void
+Daqifi.Core.Device.ReconnectOptions.ReplugTimeout.get -> System.TimeSpan
+Daqifi.Core.Device.ReconnectOptions.ReplugTimeout.set -> void
+Daqifi.Core.Device.ReconnectOptions.RequireSameIdentity.get -> bool
+Daqifi.Core.Device.ReconnectOptions.RequireSameIdentity.set -> void
 Daqifi.Core.Device.ReconnectOptions.ResumeStreaming.get -> bool
 Daqifi.Core.Device.ReconnectOptions.ResumeStreaming.set -> void
 Daqifi.Core.Device.ReconnectedEventArgs
@@ -1389,7 +1458,9 @@ Daqifi.Core.Device.SdCard.ISdCardOperations
 Daqifi.Core.Device.SdCard.ISdCardOperations.CheckSdCardSpaceAsync(Daqifi.Core.Device.SdCard.SdCardCaptureEstimate? plannedCapture = null, long minimumFreeBytes = 104857600, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardSpaceCheckResult!>!
 Daqifi.Core.Device.SdCard.ISdCardOperations.DeleteSdCardFileAsync(string! fileName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.SdCard.ISdCardOperations.DownloadSdCardFileAsync(string! fileName, System.IO.Stream! destinationStream, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
+Daqifi.Core.Device.SdCard.ISdCardOperations.DownloadSdCardFileAsync(string! fileName, System.IO.Stream! destinationStream, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress, Daqifi.Core.Device.SdCard.SdCardDownloadOptions! options, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
 Daqifi.Core.Device.SdCard.ISdCardOperations.DownloadSdCardFileAsync(string! fileName, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
+Daqifi.Core.Device.SdCard.ISdCardOperations.DownloadSdCardFileAsync(string! fileName, System.IProgress<Daqifi.Core.Device.SdCard.SdCardTransferProgress!>? progress, Daqifi.Core.Device.SdCard.SdCardDownloadOptions! options, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardDownloadResult!>!
 Daqifi.Core.Device.SdCard.ISdCardOperations.FormatSdCardAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.SdCard.ISdCardOperations.GetSdCardCrcProtectionAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 Daqifi.Core.Device.SdCard.ISdCardOperations.GetSdCardFilesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.SdCard.SdCardFileInfo!>!>!
@@ -1425,6 +1496,10 @@ Daqifi.Core.Device.SdCard.SdCardCaptureEstimate.Duration.get -> System.TimeSpan
 Daqifi.Core.Device.SdCard.SdCardCaptureEstimate.EstimatedBytes.get -> long
 Daqifi.Core.Device.SdCard.SdCardCaptureEstimate.SampleRateHz.get -> int
 Daqifi.Core.Device.SdCard.SdCardCaptureEstimate.SdCardCaptureEstimate(int sampleRateHz, int channelCount, System.TimeSpan duration, int bytesPerSamplePerChannel = 2) -> void
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.FileSerialNumber.get -> string!
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.OverrideSerialNumber.get -> string!
+Daqifi.Core.Device.SdCard.SdCardConfigurationMismatchException.SdCardConfigurationMismatchException(string! fileSerialNumber, string! overrideSerialNumber) -> void
 Daqifi.Core.Device.SdCard.SdCardCrcProtectionResult
 Daqifi.Core.Device.SdCard.SdCardCrcProtectionResult.Applied = 1 -> Daqifi.Core.Device.SdCard.SdCardCrcProtectionResult
 Daqifi.Core.Device.SdCard.SdCardCrcProtectionResult.Pending = 0 -> Daqifi.Core.Device.SdCard.SdCardCrcProtectionResult
@@ -1455,6 +1530,12 @@ Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration.TimestampFrequencyHz.init ->
 Daqifi.Core.Device.SdCard.SdCardDirectoryNotFoundException
 Daqifi.Core.Device.SdCard.SdCardDirectoryNotFoundException.DirectoryPath.get -> string?
 Daqifi.Core.Device.SdCard.SdCardDirectoryNotFoundException.SdCardDirectoryNotFoundException(System.Collections.Generic.IReadOnlyList<string!>! rawDeviceResponse, string? lastScpiError, string! deviceMessage, string? directoryPath) -> void
+Daqifi.Core.Device.SdCard.SdCardDownloadOptions
+Daqifi.Core.Device.SdCard.SdCardDownloadOptions.<Clone>$() -> Daqifi.Core.Device.SdCard.SdCardDownloadOptions!
+Daqifi.Core.Device.SdCard.SdCardDownloadOptions.Equals(Daqifi.Core.Device.SdCard.SdCardDownloadOptions? other) -> bool
+Daqifi.Core.Device.SdCard.SdCardDownloadOptions.IdleTimeout.get -> System.TimeSpan?
+Daqifi.Core.Device.SdCard.SdCardDownloadOptions.IdleTimeout.init -> void
+Daqifi.Core.Device.SdCard.SdCardDownloadOptions.SdCardDownloadOptions() -> void
 Daqifi.Core.Device.SdCard.SdCardDownloadResult
 Daqifi.Core.Device.SdCard.SdCardDownloadResult.<Clone>$() -> Daqifi.Core.Device.SdCard.SdCardDownloadResult!
 Daqifi.Core.Device.SdCard.SdCardDownloadResult.Duration.get -> System.TimeSpan
@@ -1490,6 +1571,8 @@ Daqifi.Core.Device.SdCard.SdCardListIncompleteException
 Daqifi.Core.Device.SdCard.SdCardListIncompleteException.SdCardListIncompleteException(System.Collections.Generic.IReadOnlyList<string!>! rawDeviceResponse) -> void
 Daqifi.Core.Device.SdCard.SdCardLogEntry
 Daqifi.Core.Device.SdCard.SdCardLogEntry.<Clone>$() -> Daqifi.Core.Device.SdCard.SdCardLogEntry!
+Daqifi.Core.Device.SdCard.SdCardLogEntry.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.SdCard.SdCardLogEntry.AnalogChannelNumbers.init -> void
 Daqifi.Core.Device.SdCard.SdCardLogEntry.AnalogTimestamps.get -> System.Collections.Generic.IReadOnlyList<uint>?
 Daqifi.Core.Device.SdCard.SdCardLogEntry.AnalogTimestamps.init -> void
 Daqifi.Core.Device.SdCard.SdCardLogEntry.AnalogValues.get -> System.Collections.Generic.IReadOnlyList<double>!
@@ -1499,6 +1582,8 @@ Daqifi.Core.Device.SdCard.SdCardLogEntry.DigitalData.init -> void
 Daqifi.Core.Device.SdCard.SdCardLogEntry.Equals(Daqifi.Core.Device.SdCard.SdCardLogEntry? other) -> bool
 Daqifi.Core.Device.SdCard.SdCardLogEntry.HasDeviceTimestamp.get -> bool
 Daqifi.Core.Device.SdCard.SdCardLogEntry.HasDeviceTimestamp.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogEntry.HasDigitalData.get -> bool
+Daqifi.Core.Device.SdCard.SdCardLogEntry.HasDigitalData.init -> void
 Daqifi.Core.Device.SdCard.SdCardLogEntry.SdCardLogEntry() -> void
 Daqifi.Core.Device.SdCard.SdCardLogEntry.SourceAnalogValueUnit.get -> Daqifi.Core.Device.SdCard.SdCardAnalogValueUnit
 Daqifi.Core.Device.SdCard.SdCardLogEntry.SourceAnalogValueUnit.init -> void
@@ -1510,17 +1595,24 @@ Daqifi.Core.Device.SdCard.SdCardLogFormat.Csv = 2 -> Daqifi.Core.Device.SdCard.S
 Daqifi.Core.Device.SdCard.SdCardLogFormat.Json = 1 -> Daqifi.Core.Device.SdCard.SdCardLogFormat
 Daqifi.Core.Device.SdCard.SdCardLogFormat.Protobuf = 0 -> Daqifi.Core.Device.SdCard.SdCardLogFormat
 Daqifi.Core.Device.SdCard.SdCardLogSession
+Daqifi.Core.Device.SdCard.SdCardLogSession.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.SdCard.SdCardLogSession.AnalogChannelNumbers.init -> void
 Daqifi.Core.Device.SdCard.SdCardLogSession.CreatedDate.get -> System.DateTime?
 Daqifi.Core.Device.SdCard.SdCardLogSession.DeviceConfig.get -> Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration?
 Daqifi.Core.Device.SdCard.SdCardLogSession.FileName.get -> string!
 Daqifi.Core.Device.SdCard.SdCardLogSession.ObservedAnalogValueCount.get -> int
 Daqifi.Core.Device.SdCard.SdCardLogSession.ObservedAnalogValueCount.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.get -> bool
+Daqifi.Core.Device.SdCard.SdCardLogSession.RawAdcCodesScaled.init -> void
 Daqifi.Core.Device.SdCard.SdCardLogSession.Samples.get -> System.Collections.Generic.IAsyncEnumerable<Daqifi.Core.Device.SdCard.SdCardLogEntry!>!
 Daqifi.Core.Device.SdCard.SdCardLogSession.SdCardLogSession(string! fileName, System.DateTime? createdDate, Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration? deviceConfig, System.Collections.Generic.IAsyncEnumerable<Daqifi.Core.Device.SdCard.SdCardLogEntry!>! samples) -> void
 Daqifi.Core.Device.SdCard.SdCardLogSession.TimestampFrequencyHz.get -> uint
 Daqifi.Core.Device.SdCard.SdCardLogSession.TimestampFrequencyHz.init -> void
 Daqifi.Core.Device.SdCard.SdCardLogSession.TimestampFrequencySource.get -> Daqifi.Core.Device.SdCard.SdCardTimestampSource
 Daqifi.Core.Device.SdCard.SdCardLogSession.TimestampFrequencySource.init -> void
+Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException
+Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.FileName.get -> string!
+Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.SdCardLogStartRefusedException(string! fileName, System.Collections.Generic.IReadOnlyList<string!>! queuedErrors) -> void
 Daqifi.Core.Device.SdCard.SdCardNotPresentException
 Daqifi.Core.Device.SdCard.SdCardNotPresentException.SdCardNotPresentException(System.Collections.Generic.IReadOnlyList<string!>! rawDeviceResponse, string? lastScpiError = null) -> void
 Daqifi.Core.Device.SdCard.SdCardOperationException
@@ -1528,6 +1620,8 @@ Daqifi.Core.Device.SdCard.SdCardOperationException.LastScpiError.get -> string?
 Daqifi.Core.Device.SdCard.SdCardOperationException.SdCardOperationException(string! message, System.Collections.Generic.IReadOnlyList<string!>! rawDeviceResponse, string? lastScpiError = null, System.Exception? innerException = null) -> void
 Daqifi.Core.Device.SdCard.SdCardParseOptions
 Daqifi.Core.Device.SdCard.SdCardParseOptions.<Clone>$() -> Daqifi.Core.Device.SdCard.SdCardParseOptions!
+Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.SdCard.SdCardParseOptions.AnalogChannelNumbers.init -> void
 Daqifi.Core.Device.SdCard.SdCardParseOptions.BufferSize.get -> int
 Daqifi.Core.Device.SdCard.SdCardParseOptions.BufferSize.init -> void
 Daqifi.Core.Device.SdCard.SdCardParseOptions.ConfigurationOverride.get -> Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration?
@@ -1559,6 +1653,10 @@ Daqifi.Core.Device.SdCard.SdCardParseProgress.TotalBytes.init -> void
 Daqifi.Core.Device.SdCard.SdCardParseProgress.TruncatedFinalRow.get -> bool
 Daqifi.Core.Device.SdCard.SdCardParseProgress.TruncatedFinalRow.init -> void
 Daqifi.Core.Device.SdCard.SdCardRecording
+Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
+Daqifi.Core.Device.SdCard.SdCardRecording.AnalogChannelNumbers.init -> void
+Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>!
+Daqifi.Core.Device.SdCard.SdCardRecording.DigitalChannelNumbers.init -> void
 Daqifi.Core.Device.SdCard.SdCardRecording.FileName.get -> string!
 Daqifi.Core.Device.SdCard.SdCardRecording.Format.get -> Daqifi.Core.Device.SdCard.SdCardLogFormat
 Daqifi.Core.Device.SdCard.SdCardRecording.SdCardRecording(string! fileName, Daqifi.Core.Device.SdCard.SdCardLogFormat format) -> void
@@ -1625,6 +1723,12 @@ Daqifi.Core.Device.SdCard.SdCardTruncatedTransferException.BytesReceived.get -> 
 Daqifi.Core.Device.SdCard.SdCardTruncatedTransferException.FileName.get -> string!
 Daqifi.Core.Device.SdCard.SdCardTruncatedTransferException.ListedSizeInBytes.get -> long
 Daqifi.Core.Device.SdCard.SdCardTruncatedTransferException.SdCardTruncatedTransferException(string! fileName, long listedSizeInBytes, long bytesReceived) -> void
+Daqifi.Core.Device.StreamFrameDecodedEventArgs
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.DeviceTimestamp.get -> uint
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.Health.get -> Daqifi.Core.Device.DeviceHealth!
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.Samples.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.LiveSample!>!
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.StreamFrameDecodedEventArgs(System.DateTime timestamp, uint deviceTimestamp, System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.LiveSample!>! samples, Daqifi.Core.Device.DeviceHealth! health) -> void
+Daqifi.Core.Device.StreamFrameDecodedEventArgs.Timestamp.get -> System.DateTime
 Daqifi.Core.Device.StreamFrameDiscardReason
 Daqifi.Core.Device.StreamFrameDiscardReason.PartialAnalogFrame = 0 -> Daqifi.Core.Device.StreamFrameDiscardReason
 Daqifi.Core.Device.StreamFrameDiscardReason.StaleLeftoverFrame = 1 -> Daqifi.Core.Device.StreamFrameDiscardReason
@@ -1684,9 +1788,15 @@ Daqifi.Core.Export.ChannelNameComparer.Compare(string? x, string? y) -> int
 Daqifi.Core.Export.CsvExportOptions
 Daqifi.Core.Export.CsvExportOptions.AverageWindow.get -> int?
 Daqifi.Core.Export.CsvExportOptions.AverageWindow.init -> void
+Daqifi.Core.Export.CsvExportOptions.ColumnHeader.get -> System.Func<Daqifi.Core.Export.ChannelDescriptor!, string?, string?>?
+Daqifi.Core.Export.CsvExportOptions.ColumnHeader.init -> void
 Daqifi.Core.Export.CsvExportOptions.CsvExportOptions() -> void
 Daqifi.Core.Export.CsvExportOptions.Delimiter.get -> char
 Daqifi.Core.Export.CsvExportOptions.Delimiter.init -> void
+Daqifi.Core.Export.CsvExportOptions.TimeHeader.get -> string?
+Daqifi.Core.Export.CsvExportOptions.TimeHeader.init -> void
+Daqifi.Core.Export.CsvExportOptions.TimeZone.get -> System.TimeZoneInfo?
+Daqifi.Core.Export.CsvExportOptions.TimeZone.init -> void
 Daqifi.Core.Export.CsvExportOptions.UseRelativeTime.get -> bool
 Daqifi.Core.Export.CsvExportOptions.UseRelativeTime.init -> void
 Daqifi.Core.Export.CsvExporter
@@ -1728,6 +1838,8 @@ Daqifi.Core.Export.SampleRow.Deconstruct(out long TimestampTicks, out string! Ch
 Daqifi.Core.Export.SampleRow.Equals(Daqifi.Core.Export.SampleRow other) -> bool
 Daqifi.Core.Export.SampleRow.SampleRow() -> void
 Daqifi.Core.Export.SampleRow.SampleRow(long TimestampTicks, string! ChannelKey, double Value) -> void
+Daqifi.Core.Export.SampleRow.TimestampKind.get -> System.DateTimeKind
+Daqifi.Core.Export.SampleRow.TimestampKind.init -> void
 Daqifi.Core.Export.SampleRow.TimestampTicks.get -> long
 Daqifi.Core.Export.SampleRow.TimestampTicks.init -> void
 Daqifi.Core.Export.SampleRow.Value.get -> double
@@ -1742,7 +1854,9 @@ Daqifi.Core.Export.SdCardLogSampleSource.NonMonotonicEntryCount.get -> long
 Daqifi.Core.Export.SdCardLogSampleSource.RowCount.get -> long
 Daqifi.Core.Export.SdCardLogSampleSource.SampleCount.get -> long
 Daqifi.Core.Export.SdCardLogSampleSource.SdCardLogSampleSource(System.Collections.Generic.IAsyncEnumerable<Daqifi.Core.Device.SdCard.SdCardLogEntry!>! samples, int analogChannelCount, string? deviceName, string? deviceSerialNumber) -> void
+Daqifi.Core.Export.SdCardLogSampleSource.SdCardLogSampleSource(System.Collections.Generic.IAsyncEnumerable<Daqifi.Core.Device.SdCard.SdCardLogEntry!>! samples, int analogChannelCount, string? deviceName, string? deviceSerialNumber, System.Collections.Generic.IReadOnlyList<int>? analogChannelNumbers) -> void
 Daqifi.Core.Export.SdCardLogSampleSource.StreamSamplesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Daqifi.Core.Export.SampleRow>!
+Daqifi.Core.Export.SdCardLogSampleSource.UnmappedAnalogValueCount.get -> long
 Daqifi.Core.Export.SdCardLogSampleSource.ValueUnit.get -> string?
 Daqifi.Core.Export.SdCardLogSampleSource.ValueUnit.init -> void
 Daqifi.Core.Export.SdCardLogSessionExtensions
@@ -1899,6 +2013,8 @@ Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiBootPromptResponseDelay.ge
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiBootPromptResponseDelay.set -> void
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiBridgeActivationCallback.get -> System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task!>?
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiBridgeActivationCallback.set -> void
+Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout.get -> System.TimeSpan
+Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiBridgeConfirmationTimeout.set -> void
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiChipInfoMaximumAttempts.get -> int
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiChipInfoMaximumAttempts.set -> void
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiChipInfoRetryDelay.get -> System.TimeSpan
@@ -2004,6 +2120,10 @@ Daqifi.Core.Firmware.IPic32BootloaderDiagnostics.CheckBootloaderHealthAsync(stri
 Daqifi.Core.Firmware.IPic32BootloaderDiagnostics.ResetBootloaderAsync(string? targetDevicePath = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Firmware.IWifiChipInfoProvider
 Daqifi.Core.Firmware.IWifiChipInfoProvider.GetWifiChipInfoAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Firmware.WifiChipInfo?>!
+Daqifi.Core.Firmware.Pic32BootloaderHold
+Daqifi.Core.Firmware.Pic32BootloaderHold.DevicePath.get -> string!
+Daqifi.Core.Firmware.Pic32BootloaderHold.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Daqifi.Core.Firmware.Pic32BootloaderHold.IsHolding.get -> bool
 Daqifi.Core.Firmware.Pic32FlashCondition
 Daqifi.Core.Firmware.Pic32FlashCondition.CleanBootloader = 1 -> Daqifi.Core.Firmware.Pic32FlashCondition
 Daqifi.Core.Firmware.Pic32FlashCondition.NotChanged = 0 -> Daqifi.Core.Firmware.Pic32FlashCondition
@@ -2068,6 +2188,10 @@ Daqifi.Core.Firmware.WifiChipInfoRetryOptions.KickWifiApplyOnNotInitialized.get 
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.KickWifiApplyOnNotInitialized.init -> void
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.MaximumAttempts.get -> int
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.MaximumAttempts.init -> void
+Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleFirst.get -> bool
+Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleFirst.init -> void
+Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleSettleDelay.get -> System.TimeSpan
+Daqifi.Core.Firmware.WifiChipInfoRetryOptions.PowerOnWifiModuleSettleDelay.init -> void
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.Progress.get -> System.IProgress<Daqifi.Core.Firmware.WifiChipInfoProbeProgress>?
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.Progress.init -> void
 Daqifi.Core.Firmware.WifiChipInfoRetryOptions.RetryDelay.get -> System.TimeSpan
@@ -2112,6 +2236,8 @@ Daqifi.Core.Firmware.WifiNotInitializedException.WifiNotInitializedException(str
 Daqifi.Core.Firmware.WifiUpdateOptions
 Daqifi.Core.Firmware.WifiUpdateOptions.<Clone>$() -> Daqifi.Core.Firmware.WifiUpdateOptions!
 Daqifi.Core.Firmware.WifiUpdateOptions.Equals(Daqifi.Core.Firmware.WifiUpdateOptions? other) -> bool
+Daqifi.Core.Firmware.WifiUpdateOptions.FirmwareVersion.get -> string?
+Daqifi.Core.Firmware.WifiUpdateOptions.FirmwareVersion.init -> void
 Daqifi.Core.Firmware.WifiUpdateOptions.SkipVersionCheck.get -> bool
 Daqifi.Core.Firmware.WifiUpdateOptions.SkipVersionCheck.init -> void
 Daqifi.Core.Firmware.WifiUpdateOptions.WifiUpdateOptions() -> void
@@ -2192,6 +2318,9 @@ const Daqifi.Core.Communication.Messages.DaqifiOutMessage.TimestampFreqFieldNumb
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.WifiInfModeFieldNumber = 61 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.WifiSecurityModeFieldNumber = 60 -> int
 const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MaximumFriendlyNameLength = 31 -> int
+const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MaximumWifiPassphraseLength = 63 -> int
+const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MaximumWifiSsidLength = 32 -> int
+const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MinimumWifiPassphraseLength = 8 -> int
 const Daqifi.Core.Device.BootloaderSessionDevice.DefaultName = "DAQiFi Bootloader" -> string!
 const Daqifi.Core.Device.DaqifiDevice.DefaultMaximumDeferredSends = 1024 -> int
 const Daqifi.Core.Device.DaqifiDevice.MaximumCapabilityDocumentApiVersion = 2 -> int
@@ -2206,6 +2335,7 @@ const Daqifi.Core.Device.Discovery.DaqifiUsbIds.BootloaderProductId = 60 -> int
 const Daqifi.Core.Device.Discovery.DaqifiUsbIds.CdcProductId = 63380 -> int
 const Daqifi.Core.Device.Discovery.DaqifiUsbIds.VendorId = 1240 -> int
 const Daqifi.Core.Device.Discovery.MdnsDeviceFinder.DefaultServiceType = "_daqifi._tcp" -> string!
+const Daqifi.Core.Device.Discovery.WifiDeviceFinder.DefaultDiscoveryPort = 30303 -> int
 const Daqifi.Core.Device.SdCard.SdCardCaptureEstimate.DefaultBytesPerSamplePerChannel = 2 -> int
 const Daqifi.Core.Device.SdCard.SdCardSpaceCheck.DefaultMinimumFreeBytes = 104857600 -> long
 const Daqifi.Core.Device.TimestampGapDetector.DefaultEmaAlpha = 0.1 -> double
@@ -2260,15 +2390,22 @@ override Daqifi.Core.Device.Diagnostics.StreamStats.ToString() -> string!
 override Daqifi.Core.Device.Diagnostics.SystemLogEntry.Equals(object? obj) -> bool
 override Daqifi.Core.Device.Diagnostics.SystemLogEntry.GetHashCode() -> int
 override Daqifi.Core.Device.Diagnostics.SystemLogEntry.ToString() -> string!
+override Daqifi.Core.Device.Discovery.BusySerialPort.Equals(object? obj) -> bool
+override Daqifi.Core.Device.Discovery.BusySerialPort.GetHashCode() -> int
+override Daqifi.Core.Device.Discovery.BusySerialPort.ToString() -> string!
 override Daqifi.Core.Device.Discovery.DeviceInfo.Equals(object? obj) -> bool
 override Daqifi.Core.Device.Discovery.DeviceInfo.GetHashCode() -> int
 override Daqifi.Core.Device.Discovery.DeviceInfo.ToString() -> string!
 override Daqifi.Core.Device.Discovery.DiscoveryPassReport.GetHashCode() -> int
 override Daqifi.Core.Device.Discovery.SerialDeviceFinder.RunPassAsync(System.Threading.CancellationToken passToken) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.Discovery.IDeviceInfo!>!>!
+override Daqifi.Core.Device.Discovery.SerialPortHolder.GetHashCode() -> int
 override Daqifi.Core.Device.Discovery.WifiDeviceFinder.RunPassAsync(System.Threading.CancellationToken passToken) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.Discovery.IDeviceInfo!>!>!
 override Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration.Equals(object? obj) -> bool
 override Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration.GetHashCode() -> int
 override Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration.ToString() -> string!
+override Daqifi.Core.Device.SdCard.SdCardDownloadOptions.Equals(object? obj) -> bool
+override Daqifi.Core.Device.SdCard.SdCardDownloadOptions.GetHashCode() -> int
+override Daqifi.Core.Device.SdCard.SdCardDownloadOptions.ToString() -> string!
 override Daqifi.Core.Device.SdCard.SdCardDownloadResult.Equals(object? obj) -> bool
 override Daqifi.Core.Device.SdCard.SdCardDownloadResult.GetHashCode() -> int
 override Daqifi.Core.Device.SdCard.SdCardDownloadResult.ToString() -> string!
@@ -2276,6 +2413,7 @@ override Daqifi.Core.Device.SdCard.SdCardFileNotFoundException.Message.get -> st
 override Daqifi.Core.Device.SdCard.SdCardLogEntry.Equals(object? obj) -> bool
 override Daqifi.Core.Device.SdCard.SdCardLogEntry.GetHashCode() -> int
 override Daqifi.Core.Device.SdCard.SdCardLogEntry.ToString() -> string!
+override Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.Message.get -> string!
 override Daqifi.Core.Device.SdCard.SdCardParseOptions.Equals(object? obj) -> bool
 override Daqifi.Core.Device.SdCard.SdCardParseOptions.GetHashCode() -> int
 override Daqifi.Core.Device.SdCard.SdCardParseOptions.ToString() -> string!
@@ -2374,6 +2512,8 @@ static Daqifi.Core.Communication.Producers.ScpiMessageProducer.GetSystemError.ge
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.GetSystemErrorCount.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.GetSystemLog.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.IsFriendlyNameValid(string? name) -> bool
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.IsWifiPassphraseValid(string? passphrase) -> bool
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.IsWifiSsidValid(string? ssid) -> bool
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.LoadAdcCalibration.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.LoadFactoryAdcCalibration.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.LoadNetworkLan.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
@@ -2422,6 +2562,7 @@ static Daqifi.Core.Communication.Producers.ScpiMessageProducer.UseAdcCalibration
 static Daqifi.Core.Communication.Transport.ConnectionRetryOptions.Fast.get -> Daqifi.Core.Communication.Transport.ConnectionRetryOptions!
 static Daqifi.Core.Communication.Transport.ConnectionRetryOptions.NoRetry.get -> Daqifi.Core.Communication.Transport.ConnectionRetryOptions!
 static Daqifi.Core.Communication.Transport.ConnectionRetryOptions.Resilient.get -> Daqifi.Core.Communication.Transport.ConnectionRetryOptions!
+static Daqifi.Core.Communication.Transport.HidTransport.ForPic32Bootloader() -> Daqifi.Core.Communication.Transport.HidTransport!
 static Daqifi.Core.Communication.Transport.SerialStreamTransport.GetAvailablePortNames() -> string![]!
 static Daqifi.Core.Device.AcquisitionStatisticsSnapshot.operator !=(Daqifi.Core.Device.AcquisitionStatisticsSnapshot? left, Daqifi.Core.Device.AcquisitionStatisticsSnapshot? right) -> bool
 static Daqifi.Core.Device.AcquisitionStatisticsSnapshot.operator ==(Daqifi.Core.Device.AcquisitionStatisticsSnapshot? left, Daqifi.Core.Device.AcquisitionStatisticsSnapshot? right) -> bool
@@ -2430,6 +2571,11 @@ static Daqifi.Core.Device.Capabilities.SampleRateCap.ComputeForDevice(Daqifi.Cor
 static Daqifi.Core.Device.Capabilities.SampleRateCap.Enforce(int currentRateHz, int capHz) -> (int NewRateHz, int? AdjustedFromHz)
 static Daqifi.Core.Device.ChannelAcquisitionStatistics.operator !=(Daqifi.Core.Device.ChannelAcquisitionStatistics? left, Daqifi.Core.Device.ChannelAcquisitionStatistics? right) -> bool
 static Daqifi.Core.Device.ChannelAcquisitionStatistics.operator ==(Daqifi.Core.Device.ChannelAcquisitionStatistics? left, Daqifi.Core.Device.ChannelAcquisitionStatistics? right) -> bool
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForDirection(Daqifi.Core.Channel.IDigitalChannel! channel, Daqifi.Core.Channel.ChannelDirection direction) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForEnabled(Daqifi.Core.Channel.IChannel! channel, bool isEnabled) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForPwmDutyCycle(Daqifi.Core.Channel.IDigitalChannel! channel, int percent) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForPwmEnabled(Daqifi.Core.Channel.IDigitalChannel! channel, bool isPwmEnabled) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
+static Daqifi.Core.Device.ChannelStateChangedEventArgs.ForPwmFrequency(int frequencyHz) -> Daqifi.Core.Device.ChannelStateChangedEventArgs!
 static Daqifi.Core.Device.DaqifiDeviceFactory.ConnectFromDeviceInfoAsync(Daqifi.Core.Device.Discovery.IDeviceInfo! deviceInfo, Daqifi.Core.Device.DeviceConnectionOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.DaqifiStreamingDevice!>!
 static Daqifi.Core.Device.DaqifiDeviceFactory.ConnectSerialAsync(string! portName, Daqifi.Core.Device.DeviceConnectionOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.DaqifiStreamingDevice!>!
 static Daqifi.Core.Device.DaqifiDeviceFactory.ConnectSerialAsync(string! portName, int baudRate, Daqifi.Core.Device.DeviceConnectionOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.DaqifiStreamingDevice!>!
@@ -2446,12 +2592,15 @@ static Daqifi.Core.Device.DeviceConnectionOptions.Resilient.get -> Daqifi.Core.D
 static Daqifi.Core.Device.DeviceHealth.operator !=(Daqifi.Core.Device.DeviceHealth? left, Daqifi.Core.Device.DeviceHealth? right) -> bool
 static Daqifi.Core.Device.DeviceHealth.operator ==(Daqifi.Core.Device.DeviceHealth? left, Daqifi.Core.Device.DeviceHealth? right) -> bool
 static Daqifi.Core.Device.DeviceIdentity.Create(string? serialNumber, string? macAddress = null, string? locationKey = null) -> Daqifi.Core.Device.DeviceIdentity!
+static Daqifi.Core.Device.DeviceIdentity.FormatSerialHex(string? decimalSerial) -> string?
 static Daqifi.Core.Device.DeviceIdentity.FromDiscovery(Daqifi.Core.Device.Discovery.IDeviceInfo! deviceInfo) -> Daqifi.Core.Device.DeviceIdentity!
 static Daqifi.Core.Device.DeviceIdentity.FromMetadata(Daqifi.Core.Device.DeviceMetadata! metadata, string? locationKey = null) -> Daqifi.Core.Device.DeviceIdentity!
+static Daqifi.Core.Device.DeviceIdentity.TryParseSerialHex(string? hexSerial, out string? decimalSerial) -> bool
 static Daqifi.Core.Device.DeviceMetadata.operator !=(Daqifi.Core.Device.DeviceMetadata? left, Daqifi.Core.Device.DeviceMetadata? right) -> bool
 static Daqifi.Core.Device.DeviceMetadata.operator ==(Daqifi.Core.Device.DeviceMetadata? left, Daqifi.Core.Device.DeviceMetadata? right) -> bool
 static Daqifi.Core.Device.DeviceStateExtensions.IsConnected(this Daqifi.Core.Device.DeviceState state) -> bool
 static Daqifi.Core.Device.DeviceTypeDetector.DetectFromPartNumber(string? partNumber) -> Daqifi.Core.Device.DeviceType
+static Daqifi.Core.Device.DeviceTypeExtensions.GetProductName(this Daqifi.Core.Device.DeviceType deviceType) -> string?
 static Daqifi.Core.Device.Diagnostics.LogLevelSetting.operator !=(Daqifi.Core.Device.Diagnostics.LogLevelSetting? left, Daqifi.Core.Device.Diagnostics.LogLevelSetting? right) -> bool
 static Daqifi.Core.Device.Diagnostics.LogLevelSetting.operator ==(Daqifi.Core.Device.Diagnostics.LogLevelSetting? left, Daqifi.Core.Device.Diagnostics.LogLevelSetting? right) -> bool
 static Daqifi.Core.Device.Diagnostics.MemoryDiagnostics.operator !=(Daqifi.Core.Device.Diagnostics.MemoryDiagnostics? left, Daqifi.Core.Device.Diagnostics.MemoryDiagnostics? right) -> bool
@@ -2461,10 +2610,14 @@ static Daqifi.Core.Device.Diagnostics.StreamStats.operator ==(Daqifi.Core.Device
 static Daqifi.Core.Device.Diagnostics.SystemLogEntry.operator !=(Daqifi.Core.Device.Diagnostics.SystemLogEntry? left, Daqifi.Core.Device.Diagnostics.SystemLogEntry? right) -> bool
 static Daqifi.Core.Device.Diagnostics.SystemLogEntry.operator ==(Daqifi.Core.Device.Diagnostics.SystemLogEntry? left, Daqifi.Core.Device.Diagnostics.SystemLogEntry? right) -> bool
 static Daqifi.Core.Device.Discovery.AllTransportsDeviceFinder.CreateDefault(System.Func<Daqifi.Core.Device.Discovery.IDeviceInfo!, string!>? identitySelector = null) -> Daqifi.Core.Device.Discovery.AllTransportsDeviceFinder!
+static Daqifi.Core.Device.Discovery.BusySerialPort.operator !=(Daqifi.Core.Device.Discovery.BusySerialPort? left, Daqifi.Core.Device.Discovery.BusySerialPort? right) -> bool
+static Daqifi.Core.Device.Discovery.BusySerialPort.operator ==(Daqifi.Core.Device.Discovery.BusySerialPort? left, Daqifi.Core.Device.Discovery.BusySerialPort? right) -> bool
 static Daqifi.Core.Device.Discovery.DeviceInfo.operator !=(Daqifi.Core.Device.Discovery.DeviceInfo? left, Daqifi.Core.Device.Discovery.DeviceInfo? right) -> bool
 static Daqifi.Core.Device.Discovery.DeviceInfo.operator ==(Daqifi.Core.Device.Discovery.DeviceInfo? left, Daqifi.Core.Device.Discovery.DeviceInfo? right) -> bool
 static Daqifi.Core.Device.Discovery.DiscoveryPassReport.operator !=(Daqifi.Core.Device.Discovery.DiscoveryPassReport left, Daqifi.Core.Device.Discovery.DiscoveryPassReport right) -> bool
 static Daqifi.Core.Device.Discovery.DiscoveryPassReport.operator ==(Daqifi.Core.Device.Discovery.DiscoveryPassReport left, Daqifi.Core.Device.Discovery.DiscoveryPassReport right) -> bool
+static Daqifi.Core.Device.Discovery.SerialPortHolder.operator !=(Daqifi.Core.Device.Discovery.SerialPortHolder left, Daqifi.Core.Device.Discovery.SerialPortHolder right) -> bool
+static Daqifi.Core.Device.Discovery.SerialPortHolder.operator ==(Daqifi.Core.Device.Discovery.SerialPortHolder left, Daqifi.Core.Device.Discovery.SerialPortHolder right) -> bool
 static Daqifi.Core.Device.Discovery.WifiDeviceFinder.ProbeTcpDataPortAsync(System.Net.IPAddress! host, System.TimeSpan timeout, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int?>!
 static Daqifi.Core.Device.Discovery.WifiDeviceFinder.ProbeTcpDataPortAsync(System.Net.IPAddress! host, int discoveryPort, System.TimeSpan timeout, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<int?>!
 static Daqifi.Core.Device.ReconnectOptions.Default.get -> Daqifi.Core.Device.ReconnectOptions!
@@ -2474,6 +2627,8 @@ static Daqifi.Core.Device.ReconnectOptions.Resilient.get -> Daqifi.Core.Device.R
 static Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration.FromDevice(Daqifi.Core.Device.DaqifiDevice! device) -> Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration?
 static Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration.operator !=(Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration? left, Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration? right) -> bool
 static Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration.operator ==(Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration? left, Daqifi.Core.Device.SdCard.SdCardDeviceConfiguration? right) -> bool
+static Daqifi.Core.Device.SdCard.SdCardDownloadOptions.operator !=(Daqifi.Core.Device.SdCard.SdCardDownloadOptions? left, Daqifi.Core.Device.SdCard.SdCardDownloadOptions? right) -> bool
+static Daqifi.Core.Device.SdCard.SdCardDownloadOptions.operator ==(Daqifi.Core.Device.SdCard.SdCardDownloadOptions? left, Daqifi.Core.Device.SdCard.SdCardDownloadOptions? right) -> bool
 static Daqifi.Core.Device.SdCard.SdCardDownloadResult.operator !=(Daqifi.Core.Device.SdCard.SdCardDownloadResult? left, Daqifi.Core.Device.SdCard.SdCardDownloadResult? right) -> bool
 static Daqifi.Core.Device.SdCard.SdCardDownloadResult.operator ==(Daqifi.Core.Device.SdCard.SdCardDownloadResult? left, Daqifi.Core.Device.SdCard.SdCardDownloadResult? right) -> bool
 static Daqifi.Core.Device.SdCard.SdCardLogEntry.operator !=(Daqifi.Core.Device.SdCard.SdCardLogEntry? left, Daqifi.Core.Device.SdCard.SdCardLogEntry? right) -> bool
@@ -2500,6 +2655,7 @@ static Daqifi.Core.Export.ChannelDescriptor.operator !=(Daqifi.Core.Export.Chann
 static Daqifi.Core.Export.ChannelDescriptor.operator ==(Daqifi.Core.Export.ChannelDescriptor? left, Daqifi.Core.Export.ChannelDescriptor? right) -> bool
 static Daqifi.Core.Export.ChannelDescriptorComparer.Default.get -> Daqifi.Core.Export.ChannelDescriptorComparer!
 static Daqifi.Core.Export.ChannelNameComparer.Default.get -> Daqifi.Core.Export.ChannelNameComparer!
+static Daqifi.Core.Export.CsvExporter.EscapeField(string! value, char delimiter, bool formulaSafe = true) -> string!
 static Daqifi.Core.Export.LiveCsvRecordingExtensions.RecordLiveSamplesToCsvAsync(this Daqifi.Core.Device.IStreamingDevice! device, System.IO.TextWriter! writer, Daqifi.Core.Export.CsvExportOptions? options = null, System.TimeSpan? duration = null, int? bufferCapacity = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Export.LiveCsvRecordingResult>!
 static Daqifi.Core.Export.LiveCsvRecordingResult.operator !=(Daqifi.Core.Export.LiveCsvRecordingResult left, Daqifi.Core.Export.LiveCsvRecordingResult right) -> bool
 static Daqifi.Core.Export.LiveCsvRecordingResult.operator ==(Daqifi.Core.Export.LiveCsvRecordingResult left, Daqifi.Core.Export.LiveCsvRecordingResult right) -> bool
@@ -2516,6 +2672,7 @@ static Daqifi.Core.Firmware.FirmwareVersion.operator <=(Daqifi.Core.Firmware.Fir
 static Daqifi.Core.Firmware.FirmwareVersion.operator ==(Daqifi.Core.Firmware.FirmwareVersion left, Daqifi.Core.Firmware.FirmwareVersion right) -> bool
 static Daqifi.Core.Firmware.FirmwareVersion.operator >(Daqifi.Core.Firmware.FirmwareVersion left, Daqifi.Core.Firmware.FirmwareVersion right) -> bool
 static Daqifi.Core.Firmware.FirmwareVersion.operator >=(Daqifi.Core.Firmware.FirmwareVersion left, Daqifi.Core.Firmware.FirmwareVersion right) -> bool
+static Daqifi.Core.Firmware.Pic32BootloaderHold.StartAsync(string! devicePath, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Firmware.Pic32BootloaderHold!>!
 static Daqifi.Core.Firmware.WifiBridgeActivator.ActivateAsync(string! portName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Daqifi.Core.Firmware.WifiBridgeActivator.DeactivateAsync(string! portName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 static Daqifi.Core.Firmware.WifiChipInfo.operator !=(Daqifi.Core.Firmware.WifiChipInfo? left, Daqifi.Core.Firmware.WifiChipInfo? right) -> bool
@@ -2533,6 +2690,8 @@ static Daqifi.Core.Firmware.WifiFirmwareStatus.operator !=(Daqifi.Core.Firmware.
 static Daqifi.Core.Firmware.WifiFirmwareStatus.operator ==(Daqifi.Core.Firmware.WifiFirmwareStatus? left, Daqifi.Core.Firmware.WifiFirmwareStatus? right) -> bool
 static Daqifi.Core.Firmware.WifiUpdateOptions.operator !=(Daqifi.Core.Firmware.WifiUpdateOptions? left, Daqifi.Core.Firmware.WifiUpdateOptions? right) -> bool
 static Daqifi.Core.Firmware.WifiUpdateOptions.operator ==(Daqifi.Core.Firmware.WifiUpdateOptions? left, Daqifi.Core.Firmware.WifiUpdateOptions? right) -> bool
+static readonly Daqifi.Core.Communication.Producers.ScpiMessageProducer.WifiPassphraseRule -> string!
+static readonly Daqifi.Core.Communication.Producers.ScpiMessageProducer.WifiSsidRule -> string!
 static readonly Daqifi.Core.Communication.Transport.SerialStreamTransport.DefaultLivenessCheckInterval -> System.TimeSpan
 static readonly Daqifi.Core.Device.DaqifiDevice.MinimumSupportedFirmware -> Daqifi.Core.Firmware.FirmwareVersion
 static readonly Daqifi.Core.Device.DeviceIdentity.Empty -> Daqifi.Core.Device.DeviceIdentity!
@@ -2636,6 +2795,8 @@ virtual Daqifi.Core.Device.Discovery.DeviceFinderBase.OnDiscoveryCompleted() -> 
 ~override Daqifi.Core.Communication.Messages.DaqifiOutMessage.ToString() -> string
 ~override Daqifi.Core.Device.Discovery.DiscoveryPassReport.Equals(object obj) -> bool
 ~override Daqifi.Core.Device.Discovery.DiscoveryPassReport.ToString() -> string
+~override Daqifi.Core.Device.Discovery.SerialPortHolder.Equals(object obj) -> bool
+~override Daqifi.Core.Device.Discovery.SerialPortHolder.ToString() -> string
 ~override Daqifi.Core.Export.LiveCsvRecordingResult.Equals(object obj) -> bool
 ~override Daqifi.Core.Export.LiveCsvRecordingResult.ToString() -> string
 ~override Daqifi.Core.Export.SampleRow.Equals(object obj) -> bool

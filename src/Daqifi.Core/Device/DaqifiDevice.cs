@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -40,7 +41,7 @@ namespace Daqifi.Core.Device;
 /// it restarts it on a fresh thread afterwards.
 /// </para>
 /// </remarks>
-public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ISerialPortNamed
+public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ISerialPortNamed, IErrorQueueReader
 {
     /// <summary>
     /// Gets the name of the device.
@@ -585,6 +586,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </remarks>
     public bool PreserveActiveStream { get; set; }
 
+    // Snapshot the factory option for the lifetime of this device, including deferred
+    // initialization and any later sessions opened on it.
+    internal ulong? ExpectedSerialNumber { get; init; }
+
     /// <summary>
     /// Where this device is in its life. Written only by <see cref="TryCommitTransition"/> and
     /// <see cref="TryBeginInitialization"/>, under <see cref="_lifecycleTransitionLock"/>, each time
@@ -766,6 +771,14 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// then carries on as it did before issue #1096.
     /// </summary>
     private static readonly TimeSpan StreamStopQuietMaximumWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// How often <see cref="WaitForStreamToStopAsync"/> looks again, once
+    /// <see cref="StreamStopQuietWindow"/> has passed, for the reader to come back from a read
+    /// with nothing (issue #1141). The serial and TCP transports time a read out after 50 ms, so
+    /// on an idle line that takes up to about 100 ms.
+    /// </summary>
+    private static readonly TimeSpan StreamStopReaderPollInterval = TimeSpan.FromMilliseconds(5);
 
     /// <summary>
     /// Timestamp on <see cref="_timeProvider"/> of the last protobuf frame that arrived while no
@@ -1288,6 +1301,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// The clock this device's collaborators read; see <see cref="_timeProvider"/>.
     /// </summary>
     internal TimeProvider Clock => _timeProvider;
+
+    /// <summary>
+    /// The logger this device's diagnostics go to, for the collaborators a derived device owns.
+    /// </summary>
+    internal ILogger DiagnosticsLogger => _logger;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="DaqifiDevice"/> class with no transport.
@@ -2075,6 +2093,48 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         await DisconnectCoreAsync(DeviceState.Disconnected, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// <see cref="DisconnectAsync"/>, but only for the session <paramref name="isSameSession"/>
+    /// recognizes, asked once this call holds the lifecycle ownership that a connect also needs.
+    /// </summary>
+    /// <remarks>
+    /// A connect that completed while this call waited has built a new session, which is not this
+    /// caller's to tear down: the question is asked under the same ownership, so no connect can
+    /// land between it and the teardown. Nor is the reconnect loop superseded for a session that
+    /// is not the caller's. Owner review on #1172: a reboot's cleanup disconnected the board that
+    /// had replaced the rebooted one.
+    /// </remarks>
+    /// <param name="isSameSession">True while the session the caller means is still the one up.</param>
+    /// <param name="cancellationToken">Shortens the courtesy wait, as for <see cref="DisconnectAsync"/>.</param>
+    internal async Task DisconnectSessionAsync(Func<bool> isSameSession, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(isSameSession);
+
+        var settled = await _lifecycleGate.RunAsync(
+            async () =>
+            {
+                if (!isSameSession())
+                {
+                    return;
+                }
+
+                _callerWantsDisconnected = true;
+                _reconnect.Supersede();
+                await DisconnectCoreUnsynchronizedAsync(DeviceState.Disconnected, cancellationToken).ConfigureAwait(false);
+            },
+            LifecycleContention.Abandon,
+            cancellationToken).ConfigureAwait(false);
+
+        if (!settled && isSameSession())
+        {
+            // The same fallback as DisconnectAsync's for a wedged holder: see
+            // MarkDisconnectedWithoutTeardown.
+            _callerWantsDisconnected = true;
+            _reconnect.Supersede();
+            MarkDisconnectedWithoutTeardown(DeviceState.Disconnected);
+        }
+    }
+
     private async Task DisconnectCoreUnsynchronizedAsync(
         DeviceState finalState,
         CancellationToken cancellationToken)
@@ -2360,12 +2420,28 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private readonly Lock _directWriteGate = new();
 
     /// <summary>
+    /// Timestamp on <see cref="_timeProvider"/> of the last message <see cref="SendNow{T}"/> put on
+    /// its way to the device, or 0 before the first.
+    /// </summary>
+    private long _lastSendTimestamp;
+
+    /// <summary>
+    /// Timestamp on <see cref="Clock"/> of the last message sent to the device, or 0 before the
+    /// first. Read by the console keep-alive (issue #1105) to tell how long the link has been quiet.
+    /// </summary>
+    internal long LastSendTimestamp => Volatile.Read(ref _lastSendTimestamp);
+
+    /// <summary>
     /// Puts a message on its way to the device immediately — the body <see cref="Send{T}"/> runs
     /// once it knows nothing else owns the device, and the body a deferred send is replayed
     /// through afterwards.
     /// </summary>
     private void SendNow<T>(IOutboundMessage<T> message)
     {
+        // The console keep-alive measures the link's quiet from here (issue #1105). Stamped before
+        // the write, so a write that throws still counts: something was attempted on the link.
+        Volatile.Write(ref _lastSendTimestamp, _timeProvider.GetTimestamp());
+
         // Snapshotted once, for the reason TextExchangeEngine.SuspendInboundConsumer snapshots
         // the consumer: the field behind it is mutable and teardown nulls it
         // (StopMessagePumps) from another thread, under no lock this path takes. Null-checking
@@ -2626,8 +2702,15 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             cancellationToken);
     }
 
-    private static readonly TimeSpan DefaultTextResponseTimeout = TimeSpan.FromSeconds(1);
-    private static readonly TimeSpan DefaultTextCompletionTimeout = TimeSpan.FromMilliseconds(250);
+    /// <summary>
+    /// The first-reply wait of a text exchange that does not set its own, which is every
+    /// <see cref="DrainErrorQueueAsync"/> read. Internal so a retry budget built on those reads
+    /// can be checked against it (#1162).
+    /// </summary>
+    internal static readonly TimeSpan DefaultTextResponseTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>The inactivity window that ends a text exchange that does not set its own.</summary>
+    internal static readonly TimeSpan DefaultTextCompletionTimeout = TimeSpan.FromMilliseconds(250);
 
     private Task<IReadOnlyList<string>> ExecuteTextCommandCoreAsync(
         Func<CancellationToken, Task>? prepareAsync,
@@ -2671,6 +2754,25 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <see cref="System.IO.Stream"/> answers <c>null</c>.
     /// </remarks>
     string? ISerialPortNamed.SerialPortName => (_transport as SerialStreamTransport)?.PortName;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Reads the reply the way <see cref="DrainErrorQueueUntilEmptyAsync"/> does: the last line of
+    /// the <c>&lt;code&gt;,"&lt;message&gt;"</c> shape, so an echo or a stray line before the reply
+    /// is not taken for it.
+    /// </remarks>
+    async Task<int?> IErrorQueueReader.ReadErrorCodeAsync(TimeSpan responseTimeout, CancellationToken cancellationToken)
+    {
+        var lines = await ExecuteTextCommandAsync(
+            () => Send(ScpiMessageProducer.GetSystemError),
+            responseTimeout: responseTimeout,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        var reply = lines.LastOrDefault(ScpiResponseClassifier.IsSystemErrorReplyLine)?.Trim();
+        return reply != null && ScpiResponseClassifier.TryParseSystemErrorReplyCode(reply, out var code)
+            ? code
+            : null;
+    }
 
     /// <inheritdoc />
     IMessageConsumer<WireMessage>? ITextExchangeHost.MessageConsumer => _messageConsumer;
@@ -3059,7 +3161,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         int maximumIterations = 256,
         CancellationToken cancellationToken = default)
     {
-        var drain = await DrainErrorQueueUntilEmptyAsync(maximumIterations, cancellationToken).ConfigureAwait(false);
+        var drain = await DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout: null, cancellationToken).ConfigureAwait(false);
         return drain.Entries;
     }
 
@@ -3072,9 +3174,29 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// missing or unreadable reply, or at its cap, older entries may still be queued, and an entry
     /// read later cannot be pinned on the command sent in between (the SD download, #959).
     /// </remarks>
+    /// <param name="maximumIterations">Safety cap on the number of <c>SYSTem:ERRor?</c> queries.</param>
+    /// <param name="firstResponseTimeout">
+    /// How long to wait for the reply to the first query; <c>null</c> for the usual one second.
+    /// A command the device is still running holds the reply back until it finishes: an SD log
+    /// start waits up to seconds for the card before it answers anything (issue #1086). The later
+    /// queries only pop entries already queued, so they keep the usual wait.
+    /// </param>
+    /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
+    /// <param name="beforeEachQuery">
+    /// Called ahead of every query; a throw from it ends the drain with that exception. The SD
+    /// download passes its connection check, so a connection replaced between two queries never
+    /// gets the next one.
+    /// </param>
+    /// <param name="sendQuery">
+    /// Sends each query in place of <see cref="Send{T}"/>; <c>null</c> for <see cref="Send{T}"/>. A
+    /// reboot passes a send bound to the connection it started on (owner review on #1172).
+    /// </param>
     internal async Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(
         int maximumIterations,
-        CancellationToken cancellationToken)
+        TimeSpan? firstResponseTimeout,
+        CancellationToken cancellationToken,
+        Action? beforeEachQuery = null,
+        Action<IOutboundMessage<string>>? sendQuery = null)
     {
         if (maximumIterations <= 0)
             throw new ArgumentOutOfRangeException(nameof(maximumIterations), maximumIterations, "Must be positive.");
@@ -3083,9 +3205,21 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         for (int i = 0; i < maximumIterations; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            beforeEachQuery?.Invoke();
 
             var lines = await ExecuteTextCommandAsync(
-                () => Send(ScpiMessageProducer.GetSystemError),
+                () =>
+                {
+                    if (sendQuery != null)
+                    {
+                        sendQuery(ScpiMessageProducer.GetSystemError);
+                    }
+                    else
+                    {
+                        Send(ScpiMessageProducer.GetSystemError);
+                    }
+                },
+                responseTimeout: i == 0 ? firstResponseTimeout : null,
                 cancellationToken: cancellationToken).ConfigureAwait(false);
 
             // The last line of the <code>,"<message>" shape, rather than the first non-blank
@@ -3118,26 +3252,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
         SafeLog(() => _logger.LogWarning("[DrainErrorQueueAsync] Did not converge after {MaxIterations} iterations; queue may still contain entries.", maximumIterations));
         return new ErrorQueueDrainResult(popped, ReachedEmpty: false);
-    }
-
-    /// <summary>
-    /// Returns true when <paramref name="line"/> is a <c>SYSTem:ERRor?</c> reply reporting a
-    /// real error — the <c>&lt;code&gt;,"&lt;message&gt;"</c> form with a non-zero code, e.g.
-    /// <c>-200,"Execution error"</c>.
-    /// </summary>
-    /// <remarks>
-    /// Code 0 (<c>0,"No error"</c>) is the empty-queue answer and is emphatically not a
-    /// failure: it is the ordinary reply to the terminator the initialization sequence sends,
-    /// so treating it as one would make every healthy connect retry and then throw. The code is
-    /// parsed rather than the message matched, for the same reason
-    /// <see cref="DrainErrorQueueAsync"/> parses it — an error message that happened to contain
-    /// the words "no error" must not read as an empty queue.
-    /// </remarks>
-    private static bool IsFailedSystemErrorReply(string line)
-    {
-        return ScpiResponseClassifier.IsSystemErrorReplyLine(line)
-               && ScpiResponseClassifier.TryParseSystemErrorReplyCode(line, out var code)
-               && code != 0;
     }
 
     /// <summary>
@@ -3651,6 +3765,94 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     bool IReconnectHost.CallerWantsDisconnected => _callerWantsDisconnected;
 
     /// <inheritdoc />
+    DeviceIdentity IReconnectHost.CurrentIdentity => DeviceIdentity.ForReconnectCheck(Metadata);
+
+    /// <inheritdoc />
+    bool IReconnectHost.InitializationVerifiesIdentity(DeviceIdentity identityAtDrop) =>
+        ExpectedSerialNumber is { } serial
+        && identityAtDrop.SerialNumber == serial.ToString(CultureInfo.InvariantCulture);
+
+    /// <inheritdoc />
+    Task<DeviceIdentity> IReconnectHost.ReadIdentityAsync(CancellationToken cancellationToken) =>
+        ReadIdentityAsync(DefaultChannelPopulationTimeout, cancellationToken);
+
+    private async Task<DeviceIdentity> ReadIdentityAsync(
+        TimeSpan timeout, CancellationToken cancellationToken, long? initializationTicket = null)
+    {
+        // Issues #1110 and #1196. The board has to identify itself before setup because
+        // initialization stops a running stream, sets the power state and the stream format, and
+        // rewrites the metadata and channels — none of which belongs on a board that turns out to
+        // be a different one. SYSInfoPB? only reads, in any power state.
+        //
+        // The handler sees status frames only and touches nothing but this wait.
+        // InitializeAsync builds its own handler. Cleared only if still ours, so a handler
+        // installed by anything that overtook this probe is never taken away.
+        var reported = new TaskCompletionSource<DeviceIdentity>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = new ProtobufProtocolHandler(
+            statusMessageHandler: message => reported.TrySetResult(DeviceIdentity.FromStatus(message)));
+
+        lock (_lifecycleTransitionLock)
+        {
+            if (initializationTicket is { } ticket && ticket != _lifecycleVersion)
+            {
+                throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
+            }
+
+            _protocolHandler = probe;
+        }
+
+        try
+        {
+            var clock = _timeProvider;
+            var startedAt = clock.GetTimestamp();
+
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (initializationTicket is { } ticket && !OwnsInitialization(ticket))
+                {
+                    throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
+                }
+
+                var remaining = timeout - clock.GetElapsedTime(startedAt);
+                if (remaining <= TimeSpan.Zero)
+                {
+                    break;
+                }
+
+                // Re-sent each round: a serial port that has just come back can miss the first.
+                Send(ScpiMessageProducer.GetDeviceInfo);
+
+                var pause = remaining < ChannelPopulationPollInterval ? remaining : ChannelPopulationPollInterval;
+                await Task.WhenAny(reported.Task, Task.Delay(pause, clock, cancellationToken)).ConfigureAwait(false);
+                if (reported.Task.IsCompleted)
+                {
+                    return await reported.Task.ConfigureAwait(false);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            if (reported.Task.IsCompleted)
+            {
+                return await reported.Task.ConfigureAwait(false);
+            }
+
+            throw new TimeoutException(
+                $"Device '{Name}' sent no status within {timeout.TotalSeconds:0.###} s, "
+                + "so it could not be identified.");
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _protocolHandler, null, probe);
+        }
+    }
+
+    /// <inheritdoc />
+    bool? IReconnectHost.IsEndpointPresent() =>
+        _transport is SerialStreamTransport serial ? serial.TryObserveReturningPort() : null;
+
+    /// <inheritdoc />
     void IReconnectHost.ConnectCore() => ConnectCore();
 
     /// <inheritdoc />
@@ -4040,6 +4242,27 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // than in a field.
             var preserveActiveStream = PreserveActiveStream;
 
+            // A discovered address may have changed hands since the last reply (#1196).
+            // Even stopping an orphaned stream must wait for this check on this connection.
+            if (ExpectedSerialNumber is { } serial)
+            {
+                var reported = await ReadIdentityAsync(
+                    effectiveChannelPopulationTimeout, cancellationToken, ticket).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!OwnsInitialization(ticket))
+                {
+                    throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
+                }
+
+                // Both values are firmware uint64s in decimal. Never reinterpret an all-digit
+                // serial as hexadecimal, or fall back to matching a different discriminator.
+                var expected = serial.ToString(CultureInfo.InvariantCulture);
+                if (reported.SerialNumber != expected)
+                {
+                    throw new DeviceIdentityMismatchException(Name, expected, reported);
+                }
+            }
+
             // Stop a stream the board may still be running from an earlier session, and wait for
             // its frames to end, before anything below reads a reply (issue #1096). Without a
             // handler, so those frames are dropped rather than taken for this session's data.
@@ -4164,28 +4387,28 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             }
 
-            // Shared with DaqifiStreamingDevice's SCPI error detection so both sites
-            // recognize the same set of delimiter-separated error formats — a bare
-            // "**ERROR"-prefix check would miss "ERROR: ..." and space/tab-delimited
-            // variants like "ERROR -200,..." or "ERROR\t-200,...".
+            // The device's verdict on the setup commands comes from its error queue: the reply
+            // to the SYSTem:ERRor? terminator above, read by its shape wherever it sits. The
+            // **ERROR line the firmware volunteers today is only a fallback for when no reply
+            // arrived, because the firmware is dropping it (#991, #1146,
+            // daqifi-nyquist-firmware#1274). ErrorQueueVerdict is the same reading every other
+            // confirming operation uses.
             //
-            // Falling back to the error-queue reply is what keeps the terminator above from
-            // being a question whose answer is thrown away. The two forms are genuinely
-            // different shapes: a volunteered error carries an ERROR token
-            // ("**ERROR: -200,..."), while the query answers with a bare code
-            // ("-200,\"Execution error\""), which IsScpiErrorLine does not — and should
-            // not — match. Checking both means a failed setup command is caught whether the
-            // device volunteered it or only recorded it.
-            //
-            // The queue was emptied before the block started, so the recorded form can only be
-            // about the commands the block itself sent. Surface it so callers know the device
+            // The queue was emptied before the block started, so the reply can only be about
+            // the commands the block itself sent. Surface a refusal so callers know the device
             // is not in the expected state, via a typed exception so it can be classified
-            // without matching on the message.
-            var errorLine = initLines.FirstOrDefault(ScpiResponseClassifier.IsScpiErrorLine)
-                            ?? initLines.LastOrDefault(IsFailedSystemErrorReply);
-            if (errorLine != null)
+            // without matching on the message. No verdict at all is not treated as a refusal:
+            // a slow device produces that, as before.
+            //
+            // The observe path sent no terminator and did not drain, so any queue-shaped reply
+            // in its lines is not about its own commands and must not overrule a refusal it
+            // volunteered: there, the volunteered line alone decides, as it always has.
+            var refusalLine = preserveActiveStream
+                ? initLines.FirstOrDefault(ScpiResponseClassifier.IsScpiErrorLine)
+                : ErrorQueueVerdict.Read(initLines).ErrorLine;
+            if (refusalLine != null)
             {
-                var trimmedErrorLine = errorLine.Trim();
+                var trimmedErrorLine = refusalLine.Trim();
                 throw new ScpiInitializationErrorException(
                     $"Device returned a SCPI error during initialization: {trimmedErrorLine}",
                     initLines,
@@ -4478,7 +4701,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
     /// <summary>
     /// Sends <c>StopStreamData</c> and waits until no protobuf frame has arrived for
-    /// <see cref="StreamStopQuietWindow"/>, or for <see cref="StreamStopQuietMaximumWait"/> at most.
+    /// <see cref="StreamStopQuietWindow"/> and the reader has since found the line empty, or for
+    /// <see cref="StreamStopQuietMaximumWait"/> at most.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -4504,16 +4728,36 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         cancellationToken.ThrowIfCancellationRequested();
 
         var clock = _timeProvider;
+        var reader = _messageConsumer is StreamMessageConsumer<WireMessage> { IsRunning: true } running ? running : null;
         var stopSentAt = clock.GetTimestamp();
         Send(ScpiMessageProducer.StopStreaming);
 
+        // Where the reader's count of reads stood when the window last ran out, and the frame it
+        // ran out after. Null while the window is still running.
+        long? readsWhenQuiet = null;
+        var quietSince = 0L;
+
         while (true)
         {
+            // Asked before the frame time is read: the reader hands a read's frames on before it
+            // reads again, so an empty read seen here comes after every frame time it left.
+            var readerSawQuiet = readsWhenQuiet is { } reads && reader!.HasFinishedEmptyReadStartedAfter(reads);
+
             // A frame from before the stop is not news: the window starts at the stop at the
             // earliest.
             var lastFrameAt = Math.Max(stopSentAt, Volatile.Read(ref _lastUnhandledFrameTimestamp));
             var quietFor = clock.GetElapsedTime(lastFrameAt);
-            if (quietFor >= StreamStopQuietWindow)
+            var windowRanOut = quietFor >= StreamStopQuietWindow;
+
+            // No frame for the window is only quiet if the reader was looking. A reader the host
+            // stalled for longer than the window — a GC pause, a descheduled thread, a laptop
+            // waking up — hands on no frames either, while the board's last ones wait unread
+            // (issue #1141). So once the window runs out, a read has to begin and come back
+            // empty with no newer frame. A read that began after this point and found nothing
+            // means every byte sent before it was read and handed on. A consumer that is not
+            // the device's own reader cannot be asked, and is trusted on the window alone, as
+            // before.
+            if (windowRanOut && (reader is null || (readerSawQuiet && lastFrameAt == quietSince)))
             {
                 if (lastFrameAt > stopSentAt)
                 {
@@ -4525,15 +4769,37 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 return;
             }
 
+            if (!windowRanOut)
+            {
+                readsWhenQuiet = null;
+            }
+            else if (readsWhenQuiet is null || lastFrameAt != quietSince)
+            {
+                readsWhenQuiet = reader!.ReadsStarted;
+                quietSince = lastFrameAt;
+            }
+
             if (clock.GetElapsedTime(stopSentAt) >= StreamStopQuietMaximumWait)
             {
-                SafeLog(() => _logger.LogWarning(
-                    "[InitializeAsync] The device was still sending frames {WaitMs:F0}ms after the stop; continuing.",
-                    StreamStopQuietMaximumWait.TotalMilliseconds));
+                if (windowRanOut)
+                {
+                    SafeLog(() => _logger.LogWarning(
+                        "[InitializeAsync] No frame for {WindowMs:F0}ms, but the reader had not found the line empty {WaitMs:F0}ms after the stop; continuing.",
+                        StreamStopQuietWindow.TotalMilliseconds,
+                        StreamStopQuietMaximumWait.TotalMilliseconds));
+                }
+                else
+                {
+                    SafeLog(() => _logger.LogWarning(
+                        "[InitializeAsync] The device was still sending frames {WaitMs:F0}ms after the stop; continuing.",
+                        StreamStopQuietMaximumWait.TotalMilliseconds));
+                }
+
                 return;
             }
 
-            await Task.Delay(StreamStopQuietWindow - quietFor, clock, cancellationToken).ConfigureAwait(false);
+            var delay = windowRanOut ? StreamStopReaderPollInterval : StreamStopQuietWindow - quietFor;
+            await Task.Delay(delay, clock, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -5455,7 +5721,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// line framed for one exchange can never be counted as another's (issue #900).
     /// </remarks>
     /// <param name="message">The parsed message.</param>
-    private void OnInboundMessageParsed(IInboundMessage<WireMessage> message)
+    internal void OnInboundMessageParsed(IInboundMessage<WireMessage> message)
     {
         var wire = message.Data;
         if (wire.Frame is { } frame)
@@ -5478,6 +5744,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         {
             wire.Capture?.Deliver(line);
         }
+        else if (wire is WireMessage.TornFrame torn)
+        {
+            OnTornFrame(torn.AnalogCount);
+        }
     }
+
+    internal virtual void OnTornFrame(int analogCount) { }
 }
 

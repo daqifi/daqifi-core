@@ -72,7 +72,7 @@ three on the interface itself:
 |--------|-----------------------------|
 | `StartStreamingAsync` | A stream frame arrived, or the device answered that it is streaming. |
 | `StopStreamingAsync` | The device answered, after the stop, that it is not streaming. Sent even when `IsStreaming` is `false`. |
-| `RebootAsync` | The device acknowledged the reboot, just before resetting. The connection is closed by then. It does not wait for the device to come back. |
+| `RebootAsync` | The device went silent or dropped its link after the reboot, instead of answering the error-queue query sent behind it. The connection is closed by then. It does not wait for the device to come back. |
 
 ```csharp
 try
@@ -90,8 +90,10 @@ it ends an SD log, which the device closes first) and waits its turn behind anot
 device. `StartStreamingAsync` only needs one when no frame arrives promptly.
 
 `RebootAsync` closes the connection once the command has been sent, even when it throws, unless the device
-answered with a refusal. Over WiFi the device takes its network down right after acknowledging, so a
-"did not confirm" there does not mean that it did not reboot.
+answered. A device that answers is still there: a non-zero error code is its refusal, and `0,"No error"`
+means it did not restart. The firmware's `System reset initiated` text decides nothing (it is going away,
+daqifi-nyquist-firmware#1274): an answer after it still fails the reboot. A board that replaced the original
+during the call is sent nothing and left connected.
 
 `IStreamingDevice` also extends `IConfirmingDeviceAdministration`, so the calibration and
 voltage-precision commands (`SaveAdcCalibrationAsync`, `LoadAdcCalibrationAsync`,
@@ -200,6 +202,27 @@ Pre-configured presets:
 > takes control of the device. If another session — another app, another process, another machine —
 > was already streaming from that unit, its data stops, silently.
 > See [Connecting stops any stream already running](#connecting-stops-any-stream-already-running).
+
+### Verify a selected board before taking control
+
+An address can change hands after discovery. If the selected unit has a known nonzero
+firmware serial, pass its unsigned numeric value when connecting.
+
+```csharp
+var options = new DeviceConnectionOptions { ExpectedSerialNumber = 9090539562006014104UL };
+await using var device = await DaqifiDeviceFactory.ConnectFromDeviceInfoAsync(info, options);
+```
+
+Initialization first reads `SYSTem:SYSInfoPB?` on the very same transport. A missing or
+different serial in a status raises `DeviceIdentityMismatchException`. No valid status
+within the channel population timeout raises `TimeoutException`. The normal wait for
+channels has its own timeout after the check. Until a match, initialization leaves any
+running stream, power state and stream format alone. A match still allows normal takeover.
+Leaving the option unset preserves existing behavior.
+
+With `InitializeDevice = false` the factory opens an **unverified** connection. Await
+`device.InitializeAsync()` before sending commands and dispose the device on failure.
+The serial requirement follows the device through subsequent initializations.
 
 ## Usage Examples
 
@@ -747,6 +770,7 @@ catch (DaqifiDeviceException ex)
 | `DeviceDiagnosticsException` and its subclass | A diagnostics query that failed or could not be read |
 | `WifiNotInitializedException` | A WiFi chip that is not initialized yet |
 | `DeviceReconnectFailedException` | Automatic reconnect gave up (on `ErrorOccurred`, never thrown) |
+| `DeviceIdentityMismatchException` | Initialization could not confirm `ExpectedSerialNumber`, or a reconnect failed its identity check (reported on the reconnect events) |
 
 Connection failures keep the framework type they always had, and need their own `catch`:
 `DeviceNotConnectedException` (`InvalidOperationException`), `ChannelPopulationTimeoutException`
@@ -938,6 +962,27 @@ detector resets, because the device's tick counter may well have restarted while
 follow a device that moved: a serial device that comes back on a different port path, or one whose
 IP address changed after a reboot, is a new endpoint and needs a fresh `DaqifiDeviceFactory`
 connect. Failing over from one transport to another (USB to WiFi, say) is out of scope.
+
+**Unplugging and plugging back in.** Two opt-in settings cover a USB board that is unplugged and
+plugged back in. `ReplugTimeout` lets the loop wait for the serial port to come back instead of
+failing attempts against a port that is not there: an attempt that finds the port gone waits for
+it, and neither the wait nor an open that fails because the port vanished uses up an attempt,
+until the port is listed again or the timeout (counted from the drop) runs out, which ends the
+loop with a `TimeoutException`. `RequireSameIdentity` makes each attempt ask the board that
+answers which unit it is — a status request and nothing else — and check that it has the serial
+number (or MAC address) of the one that was lost, before initializing it. A different board on
+the port fails the attempt with a `DeviceIdentityMismatchException` and is left exactly as it was
+(its stream keeps running, nothing is configured on it); the next attempt may find the right
+board back.
+
+```csharp
+device.ReconnectOptions = new ReconnectOptions
+{
+    Enabled = true,
+    ReplugTimeout = TimeSpan.FromMinutes(2),
+    RequireSameIdentity = true
+};
+```
 
 **Stopping it.** `CancelReconnect()` stops the loop at its next checkpoint and leaves the device on
 `Lost`; `Disconnect()` and `Dispose()` do the same and then tear down. A caller-issued `Connect()`
@@ -1206,7 +1251,7 @@ is as the method returns unless another caller's operation has the device (see
 [Thread safety](#thread-safety)). A command that is dropped instead changes nothing.
 
 `Reboot()` sends and disconnects without knowing whether the device took the command;
-`await device.RebootAsync(cancellationToken)` waits for the device to acknowledge it.
+`await device.RebootAsync(cancellationToken)` waits to see whether the device restarts or answers instead.
 
 ### Feature support
 
@@ -1246,9 +1291,9 @@ if (device.Metadata.DeviceType != DeviceType.Unknown
     device.SetAnalogOutput(device.GetChannelsSnapshot().OfType<IAnalogOutputChannel>().First(), 2.5);
 }
 
-// SdFileTransferOverWifi (firmware >= 3.7.0 plus SD and WiFi hardware) is the gate only on a
-// network link. Don't ask it over USB: it would say no for a 3.6.x device whose SD card USB
-// reads fine.
+// SdFileTransferOverWifi (firmware newer than 3.9.1 plus SD and WiFi hardware) is the gate only
+// on a network link. Don't ask it over USB: it would say no for a 3.9.1 device whose SD card USB
+// reads fine. When it says no over WiFi, tell the user to connect by USB.
 if (device.IsUsbConnection || device.Supports(DeviceFeature.SdFileTransferOverWifi))
 {
     var files = await device.GetSdCardFilesAsync();

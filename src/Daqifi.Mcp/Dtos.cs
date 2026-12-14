@@ -344,12 +344,15 @@ public sealed record StopLoggingResult(string DeviceId, bool LoggingToSdCard);
 /// <summary>
 /// One file in the device's SD-card directory listing. <see cref="SizeBytes"/> and
 /// <see cref="CreatedDate"/> are null when the listing carried neither — a size of 0 is a real
-/// (empty) file, which is why an unknown size is null rather than zero.
+/// (empty) file, which is why an unknown size is null rather than zero. <see cref="Path"/> is the
+/// file's path in the log directory: the same as <see cref="FileName"/> for a file at the top,
+/// <c>P001/&lt;name&gt;</c> for a file the firmware put in a bucket folder (Core #1174). It is the
+/// unambiguous value to pass back to download_sd_file and delete_sd_file.
 /// </summary>
-public sealed record SdFileEntry(string FileName, long? SizeBytes, DateTime? CreatedDate)
+public sealed record SdFileEntry(string FileName, long? SizeBytes, DateTime? CreatedDate, string Path)
 {
     public static SdFileEntry From(SdCardFileInfo info) =>
-        new(info.FileName, info.SizeInBytes, info.CreatedDate);
+        new(info.FileName, info.SizeInBytes, info.CreatedDate, info.RelativePath);
 }
 
 /// <summary>

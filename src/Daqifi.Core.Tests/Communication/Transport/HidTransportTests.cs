@@ -16,6 +16,54 @@ public class HidTransportTests
     }
 
     [Fact]
+    public void ForPic32Bootloader_HasThirtySecondTimeoutsAndExclusiveAccess()
+    {
+        // #1112: a late erase or a bank finalize keeps the bootloader busy for more than the 10 s
+        // general default, and the bootloader's CRC check is off, so the flash transport needs both.
+        using var transport = HidTransport.ForPic32Bootloader(new FakeHidPlatform([]));
+
+        Assert.Equal(TimeSpan.FromSeconds(30), transport.ReadTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(30), transport.WriteTimeout);
+        Assert.True(transport.ExclusiveAccess);
+    }
+
+    [Fact]
+    public void ForPic32Bootloader_PublicFactory_HasTheSameConfiguration()
+    {
+        // Constructing a transport touches no device; the platform adapter is only used on connect.
+        using var transport = HidTransport.ForPic32Bootloader();
+
+        Assert.Equal(TimeSpan.FromSeconds(30), transport.ReadTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(30), transport.WriteTimeout);
+        Assert.True(transport.ExclusiveAccess);
+        Assert.False(transport.IsConnected);
+    }
+
+    [Fact]
+    public async Task ForPic32Bootloader_ConnectByPath_OpensTheDeviceExclusivelyAndWritesWithThirtySeconds()
+    {
+        var device = new FakeHidTransportDevice(0x04D8, 0x003C, "path-a", "SN-A");
+        using var transport = HidTransport.ForPic32Bootloader(new FakeHidPlatform([device]));
+
+        await transport.ConnectByPathAsync("path-a");
+        await transport.WriteAsync([0x01]);
+
+        Assert.True(device.LastOpenExclusive);
+        Assert.Equal(30_000, device.LastWriteTimeoutMs);
+    }
+
+    [Fact]
+    public void FirmwareUpdateServiceOptions_DefaultBootloaderResponseTimeout_MatchesTheBootloaderTransport()
+    {
+        // The service passes BootloaderResponseTimeout to every bootloader read while writes use the
+        // transport's WriteTimeout; both must default to the same 30 s window (#1112).
+        using var transport = HidTransport.ForPic32Bootloader(new FakeHidPlatform([]));
+
+        Assert.Equal(TimeSpan.FromSeconds(30), new Daqifi.Core.Firmware.FirmwareUpdateServiceOptions().BootloaderResponseTimeout);
+        Assert.Equal(transport.ReadTimeout, new Daqifi.Core.Firmware.FirmwareUpdateServiceOptions().BootloaderResponseTimeout);
+    }
+
+    [Fact]
     public async Task ConnectAsync_WithMatchingDevice_OpensAndStoresMetadata()
     {
         var device = new FakeHidTransportDevice(0x04D8, 0x003C, "path-a", "SN-A");
@@ -60,7 +108,21 @@ public class HidTransportTests
 
         // A2: the bootloader flash must hold the HID handle exclusively. The flag is threaded to the
         // device open so the stray-write guard (and discovery lockout) is actually requested.
-        Assert.True(device.LastOpenExclusive);
+        // Best-effort: a refused exclusive open may still fall back to a shared one.
+        Assert.Equal(HidOpenMode.PreferExclusive, device.LastOpenMode);
+    }
+
+    [Fact]
+    public async Task ConnectAsync_WhenRequireExclusiveAccessSet_OpensWithNoSharedFallback()
+    {
+        var device = new FakeHidTransportDevice(0x04D8, 0x003C, "path-a", "SN-A");
+        var platform = new FakeHidPlatform([device]);
+
+        using var transport = new HidTransport(platform) { RequireExclusiveAccess = true };
+
+        await transport.ConnectAsync(0x04D8, 0x003C);
+
+        Assert.Equal(HidOpenMode.RequireExclusive, device.LastOpenMode);
     }
 
     [Fact]
@@ -316,7 +378,8 @@ public class HidTransportTests
 
         public int OpenCount { get; private set; }
         public int CloseCount { get; private set; }
-        public bool LastOpenExclusive { get; private set; }
+        public bool LastOpenExclusive => LastOpenMode != HidOpenMode.Shared;
+        public HidOpenMode LastOpenMode { get; private set; }
         public int? LastWriteTimeoutMs { get; private set; }
         public int? LastReadTimeoutMs { get; private set; }
 
@@ -327,10 +390,10 @@ public class HidTransportTests
         /// <summary>When set, reads stay in flight until the test completes it.</summary>
         public TaskCompletionSource<HidTransportReadResult>? PendingRead { get; init; }
 
-        public void Open(bool exclusive)
+        public void Open(HidOpenMode mode)
         {
             OpenCount++;
-            LastOpenExclusive = exclusive;
+            LastOpenMode = mode;
             IsConnected = true;
         }
 

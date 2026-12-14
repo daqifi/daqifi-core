@@ -340,8 +340,8 @@ public class LiveCsvRecordingTests
 
         var lines = Lines(writer);
         Assert.StartsWith("Relative Time (s);", lines[0]);
-        Assert.StartsWith("0.000;", lines[1]);
-        Assert.StartsWith("2.000;", lines[2]);
+        Assert.StartsWith("0.0000000;", lines[1]);
+        Assert.StartsWith("2.0000000;", lines[2]);
     }
 
     [Fact]

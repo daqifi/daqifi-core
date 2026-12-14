@@ -576,27 +576,49 @@ public class DaqifiStreamingDeviceConfirmationTests
 
     #region Reboot
 
-    [Fact]
-    public async Task Reboot_Acknowledged_IsConfirmedAndDisconnects()
+    // Issue #1169: the verdict is the error queue's, so each case runs against today's firmware,
+    // which prints "System reset initiated" and volunteers **ERROR lines, and against strict SCPI
+    // (daqifi-nyquist-firmware#1274), which prints neither. Both must give the same result.
+    private const string NoError = "0,\"No error\"";
+
+    /// <summary><c>true</c> for today's firmware texts, <c>false</c> for the queue reply only.</summary>
+    public static TheoryData<bool> Firmwares => new() { true, false };
+
+    /// <summary>
+    /// Scripts the drain ahead of the reboot (an empty queue), then the reboot exchange's reply.
+    /// </summary>
+    private static void ScriptReboot(ScriptedDevice device, params string[] rebootReply)
+    {
+        device.Replies.Enqueue([NoError]);
+        device.Replies.Enqueue(rebootReply);
+    }
+
+    private static string[] AcceptedReply(bool todaysTexts) =>
+        todaysTexts ? [RebootAcknowledgement] : [];
+
+    [Theory]
+    [MemberData(nameof(Firmwares))]
+    public async Task Reboot_Accepted_CompletesAndDisconnects(bool todaysTexts)
     {
         var device = ConnectedDevice();
-        device.Replies.Enqueue([RebootAcknowledgement]);
+        ScriptReboot(device, AcceptedReply(todaysTexts));
 
         await device.RebootAsync();
 
-        Assert.Equal([Reboot, ErrorQuery], device.Sent);
+        Assert.Equal([ErrorQuery, Reboot, ErrorQuery], device.Sent);
         Assert.False(device.IsConnected);
     }
 
-    [Fact]
-    public async Task Reboot_WhileStreaming_StopsFirst()
+    [Theory]
+    [MemberData(nameof(Firmwares))]
+    public async Task Reboot_WhileStreaming_StopsFirst(bool todaysTexts)
     {
         var device = StreamingDevice();
-        device.Replies.Enqueue([RebootAcknowledgement]);
+        ScriptReboot(device, AcceptedReply(todaysTexts));
 
         await device.RebootAsync();
 
-        Assert.Equal([Stop, Reboot, ErrorQuery], device.Sent);
+        Assert.Equal([Stop, ErrorQuery, Reboot, ErrorQuery], device.Sent);
         Assert.False(device.IsStreaming);
         Assert.False(device.IsConnected);
     }
@@ -605,30 +627,52 @@ public class DaqifiStreamingDeviceConfirmationTests
     public async Task Reboot_AcknowledgementBehindStrayBytes_IsStillRead()
     {
         var device = ConnectedDevice();
-        device.Replies.Enqueue(["\b\u0012\u0002" + RebootAcknowledgement]);
+        ScriptReboot(device, "\b\u0012\u0002" + RebootAcknowledgement);
 
         await device.RebootAsync();
 
         Assert.False(device.IsConnected);
     }
 
-    [Fact]
-    public async Task Reboot_Refused_ThrowsTheDevicesCodeAndStaysConnected()
+    [Theory]
+    [MemberData(nameof(Firmwares))]
+    public async Task Reboot_Refused_ThrowsTheDevicesCodeAndStaysConnected(bool todaysTexts)
     {
         var device = ConnectedDevice();
-        device.Replies.Enqueue(["**ERROR: -113, \"Undefined header\"", "-113,\"Undefined header\""]);
+        ScriptReboot(device, todaysTexts
+            ? ["**ERROR: -113, \"Undefined header\"", "-113,\"Undefined header\""]
+            : ["-113,\"Undefined header\""]);
 
         var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.RebootAsync());
 
+        Assert.Equal(Reboot, failure.Command);
         Assert.Equal(-113, failure.ErrorCode);
         Assert.True(device.IsConnected);
     }
 
     [Fact]
-    public async Task Reboot_DeviceAnswersTheQueryBehindIt_DidNotReboot()
+    public async Task Reboot_AnswersNoError_DidNotReboot()
     {
-        // The entry may be an older command's, so its code is not reported as this one's.
+        // Both firmwares answer a clean queue the same way.
         var device = ConnectedDevice();
+        ScriptReboot(device, NoError);
+
+        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.RebootAsync());
+
+        Assert.Null(failure.ErrorCode);
+        Assert.Equal([NoError], failure.RawDeviceResponse);
+        Assert.Contains("instead of restarting", failure.Message, StringComparison.Ordinal);
+        Assert.True(device.IsConnected);
+    }
+
+    [Fact]
+    public async Task Reboot_QueueNotEmptiedFirst_RefusalIsNotPinnedOnTheReboot()
+    {
+        // The drain pops an older entry and then gets no answer, so an entry the query behind the
+        // reboot pops may be that older command's: it says the device is still there, not why.
+        var device = ConnectedDevice();
+        device.Replies.Enqueue(["-200,\"Execution error\""]);
+        device.Replies.Enqueue([]);
         device.Replies.Enqueue(["-200,\"Execution error\""]);
 
         var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.RebootAsync());
@@ -639,24 +683,249 @@ public class DaqifiStreamingDeviceConfirmationTests
     }
 
     [Fact]
-    public async Task Reboot_NoAnswer_ThrowsAndDisconnects()
+    public async Task Reboot_LinkDropsAfterTheCommandWentOut_IsAcceptedAndDisconnects()
     {
+        // The device drops its link 0.6 to 0.7 s after it accepts the reboot.
         var device = ConnectedDevice();
+        ScriptReboot(device);
+        device.DuringExchange = () =>
+        {
+            if (device.Sent.Contains(Reboot))
+            {
+                throw new TransportNotConnectedException("gone");
+            }
+        };
 
-        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.RebootAsync());
+        await device.RebootAsync();
 
-        Assert.Equal(Reboot, failure.Command);
-        Assert.Empty(failure.RawDeviceResponse);
         Assert.False(device.IsConnected);
     }
 
     [Fact]
-    public async Task Reboot_LinkFailsAfterTheCommandWentOut_ThrowsAndDisconnects()
+    public async Task Reboot_LinkFailsBeforeTheCommandWentOut_ThrowsAndSendsNoReboot()
     {
         var device = ConnectedDevice();
         device.DuringExchange = () => throw new TransportNotConnectedException("gone");
 
         await Assert.ThrowsAsync<TransportNotConnectedException>(() => device.RebootAsync());
+
+        Assert.DoesNotContain(Reboot, device.Sent);
+    }
+
+    /// <summary>
+    /// Disconnects and reconnects <paramref name="device"/>, as a replacement board would, right
+    /// after it sends <paramref name="command"/> for the first time.
+    /// </summary>
+    /// <returns>How many commands had gone out once the replacement was up, or null before then.</returns>
+    private static Func<int?> ReplaceAfter(ScriptedDevice device, string command)
+    {
+        int? replacedAt = null;
+        var replacing = false;
+        device.AfterSend = sent =>
+        {
+            if (replacing || replacedAt != null || sent != command)
+            {
+                return;
+            }
+
+            replacing = true;
+            device.Disconnect();
+            device.Connect();
+            replacedAt = device.Sent.Count;
+        };
+        return () => replacedAt;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reboot_BoardReplacedDuringTheDrain_SendsTheReplacementNothingAndLeavesItConnected(bool drainPopsAnEntry)
+    {
+        // Owner review on #1172: the reboot went to the board that replaced the checked one.
+        var device = ConnectedDevice();
+        if (drainPopsAnEntry)
+        {
+            // The drain would ask again; the next query must not reach the replacement either.
+            device.Replies.Enqueue(["-200,\"Execution error\""]);
+        }
+
+        ScriptReboot(device, RebootAcknowledgement);
+        var replacedAt = ReplaceAfter(device, ErrorQuery);
+
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(() => device.RebootAsync());
+
+        Assert.True(replacedAt() is not null, "the board was never replaced, so the test proves nothing.");
+        Assert.Empty(device.Sent.Skip(replacedAt()!.Value));
+        Assert.True(device.IsConnected);
+    }
+
+    [Fact]
+    public async Task Reboot_DisconnectedDuringTheDrain_ThrowsAndSendsNoReboot()
+    {
+        var device = ConnectedDevice();
+        ScriptReboot(device, RebootAcknowledgement);
+        device.AfterSend = sent =>
+        {
+            if (sent == ErrorQuery && device.IsConnected)
+            {
+                device.Disconnect();
+            }
+        };
+
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(() => device.RebootAsync());
+
+        Assert.DoesNotContain(Reboot, device.Sent);
+    }
+
+    [Theory]
+    [MemberData(nameof(Firmwares))]
+    public async Task Reboot_BoardReplacedRightAfterTheRebootWentOut_IsAcceptedAndLeavesTheReplacementAlone(bool todaysTexts)
+    {
+        // The original took the reset and dropped its link; the board that came up in its place is
+        // asked nothing and stays connected.
+        var device = ConnectedDevice();
+        ScriptReboot(device, AcceptedReply(todaysTexts));
+        var replacedAt = ReplaceAfter(device, Reboot);
+
+        await device.RebootAsync();
+
+        Assert.True(replacedAt() is not null, "the board was never replaced, so the test proves nothing.");
+        Assert.Empty(device.Sent.Skip(replacedAt()!.Value));
+        Assert.True(device.IsConnected);
+    }
+
+    [Theory]
+    [InlineData(Stop)]
+    [InlineData(ErrorQuery)]
+    [InlineData(Reboot)]
+    public async Task Reboot_ConnectionEndsOnAnotherThreadAsACommandGoesOut_NothingReachesWhatComesAfter(string command)
+    {
+        // Owner review on #1172: the connection could end between the reboot's connection check
+        // and the send that picks the producer, and a replacement would then get the stream stop,
+        // the first drain query or the reset. The end is reported on another thread at that exact
+        // point; it must not take effect until that send is out, so nothing is sent after it.
+        var device = StreamingDevice();
+        ScriptReboot(device, RebootAcknowledgement);
+        int? endedAt = null;
+        var ending = device.DuringSendOf(command, () =>
+        {
+            device.OnStateChanged(DeviceState.Connected, DeviceState.Lost);
+            endedAt = device.Sent.Count;
+        });
+
+        try
+        {
+            await device.RebootAsync();
+        }
+        catch (DeviceNotConnectedException)
+        {
+            // Not what this test is about: only where the commands went.
+        }
+
+        await ending().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(endedAt is not null, "the connection never ended, so the test proves nothing.");
+        Assert.Empty(device.Sent.Skip(endedAt!.Value));
+    }
+
+    [Fact]
+    public async Task Reboot_ReconnectCompletesBetweenTheLastCheckAndTheTeardown_LeavesTheReplacementConnected()
+    {
+        // Owner review on #1172: a disconnect that had begun on another thread, but not yet
+        // ended the connection, let the reboot pass its last check; that disconnect then built a
+        // replacement before the reboot's teardown got its turn, and the teardown took it down.
+        var device = ConnectedDevice();
+        ScriptReboot(device, RebootAcknowledgement);
+        using var disconnecting = new ManualResetEventSlim();
+        using var replace = new ManualResetEventSlim();
+        var replaced = false;
+        Task? other = null;
+        device.StateChanged += (_, e) =>
+        {
+            if (e.CurrentState != DeviceState.Disconnecting || replaced)
+            {
+                return;
+            }
+
+            // Holds the disconnect, and with it the right to connect, until the reboot is waiting.
+            replaced = true;
+            disconnecting.Set();
+            replace.Wait(TimeSpan.FromSeconds(10));
+            device.Disconnect();
+            device.Connect();
+        };
+        device.DuringExchange = () =>
+        {
+            if (other == null && device.Sent.Contains(Reboot))
+            {
+                other = Task.Run(device.Disconnect);
+                Assert.True(disconnecting.Wait(TimeSpan.FromSeconds(10)), "the other disconnect never began.");
+            }
+        };
+
+        var reboot = Task.Run(() => device.RebootAsync());
+        await Task.Delay(200);
+        replace.Set();
+        await reboot.WaitAsync(TimeSpan.FromSeconds(30));
+        await other!.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.True(device.IsConnected, $"the replacement was torn down; the device is {device.State}.");
+    }
+
+    [Theory]
+    [InlineData("0,\"No error\"", null)]
+    [InlineData("-113,\"Undefined header\"", -113)]
+    public async Task Reboot_AcknowledgedButTheQueryIsAnswered_FailsOnTheAnswerAndStaysConnected(string queueReply, int? code)
+    {
+        // Owner review on #1172: the acknowledgement used to skip the queue's verdict, so a device
+        // that answered the query behind the reboot was reported rebooted and disconnected.
+        var device = ConnectedDevice();
+        ScriptReboot(device, RebootAcknowledgement, queueReply);
+
+        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.RebootAsync());
+
+        Assert.Equal(Reboot, failure.Command);
+        Assert.Equal(code, failure.ErrorCode);
+        Assert.True(device.IsConnected);
+    }
+
+    [Fact]
+    public async Task Reboot_BoardReplacedWhileWaitingForTheAnswer_IsAcceptedAndLeavesTheReplacementAlone()
+    {
+        // An answer that arrives once the connection has changed is not the original board's.
+        var device = ConnectedDevice();
+        ScriptReboot(device, NoError);
+        device.DuringExchange = () =>
+        {
+            if (device.Sent.Contains(Reboot) && device.IsConnected)
+            {
+                device.DuringExchange = null;
+                device.Disconnect();
+                device.Connect();
+            }
+        };
+
+        await device.RebootAsync();
+
+        Assert.True(device.IsConnected);
+    }
+
+    [Fact]
+    public async Task Reboot_DeviceDisconnectedBeforeTheQueryBehindTheReboot_IsAcceptedAndDisconnects()
+    {
+        // Owner review on #1172: the link drop shows up as the device's own connection guard
+        // refusing the query behind the reboot, not as a transport exception.
+        var device = ConnectedDevice();
+        ScriptReboot(device);
+        device.GuardSends = true;
+        device.BeforeSend = command =>
+        {
+            if (command == ErrorQuery && device.Sent.Contains(Reboot) && device.IsConnected)
+            {
+                device.Disconnect();
+            }
+        };
+
+        await device.RebootAsync();
 
         Assert.False(device.IsConnected);
     }
@@ -666,10 +935,14 @@ public class DaqifiStreamingDeviceConfirmationTests
     {
         using var cancellation = new CancellationTokenSource();
         var device = ConnectedDevice();
+        ScriptReboot(device);
         device.DuringExchange = () =>
         {
-            cancellation.Cancel();
-            cancellation.Token.ThrowIfCancellationRequested();
+            if (device.Sent.Contains(Reboot))
+            {
+                cancellation.Cancel();
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
         };
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => device.RebootAsync(cancellation.Token));
@@ -760,6 +1033,14 @@ public class DaqifiStreamingDeviceConfirmationTests
         /// <summary>Runs before a command is recorded as sent.</summary>
         public Action<string>? BeforeSend { get; set; }
 
+        /// <summary>Runs once a command is recorded as sent.</summary>
+        public Action<string>? AfterSend { get; set; }
+
+        /// <summary>
+        /// Refuses a send on a device that is not connected, as the real <see cref="DaqifiDevice.Send{T}"/> does.
+        /// </summary>
+        public bool GuardSends { get; set; }
+
         /// <summary>
         /// Runs <paramref name="action"/> on another thread when the first command containing
         /// <paramref name="text"/> is on its way out, and gives it time to overtake that command.
@@ -790,7 +1071,13 @@ public class DaqifiStreamingDeviceConfirmationTests
             }
 
             BeforeSend?.Invoke(command.Data);
+            if (GuardSends)
+            {
+                EnsureConnected();
+            }
+
             Sent.Add(command.Data);
+            AfterSend?.Invoke(command.Data);
 
             if (command.Data.Contains("StartStreamData", StringComparison.Ordinal))
             {

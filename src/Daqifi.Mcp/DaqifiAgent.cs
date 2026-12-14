@@ -1078,7 +1078,7 @@ public sealed class DaqifiAgent
 
     /// <summary>
     /// Confirms the file is actually on the card before a transfer is attempted, and returns the
-    /// name exactly as the card spells it.
+    /// file's path in the log directory exactly as the card spells it (Core #1174).
     /// </summary>
     /// <remarks>
     /// Asking the firmware for a file that is not there produces no answer at all: the transfer
@@ -1104,7 +1104,9 @@ public sealed class DaqifiAgent
     internal static async Task<string> ResolveFileNameAsync(
         ISdCardOperations sd, string fileName, bool listingIsAuthoritative, CancellationToken cancellationToken)
     {
-        var match = Match(sd.SdCardFiles, fileName);
+        // An ambiguous name in the cached listing is checked against a fresh one too: a file
+        // deleted since may have made it unique.
+        var match = Match(sd.SdCardFiles, fileName, out _);
         if (match is not null)
         {
             return match;
@@ -1127,25 +1129,50 @@ public sealed class DaqifiAgent
             return fileName;
         }
 
-        match = Match(files, fileName);
+        match = Match(files, fileName, out var candidates);
         if (match is not null)
         {
             return match;
         }
 
+        if (candidates.Count > 1)
+        {
+            throw new InvalidOperationException(
+                $"More than one file on the SD card is named '{fileName}'. Pass the path of the one you mean: "
+                + string.Join(", ", candidates.Select(f => f.RelativePath)) + ".");
+        }
+
         var available = files.Count == 0
             ? "The card is empty."
-            : "On the card: " + string.Join(", ", files.Take(20).Select(f => f.FileName))
+            : "On the card: " + string.Join(", ", files.Take(20).Select(f => f.RelativePath))
               + (files.Count > 20 ? $", and {files.Count - 20} more (call list_sd_files for all of them)." : ".");
 
         throw new InvalidOperationException($"There is no file named '{fileName}' on the SD card. {available}");
 
         // Matched without case sensitivity because the card's filesystem is not case-sensitive,
-        // and the name that comes back is the card's own spelling — the firmware is handed what it
-        // put in the listing rather than whatever the caller typed.
-        static string? Match(IReadOnlyList<SdCardFileInfo> files, string fileName) => files
-            .FirstOrDefault(f => string.Equals(f.FileName, fileName, StringComparison.OrdinalIgnoreCase))
-            ?.FileName;
+        // and what comes back is the card's own spelling of the file's path in the log directory —
+        // the firmware is handed what it put in the listing rather than whatever the caller typed.
+        // The path is what reaches a file in a bucket folder (Core #1174), so a caller's bare file
+        // name is taken only when one entry carries it: two buckets can hold the same name.
+        static string? Match(
+            IReadOnlyList<SdCardFileInfo> files, string fileName, out IReadOnlyList<SdCardFileInfo> byName)
+        {
+            byName = Array.Empty<SdCardFileInfo>();
+
+            var byPath = files.FirstOrDefault(
+                f => string.Equals(f.RelativePath, fileName, StringComparison.OrdinalIgnoreCase));
+            if (byPath is not null)
+            {
+                return byPath.RelativePath;
+            }
+
+            byName = files
+                .Where(f => string.Equals(f.FileName, fileName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            // The caller supplied only the leaf. Check the path supplied by the card
+            // before using it in a download or delete command too.
+            return byName.Count == 1 ? RequireFileName(byName[0].RelativePath) : null;
+        }
     }
 
     /// <summary>
@@ -1237,6 +1264,16 @@ public sealed class DaqifiAgent
                   "column(s) were dropped."
                 : null;
 
+            // A reading can name a channel the CSV has no column for, with no change in width,
+            // so the dropped-column check above cannot see it (#1122).
+            if (source.UnmappedAnalogValueCount > 0)
+            {
+                var unmapped =
+                    $"The CSV is incomplete: {source.UnmappedAnalogValueCount} analog value(s) in '{deviceFileName}' are of a " +
+                    "channel the CSV has no column for, and were left out. The raw file at the returned path holds the complete recording.";
+                warning = warning is null ? unmapped : $"{warning} {unmapped}";
+            }
+
             return (csvPath, source.RowCount, source.SampleCount, warning);
         }
     }
@@ -1278,9 +1315,8 @@ public sealed class DaqifiAgent
     /// full of newlines with "there is no file called &lt;several lines of garbage&gt;" instead of
     /// the plain "that is not a valid file name" the caller can act on.
     /// <para>
-    /// Path separators are refused for the same reason. The card is a flat list — the firmware has
-    /// no notion of a directory — so <c>logs/old.bin</c> can only ever be a caller that assumed one,
-    /// and saying that is more use than the listing pre-flight's "there is no file named ...".
+    /// The firmware opens a bucket file by its forward-slash path relative to the log directory.
+    /// Check that format on every host without normalizing the path into a different file.
     /// </para>
     /// </remarks>
     private static string RequireFileName(string? fileName)
@@ -1301,14 +1337,15 @@ public sealed class DaqifiAgent
                     + "(including newlines and tabs) are not allowed. Call list_sd_files and pass a "
                     + "name exactly as it is listed.");
             }
+        }
 
-            if (c is '/' or '\\')
-            {
-                throw new InvalidOperationException(
-                    $"'{trimmed}' is not a valid SD file name: the card is a flat list with no "
-                    + "folders, so a name cannot contain '/' or '\\'. Call list_sd_files and pass a "
-                    + "name exactly as it is listed.");
-            }
+        // Split preserves empty segments, including leading and trailing slashes.
+        if (trimmed.Contains('\\') || trimmed.Contains(":/", StringComparison.Ordinal) ||
+            trimmed.Split('/').Any(segment => segment.Trim() is "" or "." or ".."))
+        {
+            throw new InvalidOperationException(
+                "That is not a valid SD file name. Pass a relative path from list_sd_files, "
+                + "using forward slashes and no drive, empty, '.' or '..' segments.");
         }
 
         return trimmed;

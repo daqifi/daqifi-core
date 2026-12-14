@@ -231,7 +231,7 @@ public static class DaqifiTools
     public static Task<SdDownloadReport> DownloadSdFile(
         DaqifiAgent agent,
         [Description("The deviceId to download from.")] string deviceId,
-        [Description("The on-card file name as list_sd_files reports it. A name that is not on the card is rejected.")] string fileName,
+        [Description("The file's path as list_sd_files reports it (its fileName also works when no other folder holds the same name). A name that is not on the card is rejected.")] string fileName,
         [Description("Also parse the download and write a CSV (default true). If the parse fails, the download still succeeds and csvError explains why.")] bool exportCsv = true,
         CancellationToken cancellationToken = default)
         => GuardAsync(() => agent.DownloadSdFileAsync(deviceId, fileName, exportCsv, cancellationToken));
@@ -241,7 +241,7 @@ public static class DaqifiTools
     public static Task<SdDeleteResult> DeleteSdFile(
         DaqifiAgent agent,
         [Description("The deviceId to delete from.")] string deviceId,
-        [Description("The on-card file name, exactly as list_sd_files reports it. A name that is not on the card is rejected rather than reported as deleted.")] string fileName,
+        [Description("The file's path, exactly as list_sd_files reports it (its fileName also works when no other folder holds the same name). A name that is not on the card is rejected rather than reported as deleted.")] string fileName,
         CancellationToken cancellationToken = default)
         => GuardAsync(() => agent.DeleteSdFileAsync(deviceId, fileName, cancellationToken));
 

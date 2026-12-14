@@ -279,7 +279,7 @@ public class WincFlashCommandLineTests
     [Fact]
     public void ATemplateWithoutTheFirmwarePlaceholder_SubstitutesOnlyThePort()
     {
-        // The default template. The WINC script finds its own firmware in its working directory.
+        // The pre-#1113 default template. The WINC script finds its own firmware in its working directory.
         var command = WincFlashCommandLine.Build(
             PlainToolPath,
             "/p {port} /d WINC1500 /k /e /i aio /w",
@@ -304,6 +304,65 @@ public class WincFlashCommandLineTests
 
         Assert.Equal(
             Q(@"/d /s /v:off /c ''C:\tools\winc\winc_flash_tool.cmd' /p 'COM 42' /also 'COM 42''"),
+            command.Arguments);
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // The version placeholder (issue #1113)
+    // -------------------------------------------------------------------------------------------
+
+    private const string DefaultTemplate = "/p {port} /d WINC1500 /v {version} /k /e /i aio /w";
+
+    [Theory]
+    [InlineData(true, "19.7.7", @"/d /s /v:off /c ''C:\tools\winc\winc_flash_tool.cmd' /p COM7 /d WINC1500 /v 19.7.7 /k /e /i aio /w'")]
+    [InlineData(false, "19.7.7", "/p COM7 /d WINC1500 /v 19.7.7 /k /e /i aio /w")]
+    // A version with a space is one token, quoted by the same rules as the port.
+    [InlineData(true, "19.7 rc1", @"/d /s /v:off /c ''C:\tools\winc\winc_flash_tool.cmd' /p COM7 /d WINC1500 /v '19.7 rc1' /k /e /i aio /w'")]
+    [InlineData(false, "19.7 rc1", "/p COM7 /d WINC1500 /v '19.7 rc1' /k /e /i aio /w")]
+    // No version still yields a well-formed line; the service refuses that case before it gets here.
+    [InlineData(false, null, "/p COM7 /d WINC1500 /v '' /k /e /i aio /w")]
+    public void TheVersionPlaceholder_IsFilledAndQuotedLikeThePort(bool throughWindowsShell, string? version, string expected)
+    {
+        var command = WincFlashCommandLine.Build(
+            PlainToolPath,
+            DefaultTemplate,
+            "COM7",
+            FirmwarePath,
+            throughWindowsShell,
+            version);
+
+        Assert.Equal(Q(expected), command.Arguments);
+    }
+
+    [Fact]
+    public void ThroughCmd_RefusesAVersionItCannotEncode()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => WincFlashCommandLine.Build(
+            PlainToolPath,
+            DefaultTemplate,
+            "COM7",
+            FirmwarePath,
+            throughWindowsShell: true,
+            version: "19.%PATH%"));
+
+        Assert.Contains("firmware version", error.Message, StringComparison.Ordinal);
+        Assert.Contains("a percent sign", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ATemplateWithoutTheVersionPlaceholder_IgnoresTheVersion()
+    {
+        // A version the template does not use is not read, so it cannot be refused either.
+        var command = WincFlashCommandLine.Build(
+            PlainToolPath,
+            Template,
+            "COM7",
+            FirmwarePath,
+            throughWindowsShell: true,
+            version: "19.%PATH%");
+
+        Assert.Equal(
+            Q(@"/d /s /v:off /c ''C:\tools\winc\winc_flash_tool.cmd' /p COM7 /w'"),
             command.Arguments);
     }
 }

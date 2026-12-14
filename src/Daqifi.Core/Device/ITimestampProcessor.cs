@@ -53,8 +53,9 @@ public interface ITimestampProcessor
 
     /// <summary>
     /// Processes a device timestamp and returns the calculated system timestamp.
-    /// Handles uint32 rollover detection with a 10-second sanity check to avoid
-    /// false positive rollover detection.
+    /// Handles uint32 rollover: when the counter value is lower than the previous one, the
+    /// implementation decides whether it is a forward step across the wrap or a frame that
+    /// arrived out of order (see <see cref="TimestampProcessor"/>).
     /// </summary>
     /// <param name="deviceId">Unique identifier for the device (e.g., serial number).</param>
     /// <param name="deviceTimestamp">The raw device timestamp in clock cycles (uint32).</param>

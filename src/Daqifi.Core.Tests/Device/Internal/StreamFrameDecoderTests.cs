@@ -3,6 +3,7 @@ using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Internal;
 using Google.Protobuf;
+using Microsoft.Extensions.Time.Testing;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -83,6 +84,90 @@ public class StreamFrameDecoderTests
         Assert.Null(ai0.ActiveSample);
         Assert.Null(ai1.ActiveSample);
         Assert.Null(di0.ActiveSample);
+    }
+
+    [Theory]
+    [InlineData(250, 2, 2503)]
+    [InlineData(1000, 4, 30016)]
+    public void MixedStart_FirstFrameWithoutAnalog_IsCountedAndWithheld(int rate, int width, int fullFrames)
+    {
+        // Reconstruct #1175's Nq1 runs: DIO0 alone, then one sample per input per trigger.
+        const uint clock = 42_000_000;
+        uint period = clock / (uint)rate;
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        var analog = new List<List<IDataSample>>();
+        for (var i = 0; i < width; i++)
+        {
+            analog.Add(Collect(host.AddAnalog(i, enabled: true)));
+        }
+        var digital = Collect(host.AddDigital(0, enabled: true));
+        var decoder = new StreamFrameDecoder(host);
+        var discards = new List<StreamFrameDiscardedEventArgs>();
+        host.OnDiscard = discards.Add;
+        decoder.BeginSession(clock, rate);
+
+        var warmup = new DaqifiOutMessage { MsgTimeStamp = period, DigitalData = ByteString.CopyFrom(1, 0) };
+        decoder.ProcessFrame(warmup);
+
+        Assert.Equal(new[] { "discard" }, host.Calls);
+        var discard = Assert.Single(discards);
+        Assert.Equal(StreamFrameDiscardReason.PartialAnalogFrame, discard.Reason);
+        Assert.Equal(period, discard.DeviceTimestamp);
+        Assert.Equal(0, discard.AnalogValueCount);
+        Assert.Equal(width, discard.EnabledAnalogChannelCount);
+        Assert.Empty(digital);
+        Assert.Empty(host.Decoded);
+
+        var counts = new int[width];
+        for (uint i = 1; i <= fullFrames; i++)
+        {
+            var frame = RawCountFrame((i + 1) * period, counts);
+            frame.DigitalData = ByteString.CopyFrom(0, 0);
+            decoder.ProcessFrame(frame);
+        }
+
+        Assert.Equal(1, decoder.DiscardedStreamFrameCount);
+        Assert.Equal(fullFrames + 1, decoder.AdmittedStreamFrameCount);
+        Assert.Equal(fullFrames, host.Decoded.Count);
+        Assert.Equal(fullFrames, digital.Count);
+        Assert.Equal(2 * period, digital[0].DeviceTimestamp);
+        Assert.Equal(0, digital[0].Value);
+        var times = digital.ConvertAll(sample => sample.DeviceTimestamp);
+        Assert.All(analog, samples => Assert.Equal(times, samples.ConvertAll(sample => sample.DeviceTimestamp)));
+        Assert.Null(host.LastGap);
+    }
+
+    [Theory]
+    [InlineData(true, false)]  // Full first trigger, followed by a digital-only trigger.
+    [InlineData(false, true)]  // Independent digital event, even before the first analog trigger.
+    [InlineData(false, false)] // Only the first unmarked digital-only trigger is ambiguous.
+    public void MixedStart_PreservesDigitalEventsAndSubsequentDigitalOnlyFrames(bool fullFirst, bool independent)
+    {
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        host.AddAnalog(0, enabled: true);
+        var digital = Collect(host.AddDigital(0, enabled: true));
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+
+        var first = new DaqifiOutMessage { MsgTimeStamp = 100, DigitalData = ByteString.CopyFrom(1) };
+        if (fullFirst)
+        {
+            first.AnalogInData.Add(150);
+        }
+        if (independent)
+        {
+            first.DigitalDataTs.Add(17);
+        }
+        decoder.ProcessFrame(first);
+        decoder.ProcessFrame(new DaqifiOutMessage { MsgTimeStamp = 200, DigitalData = ByteString.CopyFrom(0) });
+        var combined = RawCountFrame(300, 150);
+        combined.DigitalData = ByteString.CopyFrom(1);
+        decoder.ProcessFrame(combined);
+
+        var expected = fullFirst || independent ? new uint[] { 100, 200, 300 } : new uint[] { 200, 300 };
+        Assert.Equal(expected, digital.ConvertAll(sample => sample.DeviceTimestamp!.Value));
+        Assert.Equal(expected, host.Decoded.ConvertAll(frame => frame.DeviceTimestamp));
+        Assert.Equal(3 - expected.Length, decoder.DiscardedStreamFrameCount);
     }
 
     [Fact]
@@ -382,6 +467,199 @@ public class StreamFrameDecoderTests
 
     #endregion
 
+    // #1186. Two USB reader holds produced valid protobuf with what looks like another
+    // packet header halfway through the packed ADC values. These are the parser inputs.
+    [Theory]
+    [InlineData("1808A4D3E5D40D1210001808F4BB97D60D1210001600000000", 3_667_487_140u, 1_835_200_250)]
+    [InlineData("1808AFB0D28A0E121000180897CBE58B0E1210001800000000", 3_780_417_583u, -1_891_414_732)]
+    public void CorruptAnalog_CapturedNyquistFrameNeverReachesEitherConsumer_AndTheNextGoodFrameRecovers(
+        string packet, uint timestamp, int impossibleCount)
+    {
+        using var bytes = new MemoryStream(Convert.FromHexString(packet));
+        var damaged = DaqifiOutMessage.Parser.ParseDelimitedFrom(bytes);
+        Assert.Equal(timestamp, damaged.MsgTimeStamp);
+        Assert.Equal(12, damaged.AnalogInData.Count);
+        Assert.Equal(impossibleCount, damaged.AnalogInData[3]);
+
+        var (host, channels) = MaskedAnalogHost(Enumerable.Range(0, 16).ToArray());
+        host.UpdateMetadata(m => m.WithStatus(new DaqifiOutMessage { DevicePn = "Nq1", AnalogInRes = 4096 }));
+        host.HasStreamFrameDecodedSubscribers = true;
+        StreamFrameDiscardedEventArgs? discarded = null;
+        host.OnDiscard = e => discarded = e;
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(10_000_000, 3518);
+        var protocol = new ProtobufProtocolHandler(streamMessageHandler: decoder.ProcessFrame);
+
+        const uint period = 2842;
+        for (uint i = 12; i > 0; i--)
+        {
+            protocol.Handle(RawCountFrame(damaged.MsgTimeStamp - i * period, new int[16]));
+        }
+        var before = channels[0].ActiveSample!;
+        host.Calls.Clear();
+        host.Decoded.Clear();
+
+        protocol.Handle(damaged);
+
+        Assert.Equal(new[] { "discard" }, host.Calls);
+        Assert.Empty(host.Decoded);
+        Assert.Equal(1, decoder.DiscardedStreamFrameCount);
+        Assert.NotNull(discarded);
+        Assert.Equal(StreamFrameDiscardReason.InvalidAnalogData, discarded.Reason);
+        Assert.Equal(damaged.MsgTimeStamp, discarded.DeviceTimestamp);
+        Assert.Equal(12, discarded.AnalogValueCount);
+        Assert.Equal(16, discarded.EnabledAnalogChannelCount);
+        Assert.All(channels, c => Assert.Equal(before.DeviceTimestamp, c.ActiveSample!.DeviceTimestamp));
+
+        var next = damaged.MsgTimeStamp + 824_428;
+        protocol.Handle(RawCountFrame(next, Enumerable.Repeat(12, 16).ToArray()));
+
+        Assert.Equal(next, host.LastGap!.DeviceTimestamp);
+        Assert.Equal((period + 824_428) / 10_000_000.0, host.LastGap.SecondsSincePreviousMessage, 7);
+        var decoded = Assert.Single(host.Decoded);
+        Assert.Equal(next, decoded.DeviceTimestamp);
+        Assert.Equal(16, decoded.Samples.Count);
+        Assert.Equal(period + 824_428, (decoded.Timestamp - before.Timestamp).Ticks);
+        Assert.All(channels, c => Assert.Equal(12, c.ActiveSample!.RawValue));
+    }
+
+    [Fact]
+    public void CorruptAnalog_ZeroTimestampFragmentFromTheSameCaptureIsNotAStreamFrame()
+    {
+        using var bytes = new MemoryStream(Convert.FromHexString("08B08F98C50D121000"));
+        var fragment = DaqifiOutMessage.Parser.ParseDelimitedFrom(bytes);
+        Assert.Equal(0u, fragment.MsgTimeStamp);
+        Assert.Single(fragment.AnalogInData);
+        Assert.Equal(ProtobufMessageType.Unknown, ProtobufProtocolHandler.DetectMessageType(fragment));
+    }
+
+    [Theory]
+    [InlineData(DeviceType.Nyquist1, 0, 4095, -88671)]
+    [InlineData(DeviceType.Nyquist1, 0, 4095, 4096)]
+    [InlineData(DeviceType.Nyquist3, -131072, 262143, -131073)]
+    [InlineData(DeviceType.Nyquist3, -88671, 131071, 262144)]
+    [InlineData(DeviceType.Nyquist2, -8388608, 16777215, int.MinValue)]
+    [InlineData(DeviceType.Unknown, -8388608, 16777215, int.MaxValue)]
+    public void CorruptAnalog_UsesTheWireCodeSpaceBeforeAnyScaling(
+        DeviceType board, int minimum, int maximum, int invalid)
+    {
+        var host = new FakeHost { IsStreaming = true };
+        host.UpdateMetadata(m => m with { DeviceType = board });
+        var ai = host.AddAnalog(7, enabled: true);
+        ai.Scaling = new ChannelScaling(gain: 10000, unit: "PSI");
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, 1);
+        decoder.ProcessFrame(RawCountFrame(1000, minimum));
+        Assert.Equal(minimum, ai.ActiveSample!.RawValue);
+        decoder.ProcessFrame(RawCountFrame(2000, maximum));
+        var before = ai.ActiveSample!;
+        Assert.Equal(maximum, before.RawValue);
+        Assert.Equal(ai.GetScaledValue(maximum) * 10000, before.ScaledValue);
+
+        decoder.ProcessFrame(RawCountFrame(3000, invalid));
+
+        Assert.Equal(1, decoder.DiscardedStreamFrameCount);
+        Assert.Same(before, ai.ActiveSample);
+        decoder.ProcessFrame(AnalogFrame(4000, -1.25f));
+        Assert.Equal(-1.25, ai.ActiveSample!.Value);
+    }
+
+    [Fact]
+    public void CorruptAnalog_WithholdsWholeListButKeepsDigitalDataWithoutMutatingTheInput()
+    {
+        var (host, channels) = MaskedAnalogHost(Enumerable.Range(0, 16).ToArray());
+        host.UpdateMetadata(m => m with { DeviceType = DeviceType.Nyquist1 });
+        host.HasStreamFrameDecodedSubscribers = true;
+        var digital = host.AddDigital(1, enabled: true);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, 1);
+        decoder.ProcessFrame(RawCountFrame(1000, new int[16]));
+        host.Decoded.Clear();
+        host.Calls.Clear();
+
+        // The 14-of-16 shape of the first report. At 5 V / 4096 the inferred count
+        // -88671 would put -108.240966796875 V on AI10. That is a plausible AD7609
+        // count but not one that the Nyquist 1's MC12b can produce.
+        var frame = RawCountFrame(2000, 0, 11, 0, 0, 0, 0, 8, 0, 0, 8, -88671, 9, 8, 0);
+        frame.AnalogInDataTs.Add(42);
+        frame.DigitalData = ByteString.CopyFrom(2);
+        frame.DigitalDataTs.Add(17);
+        var original = frame.Clone();
+        decoder.ProcessFrame(frame);
+
+        Assert.Equal(new[] { "discard", "raw", "decoded" }, host.Calls);
+        Assert.Equal(original, frame);
+        var raw = host.LastRaw!;
+        Assert.Empty(raw.AnalogInData);
+        Assert.Empty(raw.AnalogInDataTs);
+        Assert.Equal(frame.MsgTimeStamp, raw.MsgTimeStamp);
+        Assert.Equal(frame.DigitalData, raw.DigitalData);
+        Assert.Equal(frame.DigitalDataTs, raw.DigitalDataTs);
+        Assert.All(channels, c => Assert.Equal(1000u, c.ActiveSample!.DeviceTimestamp));
+        var only = Assert.Single(Assert.Single(host.Decoded).Samples);
+        Assert.Same(digital, only.Channel);
+        Assert.Equal(1.0, only.Sample.Value);
+        Assert.Equal(2000u, only.Sample.DeviceTimestamp);
+    }
+
+    [Fact]
+    public void CorruptAnalog_ShortLeadingFrameStillWithholdsDigitalDuringWarmup()
+    {
+        // #1093 takes precedence while waiting for a full-width analog frame.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        host.AddAnalog(0, enabled: true);
+        host.AddAnalog(1, enabled: true);
+        var digital = host.AddDigital(0, enabled: true);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, 1);
+        var frame = RawCountFrame(1000, int.MaxValue);
+        frame.DigitalData = ByteString.CopyFrom(1);
+
+        decoder.ProcessFrame(frame);
+
+        Assert.Equal(new[] { "discard" }, host.Calls);
+        Assert.Null(digital.ActiveSample);
+        Assert.Equal(1, decoder.DiscardedStreamFrameCount);
+    }
+
+    [Fact]
+    public void CorruptAnalog_RestartFromTheDiscardHandlerDoesNotLeakDigitalDataToTheNextRun()
+    {
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        host.AddAnalog(0, enabled: true);
+        var digital = host.AddDigital(0, enabled: true);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, 1);
+        host.OnDiscard = _ => decoder.BeginSession(TicksPerSecond, 1);
+        var frame = RawCountFrame(1000, int.MaxValue);
+        frame.DigitalData = ByteString.CopyFrom(1);
+
+        decoder.ProcessFrame(frame);
+
+        Assert.Equal(new[] { "discard" }, host.Calls);
+        Assert.Null(digital.ActiveSample);
+        Assert.Equal(0, decoder.DiscardedStreamFrameCount);
+    }
+
+    [Fact]
+    public void CorruptAnalog_StillAcceptsShortRawFramesAndChannelMaskChanges()
+    {
+        var (host, channels) = MaskedAnalogHost([0, 3, 10]);
+        host.UpdateMetadata(m => m with { DeviceType = DeviceType.Nyquist1 });
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, 1);
+        decoder.ProcessFrame(RawCountFrame(1000, 1, 2, 3));
+        decoder.ProcessFrame(RawCountFrame(2000, 4, 5));
+        Assert.Equal(4, channels[0].ActiveSample!.RawValue);
+        Assert.Equal(5, channels[3].ActiveSample!.RawValue);
+        Assert.Equal(3, channels[10].ActiveSample!.RawValue);
+
+        channels[3].IsEnabled = false;
+        decoder.ProcessFrame(RawCountFrame(3000, 6, 7));
+        Assert.Equal(7, channels[10].ActiveSample!.RawValue);
+        Assert.Equal(0, decoder.DiscardedStreamFrameCount);
+    }
+
     #region Gap detection
 
     [Fact]
@@ -402,6 +680,123 @@ public class StreamFrameDecoderTests
 
         Assert.NotNull(host.LastGap);
         Assert.Equal(16_000u, host.LastGap!.DeviceTimestamp);
+    }
+
+    [Theory]
+    [InlineData(15.0)]
+    [InlineData(70.0)]
+    public void GapDetected_IsRaised_ForARealGapAcrossTheCounterWrap_At42MHz(double gapSeconds)
+    {
+        // Issue #1090: at 42 MHz the counter wraps every 102.26 s. A real stall across the wrap
+        // used to read as a step back of a period minus the stall, so no gap was raised and every
+        // later sample was stamped a full period early. 70 s is more than half a period, so that
+        // case also proves that the decoder gives the processor the host clock.
+        const uint ticksPerMillisecond = 42_000;
+        var host = new FakeHost { IsStreaming = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var clock = new FakeTimeProvider();
+        var decoder = new StreamFrameDecoder(host, clock);
+        decoder.BeginSession(42_000_000, streamingFrequencyHz: 1000);
+
+        var ts = uint.MaxValue - 20 * ticksPerMillisecond;
+        for (var i = 0; i < 10; i++)
+        {
+            ts += ticksPerMillisecond;
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+            decoder.ProcessFrame(AnalogFrame(ts, 1f));
+        }
+        Assert.Null(host.LastGap);
+        var beforeGap = ai0.ActiveSample!.Timestamp;
+
+        ts = unchecked(ts + (uint)(gapSeconds * 1000) * ticksPerMillisecond);
+        clock.Advance(TimeSpan.FromSeconds(gapSeconds));
+        decoder.ProcessFrame(AnalogFrame(ts, 1f));
+
+        Assert.True(ts < 20 * ticksPerMillisecond + (uint)(gapSeconds * 1000) * ticksPerMillisecond,
+            "The gap must cross the counter wrap.");
+        Assert.NotNull(host.LastGap);
+        Assert.Equal(ts, host.LastGap!.DeviceTimestamp);
+        Assert.InRange(host.LastGap.SecondsSincePreviousMessage, gapSeconds - 0.001, gapSeconds + 0.001);
+        Assert.InRange(
+            (ai0.ActiveSample!.Timestamp - beforeGap).TotalSeconds, gapSeconds - 0.001, gapSeconds + 0.001);
+    }
+
+    [Theory]
+    [InlineData(4_014_321_321u, "1808D3FA0E1210001600000000100000100000000000001808")] // captured on USB
+    [InlineData(3_661_123_120u, "18089DD20D12100018000000001000000E0000000000001808")] // original #1187, reconstructed
+    public void WireFrame_MissingTwoCounterBytes_DoesNotInsertAnExtraCounterPeriod(uint before, string hex)
+    {
+        // #1187: the reader stalls, then receives a burst. The torn frame's declared length
+        // covers the first two bytes of the next frame. Google.Protobuf accepts its full row
+        // of 16 valid readings and quietly treats the extra varint as an unknown field.
+        const uint period = 11_940;
+        var (host, channels) = MaskedAnalogHost(Enumerable.Range(0, 16).ToArray());
+        var clock = new FakeTimeProvider();
+        var decoder = new StreamFrameDecoder(host, clock);
+        decoder.BeginSession(42_000_000, streamingFrequencyHz: 3518);
+        var samples = Collect(channels[0]);
+        int[] row = new int[16];
+        decoder.ProcessFrame(RawCountFrame(before - period, row));
+        decoder.ProcessFrame(RawCountFrame(before, row));
+        clock.Advance(TimeSpan.FromSeconds(20));
+
+        var torn = Convert.FromHexString(hex);
+        var after = before + 84 * period;
+        using var burst = new MemoryStream();
+        burst.Write(torn.AsSpan(0, torn.Length - 2));
+        RawCountFrame(after, row).WriteDelimitedTo(burst);
+        RawCountFrame(after + period, row).WriteDelimitedTo(burst);
+        var data = burst.ToArray();
+        Assert.Equal(torn, data[..torn.Length]);
+        var parser = new DeviceWireParser();
+        var frames = parser.ParseMessages(data, out var consumed);
+        foreach (var parsed in frames)
+        {
+            if (parsed.Data.Frame is { } good)
+            {
+                decoder.ProcessFrame(good);
+            }
+        }
+
+        Assert.Equal(data.Length, consumed);
+        Assert.Equal(new uint?[] { before - period, before, after, after + period }, samples.Select(s => s.DeviceTimestamp));
+        Assert.Equal(after, host.LastGap!.DeviceTimestamp);
+        Assert.Equal(84 * period / 42_000_000d, host.LastGap.SecondsSincePreviousMessage, 7);
+        Assert.InRange((samples[^1].Timestamp - samples[1].Timestamp).TotalSeconds, 0.02416, 0.02417);
+    }
+
+    [Theory]
+    [InlineData(1, 15, 0)] // a real wrap delivered in one burst
+    [InlineData(1000, 15, 15)]
+    [InlineData(1, 70, 70)] // more than half a 42 MHz counter period
+    [InlineData(1000, -1, 0)] // an out-of-order frame
+    public void WireFrame_TheSameSmallCounterInAnIntactFrame_KeepsItsTiming(
+        int rateHz, int stepSeconds, int hostSeconds)
+    {
+        const uint counter = 245_075;
+        const uint frequency = 42_000_000;
+        var before = unchecked(counter - (uint)(stepSeconds * frequency));
+        var (host, channels) = MaskedAnalogHost(Enumerable.Range(0, 16).ToArray());
+        var clock = new FakeTimeProvider();
+        var decoder = new StreamFrameDecoder(host, clock);
+        decoder.BeginSession(frequency, rateHz);
+        int[] row = new int[16];
+        decoder.ProcessFrame(RawCountFrame(before - frequency / (uint)rateHz, row));
+        decoder.ProcessFrame(RawCountFrame(before, row));
+        var previous = channels[0].ActiveSample!.Timestamp;
+        clock.Advance(TimeSpan.FromSeconds(hostSeconds));
+
+        using var buffer = new MemoryStream();
+        RawCountFrame(counter, row).WriteDelimitedTo(buffer);
+        var data = buffer.ToArray();
+        var message = Assert.Single(new DeviceWireParser().ParseMessages(data, out var consumed));
+        Assert.Equal(data.Length, consumed);
+        decoder.ProcessFrame(message.Data.Frame!);
+
+        var sample = channels[0].ActiveSample!;
+        Assert.Equal(counter, sample.DeviceTimestamp);
+        Assert.Equal(stepSeconds, (sample.Timestamp - previous).TotalSeconds, 5);
+        Assert.Equal(stepSeconds > 0, host.LastGap is not null);
     }
 
     [Fact]
@@ -1046,6 +1441,339 @@ public class StreamFrameDecoderTests
 
     #endregion
 
+    #region Frame decoded (#1107)
+
+    [Fact]
+    public void FrameDecoded_IsRaisedOnce_AfterEverySampleOfTheFrame()
+    {
+        // The acceptance case of #1107: three analog values and a digital port. The event comes once,
+        // after the three analog SampleReceived events and the digital ones, and carries exactly the
+        // samples those events carried, in the same order.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var ai1 = host.AddAnalog(1, enabled: true);
+        var ai2 = host.AddAnalog(2, enabled: true);
+        var di0 = host.AddDigital(0, enabled: true);
+        var di1 = host.AddDigital(1, enabled: true);
+        var received = new List<(IChannel Channel, IDataSample Sample)>();
+        foreach (var channel in new IChannel[] { ai0, ai1, ai2, di0, di1 })
+        {
+            channel.SampleReceived += (_, e) =>
+            {
+                host.Calls.Add("sample");
+                received.Add((e.Channel, e.Sample));
+            };
+        }
+
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+
+        var frame = FullAnalogFrame(1000, 1f, 2f, 3f);
+        frame.DigitalData = ByteString.CopyFrom(0x02);
+        decoder.ProcessFrame(frame);
+
+        Assert.Equal(new[] { "raw", "sample", "sample", "sample", "sample", "sample", "decoded" }, host.Calls);
+        var decoded = Assert.Single(host.Decoded);
+        Assert.Equal(new IChannel[] { ai0, ai1, ai2, di0, di1 }, decoded.Samples.Select(s => s.Channel));
+        Assert.Equal(received.Select(r => r.Sample), decoded.Samples.Select(s => s.Sample));
+        Assert.Equal(new[] { 1.0, 2.0, 3.0, 0.0, 1.0 }, decoded.Samples.Select(s => s.Sample.Value));
+        Assert.Equal(1000u, decoded.DeviceTimestamp);
+        Assert.All(decoded.Samples, s => Assert.Equal(decoded.Timestamp, s.Sample.Timestamp));
+    }
+
+    [Fact]
+    public void FrameDecoded_CarriesTheHealthTheDeviceKnows()
+    {
+        // Stream frames carry no health, so the event reports the device's last reading.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        host.AddAnalog(0, enabled: true);
+        var health = new DeviceHealth { BatteryPercent = 87, PowerStatus = 3, DeviceStatus = 5 };
+        host.UpdateMetadata(metadata => metadata with { Health = health });
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+
+        Assert.Same(health, Assert.Single(host.Decoded).Health);
+    }
+
+    [Fact]
+    public void FrameDecoded_SamplesCannotBeChangedByASubscriber()
+    {
+        // Every subscriber gets the same list; one must not be able to change what the next sees.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        host.AddAnalog(0, enabled: true);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+
+        var samples = Assert.Single(host.Decoded).Samples;
+        Assert.False(samples is ICollection<LiveSample> { IsReadOnly: false });
+    }
+
+    [Fact]
+    public void FrameDecoded_WithNoSubscriber_IsNotRaised()
+    {
+        var host = new FakeHost { IsStreaming = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+
+        decoder.ProcessFrame(AnalogFrame(1000, 4f));
+
+        Assert.Equal(new[] { "raw" }, host.Calls);
+        Assert.Equal(4.0, ai0.ActiveSample!.Value);
+    }
+
+    [Fact]
+    public void FrameDecoded_ForAFrameNoEnabledChannelHasAValueIn_IsRaisedWithNoSamples()
+    {
+        // Still a frame Core decoded: a consumer counting frames must see it.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        host.AddAnalog(0, enabled: false);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+
+        Assert.Empty(Assert.Single(host.Decoded).Samples);
+    }
+
+    [Fact]
+    public void FrameDecoded_IsNotRaised_ForTheWarmupFrame()
+    {
+        // The warmup frame yields no samples (#351, #1093), so it is not a decoded frame.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        host.AddAnalog(0, enabled: true);
+        host.AddAnalog(1, enabled: true);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+
+        decoder.ProcessFrame(AnalogFrame(1000, 9f)); // one value for two enabled analog channels
+        decoder.ProcessFrame(FullAnalogFrame(2000, 1f, 2f));
+
+        Assert.Equal(new[] { "discard", "raw", "decoded" }, host.Calls);
+        Assert.Equal(2000u, Assert.Single(host.Decoded).DeviceTimestamp);
+    }
+
+    [Fact]
+    public void FrameDecoded_IsNotRaised_WhenTheDecodeFails_ButIsForTheNextFrame()
+    {
+        // Not every sample of a frame whose decode threw was published, so it is not reported.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        var channel = host.AddAnalog(0, enabled: true);
+        var thrower = AttachThrowingSubscriber(channel);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+        thrower.Error = null;
+        decoder.ProcessFrame(AnalogFrame(2000, 7f));
+
+        Assert.Equal(new[] { "raw", "decode-failure", "raw", "decoded" }, host.Calls);
+        Assert.Equal(2000u, Assert.Single(host.Decoded).DeviceTimestamp);
+    }
+
+    [Fact]
+    public void ReleasedPair_StopFromTheFirstFramesCallback_SecondFrameIsNotDecoded()
+    {
+        // On firmware that latches a frame across sessions the first session's first frame is held
+        // and released together with the next one. A subscriber that stops streaming from the first
+        // frame's callback must not see the second one decoded after its stop returned.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        host.UpdateMetadata(metadata => metadata with { FirmwareVersion = LatchingFirmware });
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var samples = Collect(ai0);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10); // 100-tick sample period
+        host.OnDecoded = _ =>
+        {
+            host.OnDecoded = null;
+            host.IsStreaming = false;
+        };
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f)); // held
+        decoder.ProcessFrame(AnalogFrame(1100, 2f)); // releases both
+
+        Assert.Equal(new[] { "raw", "decoded", "raw" }, host.Calls);
+        Assert.Equal(new[] { 1000u }, samples.ConvertAll(sample => sample.DeviceTimestamp!.Value));
+        Assert.Equal(1000u, Assert.Single(host.Decoded).DeviceTimestamp);
+    }
+
+    [Fact]
+    public void ReleasedPair_RestartFromTheFirstFramesCallback_SecondFrameIsWithheldFromTheNewSession()
+    {
+        // A subscriber that stops and starts a new acquisition from the first frame's callback must
+        // not get the old acquisition's second frame as the new one's first reading.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        host.UpdateMetadata(metadata => metadata with { FirmwareVersion = LatchingFirmware });
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var samples = Collect(ai0);
+        var discards = new List<StreamFrameDiscardedEventArgs>();
+        host.OnDiscard = discards.Add;
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+        host.OnDecoded = _ =>
+        {
+            host.OnDecoded = null;
+            decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+        };
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+        decoder.ProcessFrame(AnalogFrame(1100, 2f));
+
+        Assert.Equal(new[] { "raw", "decoded", "discard" }, host.Calls);
+        Assert.Equal(new[] { 1000u }, samples.ConvertAll(sample => sample.DeviceTimestamp!.Value));
+        var discard = Assert.Single(discards);
+        Assert.Equal(StreamFrameDiscardReason.StaleLeftoverFrame, discard.Reason);
+        Assert.Equal(1100u, discard.DeviceTimestamp);
+        Assert.Equal(1, decoder.DiscardedStreamFrameCount);
+    }
+
+    [Fact]
+    public void ReleasedPair_StopFromASampleHandlerOfTheFirstFrame_SecondFrameIsNotDecoded()
+    {
+        // The same boundary through the per-channel event, which needs no frame subscriber at all.
+        var host = new FakeHost { IsStreaming = true };
+        host.UpdateMetadata(metadata => metadata with { FirmwareVersion = LatchingFirmware });
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var samples = Collect(ai0);
+        ai0.SampleReceived += (_, _) => host.IsStreaming = false;
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+        decoder.ProcessFrame(AnalogFrame(1100, 2f));
+
+        Assert.Equal(new[] { "raw", "raw" }, host.Calls);
+        Assert.Equal(new[] { 1000u }, samples.ConvertAll(sample => sample.DeviceTimestamp!.Value));
+    }
+
+    [Fact]
+    public void ReleasedPair_WithNoSessionChange_DeliversBothFrames()
+    {
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        host.UpdateMetadata(metadata => metadata with { FirmwareVersion = LatchingFirmware });
+        host.AddAnalog(0, enabled: true);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+        decoder.ProcessFrame(AnalogFrame(1100, 2f));
+
+        Assert.Equal(new[] { "raw", "decoded", "raw", "decoded" }, host.Calls);
+        Assert.Equal(new[] { 1000u, 1100u }, host.Decoded.ConvertAll(e => e.DeviceTimestamp));
+    }
+
+    [Fact]
+    public void FrameDecoded_IsNotRaised_WhileNotStreaming()
+    {
+        var host = new FakeHost { IsStreaming = false, HasStreamFrameDecodedSubscribers = true };
+        host.AddAnalog(0, enabled: true);
+        var decoder = new StreamFrameDecoder(host);
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+
+        Assert.Equal(new[] { "raw" }, host.Calls);
+        Assert.Empty(host.Decoded);
+    }
+
+    [Fact]
+    public void SingleFrame_RestartFromASampleHandler_RestOfTheFrameIsNotDelivered()
+    {
+        // Fixed firmware, so no first-frame hold: one frame, and the session ends inside it.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var ai1 = host.AddAnalog(1, enabled: true);
+        var dio0 = host.AddDigital(0, enabled: true);
+        var ai1Samples = Collect(ai1);
+        var dio0Samples = Collect(dio0);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+        ai0.SampleReceived += (_, _) => decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+
+        var frame = FullAnalogFrame(1000, 1f, 2f);
+        frame.DigitalData = Google.Protobuf.ByteString.CopyFrom(0x01);
+        decoder.ProcessFrame(frame);
+
+        Assert.Equal(new[] { "raw" }, host.Calls);
+        Assert.Empty(ai1Samples);
+        Assert.Empty(dio0Samples);
+    }
+
+    [Fact]
+    public void SingleFrame_StopFromADigitalSampleHandler_NoDecodedEvent()
+    {
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        var dio0 = host.AddDigital(0, enabled: true);
+        var dio1 = host.AddDigital(1, enabled: true);
+        var dio1Samples = Collect(dio1);
+        dio0.SampleReceived += (_, _) => host.IsStreaming = false;
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+
+        decoder.ProcessFrame(new DaqifiOutMessage
+        {
+            MsgTimeStamp = 1000,
+            DigitalData = Google.Protobuf.ByteString.CopyFrom(0x03),
+        });
+
+        Assert.Equal(new[] { "raw" }, host.Calls);
+        Assert.Empty(dio1Samples);
+    }
+
+    [Fact]
+    public void SingleFrame_RestartFromARawFrameHandler_FrameIsNotDecodedIntoTheNewSession()
+    {
+        // A raw-frame subscriber runs before the decode. A restart there must not let the old
+        // frame anchor the new session's clock or reach its sample subscribers.
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var samples = Collect(ai0);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+        host.OnRaw = () =>
+        {
+            host.OnRaw = null;
+            decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+        };
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+        Assert.Equal(new[] { "raw" }, host.Calls);
+        Assert.Empty(samples);
+
+        // The new session's first frame anchors its clock, not the old one: no gap is reported
+        // for the jump from 1000 to 50_000 ticks.
+        decoder.ProcessFrame(AnalogFrame(50_000, 2f));
+        Assert.Equal(new[] { "raw", "raw", "decoded" }, host.Calls);
+        Assert.Equal(new[] { 50_000u }, samples.ConvertAll(sample => sample.DeviceTimestamp!.Value));
+    }
+
+    [Fact]
+    public void SingleFrame_RestartFromAGapHandler_NoSamplesAndNoDecodedEvent()
+    {
+        var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var samples = Collect(ai0);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        for (uint ts = 1000; ts <= 11_000; ts += 1000)
+        {
+            decoder.ProcessFrame(AnalogFrame(ts, 1f));
+        }
+        host.OnGap = () => decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        host.Calls.Clear();
+        samples.Clear();
+
+        decoder.ProcessFrame(AnalogFrame(16_000, 2f)); // a gap: four periods missing
+
+        Assert.Equal(new[] { "raw", "gap" }, host.Calls);
+        Assert.Empty(samples);
+    }
+
+    #endregion
+
     #region Helpers
 
     /// <summary>
@@ -1210,9 +1938,34 @@ public class StreamFrameDecoderTests
         {
             Calls.Add("gap");
             LastGap = e;
+            OnGap?.Invoke();
         }
 
-        public void RaiseRawStreamFrame(DaqifiOutMessage message) => Calls.Add("raw");
+        public Action? OnRaw { get; set; }
+
+        public Action? OnGap { get; set; }
+
+        public DaqifiOutMessage? LastRaw { get; private set; }
+
+        public void RaiseRawStreamFrame(DaqifiOutMessage message)
+        {
+            LastRaw = message;
+            Calls.Add("raw");
+            OnRaw?.Invoke();
+        }
+
+        public bool HasStreamFrameDecodedSubscribers { get; set; }
+
+        public List<StreamFrameDecodedEventArgs> Decoded { get; } = new();
+
+        public Action<StreamFrameDecodedEventArgs>? OnDecoded { get; set; }
+
+        public void RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs e)
+        {
+            Calls.Add("decoded");
+            Decoded.Add(e);
+            OnDecoded?.Invoke(e);
+        }
 
         public void RaiseStreamDecodeFailure(Exception error)
         {

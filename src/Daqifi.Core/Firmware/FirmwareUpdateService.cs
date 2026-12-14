@@ -192,7 +192,13 @@ public sealed class FirmwareUpdateService : IFirmwareUpdateService, IPic32Bootlo
         }
 
         await RunExclusiveAsync(
-            ct => _wifiUpdater.RunUpdateAsync(device, firmwarePath, progress, options?.SkipVersionCheck ?? false, ct),
+            ct => _wifiUpdater.RunUpdateAsync(
+                device,
+                firmwarePath,
+                progress,
+                options?.SkipVersionCheck ?? false,
+                options?.FirmwareVersion,
+                ct),
             cancellationToken).ConfigureAwait(false);
     }
 

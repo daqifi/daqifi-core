@@ -391,7 +391,7 @@ public class WincFlasherTests
 
         try
         {
-            var locator = new WifiFlashToolLocator("winc_flash_tool.cmd");
+            var locator = new WifiFlashToolLocator("winc_flash_tool.cmd", isWindows: true);
 
             Assert.True(locator.IsAvailable(toolPath));
         }
@@ -412,11 +412,85 @@ public class WincFlasherTests
 
         try
         {
-            var locator = new WifiFlashToolLocator("winc_flash_tool.cmd");
+            var locator = new WifiFlashToolLocator("winc_flash_tool.cmd", isWindows: true);
 
             Assert.True(locator.IsAvailable(root));
             Assert.True(locator.TryResolveToolPath(root, out var resolved));
             Assert.Equal(toolPath, resolved);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("winc_flash_tool.cmd")]
+    [InlineData("winc_flash_tool.bat")]
+    [InlineData("winc_flash_tool.exe")]
+    [InlineData("WINC_FLASH_TOOL.CMD")]
+    public void Locator_IsNotAvailable_OffWindows_ForAWindowsOnlyTool(string toolFileName)
+    {
+        // Core's own WiFi download ships winc_flash_tool.cmd on every platform. Finding it on
+        // macOS or Linux is not the same as being able to run it, and a UI that trusts
+        // IsAvailable must not offer a flash that cannot run (#1113, #271).
+        var root = Path.Combine(Path.GetTempPath(), $"winc_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        var toolPath = Path.Combine(root, toolFileName);
+        File.WriteAllText(toolPath, "@echo off");
+
+        try
+        {
+            var offWindows = new WifiFlashToolLocator(toolFileName, isWindows: false);
+            var onWindows = new WifiFlashToolLocator(toolFileName, isWindows: true);
+
+            Assert.False(offWindows.IsAvailable(root));
+            Assert.False(offWindows.IsAvailable(toolPath));
+            Assert.True(onWindows.IsAvailable(root));
+
+            // Locating is a separate question, and still answered: the updater uses it to say
+            // where the tool is and why it cannot run here.
+            Assert.True(offWindows.TryResolveToolPath(root, out var resolved));
+            Assert.Equal(toolPath, resolved);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Locator_IsAvailable_OffWindows_ForAToolThePlatformCanRun()
+    {
+        // A host that supplies a tool of its own kind is judged on presence alone.
+        var root = Path.Combine(Path.GetTempPath(), $"winc_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, "winc_flash_tool.sh"), "#!/bin/sh");
+
+        try
+        {
+            var locator = new WifiFlashToolLocator("winc_flash_tool.sh", isWindows: false);
+
+            Assert.True(locator.IsAvailable(root));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Locator_PublicConstructor_JudgesTheMachineItRunsOn()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"winc_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, "winc_flash_tool.cmd"), "@echo off");
+
+        try
+        {
+            var locator = new WifiFlashToolLocator("winc_flash_tool.cmd");
+
+            Assert.Equal(OperatingSystem.IsWindows(), locator.IsAvailable(root));
         }
         finally
         {

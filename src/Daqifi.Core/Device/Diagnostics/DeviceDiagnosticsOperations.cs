@@ -4,6 +4,7 @@ using System.Linq;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device.Internal;
 using Daqifi.Core.Device;
@@ -101,14 +102,13 @@ internal sealed class DeviceDiagnosticsOperations : IDeviceDiagnostics
     {
         _host.EnsureConnected(cancellationToken);
 
-        var lines = await _host.ExecuteTextCommandAsync(
-            () => _host.Send(ScpiMessageProducer.ClearSystemLog),
-            responseTimeout: DiagnosticsResponseTimeout,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        // On success the device echoes a short ack ("Log cleared"); an error-only
-        // response means the command failed and must not be swallowed.
-        ThrowIfErrorOnlyResponse(0, lines, "clear the system log");
+        // Success is read from the error queue, not from the "Log cleared" ack the firmware is
+        // dropping (#991).
+        await ExecuteConfirmedAsync(
+            ScpiMessageProducer.ClearSystemLog,
+            readBack: null,
+            "clear the system log",
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -121,24 +121,20 @@ internal sealed class DeviceDiagnosticsOperations : IDeviceDiagnostics
 
         _host.EnsureConnected(cancellationToken);
 
-        var lines = await _host.ExecuteTextCommandAsync(
-            () => _host.Send(command),
-            responseTimeout: DiagnosticsResponseTimeout,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        if (ScpiResponseClassifier.ContainsScpiError(lines))
-        {
-            throw new DeviceDiagnosticsException(
-                $"The device rejected log level {level} for module '{module}'.",
-                lines);
-        }
+        // The applied level is read back with SYSTem:LOG:LEVel? rather than parsed from the set's
+        // echo, which the firmware is dropping (#991); acceptance comes from the error queue.
+        var lines = await ExecuteConfirmedAsync(
+            command,
+            ScpiMessageProducer.GetLogLevels,
+            $"set log level {level} for module '{module}'",
+            cancellationToken).ConfigureAwait(false);
 
         // After the rejection check: a device that answered "no" gave a real answer, and that
         // diagnosis is more useful than "your reply was mangled". Before the parse, because a
-        // mangled echo is exactly why the parse below is about to fail.
+        // mangled read-back is exactly why the parse below is about to fail.
         ThrowIfCorruptedByStreamData(lines, $"the log-level command for module '{module}'");
 
-        if (LogLevelParser.TryParseLines(lines, out var setting))
+        if (LogLevelParser.TryParseModule(lines, module, out var setting))
         {
             return setting;
         }
@@ -173,14 +169,13 @@ internal sealed class DeviceDiagnosticsOperations : IDeviceDiagnostics
     {
         _host.EnsureConnected(cancellationToken);
 
-        var lines = await _host.ExecuteTextCommandAsync(
-            () => _host.Send(ScpiMessageProducer.TestSystemLog),
-            responseTimeout: DiagnosticsResponseTimeout,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        // On success the device echoes "Added test log messages"; an error-only
-        // response means the command failed and must not be swallowed.
-        ThrowIfErrorOnlyResponse(0, lines, "run the system-log self-test");
+        // Success is read from the error queue, not from the "Added test log messages" ack the
+        // firmware is dropping (#991).
+        await ExecuteConfirmedAsync(
+            ScpiMessageProducer.TestSystemLog,
+            readBack: null,
+            "run the system-log self-test",
+            cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -259,6 +254,122 @@ internal sealed class DeviceDiagnosticsOperations : IDeviceDiagnostics
     }
 
     /// <summary>
+    /// Sends a diagnostics setting, optionally a read-back query, and <c>SYSTem:ERRor?</c> in one
+    /// text exchange, and throws <see cref="DeviceDiagnosticsException"/> if the device refused the
+    /// setting. Returns every line of the exchange so a caller can parse its read-back.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The verdict comes from the error queue (issue #991): today's firmware also prints an
+    /// acknowledgement and a <c>**ERROR</c> line, and daqifi-nyquist-firmware#1274 removes both,
+    /// so neither can be what success is decided from. <see cref="ErrorQueueVerdict"/> reads the
+    /// queue reply by its shape, so it is found whatever leftover text arrives ahead of it.
+    /// </para>
+    /// <para>
+    /// The queue is drained first, and the drain and the exchange run together under
+    /// <see cref="IDeviceOperationHost.RunExclusiveAsync"/>, so the entry the query pops is this
+    /// command's own — the pattern <see cref="DeviceAdministrationOperations"/> uses to confirm its
+    /// commands. The drain discards whatever the queue held beforehand.
+    /// </para>
+    /// <para>
+    /// <c>SYSTem:ERRor?</c> goes last so a refusal of the setting is the entry it pops: a read-back
+    /// query sent between them cannot fail on its own.
+    /// </para>
+    /// <para>
+    /// When no usable verdict arrives at all — a reply mangled by stream frames (#537), or a device
+    /// that said nothing — the outcome is unknown, and that is reported rather than treated as a
+    /// success: see <see cref="ThrowOutcomeUnknown"/>. The command is not sent again, because it
+    /// may already have taken effect.
+    /// </para>
+    /// </remarks>
+    private async Task<IReadOnlyList<string>> ExecuteConfirmedAsync(
+        IOutboundMessage<string> command,
+        IOutboundMessage<string>? readBack,
+        string operation,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<string> lines = Array.Empty<string>();
+
+        await _host.RunExclusiveAsync(
+            async ct =>
+            {
+                await _host.DrainErrorQueueAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
+
+                lines = await _host.ExecuteTextCommandAsync(
+                    () =>
+                    {
+                        _host.Send(command);
+                        if (readBack != null)
+                        {
+                            _host.Send(readBack);
+                        }
+
+                        _host.Send(ScpiMessageProducer.GetSystemError);
+                    },
+                    responseTimeout: DiagnosticsResponseTimeout,
+                    completionTimeout: ConfirmationCompletionTimeout,
+                    cancellationToken: ct).ConfigureAwait(false);
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        var verdict = ErrorQueueVerdict.Read(lines);
+        if (verdict.IsRefusal)
+        {
+            throw new DeviceDiagnosticsException(
+                $"The device returned an error while attempting to {operation}: {verdict.ErrorLine}",
+                lines);
+        }
+
+        if (!verdict.Answered)
+        {
+            ThrowOutcomeUnknown(lines, operation);
+        }
+
+        return lines;
+    }
+
+    /// <summary>
+    /// Cap on the drain before a confirmed setting. A healthy device converges on the first
+    /// iteration; a deeper queue is a device with bigger problems, and the verdict will say so.
+    /// Same value as <see cref="DeviceAdministrationOperations"/>' own cap.
+    /// </summary>
+    private const int ErrorQueueDrainCap = 16;
+
+    /// <summary>
+    /// Inactivity window that ends a confirmed setting's exchange. Longer than the 250 ms default
+    /// for the reason <see cref="DeviceAdministrationOperations"/> gives for its own: on a device
+    /// that echoes commands the first line is the echo, and this window — not the response
+    /// timeout — has to cover the gap between it and the queue reply.
+    /// </summary>
+    private static readonly TimeSpan ConfirmationCompletionTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Throws because a confirmed setting got no usable verdict from the error queue, so whether the
+    /// device applied it is unknown. A reply with stream frames welded into it (#537) throws
+    /// <see cref="DeviceDiagnosticsCorruptedResponseException"/>, since stopping the stream is what
+    /// lets a retry succeed; any other reply (including none at all) throws
+    /// <see cref="DeviceDiagnosticsException"/>. Either way the raw reply is preserved, and the
+    /// command is not replayed: it may already have taken effect.
+    /// </summary>
+    private static void ThrowOutcomeUnknown(IReadOnlyList<string> lines, string operation)
+    {
+        const string unknown = "the device did not confirm whether the command was applied, so it may or may not have "
+            + "taken effect. Check the device's state before sending it again.";
+
+        if (ScpiResponseClassifier.ContainsBinaryCorruptedLine(lines))
+        {
+            throw new DeviceDiagnosticsCorruptedResponseException(
+                $"The reply to the attempt to {operation} arrived with binary streaming data welded into it, "
+                + $"and {unknown} Stop streaming first.",
+                lines);
+        }
+
+        throw new DeviceDiagnosticsException(
+            $"No error-queue verdict arrived for the attempt to {operation}: {unknown}",
+            lines);
+    }
+
+    /// <summary>
     /// Throws a <see cref="DeviceDiagnosticsCorruptedResponseException"/> when the device's reply
     /// arrived with non-text bytes welded into it — the signature of protobuf frames from a
     /// stream the firmware never stopped emitting (issue #537). Without this the tolerant
@@ -284,8 +395,9 @@ internal sealed class DeviceDiagnosticsOperations : IDeviceDiagnostics
     /// </para>
     /// <para>
     /// <see cref="ClearSystemLogAsync"/> and <see cref="TestSystemLogAsync"/> answer with a short
-    /// ack, not a result. The command still ran; failing them over a mangled ack would report a
-    /// failure that did not happen.
+    /// ack, not a result, so a mangled ack alone does not fail them: their outcome is the error
+    /// queue's verdict, and only a missing or mangled verdict fails them (see
+    /// <see cref="ThrowOutcomeUnknown"/>).
     /// </para>
     /// <para>
     /// Not retried either: the interference lasts as long as the stream does, so a second

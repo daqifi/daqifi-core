@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 
 namespace Daqifi.Core.Device.SdCard;
@@ -116,6 +117,32 @@ public sealed record SdCardParseOptions
     /// </para>
     /// </remarks>
     public SdCardIntegerValueUnits? IntegerValueUnits { get; init; }
+
+    /// <summary>
+    /// Gets the channel number of each analog value in an entry, in the order the entry holds
+    /// them — for example <c>[5]</c> for a log of AI5 only, or <c>[2, 7]</c> for AI2 and AI7.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// An entry holds one value per <em>enabled</em> channel, in ascending channel order, and a
+    /// <c>.bin</c> log does not say which channels those were
+    /// (daqifi/daqifi-nyquist-firmware#1377). Without this list the parser can only assume the
+    /// values are AI0, AI1, AI2…, so a log of AI5 alone was scaled with channel 0's calibration,
+    /// port range and internal scale (issue #1088). The caller that started the log knows the
+    /// set; this is how it reaches the parse.
+    /// </para>
+    /// <para>
+    /// The file wins when it names its channels: the CSV column header (<c>ain5_val</c>), the
+    /// JSON <c>"ch"</c> field, or an enabled-channel mask in a <c>.bin</c> status message. This
+    /// list applies only when the file names none. Read
+    /// <see cref="SdCardLogSession.AnalogChannelNumbers"/> to see the list the parse used.
+    /// </para>
+    /// <para>
+    /// A value past the end of the list falls back to its position, as it does when the list is
+    /// not set.
+    /// </para>
+    /// </remarks>
+    public IReadOnlyList<int>? AnalogChannelNumbers { get; init; }
 
     /// <summary>
     /// Options for parsing a log downloaded from <paramref name="device"/>, carrying that

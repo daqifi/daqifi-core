@@ -1,6 +1,7 @@
 using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device;
+using Daqifi.Core.Device.Internal;
 using Daqifi.Core.Tests.TestSupport;
 using Google.Protobuf;
 using System;
@@ -663,8 +664,10 @@ public class DaqifiStreamingDeviceDecodeTests
         Assert.Null(dio1.ActiveSample);
     }
 
-    [Fact]
-    public void Decode_AnalogAndDigitalSession_WithWarmupFrame_GivesEqualSampleCountsPerChannel()
+    [Theory]
+    [InlineData(true)]  // One analog value for two inputs (#1093).
+    [InlineData(false)] // Digital snapshot only (#1175).
+    public void Decode_AnalogAndDigitalSession_WithWarmupFrame_GivesEqualSampleCountsPerChannel(bool hasAnalogValue)
     {
         // Issue #1093, the bench shape: AI0 + AI1 + DIO0, a short first frame, then full frames.
         // Every channel must get the same number of samples, and the first time point must carry
@@ -689,7 +692,10 @@ public class DaqifiStreamingDeviceDecodeTests
         device.GapDetected += (_, e) => gaps.Add(e);
 
         var warmup = new DaqifiOutMessage { MsgTimeStamp = 1000 };
-        warmup.AnalogInDataFloat.Add(0.1f);
+        if (hasAnalogValue)
+        {
+            warmup.AnalogInDataFloat.Add(0.1f);
+        }
         warmup.DigitalData = ByteString.CopyFrom(new byte[] { 0b1 });
         device.InvokeStreamMessage(warmup);
 
@@ -743,6 +749,43 @@ public class DaqifiStreamingDeviceDecodeTests
 
         Assert.Equal(new[] { 1f, 2f }, Assert.Single(rawFrames).AnalogInDataFloat);
         Assert.Equal(1, classified);
+    }
+
+    [Fact]
+    public void TornCounter_ReportsOneDiscardWithAnUnknownTimestampBeforeTheNextReading()
+    {
+        using var device = CreateStreamingDevice(analogCount: 8);
+        for (var n = 0; n < 8; n++) AnalogChannel(device, n).SetEnabled(true);
+        device.StartStreaming();
+
+        var discards = new List<(long Count, StreamFrameDiscardedEventArgs Args)>();
+        device.StreamFrameDiscarded += (_, e) => discards.Add((device.DiscardedStreamFrameCount, e));
+        var raw = new List<DaqifiOutMessage>();
+        device.MessageReceived += (_, e) => raw.Add(e.Message);
+
+        // Declared length 16, actual length 14. The next length (0x10) would
+        // otherwise be accepted as an extra unpacked ADC reading.
+        var torn = Convert.FromHexString("1008D3FA0E12080000000000000000");
+        var parser = new DeviceWireParser();
+        var messages = parser.ParseMessages(torn.Concat(new byte[] { 0x10, 0x08 }).ToArray(), out var consumed);
+        device.OnInboundMessageParsed(Assert.Single(messages));
+
+        Assert.Equal(torn.Length, consumed);
+        var (count, args) = Assert.Single(discards);
+        Assert.Equal(1, count);
+        Assert.Equal(StreamFrameDiscardReason.TornFrame, args.Reason);
+        Assert.Equal(0u, args.DeviceTimestamp);
+        Assert.Equal(8, args.AnalogValueCount);
+        Assert.Equal(8, args.EnabledAnalogChannelCount);
+        Assert.Empty(raw);
+        Assert.Null(AnalogChannel(device, 0).ActiveSample);
+
+        var next = new DaqifiOutMessage { MsgTimeStamp = 4_015_324_281 };
+        next.AnalogInData.Add(new int[8]);
+        device.InvokeStreamMessage(next);
+        Assert.Equal(next, Assert.Single(raw));
+        Assert.Equal(next.MsgTimeStamp, AnalogChannel(device, 0).ActiveSample!.DeviceTimestamp);
+        Assert.Equal(1, device.DiscardedStreamFrameCount);
     }
 
     [Fact]
@@ -1144,6 +1187,178 @@ public class DaqifiStreamingDeviceDecodeTests
 
         Assert.Equal(1, discards);
         Assert.Null(ai0.ActiveSample);
+    }
+
+    #endregion
+
+    #region Frame decoded (#1107)
+
+    [Fact]
+    public void StreamFrameDecoded_IsRaisedByTheDevice_AfterTheFramesSamples()
+    {
+        var device = CreateStreamingDevice(analogCount: 3, digitalCount: 2);
+        var ai0 = AnalogChannel(device, 0);
+        var ai2 = AnalogChannel(device, 2);
+        var dio1 = DigitalChannel(device, 1);
+        ai0.SetEnabled(true);
+        ai2.SetEnabled(true);
+        dio1.SetEnabled(true);
+        device.StartStreaming();
+
+        var order = new List<string>();
+        foreach (var channel in new IChannel[] { ai0, ai2, dio1 })
+        {
+            channel.SampleReceived += (_, e) => order.Add(e.Channel.Name);
+        }
+
+        object? sender = null;
+        StreamFrameDecodedEventArgs? decoded = null;
+        device.StreamFrameDecoded += (s, e) =>
+        {
+            order.Add("frame");
+            sender = s;
+            decoded = e;
+        };
+
+        var frame = new DaqifiOutMessage { MsgTimeStamp = 1000, DigitalData = ByteString.CopyFrom(0x02) };
+        frame.AnalogInDataFloat.Add(0.25f);
+        frame.AnalogInDataFloat.Add(0.75f);
+        device.InvokeStreamMessage(frame);
+
+        Assert.Equal(new[] { ai0.Name, ai2.Name, dio1.Name, "frame" }, order);
+        Assert.Same(device, sender);
+        Assert.Equal(new IChannel[] { ai0, ai2, dio1 }, decoded!.Samples.Select(s => s.Channel));
+        Assert.Same(device.Metadata.Health, decoded.Health);
+    }
+
+    [Fact]
+    public void StreamFrameDecoded_OneFramePerDecodedFrame_AcrossASession()
+    {
+        // The count a consumer reconciles against: one event per frame that reached the decoded
+        // path, the withheld warmup frame excluded.
+        var device = CreateStreamingDevice(analogCount: 2);
+        AnalogChannel(device, 0).SetEnabled(true);
+        AnalogChannel(device, 1).SetEnabled(true);
+        device.StartStreaming();
+
+        var frames = new List<uint>();
+        device.StreamFrameDecoded += (_, e) => frames.Add(e.DeviceTimestamp);
+
+        device.InvokeStreamMessage(AnalogFrame(1000, 1.0f)); // warmup: one value for two channels
+        for (uint ts = 2000; ts <= 6000; ts += 1000)
+        {
+            var frame = new DaqifiOutMessage { MsgTimeStamp = ts };
+            frame.AnalogInDataFloat.Add(1.0f);
+            frame.AnalogInDataFloat.Add(2.0f);
+            device.InvokeStreamMessage(frame);
+        }
+
+        Assert.Equal(new uint[] { 2000, 3000, 4000, 5000, 6000 }, frames);
+        Assert.Equal(1, device.DiscardedStreamFrameCount);
+    }
+
+    [Fact]
+    public void StreamFrameDecoded_ThrowingSubscriber_CostsNeitherTheOthersNorTheNextFrame()
+    {
+        var device = CreateStreamingDevice(analogCount: 1);
+        var ai0 = AnalogChannel(device, 0);
+        ai0.SetEnabled(true);
+        device.StartStreaming();
+
+        var seen = new List<uint>();
+        device.StreamFrameDecoded += (_, _) => throw new UnrenderableException();
+        device.StreamFrameDecoded += (_, e) => seen.Add(e.DeviceTimestamp);
+
+        device.InvokeStreamMessage(AnalogFrame(1000, 1.0f));
+        device.InvokeStreamMessage(AnalogFrame(2000, 2.5f));
+
+        Assert.Equal(new uint[] { 1000, 2000 }, seen);
+        Assert.Equal(2.5, ai0.ActiveSample!.Value);
+        Assert.Equal(0, device.DecodeFailureCount);
+    }
+
+    [Fact]
+    public void StreamFrameDecoded_RestartFromASampleHandler_NewSubscriberGetsNothingFromThePreviousSession()
+    {
+        // A consumer that starts a fresh acquisition from a sample callback, and swaps in a new
+        // frame subscriber for it, must not be handed the frame it was called from: that frame
+        // belongs to the session it just stopped.
+        var device = CreateStreamingDevice(analogCount: 2);
+        var ai0 = AnalogChannel(device, 0);
+        var ai1 = AnalogChannel(device, 1);
+        ai0.SetEnabled(true);
+        ai1.SetEnabled(true);
+        device.StartStreaming();
+
+        var oldFrames = new List<uint>();
+        var newFrames = new List<uint>();
+        var ai1Samples = new List<uint>();
+        EventHandler<StreamFrameDecodedEventArgs> oldSubscriber = (_, e) => oldFrames.Add(e.DeviceTimestamp);
+        device.StreamFrameDecoded += oldSubscriber;
+        ai1.SampleReceived += (_, e) => ai1Samples.Add(e.Sample.DeviceTimestamp!.Value);
+        var restarted = false;
+        ai0.SampleReceived += (_, _) =>
+        {
+            if (restarted)
+            {
+                return;
+            }
+
+            restarted = true;
+            device.StopStreaming();
+            device.StartStreaming();
+            device.StreamFrameDecoded -= oldSubscriber;
+            device.StreamFrameDecoded += (_, e) => newFrames.Add(e.DeviceTimestamp);
+        };
+
+        device.InvokeStreamMessage(FullFrame(1000, 1.0f, 2.0f));
+
+        Assert.True(device.IsStreaming);
+        Assert.Empty(oldFrames);
+        Assert.Empty(newFrames);
+        Assert.Empty(ai1Samples);
+
+        // The new session still decodes its own frames. One second of 50 MHz ticks on, so the
+        // leftover guard does not take it for the old session's.
+        device.InvokeStreamMessage(FullFrame(50_001_000, 3.0f, 4.0f));
+        Assert.Equal(new uint[] { 50_001_000 }, newFrames);
+        Assert.Equal(new uint[] { 50_001_000 }, ai1Samples);
+    }
+
+    [Fact]
+    public void StreamFrameDecoded_StopFromASampleHandler_RaisesNothingAfterTheStopReturns()
+    {
+        var device = CreateStreamingDevice(analogCount: 2);
+        var ai0 = AnalogChannel(device, 0);
+        var ai1 = AnalogChannel(device, 1);
+        ai0.SetEnabled(true);
+        ai1.SetEnabled(true);
+        device.StartStreaming();
+
+        var afterStop = new List<string>();
+        var stopped = false;
+        ai0.SampleReceived += (_, _) =>
+        {
+            device.StopStreaming();
+            stopped = true;
+        };
+        ai1.SampleReceived += (_, _) => afterStop.Add(stopped ? "ai1" : "ai1-before-stop");
+        device.StreamFrameDecoded += (_, _) => afterStop.Add(stopped ? "frame" : "frame-before-stop");
+
+        device.InvokeStreamMessage(FullFrame(1000, 1.0f, 2.0f));
+
+        Assert.True(stopped);
+        Assert.Empty(afterStop);
+    }
+
+    private static DaqifiOutMessage FullFrame(uint timestamp, params float[] values)
+    {
+        var frame = new DaqifiOutMessage { MsgTimeStamp = timestamp };
+        foreach (var value in values)
+        {
+            frame.AnalogInDataFloat.Add(value);
+        }
+        return frame;
     }
 
     #endregion

@@ -55,13 +55,14 @@ public class DeviceFeatureSupportTests
     }
 
     [Fact]
-    public void RequirementTable_SdFileTransferOverWifi_RequiresV3_7_0()
+    public void RequirementTable_SdFileTransferOverWifi_RequiresNewerThanV3_9_1()
     {
-        // The above-floor gate migrated from PR #347 — pinned so a table edit can't silently
-        // relax it back below the version firmware #598/#599 actually shipped in.
+        // The above-floor gate migrated from PR #347, raised by #1101 — pinned so a table edit
+        // can't silently relax it back onto firmware whose WiFi SD listing can leave the board
+        // refusing TCP until a power cycle (firmware #1380/#881, every release through v3.9.1).
         var requirement = DeviceFeatureRequirements.For(DeviceFeature.SdFileTransferOverWifi);
 
-        Assert.Equal(new FirmwareVersion(3, 7, 0, 0, null, 0), requirement.MinVersion);
+        Assert.Equal(new FirmwareVersion(3, 9, 2, 0, null, 0), requirement.MinVersion);
         Assert.Equal(
             HardwareRequirement.SdCard | HardwareRequirement.Wifi,
             requirement.Hardware);
@@ -201,7 +202,7 @@ public class DeviceFeatureSupportTests
         new List<object[]>
         {
             //                feature                                below,    at min,   above
-            new object[] { DeviceFeature.SdFileTransferOverWifi, "3.6.3", "3.7.0", "3.7.2" },
+            new object[] { DeviceFeature.SdFileTransferOverWifi, "3.9.1", "3.9.2", "3.10.0" },
             new object[] { DeviceFeature.CapabilityDocument,     "3.4.4", "3.5.0", "3.6.0" },
             new object[] { DeviceFeature.SdStorageQuery,         "3.4.3", "3.5.0", "3.6.0" },
             new object[] { DeviceFeature.PwmFrequencyFloor,      "3.8.0", "3.9.0", "3.9.1" },
@@ -243,8 +244,8 @@ public class DeviceFeatureSupportTests
     [Fact]
     public void Supports_PreReleaseBelowMinimum_ReturnsFalse()
     {
-        // 3.7.0b1 precedes the 3.7.0 release under FirmwareVersion's precedence rules.
-        var device = DeviceOn(DeviceType.Nyquist1, "3.7.0b1");
+        // 3.9.2b1 precedes the 3.9.2 release under FirmwareVersion's precedence rules.
+        var device = DeviceOn(DeviceType.Nyquist1, "3.9.2b1");
 
         Assert.False(device.Supports(DeviceFeature.SdFileTransferOverWifi));
     }
@@ -254,10 +255,10 @@ public class DeviceFeatureSupportTests
     {
         // The board and the firmware version arrive in separate status-message branches, so a
         // cached flag would be snapshotted before one of them. Guard against reintroducing one.
-        var device = DeviceOn(DeviceType.Nyquist1, "3.6.3");
+        var device = DeviceOn(DeviceType.Nyquist1, "3.9.1");
         Assert.False(device.Supports(DeviceFeature.SdFileTransferOverWifi));
 
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.0" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
         Assert.True(device.Supports(DeviceFeature.SdFileTransferOverWifi));
     }
 
@@ -296,7 +297,7 @@ public class DeviceFeatureSupportTests
     public void Supports_SdFileTransferOverWifi_WhenSdHardwareAbsent_ReturnsFalse()
     {
         var noSd = DeviceCapabilities.FromDeviceType(DeviceType.Nyquist1) with { HasSdCard = false };
-        var device = DeviceOn(DeviceType.Nyquist1, "3.7.0", noSd);
+        var device = DeviceOn(DeviceType.Nyquist1, "3.9.2", noSd);
 
         Assert.False(device.Supports(DeviceFeature.SdFileTransferOverWifi));
     }
@@ -305,7 +306,7 @@ public class DeviceFeatureSupportTests
     public void Supports_SdFileTransferOverWifi_WhenWifiHardwareAbsent_ReturnsFalse()
     {
         var noWifi = DeviceCapabilities.FromDeviceType(DeviceType.Nyquist1) with { HasWifi = false };
-        var device = DeviceOn(DeviceType.Nyquist1, "3.7.0", noWifi);
+        var device = DeviceOn(DeviceType.Nyquist1, "3.9.2", noWifi);
 
         Assert.False(device.Supports(DeviceFeature.SdFileTransferOverWifi));
     }
@@ -336,7 +337,7 @@ public class DeviceFeatureSupportTests
         // Capabilities are all-false until FromDeviceType runs, which means "not yet known",
         // not "hardware absent" — so a device that has reported a firmware version but not yet
         // a part number is not refused. The wire-level -113 remains the backstop.
-        var device = DeviceOn(DeviceType.Unknown, "3.7.0");
+        var device = DeviceOn(DeviceType.Unknown, "3.9.2");
 
         Assert.False(device.Metadata.Capabilities.HasSdCard);
         Assert.True(device.Supports(DeviceFeature.SdFileTransferOverWifi));
@@ -347,7 +348,7 @@ public class DeviceFeatureSupportTests
     public void Supports_WhenBoardUnknown_StillEnforcesTheVersionGate()
     {
         // The version axis is independent of the board: an unknown board does not waive it.
-        var device = DeviceOn(DeviceType.Unknown, "3.6.3");
+        var device = DeviceOn(DeviceType.Unknown, "3.9.1");
 
         Assert.False(device.Supports(DeviceFeature.SdFileTransferOverWifi));
     }
@@ -357,7 +358,7 @@ public class DeviceFeatureSupportTests
     [Fact]
     public void EnsureSupported_WhenSupported_DoesNotThrow()
     {
-        var device = DeviceOn(DeviceType.Nyquist1, "3.7.0");
+        var device = DeviceOn(DeviceType.Nyquist1, "3.9.2");
 
         device.EnsureSupported(DeviceFeature.SdFileTransferOverWifi);
     }
@@ -365,14 +366,14 @@ public class DeviceFeatureSupportTests
     [Fact]
     public void EnsureSupported_WhenUnsupported_ThrowsWithFeatureRequiredActualAndBoard()
     {
-        var device = DeviceOn(DeviceType.Nyquist1, "3.6.3");
+        var device = DeviceOn(DeviceType.Nyquist1, "3.9.1");
 
         var ex = Assert.Throws<FeatureNotSupportedException>(
             () => device.EnsureSupported(DeviceFeature.SdFileTransferOverWifi));
 
         Assert.Equal(DeviceFeature.SdFileTransferOverWifi, ex.Feature);
-        Assert.Equal(new FirmwareVersion(3, 7, 0, 0, null, 0), ex.RequiredVersion);
-        Assert.Equal("3.6.3", ex.ActualVersion);
+        Assert.Equal(new FirmwareVersion(3, 9, 2, 0, null, 0), ex.RequiredVersion);
+        Assert.Equal("3.9.1", ex.ActualVersion);
         Assert.Equal(DeviceType.Nyquist1, ex.Board);
     }
 
@@ -381,13 +382,13 @@ public class DeviceFeatureSupportTests
     {
         // DeviceType.Unknown is "not reported", so the exception says nothing about the board
         // rather than naming a placeholder value.
-        var device = DeviceOn(DeviceType.Unknown, "3.6.3");
+        var device = DeviceOn(DeviceType.Unknown, "3.9.1");
 
         var ex = Assert.Throws<FeatureNotSupportedException>(
             () => device.EnsureSupported(DeviceFeature.SdFileTransferOverWifi));
 
         Assert.Null(ex.Board);
-        Assert.Equal("3.6.3", ex.ActualVersion);
+        Assert.Equal("3.9.1", ex.ActualVersion);
     }
 
     [Fact]
@@ -411,7 +412,7 @@ public class DeviceFeatureSupportTests
         // but lacked the SD card was told "Requires firmware >= 3.7.0; the device reports
         // '3.7.0'" — self-contradictory, and pointing at an upgrade that cannot fix it.
         var noSd = DeviceCapabilities.FromDeviceType(DeviceType.Nyquist1) with { HasSdCard = false };
-        var device = DeviceOn(DeviceType.Nyquist1, "3.7.0", noSd);
+        var device = DeviceOn(DeviceType.Nyquist1, "3.9.2", noSd);
 
         var ex = Assert.Throws<FeatureNotSupportedException>(
             () => device.EnsureSupported(DeviceFeature.SdFileTransferOverWifi));
@@ -427,13 +428,13 @@ public class DeviceFeatureSupportTests
     {
         // The other half of the same rule: when the version *is* what failed, the required
         // version must still be reported — that is the caller's actionable next step.
-        var device = DeviceOn(DeviceType.Nyquist1, "3.6.3");
+        var device = DeviceOn(DeviceType.Nyquist1, "3.9.1");
 
         var ex = Assert.Throws<FeatureNotSupportedException>(
             () => device.EnsureSupported(DeviceFeature.SdFileTransferOverWifi));
 
-        Assert.Equal(new FirmwareVersion(3, 7, 0, 0, null, 0), ex.RequiredVersion);
-        Assert.Contains("Requires firmware >= 3.7.0", ex.Message);
+        Assert.Equal(new FirmwareVersion(3, 9, 2, 0, null, 0), ex.RequiredVersion);
+        Assert.Contains("Requires firmware >= 3.9.2", ex.Message);
     }
 
     [Fact]

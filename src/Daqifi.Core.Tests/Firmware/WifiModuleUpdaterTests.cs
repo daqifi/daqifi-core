@@ -27,6 +27,7 @@ public class WifiModuleUpdaterTests : IDisposable
     private const string ContinuePrompt = "Press any key to continue";
     private const string BridgeIdQueryFailure = "failed to read serial bridge ID query response";
     private const string ProgrammerInitFailure = "failed to initialise programming firmware";
+    private const string TestFirmwareVersion = "19.7.7";
 
     private readonly List<string> _tempDirectories = [];
 
@@ -254,7 +255,7 @@ public class WifiModuleUpdaterTests : IDisposable
 
         Assert.NotNull(runner.LastRequest);
         Assert.Equal(
-            "/p \"CO\\\"M7\" /d WINC1500 /k /e /i aio /w",
+            "/p \"CO\\\"M7\" /d WINC1500 /v 19.7.7 /k /e /i aio /w",
             runner.LastRequest!.Arguments);
     }
 
@@ -278,13 +279,13 @@ public class WifiModuleUpdaterTests : IDisposable
             // through the helper, so the shape is pinned at this level too.
             Assert.Equal("cmd.exe", runner.LastRequest!.FileName);
             Assert.Equal(
-                $"/d /s /v:off /c \"\"{toolPath}\" /p COM7 /d WINC1500 /k /e /i aio /w\"",
+                $"/d /s /v:off /c \"\"{toolPath}\" /p COM7 /d WINC1500 /v 19.7.7 /k /e /i aio /w\"",
                 runner.LastRequest.Arguments);
         }
         else
         {
             Assert.Equal(toolPath, runner.LastRequest!.FileName);
-            Assert.Equal("/p COM7 /d WINC1500 /k /e /i aio /w", runner.LastRequest.Arguments);
+            Assert.Equal("/p COM7 /d WINC1500 /v 19.7.7 /k /e /i aio /w", runner.LastRequest.Arguments);
         }
 
         Assert.Equal(firmwareDirectory, runner.LastRequest.WorkingDirectory);
@@ -321,7 +322,7 @@ public class WifiModuleUpdaterTests : IDisposable
 
         Assert.NotNull(runner.LastRequest);
         Assert.Equal(
-            ExpectedCommandLine(firmwareDirectory, "/p COM42 /d WINC1500 /k /e /i aio /w"),
+            ExpectedCommandLine(firmwareDirectory, "/p COM42 /d WINC1500 /v 19.7.7 /k /e /i aio /w"),
             runner.LastRequest!.Arguments);
     }
 
@@ -337,7 +338,7 @@ public class WifiModuleUpdaterTests : IDisposable
 
         Assert.NotNull(runner.LastRequest);
         Assert.Equal(
-            ExpectedCommandLine(firmwareDirectory, "/p COM7 /d WINC1500 /k /e /i aio /w"),
+            ExpectedCommandLine(firmwareDirectory, "/p COM7 /d WINC1500 /v 19.7.7 /k /e /i aio /w"),
             runner.LastRequest!.Arguments);
     }
 
@@ -943,6 +944,7 @@ public class WifiModuleUpdaterTests : IDisposable
                 CreateFirmwareDirectory(),
                 progress: null,
                 skipVersionCheck: true,
+                TestFirmwareVersion,
                 cts.Token));
 
         Assert.Equal(
@@ -1000,6 +1002,7 @@ public class WifiModuleUpdaterTests : IDisposable
                 CreateFirmwareDirectory(),
                 progress: null,
                 skipVersionCheck: true,
+                TestFirmwareVersion,
                 cts.Token));
 
         Assert.Equal(
@@ -1064,6 +1067,7 @@ public class WifiModuleUpdaterTests : IDisposable
                 CreateFirmwareDirectory(),
                 progress: null,
                 skipVersionCheck: true,
+                TestFirmwareVersion,
                 cts.Token));
 
         // The commands are the bridged set: the entry is queued and will land, so the device has
@@ -1095,6 +1099,184 @@ public class WifiModuleUpdaterTests : IDisposable
     }
 
     // ---------------------------------------------------------------------------------------
+    // Recovery when the device never reconnects (#1114)
+    // ---------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task RunUpdate_WhenTheFlashFailsAndTheDeviceNeverReconnects_SendsTheExitOnTheRawPort()
+    {
+        // A board left in transparent mode answers nothing, so it cannot reconnect, and the
+        // managed-connection exit can never go out. Before #1114 the recovery logged and stopped
+        // there and the board looked dead until a power cycle.
+        var device = new FakeStreamingDevice("Nq1", serialPortName: "COM7")
+        {
+            ConnectFailuresBeforeSuccess = int.MaxValue
+        };
+
+        var rawExits = new List<string>();
+        var options = CreateFastOptions();
+        options.VerifyingTimeout = TimeSpan.FromMilliseconds(50); // the recovery's reconnect budget
+        options.RawWifiBridgeExit = (port, _) =>
+        {
+            rawExits.Add(port);
+            return Task.CompletedTask;
+        };
+
+        var runner = new FakeExternalProcessRunner { NextResult = Result(exitCode: 1, stderr: ["fatal"]) };
+        var (updater, _) = CreateUpdater(options, runner);
+
+        var error = await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(updater, device, CreateFirmwareDirectory()));
+
+        Assert.Equal(FirmwareUpdateState.Programming, error.FailedState);
+        Assert.Equal(["COM7"], rawExits);
+
+        // Nothing past prep went down the managed connection, which never came back.
+        Assert.Equal(
+            ["SYSTem:POWer:STATe 1", "SYSTem:COMMUnicate:LAN:FWUpdate", "SYSTem:COMMunicate:LAN:APPLY"],
+            device.SentCommands);
+    }
+
+    [Fact]
+    public async Task RunUpdate_WhenTheDeviceReconnects_DoesNotUseTheRawPort()
+    {
+        // The raw port is only the fallback. A device that comes back gets the managed exit.
+        var device = new FakeStreamingDevice("COM7");
+        var rawExits = new List<string>();
+        var options = CreateFastOptions();
+        options.RawWifiBridgeExit = (port, _) =>
+        {
+            rawExits.Add(port);
+            return Task.CompletedTask;
+        };
+
+        var runner = new FakeExternalProcessRunner { NextResult = Result(exitCode: 1, stderr: ["fatal"]) };
+        var (updater, _) = CreateUpdater(options, runner);
+
+        await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(updater, device, CreateFirmwareDirectory()));
+
+        Assert.Empty(rawExits);
+        Assert.Equal("SYSTem:COMMunicate:LAN:APPLY", device.SentCommands[^1]);
+        Assert.Contains("SYSTem:USB:SetTransparentMode 0", device.SentCommands);
+    }
+
+    [Fact]
+    public async Task RunUpdate_WhenTheRawExitFails_TheFlashFailureIsStillWhatTheCallerSees()
+    {
+        // The recovery is best-effort: a raw port that cannot be opened must not replace the
+        // failure the caller needs to see.
+        var device = new FakeStreamingDevice("COM7") { ConnectFailuresBeforeSuccess = int.MaxValue };
+        var options = CreateFastOptions();
+        options.VerifyingTimeout = TimeSpan.FromMilliseconds(50);
+        options.RawWifiBridgeExit = (_, _) => throw new IOException("The port is gone.");
+
+        var runner = new FakeExternalProcessRunner { NextResult = Result(exitCode: 1, stderr: ["fatal"]) };
+        var (updater, _) = CreateUpdater(options, runner);
+
+        var error = await Assert.ThrowsAsync<FirmwareUpdateException>(
+            () => RunUpdateAsync(updater, device, CreateFirmwareDirectory()));
+
+        Assert.Equal(FirmwareUpdateState.Programming, error.FailedState);
+        Assert.IsType<IOException>(error.InnerException);
+        Assert.Contains("never reported", error.InnerException!.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunUpdate_WhenTheDeviceDropsWhileTheBridgeEntryIsPending_WaitsOutTheWindowBeforeTheRawExit()
+    {
+        // The pending state owes the rest of the entry window before any exit (see
+        // RunUpdate_WhenCanceledWhileTheBridgeEntryIsStillPending_WaitsOutTheWindowBeforeTheExit).
+        // The raw exit is no different: sent into a held apply gate it is rejected. Here the
+        // reconnect budget is shorter than the window, so the fallback has to wait the remainder.
+        var entryWindow = TimeSpan.FromMilliseconds(400);
+
+        using var cts = new CancellationTokenSource();
+        var device = new FakeStreamingDevice("COM7");
+        var sinceCancel = new Stopwatch();
+        device.OnCommandSent = command =>
+        {
+            if (command == "SYSTem:COMMunicate:LAN:APPLY" && !sinceCancel.IsRunning)
+            {
+                // The USB link drops with the entry still pending, and does not come back.
+                device.Disconnect();
+                device.ConnectFailuresBeforeSuccess = int.MaxValue;
+                cts.Cancel();
+                sinceCancel.Start();
+            }
+        };
+
+        TimeSpan? elapsedAtRawExit = null;
+        var options = CreateFastOptions();
+        options.PostWifiBridgeEntryDelay = entryWindow;
+        options.VerifyingTimeout = TimeSpan.FromMilliseconds(50);
+        options.RawWifiBridgeExit = (_, _) =>
+        {
+            elapsedAtRawExit = sinceCancel.Elapsed;
+            return Task.CompletedTask;
+        };
+
+        var (updater, _) = CreateUpdater(options, SucceedingRunner());
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => updater.RunUpdateAsync(
+                device,
+                CreateFirmwareDirectory(),
+                progress: null,
+                skipVersionCheck: true,
+                TestFirmwareVersion,
+                cts.Token));
+
+        Assert.NotNull(elapsedAtRawExit);
+        Assert.True(
+            elapsedAtRawExit >= TimeSpan.FromMilliseconds(300),
+            $"The raw bridge exit went out {elapsedAtRawExit!.Value.TotalMilliseconds:F0} ms after the cancel, " +
+            $"inside the {entryWindow.TotalMilliseconds:F0} ms window in which the first apply is still pending.");
+    }
+
+    [Fact]
+    public async Task RunUpdate_WhenTheDeviceDropsWithTheUpdateOnlyRequested_NeverSendsTheRawExit()
+    {
+        // From "requested" the exit's LAN:APPLY would ENTER the bridge, so the raw fallback is
+        // reserved for the two bridge states.
+        using var cts = new CancellationTokenSource();
+        var device = new FakeStreamingDevice("COM7");
+        device.OnCommandSent = command =>
+        {
+            if (command == "SYSTem:COMMUnicate:LAN:FWUpdate")
+            {
+                device.Disconnect();
+                device.ConnectFailuresBeforeSuccess = int.MaxValue;
+                cts.Cancel();
+            }
+        };
+
+        var rawExits = new List<string>();
+        var options = CreateFastOptions();
+        options.PostWifiFirmwareModeDelay = TimeSpan.FromMilliseconds(10);
+        options.VerifyingTimeout = TimeSpan.FromMilliseconds(50);
+        options.RawWifiBridgeExit = (port, _) =>
+        {
+            rawExits.Add(port);
+            return Task.CompletedTask;
+        };
+
+        var (updater, _) = CreateUpdater(options, SucceedingRunner());
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => updater.RunUpdateAsync(
+                device,
+                CreateFirmwareDirectory(),
+                progress: null,
+                skipVersionCheck: true,
+                TestFirmwareVersion,
+                cts.Token));
+
+        Assert.Empty(rawExits);
+        Assert.Equal(["SYSTem:POWer:STATe 1", "SYSTem:COMMUnicate:LAN:FWUpdate"], device.SentCommands);
+    }
+
+    // ---------------------------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------------------------
 
@@ -1115,7 +1297,8 @@ public class WifiModuleUpdaterTests : IDisposable
 
     /// <summary>
     /// Runs the update with the version check skipped, so the flash mechanics under test are not
-    /// also exercising the chip-info probe. The probe has its own tests below.
+    /// also exercising the chip-info probe. The probe has its own tests below. Flashes
+    /// <see cref="TestFirmwareVersion"/>, which the default template passes as <c>/v</c>.
     /// </summary>
     private static Task RunUpdateAsync(
         WifiModuleUpdater updater,
@@ -1129,6 +1312,7 @@ public class WifiModuleUpdaterTests : IDisposable
             firmwarePath,
             progress,
             skipVersionCheck: true,
+            TestFirmwareVersion,
             cancellationToken);
     }
 
@@ -1211,7 +1395,10 @@ public class WifiModuleUpdaterTests : IDisposable
         PowerOnWifiModuleSettleDelay = TimeSpan.Zero,
         WifiFlashRetryDelay = TimeSpan.FromMilliseconds(1),
         WifiChipInfoRetryDelay = TimeSpan.Zero,
-        WifiChipInfoTotalTimeout = TimeSpan.FromSeconds(10)
+        WifiChipInfoTotalTimeout = TimeSpan.FromSeconds(10),
+
+        // Never a real serial port from a unit test. Tests that care replace it with a recorder.
+        RawWifiBridgeExit = (_, _) => Task.CompletedTask
     };
 
     /// <summary>

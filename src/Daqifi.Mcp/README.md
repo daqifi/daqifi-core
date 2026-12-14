@@ -42,7 +42,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
 | `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). |
 | `stop_sd_logging` | Stop SD logging. |
-| `list_sd_files` | List the log files on the SD card, with size and creation date. |
+| `list_sd_files` | List the log files on the SD card, with size, creation date and path. A file in a bucket folder (`P001/`) has a path that is not its name; pass the path to download or delete it. |
 | `get_sd_storage` | Free/used/total space on the SD card. |
 | `download_sd_file` | Fetch a log file to this machine and (by default) parse it into a CSV. |
 | `delete_sd_file` | Delete a file from the SD card. A name the card does not list is refused, not reported as deleted. Destructive; blocked by `--read-only`. |

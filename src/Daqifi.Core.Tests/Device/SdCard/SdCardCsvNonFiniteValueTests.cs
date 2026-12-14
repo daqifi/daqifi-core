@@ -325,7 +325,7 @@ public sealed class SdCardCsvNonFiniteValueTests
             AnalogPortCount = channelCount,
             DigitalPortCount = 0,
             TimestampFrequencyHz = TickRate,
-            DeviceSerialNumber = "7E2815916200E898",
+            DeviceSerialNumber = "9090539562006014104",
             DevicePartNumber = "Nyquist 1",
             FirmwareVersion = "3.8.0",
             CalibrationValues = Repeat((1.0, 0.0), channelCount),

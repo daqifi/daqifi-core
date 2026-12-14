@@ -15,6 +15,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,7 +27,7 @@ namespace Daqifi.Core.Device;
 /// Represents a DAQiFi device that supports data streaming functionality.
 /// Extends the base DaqifiDevice with streaming-specific operations.
 /// </summary>
-public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IStreamingSessionHost
+public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IStreamingSessionHost, IConsoleKeepAliveHost
 {
     /// <summary>
     /// Shortest time <see cref="StartStreamingAsync"/> gives the device to send its first stream
@@ -86,8 +87,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     private static readonly TimeSpan StoppedStateResponseTimeout = TimeSpan.FromSeconds(7);
 
     /// <summary>
-    /// How long to wait for the acknowledgement of a reboot sent to an idle device. The firmware
-    /// writes it before doing anything else; measured at 23 ms over USB (FW 3.9.1).
+    /// How long to wait for an answer to the query sent behind a reboot to an idle device. A
+    /// device that refuses answers at once; the acknowledgement today's firmware writes first was
+    /// measured at 23 ms over USB (FW 3.9.1).
     /// </summary>
     private static readonly TimeSpan RebootResponseTimeout = TimeSpan.FromSeconds(3);
 
@@ -99,10 +101,30 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     private static readonly TimeSpan StoppedStreamSettleDelay = TimeSpan.FromMilliseconds(100);
 
     /// <summary>
-    /// The line the firmware writes when it accepts <c>SYSTem:REboot</c> (<c>SCPI_Reset</c>),
-    /// before it begins the reset.
+    /// Safety cap on the <c>SYSTem:ERRor?</c> queries that empty the queue before a reboot, so the
+    /// entry the query behind the reboot pops is the reboot's own.
     /// </summary>
-    private const string RebootAcknowledgement = "System reset initiated";
+    private const int RebootErrorQueueDrainCap = 16;
+
+    /// <summary>
+    /// Counts the connections this device has had: moved each time one ends. A reboot reads it
+    /// before it waits for exclusive access and sends nothing once it has moved, so a board that
+    /// replaced the checked one is never reset (owner review on #1172).
+    /// </summary>
+    private int _connectionGeneration = 1;
+
+    /// <summary>
+    /// Held while the reboot checks <see cref="_connectionGeneration"/> and sends, and while the
+    /// generation moves, so no connection can end between the check and the send that picks the
+    /// producer to send on (owner review on #1172).
+    /// </summary>
+    /// <remarks>
+    /// A leaf lock, held briefly: the sends under it only queue onto the producer, and the move
+    /// takes nothing else. A replacement cannot get a producer of its own until the old
+    /// connection's end, and its own connect, have each moved the generation, so a send whose
+    /// check passed under this lock went to the connection the reboot started on.
+    /// </remarks>
+    private readonly Lock _connectionGenerationGate = new();
 
     /// <summary>
     /// What <see cref="StartStreamingAsync"/>'s last capability read left behind: the document it
@@ -129,8 +151,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     private sealed record CapabilityRead(CapabilityDocument? Document, int AnalogInputCount);
 
     /// <summary>
-    /// Raised when a stream frame was withheld from consumers because the device should not have
-    /// sent it — a malformed leading frame, or one latched from the previous session.
+    /// Raised when a stream frame or its analog payload was withheld from consumers. For
+    /// <see cref="StreamFrameDiscardReason.InvalidAnalogData"/> the digital part, if present,
+    /// still reaches both the raw and decoded events without the damaged analog data.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -147,7 +170,83 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public event EventHandler<StreamFrameDiscardedEventArgs>? StreamFrameDiscarded;
 
     /// <summary>
-    /// Gets the number of stream frames withheld from consumers since the current streaming
+    /// Raised once for each stream frame Core has decoded, after the last
+    /// <see cref="IChannel.SampleReceived"/> it raised for that frame. The event carries the
+    /// frame's time and every sample published from it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A frame becomes one <see cref="IChannel.SampleReceived"/> per enabled channel with a value
+    /// in it, and nothing in those says which is the last of a frame. This is that signal: a
+    /// consumer that builds one record per time point can do it here, without predicting how many
+    /// samples Core will publish.
+    /// </para>
+    /// <para>
+    /// Raised on the message-consumer thread, the thread that raises
+    /// <see cref="IChannel.SampleReceived"/>, with no lock held. A frame that raises nothing:
+    /// one withheld in full (see <see cref="StreamFrameDiscarded"/>), one whose decode
+    /// failed (see <see cref="DecodeFailureCount"/>), one with no analog or digital payload,
+    /// any frame that arrives while the device is not streaming, and a frame whose streaming
+    /// session ended while it was being delivered: a handler that stops streaming, or stops and
+    /// starts again, from inside a callback for that frame gets nothing more of it, its remaining
+    /// <see cref="IChannel.SampleReceived"/> included. A frame whose enabled channels
+    /// had no value in it is still raised, with no samples.
+    /// </para>
+    /// <para>
+    /// Each subscriber is called on its own. An exception it throws is caught and traced, and
+    /// neither the other subscribers nor the next frame see it.
+    /// </para>
+    /// </remarks>
+    public event EventHandler<StreamFrameDecodedEventArgs>? StreamFrameDecoded;
+
+    /// <summary>
+    /// Raised once for each change Core records to a channel's state when a channel command goes
+    /// out to the device: a channel enabled or disabled, a DIO direction, PWM enabled or disabled,
+    /// a PWM duty cycle, or the PWM frequency.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Core records a command's state when the command goes out, not when it is called. A command
+    /// sent while another caller's exclusive operation holds the device is held back, and goes out
+    /// later; this event is how a caller knows that moment. The args carry the state the change
+    /// went to, captured as it was recorded (see <see cref="ChannelStateChangedEventArgs"/>).
+    /// </para>
+    /// <para>
+    /// The event follows the actual send, so wait for it rather than for anything else. A command
+    /// that goes out at once is raised before the call returns, unless another thread is raising
+    /// changes at that moment (see below). A held-back command usually goes out as the operation
+    /// it waited behind ends, before that operation's <c>RunExclusiveAsync</c> call returns. But
+    /// one operation sends only a bounded number of held-back messages as it ends; the rest go out
+    /// in a later flush that takes its turn on the device like any operation, behind any already
+    /// waiting, so a command far back in a long backlog can be raised after that call has
+    /// returned, and after other operations have run.
+    /// </para>
+    /// <para>
+    /// Raised once per change, and only for a real change: a command that sets what Core already
+    /// records raises nothing, and one command that changes several channels (such as
+    /// <see cref="IStreamingDevice.DisableAllChannels"/>) raises once for each channel that
+    /// changed. A command that is dropped, refused by the device as it arrives (a channel enable
+    /// that lands while the device is acquiring), or not sent at all changes nothing and raises
+    /// nothing. Changes Core learns from the device's status message, and the PWM reset when a
+    /// connection ends, are not commands and raise nothing.
+    /// </para>
+    /// <para>
+    /// Raised with no lock held, in the order the changes were recorded, one at a time: a change
+    /// recorded on another thread while a handler runs is raised after that handler returns, on
+    /// the thread that was raising. A held-back command is raised on the thread that sends it as
+    /// an operation ends, while the device is still held, so a handler must not block waiting for
+    /// another device operation. A handler can send channel commands; their changes are raised
+    /// after it returns.
+    /// </para>
+    /// <para>
+    /// Each subscriber is called on its own. An exception it throws is caught and traced, and
+    /// neither the other subscribers nor the command see it.
+    /// </para>
+    /// </remarks>
+    public event EventHandler<ChannelStateChangedEventArgs>? ChannelStateChanged;
+
+    /// <summary>
+    /// Gets the number of stream frames withheld in whole or in part since the current streaming
     /// session began. A healthy stream on firmware without the device-side defects leaves it at
     /// zero; on firmware 3.7.2 it is typically one, for the malformed leading frame.
     /// </summary>
@@ -344,6 +443,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         _session.SetDefaultFrequency(StreamingSessionController.CoreDefaultFrequencyHz);
 
+        _consoleKeepAlive = new ConsoleKeepAlive(this);
+        _consoleKeepAliveInterval = Transport is TcpStreamTransport
+            ? DefaultTcpConsoleKeepAliveInterval
+            : TimeSpan.Zero;
     }
 
     /// <summary>
@@ -1130,6 +1233,26 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         _liveSampleStream.OnStateChanged(current);
 
+        // The console keep-alive belongs to one session (issue #1105): a connect that brings one up
+        // starts it, and anything that ends the session — a disconnect, a drop, a new connect, a
+        // dispose — stops it before the session's transport is touched.
+        lock (_consoleKeepAliveGate)
+        {
+            if (!DeviceLifecycleTable.IsLive(current))
+            {
+                _consoleKeepAlive.Stop();
+            }
+            else if (current == DeviceState.Connected
+                && previous == DeviceState.Connecting
+                && DeviceLifecycleTable.IsLive(State))
+            {
+                // State is read again because changes made on two threads can be announced out of
+                // order: a drop that a watchdog reported before this connect was announced has
+                // already stopped a loop that this would otherwise start for a dead session.
+                _consoleKeepAlive.Start(_consoleKeepAliveInterval);
+            }
+        }
+
         if (current.IsConnected())
         {
             return;
@@ -1149,9 +1272,19 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // it, and what the device does from here is unknown. See #940.
         _session.EndSessionOnConnectionEnd();
 
-        // A stream an unfinished SD format paused belongs to this connection too: a later one
-        // must not resume it (owner review on #1138).
-        _sdCardOperations.OnConnectionEnded();
+        // A reboot that started on this connection sends nothing more (owner review on #1172).
+        // Every state without a session moves it, Connecting included, so the move always lands
+        // before a new connection builds its producer.
+        lock (_connectionGenerationGate)
+        {
+            Interlocked.Increment(ref _connectionGeneration);
+        }
+
+        // And an SD download in flight fails within about a second rather than at its idle timeout or deadline:
+        // nothing more of the file can arrive (#1102). Only a signal here; the download does the
+        // rest on its own thread. A stream an unfinished SD format paused belongs to this
+        // connection too: a later one must not resume it (owner review on #1138).
+        _sdCardOperations?.OnConnectionEnded();
     }
 
     /// <inheritdoc />
@@ -1168,6 +1301,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     {
         base.ReleaseDerivedResources();
         _liveSampleStream?.OnDeviceReleased();
+        _consoleKeepAlive?.Stop();
     }
 
     /// <summary>
@@ -1187,8 +1321,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <see cref="StreamFrameDiscarded"/>.
     /// </remarks>
     /// <param name="message">The streaming message from the device.</param>
-    protected override void OnStreamMessageReceived(DaqifiOutMessage message) =>
+    protected override void OnStreamMessageReceived(DaqifiOutMessage message)
+    {
+        // Frames arrive on the one reader thread, so a plain increment is enough; the keep-alive
+        // only asks whether the count moved (issue #1105).
+        _inboundFrameCount++;
         _frameDecoder.ProcessFrame(message);
+    }
+
+    internal override void OnTornFrame(int analogCount) => _frameDecoder.ReportTornFrame(analogCount);
 
     /// <summary>
     /// Raises <see cref="StreamFrameDiscarded"/> for a frame the decoder withheld. Subscriber
@@ -1244,6 +1385,48 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         {
             // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
             SafeTrace(() => $"[{nameof(GapDetected)}] Subscriber threw: {ex}");
+        }
+    }
+
+    /// <summary>
+    /// Raises <see cref="StreamFrameDecoded"/>, calling each subscriber on its own so one that
+    /// throws costs neither the others nor the frames that follow (issue #560).
+    /// </summary>
+    /// <param name="args">The decoded frame to report.</param>
+    private void RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs args)
+    {
+        foreach (var subscriber in Delegate.EnumerateInvocationList(StreamFrameDecoded))
+        {
+            try
+            {
+                subscriber(this, args);
+            }
+            catch (Exception ex)
+            {
+                // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
+                SafeTrace(() => $"[{nameof(StreamFrameDecoded)}] Subscriber threw: {ex}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Raises <see cref="ChannelStateChanged"/>, calling each subscriber on its own so one that
+    /// throws costs neither the others nor the command that caused the change.
+    /// </summary>
+    /// <param name="args">The change to report.</param>
+    private void RaiseChannelStateChanged(ChannelStateChangedEventArgs args)
+    {
+        foreach (var subscriber in Delegate.EnumerateInvocationList(ChannelStateChanged))
+        {
+            try
+            {
+                subscriber(this, args);
+            }
+            catch (Exception ex)
+            {
+                // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
+                SafeTrace(() => $"[{nameof(ChannelStateChanged)}] Subscriber threw: {ex}");
+            }
         }
     }
 
@@ -1344,10 +1527,19 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <inheritdoc />
     /// <remarks>
-    /// The device writes its acknowledgement before it begins the reset and drops its link
-    /// 0.6 to 0.7 s later, so over USB the acknowledgement is read with time to spare. A device
-    /// that is asked anything after accepting a reboot never answers, so an answer to the error
-    /// queue query sent behind the reboot means the reboot did not happen.
+    /// <para>
+    /// The verdict is the error queue's (issue #1169). A device that accepts the reboot never
+    /// answers anything sent after it, and drops its link 0.6 to 0.7 s later; a device that
+    /// refused it answers the <c>SYSTem:ERRor?</c> sent behind it. So silence, or the link
+    /// dropping, means the reboot was accepted, and an answer means the device is still there:
+    /// a non-zero code is its refusal, and <c>0,"No error"</c> contradicts the reboot.
+    /// </para>
+    /// <para>
+    /// The queue is drained first, so the entry the query pops is the reboot's own. Today's
+    /// firmware also prints an acknowledgement before it resets, which daqifi-nyquist-firmware#1274
+    /// removes; it decides nothing, so an answer to the query fails the reboot even when it
+    /// follows the acknowledgement.
+    /// </para>
     /// </remarks>
     public async Task RebootAsync(CancellationToken cancellationToken = default)
     {
@@ -1356,13 +1548,16 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // a disconnected device, not be masked by DeviceNotConnectedException.
         cancellationToken.ThrowIfCancellationRequested();
 
+        // Read before the wait for exclusive access, and checked ahead of everything sent below:
+        // a board that replaced this one while the reboot waited or drained is sent nothing
+        // (owner review on #1172).
+        var connection = Volatile.Read(ref _connectionGeneration);
         EnsureConnected();
 
         var command = ScpiMessageProducer.RebootDevice;
         var sent = false;
-        string? refusal = null;
-        string? answer = null;
-        var acknowledged = false;
+        IReadOnlyList<string> lines = Array.Empty<string>();
+        var queueEmptied = false;
 
         try
         {
@@ -1374,55 +1569,129 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                     {
                         // Only the stop itself: the rest of what ends an SD log configures a
                         // device that is about to lose that configuration.
-                        Send(ScpiMessageProducer.StopStreaming);
+                        SendOnConnection(connection, ScpiMessageProducer.StopStreaming);
                         await Task.Delay(StoppedStreamSettleDelay, Clock, ct).ConfigureAwait(false);
                         responseTimeout = StoppedStateResponseTimeout;
                     }
 
-                    var lines = await ExecuteTextCommandAsync(
+                    var drain = await DrainErrorQueueUntilEmptyAsync(
+                        RebootErrorQueueDrainCap,
+                        firstResponseTimeout: null,
+                        ct,
+                        sendQuery: query => SendOnConnection(connection, query)).ConfigureAwait(false);
+                    queueEmptied = drain.ReachedEmpty;
+
+                    lines = await ExecuteTextCommandAsync(
                         () =>
                         {
-                            Send(command);
-                            sent = true;
-                            Send(ScpiMessageProducer.GetSystemError);
+                            // Checked and sent under the gate the generation moves under, so no
+                            // connection can end between a check and the send after it: nothing
+                            // here reaches a connection other than the one the reboot started on.
+                            lock (_connectionGenerationGate)
+                            {
+                                EnsureSameConnection(connection);
+                                Send(command);
+                                sent = true;
+
+                                // Again, for an end reported on this thread by the send itself,
+                                // which the gate lets through.
+                                EnsureSameConnection(connection);
+                                Send(ScpiMessageProducer.GetSystemError);
+                            }
                         },
                         responseTimeout: responseTimeout,
                         cancellationToken: ct).ConfigureAwait(false);
-
-                    acknowledged = lines.Any(line =>
-                        line.Contains(RebootAcknowledgement, StringComparison.OrdinalIgnoreCase));
-                    refusal = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
-                    answer = lines.LastOrDefault(ScpiResponseClassifier.IsSystemErrorReplyLine)?.Trim();
                 },
                 cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (sent
+            && ex is TransportNotConnectedException or DeviceNotConnectedException
+            && !cancellationToken.IsCancellationRequested)
+        {
+            // The device drops its link while restarting: that is the reboot happening, whether
+            // the transport or the device's own connection guard is the one that saw it.
+            await DisconnectIfSameConnectionAsync(connection).ConfigureAwait(false);
+            return;
         }
         catch when (sent)
         {
             // The command is out, so the device is most likely restarting, and what this object
             // has is a connection to a device that will not be there.
-            await DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+            await DisconnectIfSameConnectionAsync(connection).ConfigureAwait(false);
             throw;
         }
 
-        if (!acknowledged && (refusal ?? answer) is { } stillThere)
+        if (Volatile.Read(ref _connectionGeneration) != connection)
         {
-            // Only the complaint the device volunteers is about this command. The queue entry may
-            // be an older one's, so it says the device is still there and nothing about why.
-            throw refusal != null && ScpiResponseClassifier.TryExtractErrorCode(refusal, out var code) && code != 0
-                ? new DeviceCommandFailedException(command.Data, code, refusal)
-                : DeviceCommandFailedException.Contradicted(
-                    command.Data, "answered a query instead of restarting", stillThere);
+            // The original's connection ended after it was sent the reboot, so whatever answered
+            // was the board that replaced it, and that board is left as it is.
+            return;
+        }
+
+        // The queue's answer decides, whatever else was printed: today's firmware writes
+        // "System reset initiated" before it resets, but a device that then answers the query
+        // behind the reboot is still there (owner review on #1172).
+        var verdict = ErrorQueueVerdict.ReadAfterDrain(lines, queueEmptied);
+        if (verdict.IsRefusal && verdict.ErrorCode is { } code)
+        {
+            throw new DeviceCommandFailedException(command.Data, code, verdict.ErrorLine!);
+        }
+
+        // Any other answer, including a refusal that cannot be pinned on the reboot because
+        // the drain stopped early, says the device is still there and nothing about why.
+        var answer = verdict.ErrorLine
+            ?? lines.LastOrDefault(ScpiResponseClassifier.IsSystemErrorReplyLine)?.Trim();
+        if (answer != null)
+        {
+            throw DeviceCommandFailedException.Contradicted(
+                command.Data, "answered a query instead of restarting", answer);
         }
 
         // The device drops its link while restarting, so tear down the local connection —
         // without blocking the caller, unlike Reboot()'s synchronous Disconnect().
-        await DisconnectAsync(cancellationToken).ConfigureAwait(false);
+        await DisconnectIfSameConnectionAsync(connection, cancellationToken).ConfigureAwait(false);
+    }
 
-        if (!acknowledged)
+    /// <summary>
+    /// Sends <paramref name="message"/>, but only on the connection a reboot started on: checked
+    /// and sent under <see cref="_connectionGenerationGate"/>, so no connection can end in between
+    /// (owner review on #1172).
+    /// </summary>
+    /// <param name="connection">The <see cref="_connectionGeneration"/> the reboot read at its start.</param>
+    /// <param name="message">The command to send.</param>
+    private void SendOnConnection(int connection, IOutboundMessage<string> message)
+    {
+        lock (_connectionGenerationGate)
         {
-            throw DeviceCommandFailedException.Unconfirmed(command.Data, deviceResponse: null);
+            EnsureSameConnection(connection);
+            Send(message);
         }
     }
+
+    /// <summary>
+    /// Throws <see cref="DeviceNotConnectedException"/> once the connection a reboot started on
+    /// has ended, whether or not another has taken its place.
+    /// </summary>
+    /// <param name="connection">The <see cref="_connectionGeneration"/> the reboot read at its start.</param>
+    private void EnsureSameConnection(int connection)
+    {
+        if (Volatile.Read(ref _connectionGeneration) != connection)
+        {
+            throw new DeviceNotConnectedException(
+                "The connection this reboot started on ended before the reboot finished; nothing more was sent to the device.");
+        }
+    }
+
+    /// <summary>
+    /// Tears down the connection a reboot was sent on, unless it has already ended: whatever
+    /// state that left the device in, or a board that has replaced the original since, is left
+    /// as it is. Asked under the lifecycle ownership a connect also needs, so a reconnect that
+    /// completes meanwhile is never the one torn down (owner review on #1172).
+    /// </summary>
+    /// <param name="connection">The <see cref="_connectionGeneration"/> the reboot read at its start.</param>
+    /// <param name="cancellationToken">Shortens the courtesy wait, as for <see cref="DaqifiDevice.DisconnectAsync"/>.</param>
+    private Task DisconnectIfSameConnectionAsync(int connection, CancellationToken cancellationToken = default) =>
+        DisconnectSessionAsync(() => Volatile.Read(ref _connectionGeneration) == connection, cancellationToken);
 
     /// <inheritdoc />
     public Task SaveAdcCalibrationAsync(CancellationToken cancellationToken = default)
@@ -1517,8 +1786,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     {
         // Checked before the lock wait so they surface exactly as they did before it: a
         // pre-cancelled token as OperationCanceledException rather than the lock wait's
-        // TaskCanceledException, and a null configuration ahead of either.
-        ArgumentNullException.ThrowIfNull(configuration);
+        // TaskCanceledException, and an invalid configuration (null, or an SSID or passphrase the
+        // device cannot store) ahead of either.
+        NetworkConfigurationOperations.ThrowIfInvalid(configuration);
         cancellationToken.ThrowIfCancellationRequested();
 
         await RunExclusiveAsync(ct => _networkOperations.UpdateNetworkConfigurationAsync(configuration, ct), cancellationToken)
@@ -1537,19 +1807,21 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     #region IWifiLinkStatusProvider
 
+    // Each query drains the error queue, then sends itself and SYSTem:ERRor? in one exchange, all
+    // under RunExclusiveAsync, so the verdict it reads is its own (#1162). The collaborator takes
+    // the lock itself.
+
     /// <inheritdoc />
-    /// <remarks>
-    /// Runs under <see cref="DaqifiDevice.RunExclusiveAsync{TResult}(Func{CancellationToken, Task{TResult}}, CancellationToken)"/>:
-    /// on the standby path the query, the error-count read and the conditional pop of its own
-    /// <c>-200</c> are three exchanges, and the pop is only safe if no other caller can drain the
-    /// queue or add to it in between.
-    /// </remarks>
     public Task<WifiLinkState> GetWifiLinkStateAsync(CancellationToken cancellationToken = default)
-        => RunExclusiveAsync(ct => _wifiLinkStatusOperations.GetWifiLinkStateAsync(ct), cancellationToken);
+        => _wifiLinkStatusOperations.GetWifiLinkStateAsync(cancellationToken);
 
     /// <inheritdoc />
     public Task<WifiMode?> GetActiveWifiModeAsync(CancellationToken cancellationToken = default)
         => _wifiLinkStatusOperations.GetActiveWifiModeAsync(cancellationToken);
+
+    /// <inheritdoc />
+    public Task<IPAddress?> GetActiveIpAddressAsync(CancellationToken cancellationToken = default)
+        => _wifiLinkStatusOperations.GetActiveIpAddressAsync(cancellationToken);
 
     #endregion
 
@@ -1581,21 +1853,35 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <inheritdoc />
     /// <remarks>
-    /// Runs under <see cref="DaqifiDevice.RunExclusiveAsync{TResult}(Func{CancellationToken, Task{TResult}}, CancellationToken)"/>:
-    /// the set and each mount attempt read the error count in one exchange and may pop their own
-    /// refusal in the next, and that pop is only safe if no other caller can drain the queue or
-    /// add to it in between. Other callers' text queries wait for the change, a second or two.
+    /// Runs under the device's exclusive operation lock: the error queue is read empty before the
+    /// set, and the <c>SYSTem:ERRor?</c> after it pops the set's own verdict (issue #1170), which
+    /// holds only if no other caller can drain the queue or add to it in between. Other callers'
+    /// text queries wait for the change, a second or two.
     /// </remarks>
     public Task<SdCardCrcProtectionResult> SetSdCardCrcProtectionAsync(bool enabled, CancellationToken cancellationToken = default)
-        => RunExclusiveAsync(ct => _sdCardOperations.SetSdCardCrcProtectionAsync(enabled, ct), cancellationToken);
+        => _sdCardOperations.SetSdCardCrcProtectionAsync(enabled, cancellationToken);
 
     /// <inheritdoc />
     public Task<bool> GetSdCardCrcProtectionAsync(CancellationToken cancellationToken = default)
         => _sdCardOperations.GetSdCardCrcProtectionAsync(cancellationToken);
 
     /// <inheritdoc />
-    public Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default)
-        => _sdCardOperations.StartSdCardLoggingAsync(fileName, format, cancellationToken);
+    /// <remarks>
+    /// Runs under <see cref="DaqifiDevice.RunExclusiveAsync{TResult}(Func{CancellationToken, Task{TResult}}, CancellationToken)"/>:
+    /// the start reads the error queue before and after its commands (issue #1086), and another
+    /// caller's query between them could take the start's error off the queue or add its own. A
+    /// channel change from another caller is deferred until the start has finished, so it cannot
+    /// slip between the channel set the start records and the stream start (issue #1100).
+    /// </remarks>
+    public async Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default)
+    {
+        // Before the lock wait, so a pre-cancelled token surfaces as OperationCanceledException
+        // rather than the lock wait's TaskCanceledException, as it did before the lock.
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return await RunExclusiveAsync(ct => _sdCardOperations.StartSdCardLoggingAsync(fileName, format, ct), cancellationToken)
+            .ConfigureAwait(false);
+    }
 
     /// <inheritdoc />
     public Task StopSdCardLoggingAsync(CancellationToken cancellationToken = default)
@@ -1610,19 +1896,46 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => _sdCardOperations.FormatSdCardAsync(cancellationToken);
 
     /// <inheritdoc />
+#pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
     public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
         Stream destinationStream,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default)
+#pragma warning restore RS0027
         => _sdCardOperations.DownloadSdCardFileAsync(fileName, destinationStream, progress, cancellationToken);
 
     /// <inheritdoc />
     public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
+        Stream destinationStream,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return _sdCardOperations.DownloadSdCardFileAsync(fileName, destinationStream, progress, options, cancellationToken);
+    }
+
+    /// <inheritdoc />
+#pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
+    public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default)
+#pragma warning restore RS0027
         => _sdCardOperations.DownloadSdCardFileAsync(fileName, progress, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return _sdCardOperations.DownloadSdCardFileAsync(fileName, progress, options, cancellationToken);
+    }
 
     /// <inheritdoc />
     public void PrepareSdInterface() => _sdCardOperations.PrepareSdInterface();
@@ -1732,6 +2045,161 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     #endregion
 
+    #region Console keep-alive (issue #1105)
+
+    /// <summary>
+    /// The keep-alive interval a device on a <see cref="TcpStreamTransport"/> starts with.
+    /// </summary>
+    /// <remarks>
+    /// The firmware closes a quiet TCP console after 300 s (measured on FW 3.9.x). A minute leaves
+    /// room for four missed keep-alives, and costs one short query a minute on an idle link.
+    /// </remarks>
+    internal static readonly TimeSpan DefaultTcpConsoleKeepAliveInterval = TimeSpan.FromSeconds(60);
+
+    /// <summary>How long a keep-alive waits for its answer.</summary>
+    private static readonly TimeSpan ConsoleKeepAliveResponseTimeout = TimeSpan.FromSeconds(2);
+
+    private readonly Lock _consoleKeepAliveGate = new();
+    private ConsoleKeepAlive _consoleKeepAlive = null!;
+    private TimeSpan _consoleKeepAliveInterval;
+    private long _inboundFrameCount;
+
+    /// <summary>
+    /// Gets or sets how long the link must be quiet before the device sends a keep-alive query, so
+    /// the firmware does not close the console for inactivity. <see cref="TimeSpan.Zero"/> turns
+    /// the keep-alive off.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The firmware closes a TCP console that has received nothing for 300 s, and the OS TCP
+    /// keep-alive does not reset that timer. While this is on, a link that Core has sent nothing
+    /// on for this long gets a <c>SYSTem:ERRor:COUNt?</c>, which only reads the device's error
+    /// count. Any command a caller sends resets the wait, so a busy link gets no keep-alives.
+    /// </para>
+    /// <para>
+    /// The default is 60 seconds on a TCP (WiFi) transport and off on any other. A serial console
+    /// has no idle timeout.
+    /// </para>
+    /// <para>
+    /// The keep-alive runs under the same lock as <see cref="DaqifiDevice.RunExclusiveAsync(Func{CancellationToken, Task}, CancellationToken)"/>,
+    /// so it never runs during a stream start, an SD card transfer, another text query or an
+    /// exclusive block; one that falls due during any of these waits for it to end. None is sent
+    /// while streaming (the stream keeps the console alive), while frames arrive, or while the
+    /// device is being initialized. A keep-alive that gets no answer is logged; two in a row on a
+    /// TCP transport mean the console is gone, and the session is reported as
+    /// <see cref="DeviceState.Lost"/> the way a transport drop is, so <see cref="DaqifiDevice.ReconnectOptions"/>
+    /// applies.
+    /// </para>
+    /// <para>
+    /// Each session has its own keep-alive. It stops when the session ends, by
+    /// <see cref="DaqifiDevice.Disconnect"/>, a drop or a dispose, and a reconnect starts a new
+    /// one. A change takes effect at once on a session that is up.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown when the value is negative, or longer than <see cref="int.MaxValue"/> milliseconds.
+    /// </exception>
+    public TimeSpan ConsoleKeepAliveInterval
+    {
+        get
+        {
+            lock (_consoleKeepAliveGate)
+            {
+                return _consoleKeepAliveInterval;
+            }
+        }
+
+        set
+        {
+            if (value < TimeSpan.Zero || value.TotalMilliseconds > int.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(value),
+                    value,
+                    "The console keep-alive interval must be zero (off) or positive, and no longer than int.MaxValue milliseconds.");
+            }
+
+            lock (_consoleKeepAliveGate)
+            {
+                if (_consoleKeepAliveInterval == value)
+                {
+                    return;
+                }
+
+                _consoleKeepAliveInterval = value;
+
+                // Restarted rather than left to pick the value up: the running loop may be part-way
+                // through a wait sized by the old one.
+                if (DeviceLifecycleTable.IsLive(State))
+                {
+                    _consoleKeepAlive.Start(value);
+                }
+            }
+        }
+    }
+
+    /// <summary>The keep-alive itself, for tests.</summary>
+    internal ConsoleKeepAlive ConsoleKeepAlive => _consoleKeepAlive;
+
+    TimeProvider IConsoleKeepAliveHost.Clock => Clock;
+
+    ILogger IConsoleKeepAliveHost.Logger => DiagnosticsLogger;
+
+    string IConsoleKeepAliveHost.Name => Name;
+
+    long IConsoleKeepAliveHost.LastSendTimestamp => LastSendTimestamp;
+
+    long IConsoleKeepAliveHost.InboundFrameCount => Volatile.Read(ref _inboundFrameCount);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// <see cref="DeviceState.Initializing"/> is left out: initialization runs its own exchanges,
+    /// and a query of the keep-alive's between two of them is not what it expects.
+    /// </remarks>
+    bool IConsoleKeepAliveHost.KeepAliveAllowed =>
+        (State is DeviceState.Connected or DeviceState.Ready or DeviceState.InitializationFailed)
+        && !IsStreaming;
+
+    Task IConsoleKeepAliveHost.RunExclusiveAsync(
+        Func<CancellationToken, Task> operation,
+        CancellationToken cancellationToken) => RunExclusiveAsync(operation, cancellationToken);
+
+    async Task<bool> IConsoleKeepAliveHost.SendKeepAliveQueryAsync(CancellationToken cancellationToken)
+    {
+        var lines = await ExecuteTextCommandAsync(
+            () =>
+            {
+                // Looked at once more right before the write: the session this keep-alive belongs
+                // to cancels it as it ends, and nothing of it may reach the session after it.
+                cancellationToken.ThrowIfCancellationRequested();
+                Send(ScpiMessageProducer.GetSystemErrorCount);
+            },
+            responseTimeout: ConsoleKeepAliveResponseTimeout,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        return lines.Count > 0;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Handed to the transport rather than applied to the device's state here, so the loss takes the
+    /// path every other detected drop takes: once per connection, never applied to a connection
+    /// that replaced it, the socket closed, then <see cref="DeviceState.Lost"/> and the reconnect
+    /// policy. Only a TCP transport has a console that times out; on any other this does nothing.
+    /// </remarks>
+    void IConsoleKeepAliveHost.ReportUnresponsive(int missedReplies, object session)
+    {
+        if (Transport is TcpStreamTransport tcp)
+        {
+            tcp.ReportUnresponsive($"the device did not answer {missedReplies} console keep-alives in a row", session);
+        }
+    }
+
+    /// <inheritdoc />
+    object? IConsoleKeepAliveHost.KeepAliveSession => (Transport as TcpStreamTransport)?.DropDetectionSession;
+
+    #endregion
+
     #region IDeviceOperationHost / ISdCardOperationHost
 
     // Explicit implementation: this is how the collaborators reach the device, and none of it
@@ -1790,6 +2258,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         CancellationToken cancellationToken)
         => DrainErrorQueueAsync(maximumIterations, cancellationToken);
 
+    async Task<bool> IDeviceOperationHost.DrainErrorQueueToEmptyAsync(
+        int maximumIterations,
+        CancellationToken cancellationToken)
+    {
+        var drain = await DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout: null, cancellationToken)
+            .ConfigureAwait(false);
+        return drain.ReachedEmpty;
+    }
+
     Task IDeviceOperationHost.ExecuteRawCaptureAsync(
         Func<Stream, CancellationToken, Task> rawAction,
         CancellationToken cancellationToken)
@@ -1831,8 +2308,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     TimeSpan ISdCardOperationHost.SdNoCardRecheckDelay => SdNoCardRecheckDelay;
 
-    Task<IReadOnlyList<string>> ISdCardOperationHost.TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
-        => TurnDeviceEchoOffAsync(cancellationToken);
+    Task<IReadOnlyList<string>> ISdCardOperationHost.TurnDeviceEchoOffAsync(
+        CancellationToken cancellationToken,
+        Action? beforeEachSend)
+        => TurnDeviceEchoOffAsync(cancellationToken, beforeEachSend);
 
     /// <inheritdoc cref="ISdCardOperationHost.TurnDeviceEchoOffAsync"/>
     /// <remarks>
@@ -1840,11 +2319,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// exchange promptly. With echo on, the echo of the first command arrives in the same
     /// exchange and is dropped with it; the query itself is no longer echoed.
     /// </remarks>
-    internal virtual Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+    internal virtual Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(
+        CancellationToken cancellationToken,
+        Action? beforeEachSend = null)
         => ExecuteTextCommandAsync(
             () =>
             {
+                beforeEachSend?.Invoke();
                 Send(ScpiMessageProducer.DisableDeviceEcho);
+                beforeEachSend?.Invoke();
                 Send(ScpiMessageProducer.GetDeviceEcho);
             },
             completionTimeout: EchoOffCompletionTimeout,
@@ -1863,8 +2346,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     Task<ErrorQueueDrainResult> ISdCardOperationHost.DrainErrorQueueUntilEmptyAsync(
         int maximumIterations,
-        CancellationToken cancellationToken)
-        => DrainErrorQueueUntilEmptyAsync(maximumIterations, cancellationToken);
+        TimeSpan? firstResponseTimeout,
+        CancellationToken cancellationToken,
+        Action? beforeEachQuery)
+        => DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout, cancellationToken, beforeEachQuery);
 
     Task ISdCardOperationHost.RunAbandonableExclusiveAsync(
         Func<CancellationToken, Task> operation,
@@ -1876,6 +2361,12 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => RaiseStreamFrameDiscarded(e);
 
     void IDeviceOperationHost.RaiseGapDetected(TimestampGapEventArgs e) => RaiseGapDetected(e);
+
+    bool IDeviceOperationHost.HasStreamFrameDecodedSubscribers => StreamFrameDecoded != null;
+
+    void IDeviceOperationHost.RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs e) => RaiseStreamFrameDecoded(e);
+
+    void IDeviceOperationHost.RaiseChannelStateChanged(ChannelStateChangedEventArgs e) => RaiseChannelStateChanged(e);
 
     // Deliberately base.OnStreamMessageReceived and not the override: the override is what hands
     // the frame to the decoder in the first place, so calling it here would recurse. This is the

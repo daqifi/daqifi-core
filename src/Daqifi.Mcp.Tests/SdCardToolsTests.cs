@@ -126,21 +126,30 @@ public class SdCardAgentGuardTests
         Assert.Contains("not a valid SD file name", deleteEx.Message);
     }
 
-    // The card is a flat list — the firmware has no notion of a directory — so a name with a
-    // separator in it is a caller that assumed one, and saying that is more use than the listing
-    // pre-flight's "there is no file named 'logs/old.bin'" (#919).
+    // Reject paths that could escape the log directory or refer to a different file
+    // after normalization. Validation must run before the listing or a transfer (#919).
     [Theory]
-    [InlineData("logs/old.bin")]
     [InlineData("/log.bin")]
     [InlineData("logs\\old.bin")]
     [InlineData("..\\..\\etc\\passwd")]
-    public async Task FileNamesWithAPathSeparator_AreRefusedAndSayWhy(string fileName)
+    [InlineData("logs//old.bin")]
+    [InlineData("logs/")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("./old.bin")]
+    [InlineData("../old.bin")]
+    [InlineData("logs/./old.bin")]
+    [InlineData("logs/../old.bin")]
+    [InlineData("logs/..")]
+    [InlineData("C:/logs/old.bin")]
+    public async Task UnsafeSdPaths_AreRefusedAndSayWhy(string fileName)
     {
         var deleteEx = await Assert.ThrowsAsync<InvalidOperationException>(
             () => NewAgent().DeleteSdFileAsync("serial:NOPE", fileName, CancellationToken.None));
 
         Assert.Contains("not a valid SD file name", deleteEx.Message);
-        Assert.Contains("no folders", deleteEx.Message);
+        Assert.Contains("relative path", deleteEx.Message);
+        Assert.Contains("list_sd_files", deleteEx.Message);
         // Before the device is looked up at all: there is no name here worth connecting for.
         Assert.DoesNotContain("connect_device", deleteEx.Message);
 
@@ -218,6 +227,25 @@ public class SdCardCsvExportTests : IDisposable
         // Named after the connected device, so the columns match a live recording of it (#915).
         Assert.Contains(",Bench Nq1:", lines[0]);
         Assert.Contains(":AI0", lines[0]);
+    }
+
+    // #1122: a reading can name a channel the CSV has no column for without changing the width,
+    // so the dropped-column warning does not fire. The omitted value must still be reported.
+    [Fact]
+    public async Task ReadingOfAChannelWithNoColumn_IsReportedInTheWarning()
+    {
+        var path = Path.Combine(_directory, "daqifi_json1122.json");
+        File.WriteAllText(
+            path,
+            "{\"ts\":1000,\"ai\":[{\"ch\":0,\"val\":10}]}\n{\"ts\":2000,\"ai\":[{\"ch\":5,\"val\":4567}]}\n");
+
+        var (_, _, samples, warning) = await DaqifiAgent.ExportCsvAsync(
+            path, "log_20260812_120000.json", liveConfig: null, deviceName: null, CancellationToken.None);
+
+        Assert.Equal(2, samples);
+        Assert.NotNull(warning);
+        Assert.Contains("1 analog value(s)", warning);
+        Assert.Contains("raw file", warning);
     }
 
     // Regression: the firmware logs in CSV too, and Core's temp file keeps the device-side
@@ -385,6 +413,72 @@ public class SdCardFileNameResolutionTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => DaqifiAgent.ResolveFileNameAsync(
                 sd, "log_a.bin", listingIsAuthoritative: false, CancellationToken.None));
+    }
+
+    // Core #1174: a file the firmware put in a bucket folder is opened only by its path in the log
+    // directory, so that path is what goes to the device, whichever of the two the caller passed.
+    private static SdCardFileInfo InFolder(string path) =>
+        new(path[(path.LastIndexOf('/') + 1)..], null, 100) { RelativePath = path };
+
+    [Fact]
+    public async Task BareNameOfABucketFile_ResolvesToItsPath()
+    {
+        var sd = new FakeSdCard { Cached = [File("log_a.bin"), InFolder("P001/log_b.bin")] };
+
+        Assert.Equal("P001/log_b.bin", await DaqifiAgent.ResolveFileNameAsync(
+            sd, "log_b.bin", listingIsAuthoritative: false, CancellationToken.None));
+        Assert.Equal(0, sd.ListCalls);
+    }
+
+    [Fact]
+    public async Task PathOfABucketFile_IsUsedAsIs()
+    {
+        var sd = new FakeSdCard { Cached = [InFolder("P001/dup.bin"), InFolder("P002/dup.bin")] };
+
+        Assert.Equal("P002/dup.bin", await DaqifiAgent.ResolveFileNameAsync(
+            sd, "p002/DUP.bin", listingIsAuthoritative: false, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task BareNameInTwoBuckets_IsRefusedAndNamesBothPaths()
+    {
+        var sd = new FakeSdCard
+        {
+            Cached = [InFolder("P001/dup.bin"), InFolder("P002/dup.bin")],
+            Fresh = [InFolder("P001/dup.bin"), InFolder("P002/dup.bin")],
+        };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DaqifiAgent.ResolveFileNameAsync(
+                sd, "dup.bin", listingIsAuthoritative: true, CancellationToken.None));
+
+        Assert.Contains("More than one file", ex.Message);
+        Assert.Contains("P001/dup.bin", ex.Message);
+        Assert.Contains("P002/dup.bin", ex.Message);
+        Assert.Equal(1, sd.ListCalls);
+    }
+
+    [Fact]
+    public async Task BareNameAtTheTopAndInABucket_IsTheTopLevelFile()
+    {
+        // The device opens a bare name at the top of the log directory, so that is the file the
+        // name means.
+        var sd = new FakeSdCard { Cached = [InFolder("P001/dup.bin"), File("dup.bin")] };
+
+        Assert.Equal("dup.bin", await DaqifiAgent.ResolveFileNameAsync(
+            sd, "dup.bin", listingIsAuthoritative: true, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task NameOnNeitherListing_NamesTheFilesByTheirPaths()
+    {
+        var sd = new FakeSdCard { Fresh = [File("log_a.bin"), InFolder("P001/log_b.bin")] };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DaqifiAgent.ResolveFileNameAsync(
+                sd, "typo.bin", listingIsAuthoritative: false, CancellationToken.None));
+
+        Assert.Contains("P001/log_b.bin", ex.Message);
     }
 
     private sealed class FakeSdCard : ISdCardOperations

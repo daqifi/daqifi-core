@@ -389,4 +389,54 @@ public class TransportConnectionWatchdogTests
 
         Assert.Single(losses);
     }
+
+    [Fact]
+    public void DeclareLost_SignalsTheArmedSessionOnce_WithTheGivenError()
+    {
+        // Issue #1105: a console that stopped answering its keep-alive is conclusive on its own.
+        var sessions = new List<object>();
+        var losses = new List<Exception>();
+        using var watchdog = new TransportConnectionWatchdog("Test transport (X)", (ex, session) =>
+        {
+            losses.Add(ex);
+            sessions.Add(session);
+        });
+        watchdog.Arm(Session);
+        var error = new TransportNotConnectedException("no answer");
+
+        watchdog.DeclareLost(error, Session);
+        watchdog.DeclareLost(new TransportNotConnectedException("again"), Session);
+
+        Assert.Same(error, Assert.Single(losses));
+        Assert.Same(Session, Assert.Single(sessions));
+        Assert.False(watchdog.IsArmed);
+    }
+
+    [Fact]
+    public void DeclareLost_WhenDisarmed_SignalsNothing()
+    {
+        var losses = new List<Exception>();
+        using var watchdog = CreateWatchdog(losses);
+
+        watchdog.DeclareLost(new TransportNotConnectedException("no session"), Session);
+
+        Assert.Empty(losses);
+    }
+
+    [Fact]
+    public void DeclareLost_ForASessionThatWasReplaced_SignalsNothingAndLeavesTheReplacementArmed()
+    {
+        // Owner review on #1140: a keep-alive verdict reached on the old connection, delivered
+        // after a reconnect armed the new one, must not take the new one down.
+        var losses = new List<Exception>();
+        using var watchdog = CreateWatchdog(losses);
+        watchdog.Arm(Session);
+        var replacement = new object();
+        watchdog.Arm(replacement);
+
+        watchdog.DeclareLost(new TransportNotConnectedException("old connection"), Session);
+
+        Assert.Empty(losses);
+        Assert.Same(replacement, watchdog.ArmedSession);
+    }
 }

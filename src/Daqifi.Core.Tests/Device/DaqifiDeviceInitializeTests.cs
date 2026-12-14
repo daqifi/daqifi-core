@@ -275,6 +275,67 @@ public class DaqifiDeviceInitializeTests
         Assert.Equal(1, device.TextCommandAttemptCount);
     }
 
+    public static TheoryData<string[]> InitRefusals => new()
+    {
+        // Today's firmware: the volunteered line, then the queue's reply to the terminator.
+        { new[] { "**ERROR: -200, \"Execution error\"\r\n", "-200,\"Execution error\"\r\n" } },
+        // Strict SCPI firmware (daqifi-nyquist-firmware#1274): the queue only.
+        { new[] { "-200,\"Execution error\"\r\n" } },
+    };
+
+    [Theory]
+    [MemberData(nameof(InitRefusals))]
+    public async Task InitializeAsync_WhenTheQueueRefusesASetupCommand_ThrowsWithTheQueueReply(string[] response)
+    {
+        // Issue #1146: the verdict is the error queue's, read by ErrorQueueVerdict, so both
+        // firmware behaviours fail the same way and report the same line.
+        var device = new TestableDaqifiDevice("TestDevice", textCommandResponse: response);
+        device.Connect();
+
+        var ex = await Assert.ThrowsAsync<ScpiInitializationErrorException>(
+            () => device.InitializeAsync());
+
+        Assert.Equal("-200,\"Execution error\"", ex.LastScpiError);
+        Assert.Equal(DeviceState.InitializationFailed, device.State);
+    }
+
+    [Theory]
+    [InlineData("**ERROR: -200, \"Execution error\"\r\n", "0,\"No error\"\r\n")]
+    [InlineData("0,\"No error\"\r\n", "**ERROR: -200, \"Execution error\"\r\n")]
+    public async Task InitializeAsync_WhenAStaleErrorLineArrivesWithACleanVerdict_Connects(string first, string second)
+    {
+        // Issue #1146: the queue was drained before the block, so its "no error" answers for the
+        // block's own commands. A volunteered line arriving late from before the drain must not
+        // fail a connect the device accepted (the rule ErrorQueueVerdict applies everywhere).
+        var device = new TestableDaqifiDevice("TestDevice", textCommandResponse: new[] { first, second });
+        device.Connect();
+
+        await device.InitializeAsync();
+
+        Assert.Equal(DeviceState.Ready, device.State);
+    }
+
+    [Fact]
+    public async Task InitializeAsync_WithPreserveActiveStream_AVolunteeredRefusalStillFailsDespiteAQueueShapedLine()
+    {
+        // Codex review on #1163: the observe path sends no SYSTem:ERRor? and does not drain, so a
+        // "0,No error" in its lines answers for nobody's command here and must not overrule the
+        // refusal it volunteered.
+        var device = new TestableDaqifiDevice(
+            "TestDevice",
+            textCommandResponse: new[] { "0,\"No error\"\r\n", "**ERROR: -200, \"Execution error\"\r\n" })
+        {
+            PreserveActiveStream = true,
+        };
+        device.Connect();
+
+        var ex = await Assert.ThrowsAsync<ScpiInitializationErrorException>(
+            () => device.InitializeAsync());
+
+        Assert.Equal("**ERROR: -200, \"Execution error\"", ex.LastScpiError);
+        Assert.Equal(DeviceState.InitializationFailed, device.State);
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

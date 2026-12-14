@@ -256,7 +256,9 @@ public class SdCardTimestampFrequencyTests
             AnalogPortCount = 2,
             DigitalPortCount = 1,
             TimestampFrequencyHz = timestampFrequencyHz,
-            DeviceSerialNumber = "TEST123",
+            // The board CreateStatusMessage describes: an override from another board is
+            // refused outright (issue #1100).
+            DeviceSerialNumber = "12345",
             DevicePartNumber = "Nq1",
             FirmwareVersion = "3.7.2",
             CalibrationValues = null

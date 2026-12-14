@@ -29,9 +29,16 @@ namespace Daqifi.Core.Device;
 /// baselines. Clear a device's frequency explicitly with <c>SetTimestampFrequency(id, 0)</c>.
 /// </para>
 /// <para>
-/// A 10-second sanity check is applied to detected rollovers. If the calculated
-/// time between messages exceeds 10 seconds after rollover correction, the rollover
-/// is considered a false positive (likely caused by out-of-order messages).
+/// A counter value lower than the previous one has two readings: a forward step across the
+/// wrap, or a frame that arrived out of order (a step back). The processor picks the reading
+/// that is closer to the host time that elapsed between the two frames, measured on a
+/// monotonic clock. In practice, the forward reading wins when it is less than half a counter
+/// period plus that host elapsed time. A real stream gap across the wrap therefore stays a
+/// forward step (which a gap detector can then see), while a frame that arrives out of order with no
+/// host time between it and its predecessor still reads as a step back. The limit scales
+/// with the tick frequency: at 42 MHz one period is about 102.3 s (issue #1090; a fixed
+/// 10-second limit used to turn every real gap of more than 10 s across the wrap into a step
+/// back of a period minus the gap).
 /// </para>
 /// <para>
 /// This class is thread-safe and can be used with multiple devices simultaneously.
@@ -60,14 +67,20 @@ public sealed class TimestampProcessor : ITimestampProcessor
     public const uint DefaultTimestampFrequencyHz = 50_000_000;
 
     /// <summary>
-    /// Maximum time in seconds between messages before a rollover is considered invalid.
-    /// If a detected rollover would result in more than this time between messages,
-    /// the rollover is treated as a false positive.
+    /// The number of ticks in one full period of the 32-bit device counter (2^32).
     /// </summary>
-    private const double MaxRolloverTimeBetweenMessages = 10.0;
+    private const double CounterPeriodTicks = 4_294_967_296.0;
 
     private readonly ConcurrentDictionary<string, DeviceTimestampState> _deviceStates = new();
-    private readonly ConcurrentDictionary<string, double> _deviceTickPeriods = new();
+    private readonly ConcurrentDictionary<string, uint> _deviceFrequencies = new();
+    private readonly uint _fallbackFrequencyHz;
+
+    /// <summary>
+    /// The monotonic host clock that the elapsed time between frames is measured on. This is
+    /// <see cref="TimeProvider.System"/> (whose <c>GetTimestamp</c> is
+    /// <c>Stopwatch.GetTimestamp</c>) unless a test supplies a fake one.
+    /// </summary>
+    private readonly TimeProvider _timeProvider;
 
     /// <inheritdoc />
     public double TickPeriod { get; }
@@ -88,14 +101,39 @@ public sealed class TimestampProcessor : ITimestampProcessor
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown when <paramref name="tickPeriod"/> is less than or equal to zero.
     /// </exception>
-    public TimestampProcessor(double tickPeriod)
+    public TimestampProcessor(double tickPeriod) : this(tickPeriod, TimeProvider.System)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="TimestampProcessor"/> class with a custom
+    /// tick period and the host clock that the time between frames is measured on.
+    /// </summary>
+    /// <remarks>
+    /// Internal so that <see cref="TimeProvider"/> does not become part of the public surface;
+    /// tests use it to control the host elapsed time that resolves a counter wrap.
+    /// </remarks>
+    /// <param name="tickPeriod">The tick period in seconds.</param>
+    /// <param name="timeProvider">The monotonic host clock.</param>
+    internal TimestampProcessor(double tickPeriod, TimeProvider timeProvider)
     {
         if (tickPeriod <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(tickPeriod), "Tick period must be greater than zero.");
         }
 
+        ArgumentNullException.ThrowIfNull(timeProvider);
+
+        // Use integer arithmetic for the default and any custom period that is exactly the
+        // reciprocal of an integer frequency. Retain other periods at their original precision.
+        var frequency = Math.Round(1.0 / tickPeriod);
+        if (frequency is >= 1 and <= uint.MaxValue && 1.0 / frequency == tickPeriod)
+        {
+            _fallbackFrequencyHz = (uint)frequency;
+        }
+
         TickPeriod = tickPeriod;
+        _timeProvider = timeProvider;
     }
 
     /// <inheritdoc />
@@ -106,11 +144,11 @@ public sealed class TimestampProcessor : ITimestampProcessor
         if (frequencyHz == 0)
         {
             // Unknown/unreported frequency (e.g., older firmware): revert to the fallback tick period
-            _deviceTickPeriods.TryRemove(deviceId, out _);
+            _deviceFrequencies.TryRemove(deviceId, out _);
             return;
         }
 
-        _deviceTickPeriods[deviceId] = 1.0 / frequencyHz;
+        _deviceFrequencies[deviceId] = frequencyHz;
     }
 
     /// <inheritdoc />
@@ -118,7 +156,7 @@ public sealed class TimestampProcessor : ITimestampProcessor
     {
         ArgumentNullException.ThrowIfNull(deviceId);
 
-        return _deviceTickPeriods.TryGetValue(deviceId, out var tickPeriod) ? tickPeriod : TickPeriod;
+        return _deviceFrequencies.TryGetValue(deviceId, out var frequencyHz) ? 1.0 / frequencyHz : TickPeriod;
     }
 
     /// <inheritdoc />
@@ -126,7 +164,7 @@ public sealed class TimestampProcessor : ITimestampProcessor
     {
         ArgumentNullException.ThrowIfNull(deviceId);
 
-        return _deviceTickPeriods.ContainsKey(deviceId);
+        return _deviceFrequencies.ContainsKey(deviceId);
     }
 
     /// <inheritdoc />
@@ -134,21 +172,32 @@ public sealed class TimestampProcessor : ITimestampProcessor
     {
         ArgumentNullException.ThrowIfNull(deviceId);
 
-        // Read the device entry once so the fallback flag reported on the result cannot
-        // disagree with the tick period actually used for this message.
-        var hasDeviceTickPeriod = _deviceTickPeriods.TryGetValue(deviceId, out var deviceTickPeriod);
-        var tickPeriod = hasDeviceTickPeriod ? deviceTickPeriod : TickPeriod;
-        var usedFallbackTickPeriod = !hasDeviceTickPeriod;
         var state = _deviceStates.GetOrAdd(deviceId, _ => new DeviceTimestampState());
 
         lock (state.SyncLock)
         {
+            // Read the frequency once in processing order. The interval, cumulative time
+            // and fallback flag must all use the same clock even if a status frame arrives.
+            var usedFallbackTickPeriod = !_deviceFrequencies.TryGetValue(deviceId, out var frequencyHz);
+            if (usedFallbackTickPeriod)
+            {
+                frequencyHz = _fallbackFrequencyHz;
+            }
+            var tickPeriod = usedFallbackTickPeriod ? TickPeriod : 1.0 / frequencyHz;
+
+            // Read under the lock, so that the host stamps of one device are stored in the
+            // same order as its frames are processed.
+            var hostTimestamp = _timeProvider.GetTimestamp();
+
             // First message for this device
             if (!state.HasPreviousTimestamp)
             {
                 var now = DateTime.Now;
+                state.Anchor = now;
+                state.FrequencyHz = frequencyHz;
                 state.PreviousSystemTimestamp = now;
                 state.PreviousDeviceTimestamp = deviceTimestamp;
+                state.PreviousHostTimestamp = hostTimestamp;
                 state.HasPreviousTimestamp = true;
 
                 return TimestampResult.CreateFirstMessage(now, usedFallbackTickPeriod);
@@ -157,36 +206,48 @@ public sealed class TimestampProcessor : ITimestampProcessor
             // Calculate clock cycles between messages, handling rollover
             var previousDeviceTimestamp = state.PreviousDeviceTimestamp;
             var rollover = previousDeviceTimestamp > deviceTimestamp;
-            uint clockCyclesBetweenMessages;
+            // Unsigned subtraction counts the step from uint.MaxValue to zero too (#1190).
+            var clockCyclesBetweenMessages = unchecked(deviceTimestamp - previousDeviceTimestamp);
 
-            if (rollover)
-            {
-                // Rollover detected: timestamp wrapped from uint.MaxValue to 0
-                var cyclesToMax = uint.MaxValue - previousDeviceTimestamp;
-                clockCyclesBetweenMessages = cyclesToMax + deviceTimestamp;
-            }
-            else
-            {
-                clockCyclesBetweenMessages = deviceTimestamp - previousDeviceTimestamp;
-            }
-
+            long signedCycles = clockCyclesBetweenMessages;
             var secondsBetweenMessages = clockCyclesBetweenMessages * tickPeriod;
 
-            // Apply sanity check for false positive rollover detection
-            // If we detected rollover but the time between messages is > 10 seconds,
-            // it's likely a false positive (e.g., out-of-order messages)
-            if (rollover && secondsBetweenMessages > MaxRolloverTimeBetweenMessages)
+            // A lower counter value is either a forward step across the wrap or a frame that
+            // arrived out of order. Let the host clock decide which reading is more plausible
+            // (issue #1090).
+            if (rollover)
             {
-                // Recalculate as if no rollover occurred (going backwards in time)
-                clockCyclesBetweenMessages = previousDeviceTimestamp - deviceTimestamp;
-                secondsBetweenMessages = clockCyclesBetweenMessages * tickPeriod * -1;
+                var hostElapsedSeconds = _timeProvider
+                    .GetElapsedTime(state.PreviousHostTimestamp, hostTimestamp)
+                    .TotalSeconds;
+
+                if (!IsForwardStepAcrossWrap(
+                        secondsBetweenMessages, CounterPeriodTicks * tickPeriod, hostElapsedSeconds))
+                {
+                    // Out-of-order frame: go backwards in time.
+                    clockCyclesBetweenMessages = previousDeviceTimestamp - deviceTimestamp;
+                    signedCycles = -(long)clockCyclesBetweenMessages;
+                    secondsBetweenMessages = signedCycles * tickPeriod;
+                }
             }
 
-            var messageTimestamp = state.PreviousSystemTimestamp.AddSeconds(secondsBetweenMessages);
+            // Scale the signed total once per frame. Adding a rounded interval to the last
+            // timestamp loses 720 ms in ten minutes at 22 kHz. Keep the interval above for
+            // gap detection. Only a real clock change starts a new segment at the last frame.
+            var sameClock = frequencyHz == state.FrequencyHz;
+            var anchor = sameClock ? state.Anchor : state.PreviousSystemTimestamp;
+            var cycles = (sameClock ? state.ElapsedCycles : Int128.Zero) + signedCycles;
+            var messageTimestamp = frequencyHz == 0
+                ? anchor.AddSeconds((double)cycles * tickPeriod)
+                : anchor.AddTicks(checked((long)(cycles * TimeSpan.TicksPerSecond / frequencyHz)));
 
             // Update state for next message
+            state.Anchor = anchor;
+            state.ElapsedCycles = cycles;
+            state.FrequencyHz = frequencyHz;
             state.PreviousSystemTimestamp = messageTimestamp;
             state.PreviousDeviceTimestamp = deviceTimestamp;
+            state.PreviousHostTimestamp = hostTimestamp;
 
             return new TimestampResult(
                 timestamp: messageTimestamp,
@@ -219,13 +280,52 @@ public sealed class TimestampProcessor : ITimestampProcessor
     }
 
     /// <summary>
+    /// Decides whether a counter value lower than the previous one is a forward step across the
+    /// wrap (<see langword="true"/>) or a frame that arrived out of order
+    /// (<see langword="false"/>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The two readings are <c>forward</c> and <c>forward - period</c>. The method picks the one
+    /// closer to the host elapsed time <c>h</c>, which is never negative. That reduces to
+    /// <c>forward - h &lt;= period / 2</c>.
+    /// </para>
+    /// <para>
+    /// With no host time (<c>h = 0</c>) this is the usual rule for a wrapping counter: the step
+    /// with the smaller magnitude wins. So a forward step of up to half a period is accepted even
+    /// when the frames before and after a gap arrive in one burst. Host time extends the forward
+    /// reading to a real gap of up to one full period.
+    /// </para>
+    /// </remarks>
+    /// <param name="forwardSeconds">The forward step across the wrap, in seconds.</param>
+    /// <param name="counterPeriodSeconds">One period of the 32-bit counter, in seconds.</param>
+    /// <param name="hostElapsedSeconds">
+    /// The host time between the previous frame and this one, in seconds.
+    /// </param>
+    internal static bool IsForwardStepAcrossWrap(
+        double forwardSeconds, double counterPeriodSeconds, double hostElapsedSeconds)
+    {
+        return forwardSeconds - Math.Max(0, hostElapsedSeconds) <= counterPeriodSeconds / 2;
+    }
+
+    /// <summary>
     /// Internal state tracking for a single device.
     /// </summary>
     private sealed class DeviceTimestampState
     {
         public readonly Lock SyncLock = new();
+        public DateTime Anchor;
+        public uint FrequencyHz;
+        // The product with TicksPerSecond exceeds 64 bits after about six hours at 42 MHz.
+        public Int128 ElapsedCycles;
         public DateTime PreviousSystemTimestamp;
         public uint PreviousDeviceTimestamp;
+
+        /// <summary>
+        /// The monotonic host stamp (<see cref="TimeProvider.GetTimestamp"/>) taken when the
+        /// previous frame was processed.
+        /// </summary>
+        public long PreviousHostTimestamp;
         public bool HasPreviousTimestamp;
     }
 }

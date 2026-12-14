@@ -71,6 +71,9 @@ public class AnalogChannel : IAnalogChannel, IScaledChannel, IChannelEnablementN
         }
     }
 
+    /// <inheritdoc cref="IChannel.PhysicalName" />
+    public string PhysicalName => Internal.ChannelNaming.PhysicalName(ChannelType.Analog, ChannelNumber);
+
     /// <inheritdoc />
     event Action? IChannelEnablementNotifier.EnablementChanged
     {

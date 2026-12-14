@@ -144,7 +144,7 @@ public class HidDeviceEnumeratorTests
         public string? ProductName { get; }
         public bool IsConnected { get; private set; }
 
-        public void Open(bool exclusive) => IsConnected = true;
+        public void Open(HidOpenMode mode) => IsConnected = true;
 
         public void Close() => IsConnected = false;
 

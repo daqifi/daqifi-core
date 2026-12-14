@@ -67,6 +67,13 @@ namespace Daqifi.Core.Device;
 /// under-reported and an over-filled one over-reported); and a window runs until it is
 /// <see cref="Reset"/> rather than being swapped out automatically every N samples.
 /// </para>
+/// <para>
+/// A sample whose value is NaN or an infinity is counted in
+/// <see cref="ChannelAcquisitionStatistics.NonFiniteSampleCount"/> and kept out of the minimum,
+/// maximum and mean, so one bad reading cannot turn a channel's mean into NaN for the rest of the
+/// window. It still counts as a sample that arrived: the sample count, rates, intervals and
+/// latency include it.
+/// </para>
 /// </remarks>
 public sealed class AcquisitionStatistics : IDisposable
 {
@@ -182,6 +189,7 @@ public sealed class AcquisitionStatistics : IDisposable
             foreach (var pair in _channels)
             {
                 var state = pair.Value;
+                var hasValues = state.ValueSampleCount > 0;
                 channels.Add(new ChannelAcquisitionStatistics
                 {
                     ChannelType = pair.Key.Type,
@@ -195,14 +203,16 @@ public sealed class AcquisitionStatistics : IDisposable
                     MinimumSampleInterval = new TimeSpan(state.MinIntervalTicks),
                     MaximumSampleInterval = new TimeSpan(state.MaxIntervalTicks),
                     OutOfOrderSampleCount = state.OutOfOrderCount,
-                    MinimumValue = state.MinValue,
-                    MaximumValue = state.MaxValue,
 
-                    // An entry exists only because a sample created it, and every sample
-                    // increments ValueSampleCount, so it is never zero here.
-                    MeanValue = state.ValueSum / state.ValueSampleCount,
+                    // A channel whose every sample was non-finite has no value to report. NaN
+                    // says "no value" without inventing one -- a zero here would read as a real
+                    // extreme -- and a ValueSampleCount of 0 says why.
+                    MinimumValue = hasValues ? state.MinValue : double.NaN,
+                    MaximumValue = hasValues ? state.MaxValue : double.NaN,
+                    MeanValue = hasValues ? state.ValueSum / state.ValueSampleCount : double.NaN,
                     Unit = state.Scaling?.Unit,
-                    ValueSampleCount = state.ValueSampleCount
+                    ValueSampleCount = state.ValueSampleCount,
+                    NonFiniteSampleCount = state.NonFiniteCount
                 });
             }
 
@@ -368,6 +378,58 @@ public sealed class AcquisitionStatistics : IDisposable
     }
 
     /// <summary>
+    /// Folds one finite value into a channel's value figures: extremes, sum and the count they
+    /// were computed from.
+    /// </summary>
+    /// <param name="state">The channel's accumulators.</param>
+    /// <param name="value">The sample's value; the caller has already established it is finite.</param>
+    /// <param name="scaling">The scaling <paramref name="value"/> was produced by, or <c>null</c>.</param>
+    private static void RecordValue(ChannelState state, double value, ChannelScaling? scaling)
+    {
+        // A channel's scaling can be reassigned mid-session -- IScaledChannel documents it
+        // ("every sample decoded from then on carries it"), and samples keep the scaling
+        // that was in force when they were decoded. So one window can genuinely contain
+        // samples in two different units.
+        //
+        // Aggregating across that is meaningless: a min in PSI and a max in Bar are not
+        // extremes of anything, and reporting only the newest unit would put a label on
+        // them that is actively false. When the scaling changes, the VALUE accumulators
+        // restart from this sample, so the three value figures always describe exactly one
+        // scaling. ValueSampleCount says how many samples that is, so the restart is
+        // visible rather than an unexplained gap against SampleCount.
+        //
+        // Compared on the whole scaling, not just the unit: a gain change that keeps the
+        // unit still makes earlier readings incomparable. ChannelScaling is a record, so
+        // this is structural equality.
+        //
+        // Timing, ordering and count statistics are unaffected by scaling and continue
+        // across the change untouched.
+        var scalingChanged = state.ValueSampleCount > 0 && !Equals(scaling, state.Scaling);
+        state.Scaling = scaling;
+
+        if (state.ValueSampleCount == 0 || scalingChanged)
+        {
+            // Seeded from the first value under this scaling, not left at zero: a channel
+            // that never reads anywhere near zero must not report zero as its extreme.
+            state.MinValue = value;
+            state.MaxValue = value;
+            state.ValueSum = 0.0;
+            state.ValueSampleCount = 0;
+        }
+        else if (value < state.MinValue)
+        {
+            state.MinValue = value;
+        }
+        else if (value > state.MaxValue)
+        {
+            state.MaxValue = value;
+        }
+
+        state.ValueSum += value;
+        state.ValueSampleCount++;
+    }
+
+    /// <summary>
     /// Orders channel types the way a device lists its channels: analog first, then digital.
     /// </summary>
     private static int TypeRank(ChannelType type) => type == ChannelType.Analog ? 0 : 1;
@@ -414,35 +476,20 @@ public sealed class AcquisitionStatistics : IDisposable
 
             state.Name = name;
 
-            // A channel's scaling can be reassigned mid-session -- IScaledChannel documents it
-            // ("every sample decoded from then on carries it"), and samples keep the scaling
-            // that was in force when they were decoded. So one window can genuinely contain
-            // samples in two different units.
-            //
-            // Aggregating across that is meaningless: a min in PSI and a max in Bar are not
-            // extremes of anything, and reporting only the newest unit would put a label on
-            // them that is actively false. When the scaling changes, the VALUE accumulators
-            // restart from this sample, so the three value figures always describe exactly one
-            // scaling. ValueSampleCount says how many samples that is, so the restart is
-            // visible rather than an unexplained gap against SampleCount.
-            //
-            // Compared on the whole scaling, not just the unit: a gain change that keeps the
-            // unit still makes earlier readings incomparable. ChannelScaling is a record, so
-            // this is structural equality.
-            var scalingChanged = state.ValueSampleCount > 0 && !Equals(scaling, state.Scaling);
-            state.Scaling = scaling;
-
-            // Timing, ordering and count statistics are unaffected by scaling and continue
-            // across the change untouched.
-
-            if (state.ValueSampleCount == 0 || scalingChanged)
+            // A NaN or an infinity is still a sample that arrived -- it counts toward the sample
+            // count, the rates, the intervals and the latency like any other -- but it is not a
+            // value. Added to the running sum it would turn the mean into NaN for the rest of the
+            // window, and as the seed for the extremes it would freeze them there, since every
+            // comparison against NaN is false. So it is counted on its own and kept out of the
+            // value figures entirely, scaling bookkeeping included: those figures describe the
+            // finite samples, and the scaling Unit names is the one they were taken under.
+            if (double.IsFinite(value))
             {
-                // Seeded from the first sample under this scaling, not left at zero: a channel
-                // that never reads anywhere near zero must not report zero as its extreme.
-                state.MinValue = value;
-                state.MaxValue = value;
-                state.ValueSum = 0.0;
-                state.ValueSampleCount = 0;
+                RecordValue(state, value, scaling);
+            }
+            else
+            {
+                state.NonFiniteCount++;
             }
 
             if (state.SampleCount == 0)
@@ -453,16 +500,6 @@ public sealed class AcquisitionStatistics : IDisposable
             }
             else
             {
-                if (value < state.MinValue)
-                {
-                    state.MinValue = value;
-                }
-
-                if (value > state.MaxValue)
-                {
-                    state.MaxValue = value;
-                }
-
                 // Measured against the furthest-advanced timestamp seen, not against whichever
                 // sample happened to be recorded last. A stale frame rewinds the clock and the
                 // frame after it jumps forward again to roughly where it was; measuring that
@@ -484,8 +521,6 @@ public sealed class AcquisitionStatistics : IDisposable
                 }
             }
 
-            state.ValueSum += value;
-            state.ValueSampleCount++;
             state.LastReceivedAt = now;
             state.SampleCount++;
 
@@ -593,6 +628,13 @@ public sealed class AcquisitionStatistics : IDisposable
         internal long ForwardIntervalCount;
 
         internal long OutOfOrderCount;
+
+        /// <summary>
+        /// Samples whose value was NaN or an infinity. Counted in <see cref="SampleCount"/> but
+        /// kept out of every value figure.
+        /// </summary>
+        internal long NonFiniteCount;
+
         internal double MinValue;
         internal double MaxValue;
         internal double ValueSum;

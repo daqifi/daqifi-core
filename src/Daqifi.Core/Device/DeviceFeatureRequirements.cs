@@ -56,11 +56,20 @@ internal static class DeviceFeatureRequirements
 {
     /// <summary>
     /// Minimum firmware for SD-card access (file transfer and the storage-space query) over a
-    /// WiFi/TCP connection. Firmware <c>#598/#599</c> (first released <b>v3.7.0</b>) route the
-    /// SD reply to the requesting interface; before that the SD card and WiFi contend for the
-    /// shared SPI bus, so these operations were USB-only.
+    /// WiFi/TCP connection: <b>v3.9.2</b>, i.e. anything newer than v3.9.1. Two firmware
+    /// histories set it:
+    /// <list type="bullet">
+    /// <item>Firmware <c>#598/#599</c> (first released v3.7.0) route the SD reply to the
+    /// requesting interface; before that the SD card and WiFi contend for the shared SPI bus.</item>
+    /// <item>On every release up to and including v3.9.1, a WiFi <c>SYSTem:STORage:SD:LISt?</c>
+    /// reply can be cut short (~640 bytes, mid-line), and within minutes the board stops
+    /// accepting TCP connections until its power state is cycled (daqifi-app <c>#857</c>;
+    /// firmware <c>#1380</c>, <c>#881</c>).</item>
+    /// </list>
+    /// No released firmware carries the second fix yet, so this is "newer than v3.9.1" rather
+    /// than a known-good version. Set it to the first release that carries the fix once one ships.
     /// </summary>
-    internal static readonly FirmwareVersion SdOverWifiMinFirmware = new(3, 7, 0, 0, null, 0);
+    internal static readonly FirmwareVersion SdOverWifiMinFirmware = new(3, 9, 2, 0, null, 0);
 
     /// <summary>
     /// Minimum firmware for the capability document (<c>CONFigure:CAPabilities:JSON?</c> /

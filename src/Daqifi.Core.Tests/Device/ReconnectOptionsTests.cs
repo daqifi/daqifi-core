@@ -20,6 +20,39 @@ public class ReconnectOptionsTests
     }
 
     [Fact]
+    public void TheReplugOptionsAreOffUnlessAskedFor()
+    {
+        // Issue #1110: both are additive, so a policy built before them behaves as it did.
+        var options = new ReconnectOptions();
+
+        Assert.False(options.RequireSameIdentity);
+        Assert.Equal(TimeSpan.Zero, options.ReplugTimeout);
+        Assert.False(ReconnectOptions.Default.RequireSameIdentity);
+        Assert.Equal(TimeSpan.Zero, ReconnectOptions.Resilient.ReplugTimeout);
+    }
+
+    [Fact]
+    public void ANegativeReplugTimeoutIsRefused()
+    {
+        var options = new ReconnectOptions();
+
+        var ex = Assert.Throws<ArgumentOutOfRangeException>(
+            () => options.ReplugTimeout = TimeSpan.FromMilliseconds(-1));
+
+        Assert.Equal(nameof(ReconnectOptions.ReplugTimeout), ex.ParamName);
+        Assert.Equal(TimeSpan.Zero, options.ReplugTimeout);
+    }
+
+    [Fact]
+    public void AReplugTimeoutIsKept()
+    {
+        var options = new ReconnectOptions { ReplugTimeout = TimeSpan.FromMinutes(2), RequireSameIdentity = true };
+
+        Assert.Equal(TimeSpan.FromMinutes(2), options.ReplugTimeout);
+        Assert.True(options.RequireSameIdentity);
+    }
+
+    [Fact]
     public void ThePresetsSayWhatTheyMean()
     {
         Assert.False(ReconnectOptions.Disabled.Enabled);

@@ -291,8 +291,9 @@ internal sealed class MacOsHidTransportDevice : IHidTransportDevice, IDisposable
             maxOutput);
     }
 
-    public void Open(bool exclusive)
+    public void Open(HidOpenMode mode)
     {
+        var exclusive = mode != HidOpenMode.Shared;
         lock (_lifecycleLock)
         {
             switch (_state)
@@ -323,6 +324,15 @@ internal sealed class MacOsHidTransportDevice : IHidTransportDevice, IDisposable
             if (exclusive)
             {
                 seizeResult = result;
+                if (result != NativeMethods.kIOReturnSuccess && mode == HidOpenMode.RequireExclusive)
+                {
+                    // The caller relies on no other opener reaching the device, so a shared open
+                    // would be a false guarantee.
+                    throw new IOException(
+                        $"The HID device could not be opened exclusively (seize IOReturn=0x{seizeResult:X8}). " +
+                        "Another program may have it open.");
+                }
+
                 if (result != NativeMethods.kIOReturnSuccess)
                 {
                     // Refused seize falls back to a shared open so a flash that works today is not regressed.

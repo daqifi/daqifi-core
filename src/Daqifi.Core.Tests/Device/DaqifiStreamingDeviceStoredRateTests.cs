@@ -571,6 +571,28 @@ public class DaqifiStreamingDeviceStoredRateTests
             }
         }
 
+        /// <summary>
+        /// The error-queue reads an SD log start makes before and after its commands (#1086): a
+        /// healthy device with an empty queue. Not counted in <see cref="TextExchangeCount"/>,
+        /// which these tests keep for the rate query.
+        /// </summary>
+        protected override Task<IReadOnlyList<string>> ExecuteTextCommandAsync(
+            Action setupAction,
+            TimeSpan? responseTimeout = null,
+            TimeSpan? completionTimeout = null,
+            Func<CancellationToken, Task>? prepareAsync = null,
+            Func<Task>? finalizeAsync = null,
+            bool keepBlankLines = false,
+            CancellationToken cancellationToken = default)
+        {
+            var before = SentCommands.Count;
+            setupAction();
+            return Task.FromResult<IReadOnlyList<string>>(
+                SentCommands.Skip(before).Contains("SYSTem:ERRor?")
+                    ? new[] { "0,\"No error\"" }
+                    : Array.Empty<string>());
+        }
+
         protected override async Task<IReadOnlyList<string>> ExecuteTextCommandAsync(
             Func<CancellationToken, Task> setupActionAsync,
             TimeSpan? responseTimeout = null,

@@ -36,13 +36,28 @@ public class InitializeOnStreamingBoardTests
         // On the bench, with an empty queue, the same thing cost 5.1 s of a 6.6 s connect.
         using var transport = new StreamingBoardTransport(staleEntries);
         using var device = new StreamingBoardDevice(transport);
+        var clock = new HoldableClock();
+        device.SetTimeProviderForTesting(clock);
         var framesSeenBySession = 0;
         device.StreamMessageReceived += (_, _) => Interlocked.Increment(ref framesSeenBySession);
 
         await device.ConnectAsync();
         transport.Board.WaitUntilFramesReachedTheHost(20);
 
-        await device.InitializeAsync();
+        // The connect waits for the line to stay quiet for 100 ms after the stop. The board's
+        // last frames are sent by a thread and read by the device's reader thread, and a busy
+        // runner can pause either one for longer than that while frames are still on their way.
+        // The connect then saw "quiet" too early, and a late frame reached the session or broke
+        // a drain reply (#1139). So the device's clock stands still from before the stop until
+        // the board has sent its last frame and the reader has come back for more after it: a
+        // pause on the runner costs real time but no device time.
+        clock.Hold();
+        var initialize = device.InitializeAsync();
+        var drained = await transport.Board.OldStreamDrained(TimeSpan.FromSeconds(10));
+        clock.Release();
+        Assert.True(drained, "the board never finished its stream: " + string.Join(" | ", transport.Board.Commands));
+
+        await initialize;
 
         Assert.Equal(DeviceState.Ready, device.State);
         Assert.Equal(4, device.Channels.Count);
@@ -71,6 +86,49 @@ public class InitializeOnStreamingBoardTests
     {
         public override Task<CapabilityDocument?> ReadCapabilityDocumentAsync(CancellationToken cancellationToken = default)
             => Task.FromResult<CapabilityDocument?>(null);
+    }
+
+    /// <summary>
+    /// The system clock, except that its timestamps can be made to stand still. Timers still run
+    /// in real time, so a wait that is due while the clock is held wakes, finds no time has
+    /// passed, and waits again.
+    /// </summary>
+    private sealed class HoldableClock : TimeProvider
+    {
+        private readonly object _gate = new();
+        private long _heldAt = -1;
+        private long _timeHeld;
+
+        public override long TimestampFrequency => TimeProvider.System.TimestampFrequency;
+
+        public override long GetTimestamp()
+        {
+            lock (_gate)
+            {
+                var now = _heldAt >= 0 ? _heldAt : TimeProvider.System.GetTimestamp();
+                return now - _timeHeld;
+            }
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            => TimeProvider.System.CreateTimer(callback, state, dueTime, period);
+
+        public void Hold()
+        {
+            lock (_gate)
+            {
+                _heldAt = TimeProvider.System.GetTimestamp();
+            }
+        }
+
+        public void Release()
+        {
+            lock (_gate)
+            {
+                _timeHeld += TimeProvider.System.GetTimestamp() - _heldAt;
+                _heldAt = -1;
+            }
+        }
     }
 
     private sealed class StreamingBoardTransport(int staleEntries) : IStreamTransport
@@ -129,12 +187,14 @@ public class InitializeOnStreamingBoardTests
         private readonly List<string> _commands = [];
         private readonly Queue<string> _staleErrors = new();
         private readonly CancellationTokenSource _shutdown = new();
+        private readonly TaskCompletionSource _oldStreamDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly Thread _streamer;
         private byte[]? _partial;
         private int _partialOffset;
         private int _framesRead;
         private int _disposed;
         private volatile bool _stopRequested;
+        private volatile bool _streamEnded;
 
         public StreamingBoardStream(int staleEntries)
         {
@@ -179,6 +239,25 @@ public class InitializeOnStreamingBoardTests
             }
         }
 
+        /// <summary>
+        /// Completes once the board has sent its last frame after the stop and the host has
+        /// called <see cref="Read"/> again after reading it. The reader hands a read's messages
+        /// on before it reads again, so by then every frame of the old stream has reached the
+        /// device. Answers false if that has not happened within <paramref name="timeout"/>.
+        /// </summary>
+        public async Task<bool> OldStreamDrained(TimeSpan timeout)
+        {
+            try
+            {
+                await _oldStreamDrained.Task.WaitAsync(timeout).ConfigureAwait(false);
+                return true;
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+        }
+
         private void RunStream()
         {
             var sample = 0u;
@@ -197,12 +276,21 @@ public class InitializeOnStreamingBoardTests
                 _toHost.Add(buffer.ToArray());
                 _shutdown.Token.WaitHandle.WaitOne(5);
             }
+
+            _streamEnded = afterStop >= FramesInFlightAfterStop;
         }
 
         public override int Read(byte[] buffer, int offset, int count)
         {
             if (_partial == null)
             {
+                // Nothing else is sent between the stop and the error-queue drain, so an empty
+                // line after the stream ended means the host has read all of it.
+                if (_streamEnded && _toHost.Count == 0)
+                {
+                    _oldStreamDrained.TrySetResult();
+                }
+
                 if (!_toHost.TryTake(out var next, 10))
                 {
                     return 0;

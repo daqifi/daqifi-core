@@ -144,11 +144,9 @@ public class CsvExporterTests
             [Ch1],
             [new SampleRow(T0, Ch1.Key, 42.0)]);
 
-        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions());
+        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { TimeZone = TimeZoneInfo.Utc });
 
-        var dataLine = lines[1];
-        var expectedTime = new DateTime(T0).ToString("O");
-        Assert.StartsWith(expectedTime + ",", dataLine);
+        Assert.StartsWith("2024-01-01T00:00:00.0000000+00:00,", lines[1]);
     }
 
     [Fact]
@@ -160,7 +158,7 @@ public class CsvExporterTests
 
         var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true });
 
-        Assert.StartsWith("0.000,", lines[1]);
+        Assert.StartsWith("0.0000000,", lines[1]);
     }
 
     [Fact]
@@ -172,11 +170,11 @@ public class CsvExporterTests
 
         var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true });
 
-        Assert.StartsWith("1.000,", lines[2]);
+        Assert.StartsWith("1.0000000,", lines[2]);
     }
 
     [Fact]
-    public async Task Export_RelativeTime_SubSecondPrecision_ThreeDecimalPlaces()
+    public async Task Export_RelativeTime_SubSecondPrecision_SevenDecimalPlaces()
     {
         var halfSecond = T0 + TimeSpan.TicksPerSecond / 2;
         var source = new InMemorySampleSource(
@@ -185,7 +183,108 @@ public class CsvExporterTests
 
         var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true });
 
-        Assert.StartsWith("0.500,", lines[2]);
+        Assert.StartsWith("0.5000000,", lines[2]);
+    }
+
+    // ── #1181 relative time resolution ───────────────────────────────────────
+
+    [Theory]
+    [InlineData(3518)]  // 16 analog inputs at the maximum rate
+    [InlineData(22000)] // the Nyquist's top single-channel rate
+    public async Task Export_RelativeTime_FastRate_EveryRowHasItsOwnExactTime(int rateHz)
+    {
+        // 2 s of samples, timestamped to the nearest tick as a device clock would give them.
+        var count = 2 * rateHz;
+        var ticks = Enumerable.Range(0, count)
+            .Select(i => T0 + (long)Math.Round(i * (double)TimeSpan.TicksPerSecond / rateHz))
+            .ToArray();
+        var source = new InMemorySampleSource(
+            [Ch1],
+            ticks.Select(t => new SampleRow(t, Ch1.Key, 1.0)).ToList());
+
+        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true });
+
+        var times = lines.Skip(1).Select(l => l[..l.IndexOf(',')]).ToArray();
+        Assert.Equal(count, times.Length);
+        Assert.Equal(count, times.Distinct().Count());
+        for (var i = 0; i < count; i++)
+        {
+            // Every value has 7 decimals and gives back the exact elapsed ticks.
+            Assert.Equal(7, times[i].Length - times[i].IndexOf('.') - 1);
+            Assert.Equal(ticks[i] - T0, long.Parse(times[i].Replace(".", ""), CultureInfo.InvariantCulture));
+        }
+    }
+
+    [Fact]
+    public async Task Export_RelativeTime_3518Hz_IntervalIsTheSamplePeriod()
+    {
+        const long periodTicks = 2842; // 1 / 3518 Hz, rounded to a tick
+        var source = new InMemorySampleSource(
+            [Ch1],
+            [
+                new SampleRow(T0, Ch1.Key, 1.0),
+                new SampleRow(T0 + periodTicks, Ch1.Key, 2.0),
+                new SampleRow(T0 + 2 * periodTicks, Ch1.Key, 3.0),
+            ]);
+
+        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true });
+
+        Assert.Equal("0.0000000,1", lines[1]);
+        Assert.Equal("0.0002842,2", lines[2]);
+        Assert.Equal("0.0005684,3", lines[3]);
+    }
+
+    [Fact]
+    public async Task Export_RelativeTime_RateThatDoesNotDivide1kHz_IsNotRoundedToMilliseconds()
+    {
+        // 3 Hz: a period of 1/3 s is 3,333,333 ticks.
+        var source = new InMemorySampleSource(
+            [Ch1],
+            [
+                new SampleRow(T0, Ch1.Key, 1.0),
+                new SampleRow(T0 + 3_333_333, Ch1.Key, 2.0),
+                new SampleRow(T0 + 6_666_667, Ch1.Key, 3.0),
+            ]);
+
+        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true });
+
+        Assert.StartsWith("0.3333333,", lines[2]);
+        Assert.StartsWith("0.6666667,", lines[3]);
+    }
+
+    [Fact]
+    public async Task Export_RelativeTime_LongRecording_KeepsTickResolution()
+    {
+        // 10 days and 1 tick: a double would still hold this, but the value must not lose the last tick.
+        var late = T0 + 10 * TimeSpan.TicksPerDay + 1;
+        var source = new InMemorySampleSource(
+            [Ch1],
+            [new SampleRow(T0, Ch1.Key, 1.0), new SampleRow(late, Ch1.Key, 2.0)]);
+
+        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true });
+
+        Assert.StartsWith("864000.0000001,", lines[2]);
+    }
+
+    [Fact]
+    public async Task Export_RelativeTime_AveragedRows_UseTickResolution()
+    {
+        const long periodTicks = 2842;
+        var source = new InMemorySampleSource(
+            [Ch1],
+            [
+                new SampleRow(T0, Ch1.Key, 1.0),
+                new SampleRow(T0 + periodTicks, Ch1.Key, 3.0),
+                new SampleRow(T0 + 2 * periodTicks, Ch1.Key, 5.0),
+                new SampleRow(T0 + 3 * periodTicks, Ch1.Key, 7.0),
+            ]);
+
+        var (lines, _) = await ExportToLinesAsync(
+            source, new CsvExportOptions { UseRelativeTime = true, AverageWindow = 2 });
+
+        // An averaged row carries the time of the last sample in its window.
+        Assert.Equal("0.0002842,2", lines[1]);
+        Assert.Equal("0.0008526,6", lines[2]);
     }
 
     // ── Invalid ticks fallback ───────────────────────────────────────────────
@@ -236,7 +335,7 @@ public class CsvExporterTests
     public async Task Export_RelativeTime_NegativeTicks_StillWritesInvalidToken()
     {
         // Use a genuinely invalid tick value (negative). Post-fix,
-        // ticks==0 is now valid and would format as "0.000" relative
+        // ticks==0 is now valid and would format as "0.0000000" relative
         // seconds, so the prior INVALID(0) expectation no longer holds.
         var source = new InMemorySampleSource(
             [Ch1],
@@ -300,10 +399,10 @@ public class CsvExporterTests
 
         var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true });
 
-        // Expected: "0.000,5,<empty>"
+        // Expected: "0.0000000,5,<empty>"
         var parts = lines[1].Split(',');
         Assert.Equal(3, parts.Length);
-        Assert.Equal("0.000", parts[0]);
+        Assert.Equal("0.0000000", parts[0]);
         Assert.Equal("5", parts[1]);
         Assert.Equal(string.Empty, parts[2]);
     }
@@ -396,7 +495,7 @@ public class CsvExporterTests
     [Fact]
     public async Task Export_AverageWindow_MultipleChannels_AveragedPerChannel()
     {
-        // Window=2: sample1 ch1=10, sample2 ch2=20 → one averaged row
+        // Window=2: timestamp T0 has ch1=10, timestamp T1 has ch2=20 → one averaged row
         var samples = new[]
         {
             new SampleRow(T0, Ch1.Key, 10.0),
@@ -466,7 +565,76 @@ public class CsvExporterTests
 
         var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true, AverageWindow = 2 });
 
-        Assert.StartsWith("0.500,", lines[1]);
+        Assert.StartsWith("0.5000000,", lines[1]);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(5)]
+    [InlineData(10)]
+    [InlineData(12)]
+    [InlineData(13)]
+    public async Task Export_AverageWindow_SixChannels_WritesOneRowPerNTimestamps(int window)
+    {
+        // Six channels sampled together at 12 timestamps, as one device frame gives them. N counts
+        // timestamps: each averaged row is the mean of N rows of the all-samples export, with no
+        // empty cell, whatever the channel count (daqifi-app#997: N counted samples of all channels).
+        const int rowCount = 12;
+        var channels = Enumerable.Range(0, 6)
+            .Select(c => new ChannelDescriptor("DevA", "SN001", $"AI{c}", ChannelType.Analog))
+            .ToList();
+        static double Value(int row, int channel) => row * 10.0 + channel;
+        var samples = Enumerable.Range(0, rowCount)
+            .SelectMany(r => channels.Select((ch, c) =>
+                new SampleRow(T0 + r * 10 * TimeSpan.TicksPerMillisecond, ch.Key, Value(r, c))))
+            .ToList();
+        var source = new InMemorySampleSource(channels, samples);
+        var options = new CsvExportOptions { TimeZone = TimeZoneInfo.Utc };
+        var (allLines, _) = await ExportToLinesAsync(source, options);
+
+        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { TimeZone = TimeZoneInfo.Utc, AverageWindow = window });
+
+        var expectedRows = (rowCount + window - 1) / window;
+        Assert.Equal(1 + expectedRows, lines.Length);
+        for (var k = 0; k < expectedRows; k++)
+        {
+            var first = k * window;
+            var last = Math.Min(rowCount, first + window) - 1;
+            var parts = lines[1 + k].Split(',');
+            Assert.Equal(1 + channels.Count, parts.Length);
+
+            // The time of the last timestamp in the window, as the all-samples export writes it.
+            Assert.Equal(allLines[1 + last].Split(',')[0], parts[0]);
+            for (var c = 0; c < channels.Count; c++)
+            {
+                var mean = Enumerable.Range(first, last - first + 1).Average(r => Value(r, c));
+                Assert.Equal(mean.ToString("G", CultureInfo.InvariantCulture), parts[1 + c]);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Export_AverageWindow_NeverSplitsATimestamp()
+    {
+        // Ch2 has a sample only at T1. With N=2 the first window is T0 and T1 (Ch1 averaged, Ch2's
+        // one sample), and the partial last window is T2 alone (Ch2 empty). A window of two SAMPLES
+        // closed after Ch1@T1 and wrote Ch2@T1 in a second row with T2.
+        var samples = new[]
+        {
+            new SampleRow(T0, Ch1.Key, 1.0),
+            new SampleRow(T1, Ch1.Key, 3.0),
+            new SampleRow(T1, Ch2.Key, 20.0),
+            new SampleRow(T2, Ch1.Key, 5.0),
+        };
+        var source = new InMemorySampleSource([Ch1, Ch2], samples);
+        var (allLines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true });
+
+        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true, AverageWindow = 2 });
+
+        Assert.Equal(3, lines.Length);
+        Assert.Equal([allLines[2].Split(',')[0], "2", "20"], lines[1].Split(','));
+        Assert.Equal([allLines[3].Split(',')[0], "5", ""], lines[2].Split(','));
     }
 
     // ── Progress reporting ───────────────────────────────────────────────────
@@ -699,8 +867,8 @@ public class CsvExporterTests
             source, new CsvExportOptions { Delimiter = '.', UseRelativeTime = true });
         // Both relative timestamps and float values contain '.' so both
         // get quoted under the '.' delimiter.
-        Assert.Equal("\"0.000\".\"0.5\"", lines[1]);
-        Assert.Equal("\"1.000\".\"1.5\"", lines[2]);
+        Assert.Equal("\"0.0000000\".\"0.5\"", lines[1]);
+        Assert.Equal("\"1.0000000\".\"1.5\"", lines[2]);
     }
 
     [Fact]
@@ -713,7 +881,7 @@ public class CsvExporterTests
             [Ch1],
             [new SampleRow(T0, Ch1.Key, -1.5)]);
         var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true });
-        Assert.Equal("0.000,-1.5", lines[1]);
+        Assert.Equal("0.0000000,-1.5", lines[1]);
     }
 
     // ── #193 delimiter validation ────────────────────────────────────────────
@@ -746,7 +914,7 @@ public class CsvExporterTests
             channels.OrderBy(c => c, ChannelDescriptorComparer.Default),
             channels.Select((c, i) => new SampleRow(T0, c.Key, i)));
 
-        var (lines, header) = await ExportToLinesAsync(source, new CsvExportOptions());
+        var (lines, header) = await ExportToLinesAsync(source, new CsvExportOptions { TimeZone = TimeZoneInfo.Utc });
 
         Assert.Equal(
             "Time," + string.Join(",", channels.Select(c => c.Key)),
@@ -754,7 +922,7 @@ public class CsvExporterTests
 
         // And the values line up with the header they were written under.
         Assert.Equal(
-            new DateTime(T0).ToString("O") + "," + string.Join(",", Enumerable.Range(0, 12)),
+            "2024-01-01T00:00:00.0000000+00:00," + string.Join(",", Enumerable.Range(0, 12)),
             lines[1]);
     }
 

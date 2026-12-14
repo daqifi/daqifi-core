@@ -5,9 +5,8 @@ namespace Daqifi.Core.Device;
 /// by <see cref="DaqifiStreamingDevice.StreamFrameDiscarded"/>.
 /// </summary>
 /// <remarks>
-/// Every value here describes a device-side defect that host-side protection papers over, so a
-/// discard is never a Core bug report — it is Core telling you the wire carried something the
-/// device should not have sent.
+/// A discard identifies what Core could not safely publish. It does not determine whether
+/// the device, transport or parser damaged a payload.
 /// </remarks>
 public enum StreamFrameDiscardReason
 {
@@ -21,8 +20,14 @@ public enum StreamFrameDiscardReason
     /// channel width from the first sample would silently truncate the whole capture, so the
     /// malformed analog payload is withheld. Any digital payload in the same frame is withheld
     /// too, so the first time point of a session with analog and digital channels has both
-    /// (daqifi-core #1093); the same digital state arrives one sample period later in the first
-    /// full frame. The frame's timestamp still anchors the session clock.
+    /// (daqifi-core #1093). The frame's timestamp still anchors the session clock.
+    /// </para>
+    /// <para>
+    /// With both input types enabled at start, the first trigger can carry digital data and
+    /// zero analog values (Nq1 firmware 3.9.1, #1175). Core counts that trigger as warmup
+    /// unless it carries independent digital timestamp offsets. An intentional digital-only
+    /// first trigger without offsets is indistinguishable. Subsequent digital-only triggers
+    /// and sessions that start with only digital inputs are unaffected.
     /// </para>
     /// <para>
     /// How short it is depends on the enabled channel <em>mask</em>, not on how many channels
@@ -58,4 +63,17 @@ public enum StreamFrameDiscardReason
     /// </para>
     /// </remarks>
     StaleLeftoverFrame,
+
+    /// <summary>
+    /// A raw ADC count was outside the board's code space. The packed analog payload cannot
+    /// be assigned to channels reliably, so none of it is published. If a separate digital
+    /// payload exists, the raw and decoded events still carry the digital data alone.
+    /// </summary>
+    InvalidAnalogData,
+
+    /// <summary>
+    /// A shortened live frame consumed the next frame's header. Its timestamp
+    /// cannot be recovered, so the whole frame is withheld and reported with timestamp zero.
+    /// </summary>
+    TornFrame = 3,
 }

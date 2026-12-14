@@ -41,9 +41,13 @@ public enum DeviceFeature
     /// active. Before firmware v3.7.0 the SD card and the WiFi module contended for the shared
     /// SPI bus, so these were USB-only; firmware <c>#598/#599</c> disable the enable-level SPI
     /// mutex (the Harmony SPI driver arbitrates transactions) and route the SD reply to the
-    /// requesting interface, making SD-over-WiFi safe. First released firmware <b>v3.7.0</b>;
-    /// requires SD hardware. Over USB these operations are available on all SD-capable firmware
-    /// and are not gated.
+    /// requesting interface (first released in v3.7.0). On every release up to and including
+    /// v3.9.1, though, a WiFi listing can be cut short and leave the board refusing TCP
+    /// connections until its power state is cycled (firmware <c>#1380</c>/<c>#881</c>), so
+    /// Core requires firmware <b>newer than v3.9.1</b>; requires SD and WiFi hardware. Over USB
+    /// these operations are available on all SD-capable firmware and are not gated — a UI can
+    /// call <see cref="IDevice.Supports"/> with this feature to tell the user to connect by USB
+    /// before it tries.
     /// </summary>
     SdFileTransferOverWifi = 4,
 

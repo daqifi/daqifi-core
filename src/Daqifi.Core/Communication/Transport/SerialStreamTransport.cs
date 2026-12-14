@@ -90,8 +90,8 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     // taking that handle. Never held while anything blocking or any subscriber runs.
     private readonly Lock _handleLock = new();
 
-    // The most recent open, which may have outlived the connect that started it. It never faults,
-    // and by the time it completes a port nobody is waiting for any more has been closed.
+    // Completes once the most recent open's port is either closed or published, so the next open
+    // never runs alongside it. The open may have outlived the connect that started it. Never faults.
     private Task _lastOpen = Task.CompletedTask;
     private volatile bool _disposed;
 
@@ -171,6 +171,12 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     /// reproduced without a wedged port. Never set in production.
     /// </summary>
     internal Action<SerialPort>? PortOpener { get; set; }
+
+    /// <summary>
+    /// Test seam: replaces <see cref="ApplyOperationalTimeouts"/> on a freshly opened port, so a
+    /// driver that rejects the timeout change can be reproduced without one. Never set in production.
+    /// </summary>
+    internal Action<SerialPort>? OperationalTimeoutsApplier { get; set; }
 
     /// <summary>
     /// Initializes a new instance of the SerialStreamTransport class.
@@ -403,29 +409,45 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
                     RtsEnable = _options.EnableRts
                 };
 
-                await OpenAsync(port, attemptToken).ConfigureAwait(false);
+                var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _lastOpen = released.Task;
+                await OpenAsync(port, released, attemptToken).ConfigureAwait(false);
 
-                // After a successful open, swap the connect timeouts for the (shorter)
-                // operational ones — both directions, not just reads (#399).
-                ApplyOperationalTimeouts(port);
-
-                // Published and armed in one step, before the executor announces the connection: a
-                // StatusChanged(true) subscriber may disconnect (which disarms) or reconnect
-                // (which arms its own session) synchronously, and arming afterwards would act on
-                // whatever the field holds by then.
-                lock (_handleLock)
+                try
                 {
-                    if (!attemptToken.IsCancellationRequested)
+                    // After a successful open, swap the connect timeouts for the (shorter)
+                    // operational ones — both directions, not just reads (#399). On Windows the
+                    // setters reach the driver and can throw; the finally below then closes the port.
+                    (OperationalTimeoutsApplier ?? ApplyOperationalTimeouts)(port);
+
+                    // Published and armed in one step, before the executor announces the connection:
+                    // a StatusChanged(true) subscriber may disconnect (which disarms) or reconnect
+                    // (which arms its own session) synchronously, and arming afterwards would act on
+                    // whatever the field holds by then.
+                    lock (_handleLock)
                     {
-                        _serialPort = published = port;
-                        _watchdog.Arm(port);
+                        if (!attemptToken.IsCancellationRequested)
+                        {
+                            _serialPort = published = port;
+                            _watchdog.Arm(port);
+                        }
+                    }
+
+                    if (!ReferenceEquals(published, port))
+                    {
+                        attemptToken.ThrowIfCancellationRequested();
                     }
                 }
-
-                if (!ReferenceEquals(published, port))
+                finally
                 {
-                    DisposeQuietly(port);
-                    attemptToken.ThrowIfCancellationRequested();
+                    // An unpublished port is still this attempt's, whatever threw (#1154), and is
+                    // closed before the next open may start. A published one belongs to a teardown.
+                    if (!ReferenceEquals(published, port))
+                    {
+                        DisposeQuietly(port);
+                    }
+
+                    released.TrySetResult();
                 }
 
                 StartPresencePolling();
@@ -456,9 +478,11 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     /// <summary>
     /// Opens <paramref name="port"/> on its own thread, giving up on it when
     /// <paramref name="cancellationToken"/> is signalled. On return the port is open and the
-    /// caller's; on any throw it is closed, now or as soon as the abandoned open lets go of it.
+    /// caller's, and so is completing <paramref name="released"/>; on any throw it is closed, now or
+    /// as soon as the abandoned open lets go of it, and <paramref name="released"/> completes once it
+    /// is.
     /// </summary>
-    private async Task OpenAsync(SerialPort port, CancellationToken cancellationToken)
+    private async Task OpenAsync(SerialPort port, TaskCompletionSource released, CancellationToken cancellationToken)
     {
         const int pending = 0, returned = 1, abandoned = 2;
         var handoff = pending;
@@ -487,10 +511,13 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
                 // Whoever is last to touch the port closes it. Closing it from the connect that
                 // gave up would race the open, which would then leave its handle behind in a port
-                // nobody holds.
+                // nobody holds. The open returning does not release the port by itself: a connect
+                // that gave up may not have said so yet (its catch can run after this, on the pool),
+                // and then that connect closes the port.
                 if (Interlocked.CompareExchange(ref handoff, returned, pending) == abandoned)
                 {
                     DisposeQuietly(port);
+                    released.TrySetResult();
                 }
 
                 return failure;
@@ -498,7 +525,6 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
             CancellationToken.None,
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default);
-        _lastOpen = open;
 
         Exception? error;
         try
@@ -510,6 +536,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
             if (Interlocked.CompareExchange(ref handoff, abandoned, pending) == returned)
             {
                 DisposeQuietly(port);
+                released.TrySetResult();
             }
 
             throw;
@@ -521,6 +548,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
         }
 
         DisposeQuietly(port);
+        released.TrySetResult();
 
         if (error is UnauthorizedAccessException or IOException)
         {
@@ -704,11 +732,6 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     /// </summary>
     private void StartPresencePolling()
     {
-        if (_options.LivenessCheckInterval <= TimeSpan.Zero)
-        {
-            return;
-        }
-
         // Only arm the presence check if the probe can actually see the port we just opened.
         // If a platform enumerates it under a different spelling than the caller passed, every
         // poll would read as "gone" and would disconnect a perfectly healthy connection — far
@@ -717,6 +740,10 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
         // A probe that throws here is treated the same way: without a baseline observation there
         // is nothing to compare later polls against, so the check stays off rather than guessing.
         // The throw must not escape either — the port is open and the connect succeeded.
+        //
+        // The baseline is taken even when periodic polling is off: a reconnect waiting for an
+        // unplugged port to come back (issue #1110) needs to know the probe can see this port,
+        // whichever way the drop was detected.
         try
         {
             if (!IsPortPresent())
@@ -729,11 +756,33 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
             return;
         }
 
+        _portPresenceConfirmed = true;
+
+        if (_options.LivenessCheckInterval <= TimeSpan.Zero)
+        {
+            return;
+        }
+
         _watchdog.StartPresencePolling(
             IsPortPresent,
             $"Serial port {_portName} is no longer present; the device appears to have been disconnected.",
             _options.LivenessCheckInterval);
     }
+
+    /// <summary>
+    /// Set once the probe has seen this port present while it was open, which is what proves the
+    /// probe can see it at all. Never cleared: the port name does not change.
+    /// </summary>
+    private volatile bool _portPresenceConfirmed;
+
+    /// <summary>
+    /// Observes whether the port exists, for a reconnect waiting for an unplugged port to come
+    /// back (issue #1110). <c>null</c> — no evidence either way — unless the probe has seen this
+    /// port present while it was open: a platform that lists the port under another spelling would
+    /// otherwise read as "gone" forever and hold the reconnect to its deadline for nothing.
+    /// </summary>
+    internal bool? TryObserveReturningPort() =>
+        _portPresenceConfirmed ? TryObservePortPresence() : null;
 
     /// <summary>
     /// Observes whether the port exists, for classifying a failed open. Returns <c>null</c> when

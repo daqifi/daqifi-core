@@ -7,10 +7,38 @@ namespace Daqifi.Core.Device.SdCard;
 /// </summary>
 public sealed class SdCardFileInfo
 {
+    private readonly string _relativePath;
+
     /// <summary>
-    /// Gets the name of the file.
+    /// Gets the name of the file, without the folder it is in. Use it to show the file to a
+    /// user. To download or delete the file, use <see cref="RelativePath"/>.
     /// </summary>
     public string FileName { get; }
+
+    /// <summary>
+    /// Gets the path of the file relative to the device's log directory, for example
+    /// <c>log_20261211_140808.bin</c> for a file at the top of the directory, or
+    /// <c>P001/log_20261211_140808.bin</c> for a file in a bucket folder. Give this value to
+    /// <see cref="ISdCardOperations.DownloadSdCardFileAsync(string, System.IProgress{SdCardTransferProgress}?, System.Threading.CancellationToken)"/>
+    /// and <see cref="ISdCardOperations.DeleteSdCardFileAsync"/>.
+    /// </summary>
+    /// <remarks>
+    /// When the log directory holds its maximum number of entries, the firmware writes new files
+    /// into bucket folders <c>P001</c>, <c>P002</c> and on (firmware #689). The device finds a file
+    /// in a bucket only by its bucket path, so <see cref="FileName"/> alone gets
+    /// <c>-256 "File name not found"</c> for it (issue #1174). Two buckets can also hold files
+    /// with the same <see cref="FileName"/>; their relative paths are different.
+    /// <para>
+    /// Equal to <see cref="FileName"/> when not set, which is correct for a file at the top of
+    /// the log directory.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">The value is <c>null</c>.</exception>
+    public string RelativePath
+    {
+        get => _relativePath;
+        init => _relativePath = value ?? throw new ArgumentNullException(nameof(value));
+    }
 
     /// <summary>
     /// Gets the date the file was created, parsed from the filename if available.
@@ -30,7 +58,7 @@ public sealed class SdCardFileInfo
     /// <summary>
     /// Initializes a new instance of the <see cref="SdCardFileInfo"/> class.
     /// </summary>
-    /// <param name="fileName">The name of the file.</param>
+    /// <param name="fileName">The name of the file. It is also the <see cref="RelativePath"/> until that is set.</param>
     /// <param name="createdDate">The date the file was created, if known.</param>
     /// <param name="sizeInBytes">The size in bytes reported by the directory listing, if known.</param>
     /// <exception cref="ArgumentOutOfRangeException">
@@ -39,6 +67,7 @@ public sealed class SdCardFileInfo
     public SdCardFileInfo(string fileName, DateTime? createdDate = null, long? sizeInBytes = null)
     {
         FileName = fileName ?? throw new ArgumentNullException(nameof(fileName));
+        _relativePath = fileName;
 
         if (sizeInBytes is < 0)
         {

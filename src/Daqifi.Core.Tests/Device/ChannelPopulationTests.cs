@@ -683,6 +683,37 @@ public class ChannelPopulationTests
     #region Repopulation Tests
 
     [Fact]
+    public void PopulateChannelsFromStatus_RenamedChannel_KeepsItsPhysicalNameAcrossRepopulation()
+    {
+        // Issue #1104: a client renames AI5 to "Light" and must still get the pin name back.
+        var device = new TransportlessDevice("TestDevice");
+        var message = new DaqifiOutMessage { AnalogInPortNum = 8, AnalogInRes = 65535, DigitalPortNum = 4 };
+        device.PopulateChannelsFromStatus(message);
+
+        var analog5 = device.Channels.Single(c => c.Type == ChannelType.Analog && c.ChannelNumber == 5);
+        var digital3 = device.Channels.Single(c => c.Type == ChannelType.Digital && c.ChannelNumber == 3);
+        analog5.Name = "Light";
+        digital3.Name = "Door";
+
+        device.PopulateChannelsFromStatus(message);
+
+        Assert.Same(analog5, device.Channels.Single(c => c.Type == ChannelType.Analog && c.ChannelNumber == 5));
+        Assert.Equal("Light", analog5.Name);
+        Assert.Equal("AI5", analog5.PhysicalName);
+        Assert.Equal("Door", digital3.Name);
+        Assert.Equal("DIO3", digital3.PhysicalName);
+    }
+
+    [Fact]
+    public void PopulateChannelsFromStatus_EveryChannelIsNamedByItsPhysicalName()
+    {
+        var device = new TransportlessDevice("TestDevice");
+        device.PopulateChannelsFromStatus(new DaqifiOutMessage { AnalogInPortNum = 16, AnalogInRes = 65535, DigitalPortNum = 16 });
+
+        Assert.All(device.Channels, channel => Assert.Equal(channel.PhysicalName, channel.Name));
+    }
+
+    [Fact]
     public void PopulateChannelsFromStatus_ClearsExistingChannelsBeforePopulating()
     {
         // Arrange

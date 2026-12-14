@@ -1,5 +1,8 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.Discovery;
+using Daqifi.Core.Device.Network;
 
 namespace Daqifi.Core.Device;
 
@@ -122,6 +125,54 @@ public sealed class DeviceIdentity
     }
 
     /// <summary>
+    /// Creates an identity from one status message's own fields, with nothing carried over from
+    /// earlier messages the way <see cref="DeviceMetadata"/> carries them, for the reconnect
+    /// identity check (issue #1110). A serial number of zero, an absent MAC address and the
+    /// firmware's all-zero placeholder MAC are all "not reported".
+    /// </summary>
+    /// <param name="message">The status message.</param>
+    /// <returns>The identity the message reports.</returns>
+    internal static DeviceIdentity FromStatus(DaqifiOutMessage message)
+        => new(
+            message.DeviceSn != 0 ? message.DeviceSn.ToString(CultureInfo.InvariantCulture) : null,
+            WithoutPlaceholder(NetworkAddressHelper.GetMacAddressString(message)),
+            locationKey: null);
+
+    /// <summary>
+    /// Creates the identity a connected device's metadata describes, for the reconnect identity
+    /// check (issue #1110): <see cref="FromMetadata"/>, except that the firmware's all-zero
+    /// placeholder MAC counts as "not reported".
+    /// </summary>
+    /// <param name="metadata">The device's metadata.</param>
+    /// <returns>The identity <paramref name="metadata"/> describes.</returns>
+    internal static DeviceIdentity ForReconnectCheck(DeviceMetadata metadata)
+        => new(metadata.SerialNumber, WithoutPlaceholder(metadata.MacAddress), locationKey: null);
+
+    /// <summary>
+    /// Maps the all-zero placeholder MAC address the firmware can report (<c>00-00-00-00-00-00</c>)
+    /// to <c>null</c>. Every board that reports it reports the same value, so matching on it would
+    /// take any one of them for any other.
+    /// </summary>
+    private static string? WithoutPlaceholder(string? macAddress)
+    {
+        if (string.IsNullOrWhiteSpace(macAddress))
+        {
+            return null;
+        }
+
+        var normalized = NormalizeMac(macAddress);
+        foreach (var c in normalized)
+        {
+            if (c != '0')
+            {
+                return macAddress;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Determines whether this identity and <paramref name="other"/> describe the same physical
     /// unit, using the first discriminator both identities carry. Returns <c>false</c> when they
     /// share no populated discriminator, so unidentifiable devices never match each other.
@@ -177,6 +228,75 @@ public sealed class DeviceIdentity
             SerialNumber ?? fallback.SerialNumber,
             MacAddress ?? fallback.MacAddress,
             LocationKey ?? fallback.LocationKey);
+    }
+
+    /// <summary>
+    /// Formats a serial number as the device prints it: the 16-digit, upper-case hex text of the
+    /// third <c>*IDN?</c> field, the capability document's <c>identity.serial</c> and the header of
+    /// an SD-card log. For example <c>"1024"</c> gives <c>"0000000000000400"</c>.
+    /// </summary>
+    /// <remarks>
+    /// Core stores a serial number as decimal text (<see cref="SerialNumber"/>,
+    /// <see cref="IDeviceInfo.SerialNumber"/>, <see cref="DeviceMetadata.SerialNumber"/>). Show this
+    /// form to a user, so that the serial they see is the same text as the serial on the device.
+    /// <para>
+    /// Only decimal text as Core writes it is converted: digits only, with no sign, no white space
+    /// and no leading zero. A 16-digit text with leading zeros is usually a hex serial already, and
+    /// reading it as decimal would give the serial of a different device.
+    /// </para>
+    /// <para>
+    /// The result is for display. Do not give it to <see cref="Create"/> or compare it with
+    /// <see cref="Matches"/>: those read an all-digit text as decimal first, so
+    /// <c>"0000000000000400"</c> (board 1024) would match board 400. Read hex text back with
+    /// <see cref="TryParseSerialHex"/> first.
+    /// </para>
+    /// </remarks>
+    /// <param name="decimalSerial">The decimal serial number, for example from <see cref="SerialNumber"/>.</param>
+    /// <returns>
+    /// The 16-digit hex serial, or <see langword="null"/> when <paramref name="decimalSerial"/> is
+    /// null or is not a decimal number of at most 64 bits as Core writes one.
+    /// </returns>
+    public static string? FormatSerialHex(string? decimalSerial)
+    {
+        if (!ulong.TryParse(decimalSerial, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+            || value.ToString(CultureInfo.InvariantCulture) != decimalSerial)
+        {
+            return null;
+        }
+
+        // The firmware's "%016llX": CapabilityDocumentSerialHexLength digits, zero-padded, upper case.
+        return value.ToString("X16", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// Reads a hex serial number, as the device prints it, and gives the decimal text that Core
+    /// stores for the same device. For example <c>"0000000000000400"</c> gives <c>"1024"</c>.
+    /// </summary>
+    /// <remarks>
+    /// The text is always read as hex, also when it contains only digits. Upper or lower case,
+    /// leading zeros and white space before or after the text are permitted, so a serial copied from
+    /// <c>*IDN?</c>, from a label or from <see cref="FormatSerialHex"/> gives the same result. The
+    /// result compares equal to <see cref="SerialNumber"/> of a connected device.
+    /// </remarks>
+    /// <param name="hexSerial">The hex serial number, without a <c>0x</c> prefix.</param>
+    /// <param name="decimalSerial">
+    /// The decimal serial number when this method returns <see langword="true"/>; otherwise
+    /// <see langword="null"/>.
+    /// </param>
+    /// <returns>
+    /// <see langword="true"/> when <paramref name="hexSerial"/> is a hex number of at most 64 bits;
+    /// otherwise <see langword="false"/>.
+    /// </returns>
+    public static bool TryParseSerialHex(string? hexSerial, [NotNullWhen(true)] out string? decimalSerial)
+    {
+        if (ulong.TryParse(hexSerial, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var value))
+        {
+            decimalSerial = value.ToString(CultureInfo.InvariantCulture);
+            return true;
+        }
+
+        decimalSerial = null;
+        return false;
     }
 
     /// <summary>

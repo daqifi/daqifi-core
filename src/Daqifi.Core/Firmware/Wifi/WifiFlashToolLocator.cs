@@ -9,19 +9,31 @@ namespace Daqifi.Core.Firmware.Wifi;
 /// </summary>
 /// <remarks>
 /// This is the check that separates Windows from Linux/macOS: Microchip ships the flash tool as a
-/// Windows <c>.cmd</c>/<c>.exe</c>, so on other platforms it is genuinely absent rather than
-/// misconfigured. It locates the tool; it does not run it — the WiFi update flow owns that,
+/// Windows <c>.cmd</c>/<c>.exe</c>, so on other platforms <see cref="IsAvailable"/> answers
+/// <c>false</c> even when the package holds the file. It locates the tool; it does not run it — the WiFi update flow owns that,
 /// including the interactive prompt handshake and output-based success verification.
 /// </remarks>
 public sealed class WifiFlashToolLocator
 {
+    /// <summary>File extensions only Windows can run.</summary>
+    private static readonly string[] WindowsOnlyExtensions = [".cmd", ".bat", ".exe"];
+
     private readonly string _toolFileName;
+    private readonly bool _isWindows;
 
     /// <summary>
     /// Creates a locator that searches for <paramref name="toolFileName"/> (e.g.
     /// <c>winc_flash_tool.cmd</c>).
     /// </summary>
     public WifiFlashToolLocator(string toolFileName)
+        : this(toolFileName, OperatingSystem.IsWindows())
+    {
+    }
+
+    /// <summary>
+    /// Creates a locator for a given platform, so tests can check both answers on any machine.
+    /// </summary>
+    internal WifiFlashToolLocator(string toolFileName, bool isWindows)
     {
         if (string.IsNullOrWhiteSpace(toolFileName))
         {
@@ -29,14 +41,17 @@ public sealed class WifiFlashToolLocator
         }
 
         _toolFileName = toolFileName;
+        _isWindows = isWindows;
     }
 
     /// <summary>
-    /// Whether the flash tool is present for the given firmware path.
+    /// Whether the flash tool is present for the given firmware path and can run on this machine.
     /// </summary>
     /// <returns>
-    /// <c>true</c> when the tool was found; <c>false</c> for every other outcome, including a path
-    /// that does not exist, a malformed or too-long path, and a tree that exists but cannot be read.
+    /// <c>true</c> when the tool was found and this platform can run it; <c>false</c> for every
+    /// other outcome, including a path that does not exist, a malformed or too-long path, a tree
+    /// that exists but cannot be read, and a Windows-only tool (<c>.cmd</c>, <c>.bat</c>,
+    /// <c>.exe</c>) found on macOS or Linux.
     /// </returns>
     /// <remarks>
     /// <para>
@@ -45,16 +60,24 @@ public sealed class WifiFlashToolLocator
     /// modes. Catching narrowly would leave a UI or a decision path crashing on a malformed string.
     /// </para>
     /// <para>
+    /// Microchip's WINC flash tool is a Windows program, and Core's own WiFi firmware download
+    /// ships it as <c>winc_flash_tool.cmd</c> on every platform. Finding the file is therefore not
+    /// the same as being able to flash, so a Windows-only tool off Windows answers <c>false</c>: a
+    /// UI that trusts this must not offer a WiFi flash that cannot run (#1113, #271). A tool of
+    /// another kind, such as a host-supplied script, is judged on presence alone.
+    /// </para>
+    /// <para>
     /// Because it cannot distinguish "not there" from "could not look", use
     /// <see cref="TryResolveToolPath"/> when a caller is about to act on the answer and needs the
-    /// real reason.
+    /// real reason. <see cref="TryResolveToolPath"/> only locates the tool and does not judge the
+    /// platform.
     /// </para>
     /// </remarks>
     public bool IsAvailable(string firmwarePath)
     {
         try
         {
-            return TryResolveToolPath(firmwarePath, out _);
+            return TryResolveToolPath(firmwarePath, out var toolPath) && CanRunOnThisPlatform(toolPath);
         }
         catch (Exception)
         {
@@ -63,6 +86,18 @@ public sealed class WifiFlashToolLocator
             // whose whole purpose is to be safe to call with anything.
             return false;
         }
+    }
+
+    private bool CanRunOnThisPlatform(string toolPath)
+    {
+        if (_isWindows)
+        {
+            return true;
+        }
+
+        var extension = Path.GetExtension(toolPath);
+        return !WindowsOnlyExtensions.Any(
+            windowsOnly => extension.Equals(windowsOnly, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>

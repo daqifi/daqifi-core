@@ -1,4 +1,6 @@
 using Daqifi.Core.Device;
+using Daqifi.Core.Device.SdCard;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Daqifi.Core.Tests.Device;
 
@@ -142,22 +144,161 @@ public class TimestampProcessorTests
         Assert.True(result.WasRollover);
     }
 
-    [Fact]
-    public void ProcessTimestamp_Rollover_CalculatesCorrectClockCycles()
+    [Theory]
+    [InlineData(uint.MaxValue, 0u, 1u)]
+    [InlineData(uint.MaxValue - 1000u, 1000u, 2001u)]
+    public void ProcessTimestamp_Rollover_CalculatesCorrectClockCycles(uint previous, uint current, uint expectedCycles)
     {
-        // Arrange
         var processor = new TimestampProcessor();
-        const uint nearMax = uint.MaxValue - 1000;
-        const uint afterRollover = 1000;
-        // Expected cycles: (uint.MaxValue - nearMax) + afterRollover = 1000 + 1000 = 2000
-        const uint expectedCycles = 2000u;
+        processor.ProcessTimestamp(TestDeviceId, previous);
+        var result = processor.ProcessTimestamp(TestDeviceId, current);
 
-        // Act
-        processor.ProcessTimestamp(TestDeviceId, nearMax);
-        var result = processor.ProcessTimestamp(TestDeviceId, afterRollover);
-
-        // Assert
+        Assert.True(result.WasRollover);
         Assert.Equal(expectedCycles, result.ClockCyclesBetweenMessages);
+        Assert.Equal(expectedCycles * TimestampProcessor.DefaultTickPeriod, result.SecondsBetweenMessages);
+    }
+
+    [Fact]
+    public void ProcessTimestamp_At100Hz_StaysExactlyTenMillisecondsApartAcrossTwoWraps()
+    {
+        // #1190: the Galaxy A16 capture held 11,869 frames. Choose a starting phase that
+        // crosses zero at the same two intervals as the capture (after frames 1,380 and 11,606).
+        const uint period = Clock42MHz / 100;
+        var counter = uint.MaxValue - 1_379 * period - 100_000u;
+        var (processor, _) = Create42MHzProcessor();
+        var previous = processor.ProcessTimestamp(TestDeviceId, counter);
+        var wraps = 0;
+        for (var i = 1; i < 11_869; i++)
+        {
+            counter = unchecked(counter + period);
+            var current = processor.ProcessTimestamp(TestDeviceId, counter);
+            if (current.WasRollover) wraps++;
+            Assert.Equal(period, current.ClockCyclesBetweenMessages);
+            Assert.Equal(TimeSpan.FromMilliseconds(10), current.Timestamp - previous.Timestamp);
+            previous = current;
+        }
+        Assert.Equal(2, wraps);
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(3_000)]
+    [InlineData(22_000)]
+    public void ProcessTimestamp_FractionalIntervals_MatchCumulativeCyclesAcrossWrap(int rate)
+    {
+        var (processor, _) = Create42MHzProcessor();
+        const uint start = uint.MaxValue - 2_000;
+        var first = processor.ProcessTimestamp(TestDeviceId, start);
+        long previous = 0;
+        for (var i = 1; i <= rate; i++)
+        {
+            // A 42 MHz counter alternates 1909 and 1910 cycles at 22 kHz.
+            var cycles = (long)i * Clock42MHz / rate;
+            var frame = processor.ProcessTimestamp(TestDeviceId, unchecked((uint)(start + cycles)));
+            Assert.Equal(cycles * TimeSpan.TicksPerSecond / Clock42MHz, (frame.Timestamp - first.Timestamp).Ticks);
+            Assert.Equal((uint)(cycles - previous), frame.ClockCyclesBetweenMessages);
+            Assert.Equal((cycles - previous) / (double)Clock42MHz, frame.SecondsBetweenMessages, 14);
+            previous = cycles;
+        }
+    }
+
+    [Fact]
+    public void ProcessTimestamp_LiveAndCardOffsetsAgreeAcrossAWrap()
+    {
+        var (processor, _) = Create42MHzProcessor();
+        var card = SdCardTimestampReconstructor.ForTimestampFrequency(Clock42MHz);
+        const uint start = uint.MaxValue - 5_000;
+        var anchor = processor.ProcessTimestamp(TestDeviceId, start).Timestamp;
+        card.Advance(start, anchor);
+        // Start with the longer 22 kHz step and compare fractional offsets on either side
+        // of zero. The exact-tick boundary in the SD parser is covered separately by #1192.
+        for (var frame = 1; frame <= 10; frame++)
+        {
+            var cycles = (uint)(frame * 1909 + 1);
+            var counter = unchecked(start + cycles);
+            var live = processor.ProcessTimestamp(TestDeviceId, counter);
+            Assert.Equal(card.Advance(counter, anchor), live.Timestamp);
+        }
+    }
+
+    [Fact]
+    public void ProcessTimestamp_LargeCumulativeCycleCount_DoesNotOverflowTheTickConversion()
+    {
+        // Seven hours at 42 MHz exceeds long.MaxValue when scaled by TicksPerSecond.
+        var (processor, _) = Create42MHzProcessor();
+        const int seconds = 7 * 3600;
+        var first = processor.ProcessTimestamp(TestDeviceId, 0);
+        for (long i = 1; i <= seconds; i++)
+        {
+            var frame = processor.ProcessTimestamp(TestDeviceId, unchecked((uint)(Clock42MHz * i)));
+            Assert.Equal(i * TimeSpan.TicksPerSecond, (frame.Timestamp - first.Timestamp).Ticks);
+        }
+    }
+
+    [Fact]
+    public void ProcessTimestamp_FractionalOutOfOrderStep_RestoresTheEarlierTimestamp()
+    {
+        var (processor, _) = Create42MHzProcessor();
+        var anchor = processor.ProcessTimestamp(TestDeviceId, 100).Timestamp;
+        var earlier = processor.ProcessTimestamp(TestDeviceId, 106).Timestamp;
+        var later = processor.ProcessTimestamp(TestDeviceId, 109).Timestamp;
+        Assert.Equal(anchor.AddTicks(1), earlier);
+        Assert.Equal(anchor.AddTicks(2), later);
+
+        var reordered = processor.ProcessTimestamp(TestDeviceId, 106);
+        Assert.Equal(earlier, reordered.Timestamp);
+        Assert.Equal(3u, reordered.ClockCyclesBetweenMessages);
+        Assert.Equal(-3.0 / Clock42MHz, reordered.SecondsBetweenMessages, 14);
+        Assert.Equal(anchor.AddTicks(-1), processor.ProcessTimestamp(TestDeviceId, 95).Timestamp);
+        Assert.Equal(later, processor.ProcessTimestamp(TestDeviceId, 109).Timestamp);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Reset_DiscardsFractionalTimeAndKeepsClock(bool allDevices)
+    {
+        var (processor, _) = Create42MHzProcessor();
+        processor.ProcessTimestamp(TestDeviceId, 0);
+        processor.ProcessTimestamp(TestDeviceId, 4);
+        if (allDevices) processor.ResetAll();
+        else processor.Reset(TestDeviceId);
+
+        var start = processor.ProcessTimestamp(TestDeviceId, 100);
+        Assert.True(start.IsFirstMessage);
+        Assert.False(start.UsedFallbackTickPeriod);
+        Assert.Equal(start.Timestamp, processor.ProcessTimestamp(TestDeviceId, 101).Timestamp);
+        Assert.Equal(start.Timestamp.AddTicks(1), processor.ProcessTimestamp(TestDeviceId, 105).Timestamp);
+    }
+
+    [Theory]
+    [InlineData(TimestampProcessor.DefaultTickPeriod, 5, 1)]
+    [InlineData(1.25e-7, 4, 5)]
+    [InlineData(1.625e-7, 8, 13)]
+    public void ProcessTimestamp_FallbackAlsoAccumulatesFractions(double period, int steps, int ticks)
+    {
+        var processor = new TimestampProcessor(period);
+        var first = processor.ProcessTimestamp(TestDeviceId, 0);
+        for (uint i = 1; i < steps; i++) processor.ProcessTimestamp(TestDeviceId, i);
+        var last = processor.ProcessTimestamp(TestDeviceId, (uint)steps);
+        Assert.True(last.UsedFallbackTickPeriod);
+        Assert.Equal(first.Timestamp.AddTicks(ticks), last.Timestamp);
+    }
+
+    [Fact]
+    public void SetTimestampFrequency_ReanchorsOnlyWhenTheClockChanges()
+    {
+        var processor = new TimestampProcessor();
+        var first = processor.ProcessTimestamp(TestDeviceId, 0);
+        var fallback = processor.ProcessTimestamp(TestDeviceId, 100);
+        Assert.Equal(first.Timestamp.AddTicks(20), fallback.Timestamp);
+        processor.SetTimestampFrequency(TestDeviceId, Clock42MHz);
+        processor.ProcessTimestamp(TestDeviceId, 104);
+        processor.SetTimestampFrequency(TestDeviceId, Clock42MHz);
+        var configured = processor.ProcessTimestamp(TestDeviceId, 121);
+        Assert.Equal(fallback.Timestamp.AddTicks(5), configured.Timestamp);
+        processor.SetTimestampFrequency(TestDeviceId, 0);
+        Assert.Equal(configured.Timestamp.AddTicks(1), processor.ProcessTimestamp(TestDeviceId, 126).Timestamp);
     }
 
     [Fact]
@@ -181,29 +322,25 @@ public class TimestampProcessorTests
 
     #endregion
 
-    #region False Positive Rollover (Sanity Check) Tests
+    #region Forward Step Or Out-Of-Order Frame Across The Wrap
 
     [Fact]
-    public void ProcessTimestamp_FalsePositiveRollover_NegativeTimeWhenExceeds10Seconds()
+    public void ProcessTimestamp_OutOfOrderFrame_NoHostTime_GivesNegativeStep()
     {
-        // Arrange
-        var processor = new TimestampProcessor();
-        // Set up a scenario where detected rollover would yield > 10 seconds
-        // This simulates out-of-order messages
+        // At 20ns tick, one counter period is ~85.9 s. Going from 1B to 100M "forward" across
+        // the wrap would be ~67.9 s, which is more than half a period. With no host time between
+        // the frames, the step back (~18 s) is the closer reading.
+        var clock = new FakeTimeProvider();
+        var processor = new TimestampProcessor(TimestampProcessor.DefaultTickPeriod, clock);
         const uint firstTimestamp = 1_000_000_000u;
-        const uint secondTimestamp = 100_000_000u; // Lower, appears as rollover
+        const uint secondTimestamp = 100_000_000u;
 
-        // At 20ns tick, uint.MaxValue cycles = ~85.9 seconds
-        // So going from 1B to 100M with rollover would be:
-        // (uint.MaxValue - 1B) + 100M ≈ 3.4B cycles ≈ 68 seconds > 10 seconds
-
-        // Act
         processor.ProcessTimestamp(TestDeviceId, firstTimestamp);
         var result = processor.ProcessTimestamp(TestDeviceId, secondTimestamp);
 
-        // Assert
-        Assert.True(result.WasRollover); // Rollover was detected
-        Assert.True(result.SecondsBetweenMessages < 0); // But time is negative (sanity check applied)
+        Assert.True(result.WasRollover);
+        Assert.Equal(-(firstTimestamp - secondTimestamp) * TimestampProcessor.DefaultTickPeriod,
+            result.SecondsBetweenMessages, 9);
     }
 
     [Fact]
@@ -223,6 +360,173 @@ public class TimestampProcessorTests
         Assert.True(result.WasRollover);
         Assert.True(result.SecondsBetweenMessages > 0);
         Assert.InRange(result.SecondsBetweenMessages, 1.5, 2.5); // Approximately 2 seconds
+    }
+
+    // Issue #1090. At the 42 MHz clock of current firmware one counter period is
+    // 2^32 / 42e6 = 102.26 s. A real 15 s gap across the wrap used to read as a step back of
+    // 102.26 - 15.05 = 87.21 s, and every later sample was a full period early.
+    private const uint Clock42MHz = 42_000_000;
+
+    private static uint Ticks42MHz(double seconds) => (uint)Math.Round(seconds * Clock42MHz);
+
+    private static (TimestampProcessor Processor, FakeTimeProvider Clock) Create42MHzProcessor()
+    {
+        var clock = new FakeTimeProvider();
+        var processor = new TimestampProcessor(TimestampProcessor.DefaultTickPeriod, clock);
+        processor.SetTimestampFrequency(TestDeviceId, Clock42MHz);
+        return (processor, clock);
+    }
+
+    [Fact]
+    public void ProcessTimestamp_RealFifteenSecondGapAcrossWrap_At42MHz_GivesForwardStep()
+    {
+        var (processor, clock) = Create42MHzProcessor();
+        var beforeWrap = uint.MaxValue - Ticks42MHz(0.05);
+        var afterWrap = Ticks42MHz(15.0);
+
+        var first = processor.ProcessTimestamp(TestDeviceId, beforeWrap);
+        clock.Advance(TimeSpan.FromSeconds(15.05));
+        var second = processor.ProcessTimestamp(TestDeviceId, afterWrap);
+
+        Assert.True(second.WasRollover);
+        Assert.InRange(second.SecondsBetweenMessages, 15.04, 15.06);
+        Assert.InRange((second.Timestamp - first.Timestamp).TotalSeconds, 15.04, 15.06);
+    }
+
+    [Fact]
+    public void ProcessTimestamp_FifteenSecondGapAcrossWrap_FramesInOneBurst_StillGivesForwardStep()
+    {
+        // The frames on both sides of a device-side gap can reach the host in one burst (for
+        // example, from a transmit buffer), so the host time between them is about zero. A
+        // forward step of less than half a period is still the closer reading.
+        var (processor, _) = Create42MHzProcessor();
+
+        processor.ProcessTimestamp(TestDeviceId, uint.MaxValue - Ticks42MHz(0.05));
+        var second = processor.ProcessTimestamp(TestDeviceId, Ticks42MHz(15.0));
+
+        Assert.True(second.WasRollover);
+        Assert.InRange(second.SecondsBetweenMessages, 15.04, 15.06);
+    }
+
+    [Fact]
+    public void ProcessTimestamp_SeventySecondGapAcrossWrap_HostTimeAgrees_GivesForwardStep()
+    {
+        // 70 s is more than half the 102.26 s period, so only the host clock can show that
+        // this is a real forward step and not a 32.26 s step back.
+        var (processor, clock) = Create42MHzProcessor();
+
+        processor.ProcessTimestamp(TestDeviceId, uint.MaxValue - Ticks42MHz(1.0));
+        clock.Advance(TimeSpan.FromSeconds(70));
+        var second = processor.ProcessTimestamp(TestDeviceId, Ticks42MHz(69.0));
+
+        Assert.True(second.WasRollover);
+        Assert.Equal(Ticks42MHz(70) + 1, second.ClockCyclesBetweenMessages);
+        Assert.InRange(second.SecondsBetweenMessages, 69.99, 70.01);
+    }
+
+    [Fact]
+    public void ProcessTimestamp_SeventySecondForwardReading_NoHostTime_GivesNegativeStep()
+    {
+        // The same counter values with no host time between the frames: the step back of
+        // 102.26 - 70 = 32.26 s is the closer reading, so this is an out-of-order frame.
+        var (processor, _) = Create42MHzProcessor();
+
+        processor.ProcessTimestamp(TestDeviceId, uint.MaxValue - Ticks42MHz(1.0));
+        var second = processor.ProcessTimestamp(TestDeviceId, Ticks42MHz(69.0));
+
+        Assert.True(second.WasRollover);
+        Assert.InRange(second.SecondsBetweenMessages, -32.27, -32.25);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(0.001)]
+    [InlineData(1.0)]
+    public void ProcessTimestamp_OutOfOrderFrame_At42MHz_GivesNegativeStep(double hostElapsedSeconds)
+    {
+        // This frame is 2 ms older than the previous one: it arrived out of order. The lower
+        // counter value looks like a wrap, and the forward reading would be 102.26 s.
+        var (processor, clock) = Create42MHzProcessor();
+        const uint previous = 2_000_000_000;
+
+        processor.ProcessTimestamp(TestDeviceId, previous);
+        clock.Advance(TimeSpan.FromSeconds(hostElapsedSeconds));
+        var second = processor.ProcessTimestamp(TestDeviceId, previous - Ticks42MHz(0.002));
+
+        Assert.True(second.WasRollover);
+        Assert.Equal(Ticks42MHz(0.002), second.ClockCyclesBetweenMessages);
+        Assert.InRange(second.SecondsBetweenMessages, -0.0021, -0.0019);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ProcessTimestamp_ReplayOfIssue1090Session_GivesMonotonicTimes(bool hostSeesTheStalls)
+    {
+        // The issue's sequence at 1000 Hz: a 15.054 s stall that does not wrap, 202 frames,
+        // then a 15.05 s stall across the wrap. The counter starts 20 s of device time before
+        // the wrap, so the wrap falls inside the second stall. Run once with the host clock
+        // following the stalls and once with every frame arriving with no host time between.
+        var (processor, clock) = Create42MHzProcessor();
+        var counter = uint.MaxValue - Ticks42MHz(20.0) + 1;
+        var deviceSeconds = 0.0;
+        var hostSeconds = 0.0;
+        var results = new List<TimestampResult>();
+
+        void Step(double seconds)
+        {
+            counter = unchecked(counter + Ticks42MHz(seconds));
+            deviceSeconds += seconds;
+            if (hostSeesTheStalls || seconds < 1)
+            {
+                clock.Advance(TimeSpan.FromSeconds(seconds));
+                hostSeconds += seconds;
+            }
+
+            results.Add(processor.ProcessTimestamp(TestDeviceId, counter));
+        }
+
+        results.Add(processor.ProcessTimestamp(TestDeviceId, counter));
+        for (var i = 0; i < 200; i++) Step(0.001);
+        Step(15.054);
+        for (var i = 0; i < 202; i++) Step(0.001);
+        Step(15.05);
+        for (var i = 0; i < 200; i++) Step(0.001);
+
+        Assert.Contains(results, r => r.WasRollover);
+        for (var i = 1; i < results.Count; i++)
+        {
+            Assert.True(results[i].SecondsBetweenMessages >= 0,
+                $"Frame {i} stepped back by {results[i].SecondsBetweenMessages} s.");
+            Assert.True(results[i].Timestamp >= results[i - 1].Timestamp, $"Frame {i} is not monotonic.");
+        }
+
+        var span = (results[^1].Timestamp - results[0].Timestamp).TotalSeconds;
+        Assert.InRange(span, deviceSeconds * 0.99, deviceSeconds * 1.01);
+        if (hostSeesTheStalls)
+        {
+            // The acceptance figure in the issue: the session span equals the wall-clock span
+            // within 1 %.
+            Assert.InRange(span, hostSeconds * 0.99, hostSeconds * 1.01);
+        }
+    }
+
+    [Theory]
+    [InlineData(10.0, 0.0, true)]       // under half a period: forward even with no host time
+    [InlineData(51.0, 0.0, true)]
+    [InlineData(52.0, 0.0, false)]      // over half a period with no host time: out of order
+    [InlineData(52.0, 2.0, true)]       // host time makes the forward reading the closer one
+    [InlineData(102.0, 0.5, false)]     // a 0.26 s step back beats a 102 s step forward
+    [InlineData(102.0, 102.0, true)]    // a real gap of almost a full period
+    [InlineData(30.0, 500.0, true)]     // host time past the forward step always favours forward
+    [InlineData(60.0, -5.0, false)]     // a negative host elapsed time counts as zero
+    public void IsForwardStepAcrossWrap_PicksTheReadingCloserToHostTime(
+        double forwardSeconds, double hostElapsedSeconds, bool expectedForward)
+    {
+        const double period = 102.0;
+
+        Assert.Equal(expectedForward,
+            TimestampProcessor.IsForwardStepAcrossWrap(forwardSeconds, period, hostElapsedSeconds));
     }
 
     #endregion

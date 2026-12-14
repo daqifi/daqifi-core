@@ -141,6 +141,13 @@ public class ReconnectSupervisorReplayTests
 
         public bool CallerWantsDisconnected => false;
 
+        public DeviceIdentity CurrentIdentity => DeviceIdentity.Empty;
+
+        public Task<DeviceIdentity> ReadIdentityAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(DeviceIdentity.Empty);
+
+        public bool? IsEndpointPresent() => null;
+
         public void ConnectCore()
         {
             var attempt = Interlocked.Increment(ref _connectAttempts);

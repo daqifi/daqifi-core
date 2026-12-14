@@ -1,3 +1,5 @@
+using Daqifi.Core.Channel.Internal;
+
 namespace Daqifi.Core.Channel;
 
 /// <summary>
@@ -13,7 +15,23 @@ public interface IChannel
     /// <summary>
     /// Gets or sets the channel name.
     /// </summary>
+    /// <remarks>
+    /// A client can rename a channel, so this is not always the pin name. Use
+    /// <see cref="PhysicalName"/> for the pin name.
+    /// </remarks>
     string Name { get; set; }
+
+    /// <summary>
+    /// Gets the name of the channel's pin, from its <see cref="Type"/> and
+    /// <see cref="ChannelNumber"/>: <c>AI5</c> for analog input 5, <c>DIO3</c> for digital channel 3,
+    /// <c>AO0</c> for analog output 0. A change to <see cref="Name"/> does not change it.
+    /// </summary>
+    /// <remarks>
+    /// This is the name a channel has when Core populates it from the device, and the name the
+    /// export sources write. The default implementation calculates it, so implementations written
+    /// before this property existed keep compiling and give the same value.
+    /// </remarks>
+    string PhysicalName => ChannelNaming.PhysicalName(Type, ChannelNumber);
 
     /// <summary>
     /// Gets whether the channel is enabled.

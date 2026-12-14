@@ -72,4 +72,39 @@ public sealed record AcquisitionStatisticsSnapshot
     public TimeSpan Duration => TotalSampleCount > 0
         ? LastReceivedAt - FirstReceivedAt
         : TimeSpan.Zero;
+
+    /// <summary>
+    /// Gets the combined rate the host received samples at across every channel, in Hz: the sum
+    /// of each channel's <see cref="ChannelAcquisitionStatistics.MeasuredSampleRateHz"/>, or 0
+    /// when no channel has a rate yet.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Two channels streaming at 100 Hz report 200 Hz here. This is a sample rate, not a scan
+    /// rate: it counts every channel's samples, so divide by the number of channels for the rate
+    /// of time points.
+    /// </para>
+    /// <para>
+    /// <c>(TotalSampleCount - 1) / Duration</c> looks like the same figure but is not. A rate
+    /// over a span counts the intervals in it, one fewer than the samples — and that correction
+    /// belongs to each channel, not to the device, so the device-wide division over-reports by
+    /// one sample per extra channel. Worse, it spreads a channel that was enabled part-way
+    /// through the window over the whole window: a channel added for the last half of it
+    /// contributes half its real rate. Summing per-channel rates measures each channel over the
+    /// span it actually streamed.
+    /// </para>
+    /// </remarks>
+    public double MeasuredSampleRateHz
+    {
+        get
+        {
+            var total = 0.0;
+            foreach (var channel in Channels)
+            {
+                total += channel.MeasuredSampleRateHz;
+            }
+
+            return total;
+        }
+    }
 }

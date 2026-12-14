@@ -64,10 +64,9 @@ public interface ISdCardOperations
     /// it did answer and its own end-of-listing marker reported the walk as incomplete or failed
     /// (<c>__END_OF_LIST__</c> with <c>INCOMPLETE</c>, <c>FAILED</c>, or any status other than
     /// <c>OK</c>; firmware #794), or — on firmware that emits that marker, v3.8.0 and above —
-    /// the reply carried no marker at all with nothing to explain its absence, which is a walk
-    /// that never reached its own end (closes #887). An empty result therefore always means an
-    /// empty card — never an unreachable device or a walk the device itself called short — so
-    /// callers can render it as such (closes #396).
+    /// the listing lacks the required marker. Even if an error line follows real entries,
+    /// the walk may have stopped early (#1180). The last complete listing stays cached.
+    /// More specific device errors, such as a missing card, still take precedence.
     /// <para>
     /// One case stays outside what Core can see: firmware that answers
     /// <c>__END_OF_LIST__ OK</c> with no entries while the directory was in fact unreadable is
@@ -203,8 +202,9 @@ public interface ISdCardOperations
     /// another connection. Let it finish or turn SD storage off, then try again.
     /// </exception>
     /// <exception cref="SdCardOperationException">
-    /// Thrown when the device answered with any other SCPI error, or did not answer at all; in
-    /// the second case whether the setting changed is unknown, and
+    /// Thrown when the device answered with any other SCPI error, did not answer at all, or
+    /// reported an error that cannot be told apart from one an earlier command left queued; in
+    /// the last two cases whether the setting changed is unknown, and
     /// <see cref="GetSdCardCrcProtectionAsync"/> reads what the device holds. Also thrown when
     /// the card came back in the other mode, because something other than this call (another
     /// connection, a raw command) changed the setting while it waited.
@@ -241,6 +241,21 @@ public interface ISdCardOperations
     /// <para>
     /// The log records the channels enabled on the device when it starts. Choose them first with
     /// <see cref="IStreamingDevice.EnableChannels"/> and <see cref="IStreamingDevice.DisableAllChannels"/>.
+    /// The returned <see cref="SdCardRecording"/> names them, and the start sets the device's
+    /// digital port enable from the digital channels enabled, so the port is recorded exactly when
+    /// one of them is.
+    /// </para>
+    /// <para>
+    /// The device does not answer the commands that start a log, so Core empties the device's
+    /// error queue before the first command and reads it again once the start has gone out. When
+    /// the device refused the start, the start throws <see cref="SdCardLogStartRefusedException"/>,
+    /// puts the device back as it was, and leaves
+    /// <see cref="DaqifiStreamingDevice.IsLoggingToSdCard"/> <c>false</c>. A start the queue cannot
+    /// confirm (the reply to the first read after it goes missing or stops short, and a second read
+    /// finds no error) is ended the same way and throws <see cref="DeviceCommandFailedException"/>;
+    /// so is a start whose queue cannot be emptied beforehand, in which case no start is sent. A successful start therefore returns only once
+    /// the device has finished starting, which waits for the card. A live stream running when the
+    /// start is called is stopped first; a start that fails resumes it.
     /// </para>
     /// <para>
     /// This method does not perform a free-space pre-flight. To warn the user about a near-full card
@@ -257,8 +272,9 @@ public interface ISdCardOperations
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>
     /// A task that resolves to an <see cref="SdCardRecording"/> carrying the effective on-card
-    /// file name (supplied or auto-generated) and the logging format, so callers can report,
-    /// download, or later delete the log without re-deriving Core's naming convention.
+    /// file name (supplied or auto-generated), the logging format and the channels recorded, so
+    /// callers can report, download, parse, or later delete the log without re-deriving Core's
+    /// naming convention or keeping their own record of the channel set.
     /// </returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="SdCardRequiresUsbException">
@@ -266,6 +282,16 @@ public interface ISdCardOperations
     /// </exception>
     /// <exception cref="SdCardBusyException">Thrown when an SD log is already starting, recording or stopping.</exception>
     /// <exception cref="System.ArgumentException">Thrown when the file name contains invalid characters.</exception>
+    /// <exception cref="SdCardLogStartRefusedException">
+    /// Thrown when the device refused the start, for example because no card is ready, the sample
+    /// rate is more than the card can take, or the file name is already on the card. Nothing is
+    /// recorded.
+    /// </exception>
+    /// <exception cref="DeviceCommandFailedException">
+    /// Thrown when the start could not be confirmed: the error queue could not be read to "No
+    /// error" before the start (no start is sent), or the first read after the start got no
+    /// complete reply (Core stops the log). Either way nothing is recorded.
+    /// </exception>
     Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -291,7 +317,7 @@ public interface ISdCardOperations
     /// <summary>
     /// Deletes a file from the SD card.
     /// </summary>
-    /// <param name="fileName">The name of the file to delete.</param>
+    /// <param name="fileName">The file to delete: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder.</param>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>A task that represents the asynchronous operation.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
@@ -326,7 +352,7 @@ public interface ISdCardOperations
     /// <summary>
     /// Downloads a file from the device's SD card, over USB or over WiFi/TCP.
     /// </summary>
-    /// <param name="fileName">The name of the file to download.</param>
+    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder.</param>
     /// <param name="destinationStream">The stream to write file contents to.</param>
     /// <param name="progress">Optional progress reporting.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -384,23 +410,68 @@ public interface ISdCardOperations
     /// <see cref="SdCardTransferStalledException.Reason"/> distinguishes a stalled read from a
     /// closed transport and from an elapsed transfer deadline
     /// (<see cref="SdCardTransferStallReason.TransferTimeout"/>).
+    /// Two time limits apply: no byte for 20 s (the idle timeout, which
+    /// <see cref="SdCardDownloadOptions.IdleTimeout"/> changes) and 30 minutes for the whole
+    /// download (the deadline).
     /// The deadline is enforced by the download itself, so it holds even when the transfer is
     /// parked in a call that cannot observe a cancellation token; the in-flight transfer is
     /// then abandoned rather than awaited (#399). An abandoned transfer still owns the
     /// transport, so the interface it switched is left as-is rather than restored over the top
     /// of it — reconnect before using the device again. The exception message says when the
     /// transfer was abandoned.
+    /// When the connection to the device is lost or closed during the download, it fails within
+    /// about a second with <see cref="SdCardTransferStallReason.TransportClosed"/> instead of
+    /// waiting for either limit; the in-flight transfer is abandoned the same way (#1102). A
+    /// read that fails with an <see cref="IOException"/> or <see cref="ObjectDisposedException"/>
+    /// before the end-of-file marker is reported the same way, with that failure as the inner
+    /// exception. A transfer that already received the whole file and its end-of-file marker
+    /// keeps it.
     /// </exception>
+#pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
     Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
         Stream destinationStream,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default);
+#pragma warning restore RS0027
+
+    /// <summary>
+    /// Downloads a file from the device's SD card, over USB or over WiFi/TCP, with the time limits
+    /// in <paramref name="options"/>.
+    /// </summary>
+    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder.</param>
+    /// <param name="destinationStream">The stream to write file contents to.</param>
+    /// <param name="progress">Optional progress reporting.</param>
+    /// <param name="options">The download's options, such as its idle timeout.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Metadata about the downloaded file.</returns>
+    /// <remarks>
+    /// Behaves as
+    /// <see cref="DownloadSdCardFileAsync(string, Stream, IProgress{SdCardTransferProgress}?, CancellationToken)"/>
+    /// in every other way, and throws the same exceptions.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <c>null</c>.</exception>
+    /// <exception cref="NotSupportedException">
+    /// Thrown by an implementation that does not override this member, when
+    /// <paramref name="options"/> asks for something other than the defaults.
+    /// </exception>
+    Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
+        Stream destinationStream,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return options.IdleTimeout is null
+            ? DownloadSdCardFileAsync(fileName, destinationStream, progress, cancellationToken)
+            : throw new NotSupportedException($"{GetType().Name} does not support SD card download options.");
+    }
 
     /// <summary>
     /// Downloads a file from the device's SD card, over USB or over WiFi/TCP, to a temporary file.
     /// </summary>
-    /// <param name="fileName">The name of the file to download.</param>
+    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder.</param>
     /// <param name="progress">Optional progress reporting.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Metadata about the downloaded file, including the local <see cref="SdCardDownloadResult.FilePath"/>.</returns>
@@ -426,10 +497,43 @@ public interface ISdCardOperations
     /// implementation's download deadline (see the <see cref="Stream"/> overload above); the
     /// temporary file is removed.
     /// </exception>
+#pragma warning disable RS0027 // Shipped before the SdCardDownloadOptions overload, which takes every parameter as required, so a call that leaves options out cannot bind to it.
     Task<SdCardDownloadResult> DownloadSdCardFileAsync(
         string fileName,
         IProgress<SdCardTransferProgress>? progress = null,
         CancellationToken cancellationToken = default);
+#pragma warning restore RS0027
+
+    /// <summary>
+    /// Downloads a file from the device's SD card, over USB or over WiFi/TCP, to a temporary file,
+    /// with the time limits in <paramref name="options"/>.
+    /// </summary>
+    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder.</param>
+    /// <param name="progress">Optional progress reporting.</param>
+    /// <param name="options">The download's options, such as its idle timeout.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>Metadata about the downloaded file, including the local <see cref="SdCardDownloadResult.FilePath"/>.</returns>
+    /// <remarks>
+    /// Behaves as
+    /// <see cref="DownloadSdCardFileAsync(string, IProgress{SdCardTransferProgress}?, CancellationToken)"/>
+    /// in every other way, and throws the same exceptions.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="options"/> is <c>null</c>.</exception>
+    /// <exception cref="NotSupportedException">
+    /// Thrown by an implementation that does not override this member, when
+    /// <paramref name="options"/> asks for something other than the defaults.
+    /// </exception>
+    Task<SdCardDownloadResult> DownloadSdCardFileAsync(
+        string fileName,
+        IProgress<SdCardTransferProgress>? progress,
+        SdCardDownloadOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return options.IdleTimeout is null
+            ? DownloadSdCardFileAsync(fileName, progress, cancellationToken)
+            : throw new NotSupportedException($"{GetType().Name} does not support SD card download options.");
+    }
 
     /// <summary>
     /// Prepares the SD card interface for use. Over USB the LAN interface is disabled first to

@@ -63,7 +63,15 @@ jobs:
 
   # One leg per supported OS. The library branches on the host OS (macOS IOKit HID,
   # Windows PnP/WMI discovery). fail-fast is off so one platform's failure still
-  # leaves the other two's results readable.
+  # leaves the other legs' results readable.
+  #
+  # macOS runs on merge_group and push only, not on pull_request. GitHub caps the org at
+  # 5 concurrent macOS jobs on every plan short of Enterprise, shared with daqifi-app's
+  # macOS jobs. In Nov-Dec 2026 the macOS leg ran in ~3.5 min but waited up to 33 min for
+  # a runner while ubuntu and windows never waited. Every PR still gets the macOS leg
+  # before it lands - the merge_group run is the gate - so dropping it from PR pushes
+  # halves this repo's macOS demand without letting anything untested onto main.
+  # The `build` job below is the required check and covers whichever legs ran.
   test:
     name: test
     needs: queue-verified
@@ -75,7 +83,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
 
     steps:

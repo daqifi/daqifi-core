@@ -109,7 +109,12 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     /// read and dropped with them, before any raw capture starts. The caller decides from the
     /// answer whether echo is off. A test double reports it off.
     /// </summary>
-    Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken)
+    /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
+    /// <param name="beforeEachSend">
+    /// Called ahead of each of the exchange's sends; a throw from it ends the exchange with that
+    /// exception. The download passes its connection check (owner review on #1135).
+    /// </param>
+    Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
         => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
     /// <summary>
@@ -141,8 +146,16 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     /// The SD download drains the queue before each v3.9.0+ <c>SD:GET</c> as a boundary (#959).
     /// It may blame what it reads afterwards on the GET only when that drain reached
     /// "No error". A drain that stopped early may have left an older <c>-256</c> behind.
+    /// <para>
+    /// The SD log start drains it before its first command, for the same reason, and again once
+    /// the start has gone out, to find out whether the device refused it (issue #1086).
+    /// </para>
     /// </remarks>
-    Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(int maximumIterations, CancellationToken cancellationToken = default);
+    Task<ErrorQueueDrainResult> DrainErrorQueueUntilEmptyAsync(
+        int maximumIterations,
+        TimeSpan? firstResponseTimeout,
+        CancellationToken cancellationToken = default,
+        Action? beforeEachQuery = null);
 
     /// <inheritdoc cref="DaqifiDevice.RunAbandonableExclusiveAsync"/>
     /// <remarks>

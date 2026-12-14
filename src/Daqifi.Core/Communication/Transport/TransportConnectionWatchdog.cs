@@ -100,6 +100,13 @@ internal sealed class TransportConnectionWatchdog : IDisposable
     public bool IsArmed => Volatile.Read(ref _armedSession) is not null;
 
     /// <summary>
+    /// The session this watchdog is armed for, or <c>null</c> while disarmed. A detector that
+    /// reports later (<see cref="DeclareLost"/>) reads it when it observes the connection, so its
+    /// verdict lands only on that connection.
+    /// </summary>
+    public object? ArmedSession => Volatile.Read(ref _armedSession);
+
+    /// <summary>
     /// Gets a value indicating whether presence polling is currently running.
     /// </summary>
     public bool IsPollingPresence
@@ -223,6 +230,24 @@ internal sealed class TransportConnectionWatchdog : IDisposable
             $"{_description} saw {ConsecutiveFaultThreshold} consecutive I/O failures with no " +
             "successful transfer in between; the connection is treated as lost.",
             error));
+    }
+
+    /// <summary>
+    /// Declares the armed connection lost at once, for a signal that is already conclusive on its
+    /// own: the device's console stopped answering its keep-alive (issue #1105).
+    /// </summary>
+    /// <param name="error">Why the connection is treated as lost.</param>
+    /// <param name="session">
+    /// The session (<see cref="ArmedSession"/>) the signal was observed on. Nothing is signalled
+    /// when that session has been replaced or disarmed since: the verdict is about the old
+    /// connection and must not take down the one that replaced it.
+    /// </param>
+    public void DeclareLost(Exception error, object session)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        ArgumentNullException.ThrowIfNull(session);
+
+        SignalConnectionLost(session, error);
     }
 
     /// <summary>

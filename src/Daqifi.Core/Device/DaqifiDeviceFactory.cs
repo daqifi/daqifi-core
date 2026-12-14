@@ -280,8 +280,10 @@ public static class DaqifiDeviceFactory
             DeviceName = deviceName,
             ConnectionRetry = effectiveOptions.ConnectionRetry,
             InitializeDevice = effectiveOptions.InitializeDevice,
+            ExpectedSerialNumber = effectiveOptions.ExpectedSerialNumber,
             ChannelPopulationTimeout = effectiveOptions.ChannelPopulationTimeout,
             PreserveActiveStream = effectiveOptions.PreserveActiveStream,
+            ConsoleKeepAliveInterval = effectiveOptions.ConsoleKeepAliveInterval,
             Logger = effectiveOptions.Logger
         };
     }
@@ -369,7 +371,9 @@ public static class DaqifiDeviceFactory
     {
         return transport is TcpStreamTransport tcp
             ? new NetworkStreamingDevice(options.DeviceName, tcp, options.Logger)
-            : new DaqifiStreamingDevice(options.DeviceName, transport, options.Logger);
+                { ExpectedSerialNumber = options.ExpectedSerialNumber }
+            : new DaqifiStreamingDevice(options.DeviceName, transport, options.Logger)
+                { ExpectedSerialNumber = options.ExpectedSerialNumber };
     }
 
     /// <summary>
@@ -399,6 +403,12 @@ public static class DaqifiDeviceFactory
             // Read by InitializeAsync below; set before Connect so it is never observed
             // half-applied.
             device.PreserveActiveStream = options.PreserveActiveStream;
+
+            // Also before Connect: the session's keep-alive starts with the interval it finds.
+            if (options.ConsoleKeepAliveInterval is { } keepAliveInterval)
+            {
+                device.ConsoleKeepAliveInterval = keepAliveInterval;
+            }
 
             // Step 3: Connect the device (starts message producers/consumers)
             await device.ConnectAsync(cancellationToken).ConfigureAwait(false);

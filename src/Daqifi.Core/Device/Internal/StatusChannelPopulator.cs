@@ -1,4 +1,5 @@
 using Daqifi.Core.Channel;
+using Daqifi.Core.Channel.Internal;
 using Daqifi.Core.Communication.Messages;
 using Microsoft.Extensions.Logging;
 using System;
@@ -167,7 +168,7 @@ internal sealed class StatusChannelPopulator
 
             var channel = new AnalogChannel(i, resolution, resolutionIsAssumed)
             {
-                Name = $"AI{i}",
+                Name = ChannelNaming.PhysicalName(ChannelType.Analog, i),
                 IsEnabled = enabledIsReported && IsChannelBitSet(analogInPortEnabled, i),
                 CalibrationOffset = calibrationOffset,
                 CalibrationSlope = calibrationSlope,
@@ -248,7 +249,7 @@ internal sealed class StatusChannelPopulator
 
             var channel = new DigitalChannel(i, isPwmCapable)
             {
-                Name = $"DIO{i}",
+                Name = ChannelNaming.PhysicalName(ChannelType.Digital, i),
                 IsEnabled = false
             };
             channel.ApplyDirection(reportedDirection ?? ChannelDirection.Input);

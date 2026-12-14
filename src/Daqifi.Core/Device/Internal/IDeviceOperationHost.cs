@@ -143,6 +143,19 @@ internal interface IDeviceOperationHost
         int maximumIterations = 256,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// <see cref="DrainErrorQueueAsync"/>, reporting whether the drain read the queue down to
+    /// <c>0,"No error"</c>. <see langword="false"/> means it stopped early (a missing or unreadable
+    /// reply, or the cap), so older entries may still be queued and an entry popped afterwards
+    /// cannot be pinned on the command sent in between (#1146).
+    /// </summary>
+    /// <remarks>
+    /// The default throws so only the hosts of collaborators that need it (the identify query)
+    /// have to implement it.
+    /// </remarks>
+    Task<bool> DrainErrorQueueToEmptyAsync(int maximumIterations, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException();
+
     /// <inheritdoc cref="DaqifiDevice.RunExclusiveAsync(Func{CancellationToken, Task}, CancellationToken)"/>
     /// <remarks>
     /// <para>
@@ -199,6 +212,33 @@ internal interface IDeviceOperationHost
     /// throwing subscriber so it cannot skip the rest of the frame's decode.
     /// </summary>
     void RaiseGapDetected(TimestampGapEventArgs e);
+
+    /// <summary>
+    /// Whether anything is subscribed to the device's
+    /// <see cref="DaqifiStreamingDevice.StreamFrameDecoded"/> event, so the decoder collects a
+    /// frame's samples for it only when someone will read them.
+    /// </summary>
+    /// <remarks>A default body, so a host that never streams need not say.</remarks>
+    bool HasStreamFrameDecodedSubscribers => false;
+
+    /// <summary>
+    /// Raises the device's <see cref="DaqifiStreamingDevice.StreamFrameDecoded"/> event, isolating
+    /// each subscriber from the others and from the decode.
+    /// </summary>
+    /// <remarks>A default body, so a host that never streams need not say.</remarks>
+    void RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs e)
+    {
+    }
+
+    /// <summary>
+    /// Raises the device's <see cref="DaqifiStreamingDevice.ChannelStateChanged"/> event, isolating
+    /// each subscriber from the others and from the command that caused the change. Called with no
+    /// lock held.
+    /// </summary>
+    /// <remarks>A default body, so a host with no public event for it need not say.</remarks>
+    void RaiseChannelStateChanged(ChannelStateChangedEventArgs e)
+    {
+    }
 
     /// <summary>
     /// Re-raises a streaming frame for raw-frame consumers, through the device's base

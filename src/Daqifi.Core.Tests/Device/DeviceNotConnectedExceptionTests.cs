@@ -116,7 +116,7 @@ public class DeviceNotConnectedExceptionTests
         yield return Site("FormatSdCardAsync", d => d.FormatSdCardAsync());
         yield return Site("DownloadSdCardFileAsync", d => d.DownloadSdCardFileAsync("test.bin", new MemoryStream()));
         yield return Site("UpdateNetworkConfigurationAsync", d => d.UpdateNetworkConfigurationAsync(
-            new NetworkConfiguration(WifiMode.ExistingNetwork, WifiSecurityType.WpaPskPhrase, "ssid", "pw")));
+            new NetworkConfiguration(WifiMode.ExistingNetwork, WifiSecurityType.WpaPskPhrase, "ssid", "password")));
         yield return Site("LoadNetworkConfigurationAsync", d => d.LoadNetworkConfigurationAsync());
         yield return Site("FactoryResetNetworkAsync", d => d.FactoryResetNetworkAsync());
         yield return Site("GetWifiChipInfoAsync", d => d.GetWifiChipInfoAsync());

@@ -9,6 +9,10 @@ namespace Daqifi.Core.Device.Discovery;
 /// The USB physical-location key for that port, or <see langword="null"/> when the platform
 /// could not resolve one.
 /// </param>
+/// <param name="Holders">
+/// The processes that have the port open, or <see langword="null"/> when they are not known. On
+/// Windows the failed open does not name the holder, so this is always null there.
+/// </param>
 /// <remarks>
 /// The location is what makes the name trustworthy. An OS port name is a lease, not an identity:
 /// unplug a device and the next one along can be handed the same name. Matching a tracked device
@@ -17,4 +21,7 @@ namespace Daqifi.Core.Device.Discovery;
 /// to avoid causing. The location key is resolved without opening the port, so it is available on
 /// exactly the path where the port cannot be opened.
 /// </remarks>
-internal readonly record struct BusyPort(string PortName, string? LocationKey);
+internal readonly record struct BusyPort(
+    string PortName,
+    string? LocationKey,
+    IReadOnlyList<SerialPortHolder>? Holders = null);

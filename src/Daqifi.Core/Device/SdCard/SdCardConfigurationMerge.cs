@@ -1,3 +1,6 @@
+using System;
+using System.Globalization;
+
 namespace Daqifi.Core.Device.SdCard;
 
 /// <summary>
@@ -54,6 +57,53 @@ internal static class SdCardConfigurationMerge
             InternalScaleM = parsed.InternalScaleM ?? overrideConfig.InternalScaleM
         };
     }
+
+    /// <summary>
+    /// Throws when the log and the override each state a serial number and the two differ, so
+    /// one board's calibration is never applied to another board's log (issue #1100).
+    /// </summary>
+    /// <param name="fileSerialNumber">The serial number the log states, or <c>null</c>.</param>
+    /// <param name="overrideConfig">The caller's override, or <c>null</c>.</param>
+    /// <exception cref="SdCardConfigurationMismatchException">The two serial numbers differ.</exception>
+    /// <remarks>
+    /// Shared by all three parsers, including the binary one whose merge is otherwise its own.
+    /// A blank on either side is a gap, not a statement, so it cannot mismatch — the same test
+    /// <see cref="Merge"/> applies.
+    /// <para>
+    /// Both sides are canonical decimal, as <see cref="SdCardDeviceConfiguration.DeviceSerialNumber"/>
+    /// documents: each text parser converts the firmware's hex at the boundary that knows the
+    /// text is hex, the binary log carries the serial as a number, and a connected device
+    /// reports decimal. So nothing is reinterpreted here. A decimal serial written only with
+    /// the digits 0-9 is also valid hex, and reading it as hex can turn one board's serial into
+    /// another's — the very mismatch this check exists to catch. Two decimal serials compare by
+    /// value, so a leading zero cannot make the same board look like another.
+    /// </para>
+    /// </remarks>
+    public static void ThrowIfSerialMismatch(
+        string? fileSerialNumber,
+        SdCardDeviceConfiguration? overrideConfig)
+    {
+        var fromFile = Stated(fileSerialNumber)?.Trim();
+        var fromOverride = Stated(overrideConfig?.DeviceSerialNumber)?.Trim();
+        if (fromFile == null || fromOverride == null)
+        {
+            return;
+        }
+
+        if (!SameSerial(fromFile, fromOverride))
+        {
+            throw new SdCardConfigurationMismatchException(fromFile, fromOverride);
+        }
+    }
+
+    /// <summary>
+    /// Compares two serial numbers by decimal value when both are decimal, and as text otherwise.
+    /// </summary>
+    private static bool SameSerial(string left, string right) =>
+        ulong.TryParse(left, NumberStyles.None, CultureInfo.InvariantCulture, out var leftValue)
+        && ulong.TryParse(right, NumberStyles.None, CultureInfo.InvariantCulture, out var rightValue)
+            ? leftValue == rightValue
+            : string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Returns <paramref name="value"/> when the file actually stated something, or

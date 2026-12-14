@@ -57,7 +57,8 @@ public class DaqifiStreamingDeviceIdentifyTests
         device.CannedTextResponse.Add(reply);
 
         Assert.Equal(expected, await device.GetIdentifyAsync());
-        Assert.Equal(new[] { "SYSTem:IDENtify?" }, device.SentCommands);
+        // The drain's read of the error queue, then the query and its verdict (#1146).
+        Assert.Equal(new[] { "SYSTem:ERRor?", "SYSTem:IDENtify?", "SYSTem:ERRor?" }, device.SentCommands);
     }
 
     [Fact]
