@@ -199,7 +199,46 @@ internal sealed class SdCardOperations
 
     private readonly ISdCardOperationHost _host;
 
-    private IReadOnlyList<SdCardFileInfo> _sdCardFiles = Array.Empty<SdCardFileInfo>();
+    /// <summary>
+    /// The last listing, with the connection (<see cref="_connectionGeneration"/>) it was read on.
+    /// Replaced wholesale, never mutated, so a reader's snapshot is consistent. Only a listing from
+    /// the connection that is up now is used to resolve a name or look up a size: after a
+    /// reconnect the card may be another board's, or have changed (Codex review on #1206).
+    /// </summary>
+    private SdCardListing _sdCardListing = new(0, Array.Empty<SdCardFileInfo>());
+
+    /// <summary>A listing and the connection generation it was read on.</summary>
+    private sealed record SdCardListing(int Generation, IReadOnlyList<SdCardFileInfo> Files);
+
+    /// <summary>
+    /// Caches <paramref name="files"/> as the listing read on <paramref name="generation"/>. A
+    /// result that arrives after a listing from a later connection was cached does not replace it.
+    /// </summary>
+    private void CacheListing(int generation, IReadOnlyList<SdCardFileInfo> files)
+    {
+        var next = new SdCardListing(generation, files);
+        var current = Volatile.Read(ref _sdCardListing);
+        while (current.Generation <= generation)
+        {
+            var seen = Interlocked.CompareExchange(ref _sdCardListing, next, current);
+            if (ReferenceEquals(seen, current))
+            {
+                return;
+            }
+
+            current = seen;
+        }
+    }
+
+    /// <summary>
+    /// The cached listing if it was read on <paramref name="generation"/>; otherwise empty, so a
+    /// name is sent as the caller gave it and a size is unknown.
+    /// </summary>
+    private IReadOnlyList<SdCardFileInfo> ListingFor(int generation)
+    {
+        var listing = Volatile.Read(ref _sdCardListing);
+        return listing.Generation == generation ? listing.Files : Array.Empty<SdCardFileInfo>();
+    }
 
     /// <summary>
     /// Admits one SD download at a time. A download that hits its deadline is ABANDONED, not
@@ -632,7 +671,7 @@ internal sealed class SdCardOperations
     private TimeSpan SdNoCardRecheckDelay => _host.SdNoCardRecheckDelay;
 
     /// <inheritdoc cref="ISdCardOperations.SdCardFiles" />
-    internal IReadOnlyList<SdCardFileInfo> SdCardFiles => _sdCardFiles;
+    internal IReadOnlyList<SdCardFileInfo> SdCardFiles => Volatile.Read(ref _sdCardListing).Files;
 
     /// <summary>
     /// Prepares the SD-card interface for a file operation. Over USB the LAN interface is
@@ -922,8 +961,9 @@ internal sealed class SdCardOperations
                 // SD card" and "no directory" is NoCard and still raises
                 // SdCardNotPresentException.
                 connection.EnsureCurrent();
-                _sdCardFiles = Array.Empty<SdCardFileInfo>();
-                return _sdCardFiles;
+                var none = Array.Empty<SdCardFileInfo>();
+                CacheListing(connection.Generation, none);
+                return none;
             }
 
             if (!verdict.IsUsable)
@@ -937,7 +977,7 @@ internal sealed class SdCardOperations
             // was replaced (during the restore, say) it is not the card on the board now up, so
             // it is neither cached nor returned (#1151).
             connection.EnsureCurrent();
-            _sdCardFiles = files;
+            CacheListing(connection.Generation, files);
             return files;
         }
         catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
@@ -2576,12 +2616,18 @@ internal sealed class SdCardOperations
     /// <summary>
     /// Deletes a file from the SD card.
     /// </summary>
-    /// <param name="fileName">The name of the file to delete.</param>
+    /// <param name="fileName">
+    /// The file to delete: its <see cref="SdCardFileInfo.RelativePath"/>, or a bare file name that
+    /// <see cref="ResolveListedFileName"/> resolves against the last listing.
+    /// </param>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>A task that represents the asynchronous operation.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="SdCardBusyException">Thrown when the device is currently logging to SD card.</exception>
-    /// <exception cref="ArgumentException">Thrown when the filename is null, empty, or contains invalid characters.</exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown when the filename is null, empty, or contains invalid characters, or is a bare name
+    /// that more than one bucket folder in the last listing holds; nothing is sent then.
+    /// </exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
     /// <exception cref="SdCardNotPresentException">Thrown when the device reports no SD card.</exception>
     /// <exception cref="SdCardListIncompleteException">
@@ -2596,6 +2642,13 @@ internal sealed class SdCardOperations
         using var connection = BindToConnection(cancellationToken);
         _host.EnsureConnected();
 
+        // Ahead of anything that can send a command, the unfinished-format check included: a name
+        // that is refused (invalid, or ambiguous across bucket folders) must send nothing at all.
+        ScpiMessageProducer.ValidateSdFileName(fileName);
+
+        // The path the DELete names, and the one the relist below is checked for (issue #1174).
+        fileName = ResolveListedFileName(fileName, connection.Generation);
+
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
 
         using var fileOperation = EnterFileOperation();
@@ -2603,8 +2656,6 @@ internal sealed class SdCardOperations
         EnsureSdFileTransferSupportedOnTransport();
 
         cancellationToken.ThrowIfCancellationRequested();
-
-        ScpiMessageProducer.ValidateSdFileName(fileName);
 
         connection.EnsureCurrent();
         var wasStreaming = PauseStreamingForSdOperation();
@@ -2741,7 +2792,8 @@ internal sealed class SdCardOperations
                     == SdCardListingStatus.Complete
                 && !stillListed;
 
-            // A refused bare name can be a caller passing FileName for a bucket file.
+            // A refused bare name can be a caller passing FileName for a bucket file that the
+            // listing it was resolved against did not hold yet (or there was no listing).
             // Absence at the root does not prove that file was deleted. Report its
             // actual path(s), but never retry a destructive operation on a different path.
             var queueVerdict = ErrorQueueVerdict.Read(deleteExchangeLines);
@@ -2836,7 +2888,7 @@ internal sealed class SdCardOperations
             // The relist is the card on this call's connection; a replacement's cache is not its
             // to set (#1151).
             connection.EnsureCurrent();
-            _sdCardFiles = listedFiles;
+            CacheListing(connection.Generation, listedFiles);
         }
         catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
         {
@@ -3348,14 +3400,17 @@ internal sealed class SdCardOperations
     /// <summary>
     /// Downloads a file from the device's SD card, over USB or over WiFi/TCP.
     /// </summary>
-    /// <param name="fileName">The name of the file to download.</param>
+    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, or a bare file name that <see cref="ResolveListedFileName"/> resolves against the last listing.</param>
     /// <param name="destinationStream">The stream to write file contents to.</param>
     /// <param name="progress">Optional progress reporting.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    /// <returns>Metadata about the downloaded file.</returns>
+    /// <returns>Metadata about the downloaded file. Its <see cref="SdCardDownloadResult.FileName"/> is the name the caller passed.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="FeatureNotSupportedException">Thrown over a WiFi/TCP transport when the firmware predates SD-over-WiFi file transfer.</exception>
-    /// <exception cref="ArgumentException">Thrown when the filename is null, empty, or contains invalid characters.</exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown when the filename is null, empty, or contains invalid characters, or is a bare name
+    /// that more than one bucket folder in the last listing holds; nothing is sent then.
+    /// </exception>
     /// <exception cref="SdCardEmptyTransferException">
     /// Thrown when the device serves a marker-only (0-byte) transfer across all retry attempts
     /// for a file the last <see cref="GetSdCardFilesAsync"/> listing reported as non-empty (or
@@ -3459,7 +3514,7 @@ internal sealed class SdCardOperations
         => DownloadSdCardFileAsync(fileName, destinationStream, progress, options: null, cancellationToken);
 
     /// <inheritdoc cref="DownloadSdCardFileAsync(string, Stream, IProgress{SdCardTransferProgress}?, CancellationToken)"/>
-    /// <param name="fileName">The name of the file to download.</param>
+    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, or a bare file name that <see cref="ResolveListedFileName"/> resolves against the last listing.</param>
     /// <param name="destinationStream">The stream to write file contents to.</param>
     /// <param name="progress">Optional progress reporting.</param>
     /// <param name="options">The download's options, or <c>null</c> for the defaults.</param>
@@ -3486,6 +3541,11 @@ internal sealed class SdCardOperations
 
         ScpiMessageProducer.ValidateSdFileName(fileName);
         ArgumentNullException.ThrowIfNull(destinationStream);
+
+        // The path every GET below asks for, and the one its listed size and any exception name
+        // (issue #1174). The result still reports the name the caller passed.
+        var requestedFileName = fileName;
+        fileName = ResolveListedFileName(fileName, connection);
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -3692,7 +3752,7 @@ internal sealed class SdCardOperations
                         stream,
                         zeroLengthReadMeansClosed: !_host.IsUsbConnection,
                         idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout);
-                    var listedFileSizeBytes = TryGetListedFileSize(fileName);
+                    var listedFileSizeBytes = TryGetListedFileSize(fileName, connection);
                     long bytesReceived;
                     var retries = 0;
                     var noCardRechecks = 0;
@@ -3793,23 +3853,91 @@ internal sealed class SdCardOperations
 
         return new SdCardDownloadResult
         {
-            FileName = fileName,
+            FileName = requestedFileName,
             SizeInBytes = fileSize,
             Duration = clock.GetElapsedTime(startedAt)
         };
     }
 
     /// <summary>
-    /// Looks up the size the most recent directory listing reported for a file. Returns null
-    /// ("unknown", which the receiver treats conservatively) when no listing has been fetched,
-    /// when the listing did not include this file or a size for it, or when more than one
-    /// listed entry shares the name.
+    /// The path an <c>SD:GET</c> or <c>SD:DELete</c> sends for <paramref name="fileName"/>,
+    /// resolved against the most recent directory listing (issue #1174).
     /// </summary>
-    private long? TryGetListedFileSize(string fileName)
+    /// <remarks>
+    /// <para>
+    /// Once the log directory is full the firmware writes new files into a bucket folder
+    /// (<c>P001/</c>, firmware #689), and opens such a file only by that path: the bare name
+    /// callers see in <see cref="SdCardFileInfo.FileName"/>, and get back in
+    /// <see cref="SdCardRecording.FileName"/>, is answered "File name not found". So:
+    /// </para>
+    /// <list type="bullet">
+    /// <item>A name that is a listed entry's <see cref="SdCardFileInfo.RelativePath"/> is sent as
+    /// it is. A file at the top of the log directory wins over a same-named bucket file.</item>
+    /// <item>A bare name (no <c>/</c>) that exactly one listed entry has as its
+    /// <see cref="SdCardFileInfo.FileName"/> is sent as that entry's path.</item>
+    /// <item>A bare name more than one entry has is not guessed at: the call fails with an
+    /// <see cref="ArgumentException"/> naming every candidate path, before anything is sent.</item>
+    /// <item>Anything else, including every name when nothing has been listed on this connection,
+    /// is sent unchanged.</item>
+    /// </list>
+    /// <para>
+    /// Names are compared without case, as the card's FAT filesystem does. The rule is the one the
+    /// MCP server's <c>download_sd_file</c> and <c>delete_sd_file</c> apply. The listing is
+    /// snapshotted, as in <see cref="TryGetListedFileSize"/>; no device round-trip is made. A
+    /// listing read on an earlier connection is not used: after a reconnect the board, or its
+    /// card, may not be the one that was listed.
+    /// </para>
+    /// </remarks>
+    /// <param name="fileName">The name the caller passed, already validated.</param>
+    /// <param name="generation">The connection the operation is bound to.</param>
+    /// <exception cref="ArgumentException">More than one listed entry has the bare name.</exception>
+    private string ResolveListedFileName(string fileName, int generation)
     {
-        // Snapshot the field: GetSdCardFilesAsync replaces the list wholesale, so a
-        // concurrent refresh swaps the reference rather than mutating what we enumerate.
-        var listedFiles = _sdCardFiles;
+        var listedFiles = ListingFor(generation);
+
+        if (fileName.Contains('/')
+            || listedFiles.Any(f => string.Equals(f.RelativePath, fileName, StringComparison.OrdinalIgnoreCase)))
+        {
+            return fileName;
+        }
+
+        var byName = listedFiles
+            .Where(f => string.Equals(f.FileName, fileName, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        if (byName.Length > 1)
+        {
+            throw new ArgumentException(
+                $"More than one file on the SD card is named '{fileName}'. Pass the path of the one you mean: "
+                + string.Join(", ", byName.Select(f => f.RelativePath)) + ".",
+                nameof(fileName));
+        }
+
+        if (byName.Length == 0)
+        {
+            return fileName;
+        }
+
+        // A path from the card's own listing, checked as a caller's name would be before it goes
+        // into a command.
+        var path = byName[0].RelativePath;
+        ScpiMessageProducer.ValidateSdFileName(path);
+        return path;
+    }
+
+    /// <summary>
+    /// Looks up the size the most recent directory listing reported for a file. Returns null
+    /// ("unknown", which the receiver treats conservatively) when no listing has been fetched
+    /// on connection <paramref name="generation"/>, when the listing did not include this file or
+    /// a size for it, or when more than one listed entry shares the name.
+    /// </summary>
+    /// <param name="fileName">The path the GET asks for.</param>
+    /// <param name="generation">The connection the download is bound to.</param>
+    private long? TryGetListedFileSize(string fileName, int generation)
+    {
+        // Snapshot the listing: it is replaced wholesale, so a concurrent refresh swaps the
+        // reference rather than mutating what we enumerate.
+        var listedFiles = ListingFor(generation);
 
         long? matchedSize = null;
         var matched = false;
@@ -4075,7 +4203,7 @@ internal sealed class SdCardOperations
     /// <summary>
     /// Downloads a file from the device's SD card, over USB or over WiFi/TCP, to a temporary file.
     /// </summary>
-    /// <param name="fileName">The name of the file to download.</param>
+    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, or a bare file name that <see cref="ResolveListedFileName"/> resolves against the last listing.</param>
     /// <param name="progress">Optional progress reporting.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Metadata about the downloaded file, including the local file path.</returns>
@@ -4090,7 +4218,7 @@ internal sealed class SdCardOperations
         => DownloadSdCardFileAsync(fileName, progress, options: null, cancellationToken);
 
     /// <inheritdoc cref="DownloadSdCardFileAsync(string, IProgress{SdCardTransferProgress}?, CancellationToken)"/>
-    /// <param name="fileName">The name of the file to download.</param>
+    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, or a bare file name that <see cref="ResolveListedFileName"/> resolves against the last listing.</param>
     /// <param name="progress">Optional progress reporting.</param>
     /// <param name="options">The download's options, or <c>null</c> for the defaults.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
