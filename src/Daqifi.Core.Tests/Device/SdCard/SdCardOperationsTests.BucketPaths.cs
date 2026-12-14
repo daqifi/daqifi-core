@@ -121,21 +121,23 @@ public partial class SdCardOperationsTests
     }
 
     [Fact]
-    public async Task DownloadSdCardFileAsync_LeafNameOfABucketFile_DoesNotTakeTheBucketFilesSize()
+    public async Task DownloadSdCardFileAsync_LeafNameOfABucketFile_DownloadsTheBucketFileWithItsSize()
     {
-        // A GET of the bare name opens DAQiFi/only.bin, which is not on the card. The size the
-        // listing gave P001/only.bin is not that file's size, so an empty reply stays an empty
-        // transfer and is not reported as a downloaded empty file.
+        // Before the bare name was resolved, a GET of it opened DAQiFi/only.bin, which is not on
+        // the card, and the bucket file's size was rightly not used for it. Now the one listed
+        // entry with that name is asked for by its path, so its size is the right one, and an
+        // empty reply is the empty file it is listed as.
         var device = new TestableRetryDownloadDevice(Array.Empty<byte>(), Array.Empty<byte>());
         device.ListingLines.Add("DAQiFi/P001/only.bin 0");
         device.Connect();
         await device.GetSdCardFilesAsync();
         using var destinationStream = new MemoryStream();
 
-        var ex = await Assert.ThrowsAsync<SdCardEmptyTransferException>(
-            () => device.DownloadSdCardFileAsync("only.bin", destinationStream));
+        var result = await device.DownloadSdCardFileAsync("only.bin", destinationStream);
 
-        Assert.Null(ex.ListedSizeInBytes);
+        Assert.Equal(0, result.SizeInBytes);
+        Assert.Contains("SYSTem:STORage:SD:GET \"P001/only.bin\"", device.SentMessages.Select(m => m.Data));
+        Assert.DoesNotContain("SYSTem:STORage:SD:GET \"only.bin\"", device.SentMessages.Select(m => m.Data));
     }
 
     [Fact]

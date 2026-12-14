@@ -317,12 +317,12 @@ public interface ISdCardOperations
     /// <summary>
     /// Deletes a file from the SD card.
     /// </summary>
-    /// <param name="fileName">The file to delete: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder.</param>
+    /// <param name="fileName">The file to delete: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder. A bare <see cref="SdCardFileInfo.FileName"/> (such as <see cref="SdCardRecording.FileName"/>) is resolved against the last <see cref="GetSdCardFilesAsync"/> listing: to the entry with that path if there is one, else to the path of the one entry with that name; a name nothing listed matches is sent unchanged.</param>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>A task that represents the asynchronous operation.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="SdCardBusyException">Thrown when the device is currently logging to SD card.</exception>
-    /// <exception cref="System.ArgumentException">Thrown when the filename is null, empty, or contains invalid characters.</exception>
+    /// <exception cref="System.ArgumentException">Thrown when the filename is null, empty, or contains invalid characters, or is a bare name more than one bucket folder in the last listing holds; the message names every candidate path, and nothing is sent to the device.</exception>
     Task DeleteSdCardFileAsync(string fileName, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -352,14 +352,14 @@ public interface ISdCardOperations
     /// <summary>
     /// Downloads a file from the device's SD card, over USB or over WiFi/TCP.
     /// </summary>
-    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder.</param>
+    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder. A bare <see cref="SdCardFileInfo.FileName"/> (such as <see cref="SdCardRecording.FileName"/>) is resolved against the last <see cref="GetSdCardFilesAsync"/> listing: to the entry with that path if there is one, else to the path of the one entry with that name; a name nothing listed matches is sent unchanged.</param>
     /// <param name="destinationStream">The stream to write file contents to.</param>
     /// <param name="progress">Optional progress reporting.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Metadata about the downloaded file.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="FeatureNotSupportedException">Thrown over a WiFi/TCP transport when the firmware predates SD-over-WiFi file transfer.</exception>
-    /// <exception cref="System.ArgumentException">Thrown when the filename is null, empty, or contains invalid characters.</exception>
+    /// <exception cref="System.ArgumentException">Thrown when the filename is null, empty, or contains invalid characters, or is a bare name more than one bucket folder in the last listing holds; the message names every candidate path, and nothing is sent to the device.</exception>
     /// <exception cref="SdCardBusyException">
     /// Thrown when the device is currently logging to SD card, or when an earlier download on it
     /// is still in flight — including one that was abandoned and still holds the transport, which
@@ -439,7 +439,7 @@ public interface ISdCardOperations
     /// Downloads a file from the device's SD card, over USB or over WiFi/TCP, with the time limits
     /// in <paramref name="options"/>.
     /// </summary>
-    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder.</param>
+    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder. A bare <see cref="SdCardFileInfo.FileName"/> (such as <see cref="SdCardRecording.FileName"/>) is resolved against the last <see cref="GetSdCardFilesAsync"/> listing: to the entry with that path if there is one, else to the path of the one entry with that name; a name nothing listed matches is sent unchanged.</param>
     /// <param name="destinationStream">The stream to write file contents to.</param>
     /// <param name="progress">Optional progress reporting.</param>
     /// <param name="options">The download's options, such as its idle timeout.</param>
@@ -471,13 +471,13 @@ public interface ISdCardOperations
     /// <summary>
     /// Downloads a file from the device's SD card, over USB or over WiFi/TCP, to a temporary file.
     /// </summary>
-    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder.</param>
+    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder. A bare <see cref="SdCardFileInfo.FileName"/> (such as <see cref="SdCardRecording.FileName"/>) is resolved against the last <see cref="GetSdCardFilesAsync"/> listing: to the entry with that path if there is one, else to the path of the one entry with that name; a name nothing listed matches is sent unchanged.</param>
     /// <param name="progress">Optional progress reporting.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <returns>Metadata about the downloaded file, including the local <see cref="SdCardDownloadResult.FilePath"/>.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="FeatureNotSupportedException">Thrown over a WiFi/TCP transport when the firmware predates SD-over-WiFi file transfer.</exception>
-    /// <exception cref="System.ArgumentException">Thrown when the filename is null, empty, or contains invalid characters.</exception>
+    /// <exception cref="System.ArgumentException">Thrown when the filename is null, empty, or contains invalid characters, or is a bare name more than one bucket folder in the last listing holds; the message names every candidate path, and nothing is sent to the device.</exception>
     /// <exception cref="SdCardBusyException">
     /// Thrown when the device is currently logging to SD card, or when an earlier download on it
     /// is still in flight — including one that was abandoned and still holds the transport, which
@@ -508,7 +508,7 @@ public interface ISdCardOperations
     /// Downloads a file from the device's SD card, over USB or over WiFi/TCP, to a temporary file,
     /// with the time limits in <paramref name="options"/>.
     /// </summary>
-    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder.</param>
+    /// <param name="fileName">The file to download: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder. A bare <see cref="SdCardFileInfo.FileName"/> (such as <see cref="SdCardRecording.FileName"/>) is resolved against the last <see cref="GetSdCardFilesAsync"/> listing: to the entry with that path if there is one, else to the path of the one entry with that name; a name nothing listed matches is sent unchanged.</param>
     /// <param name="progress">Optional progress reporting.</param>
     /// <param name="options">The download's options, such as its idle timeout.</param>
     /// <param name="cancellationToken">Cancellation token.</param>

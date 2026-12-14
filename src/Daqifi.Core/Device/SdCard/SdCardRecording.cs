@@ -32,10 +32,13 @@ public sealed class SdCardRecording
     /// <remarks>
     /// This is the name, not always the path the device can open. When the log directory holds
     /// its maximum number of entries, the firmware writes the file into a bucket folder
-    /// (<c>P001/</c>, <c>P002/</c>, firmware #689), and only the device decides which one. To
-    /// download or delete the log, list the card after the log stops and use the
-    /// <see cref="SdCardFileInfo.RelativePath"/> of the entry whose
-    /// <see cref="SdCardFileInfo.FileName"/> is this name (issue #1174).
+    /// (<c>P001/</c>, <c>P002/</c>, firmware #689), and only the device decides which one. List
+    /// the card after the log stops, then pass this name to
+    /// <see cref="ISdCardOperations.DownloadSdCardFileAsync(string, System.IO.Stream, System.IProgress{SdCardTransferProgress}?, System.Threading.CancellationToken)"/>
+    /// or <see cref="ISdCardOperations.DeleteSdCardFileAsync"/>: a bare name is resolved against
+    /// that last listing to the <see cref="SdCardFileInfo.RelativePath"/> of the entry with this
+    /// <see cref="SdCardFileInfo.FileName"/> (issue #1174). Without a listing that includes the
+    /// file, the bare name is sent as it is, and a bucket file is not found.
     /// </remarks>
     public string FileName { get; }
 
