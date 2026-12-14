@@ -1,8 +1,11 @@
+using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace Daqifi.Core.Tests.Device.SdCard;
@@ -251,6 +254,121 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.Contains("P002/dup.bin", ex.Message, StringComparison.Ordinal);
         Assert.Equal(callsBefore, host.Calls.Count);
         Assert.Equal(2, ops.SdCardFiles.Count);
+    }
+
+    [Fact]
+    public async Task DeleteSdCardFileAsync_BareNameInTwoBucketsWithAnUnfinishedFormat_SendsNothing()
+    {
+        // Codex review on #1206: the refusal came after the unfinished-format check, which had
+        // already sent FORmat?, SD:ENAble 0 and LAN:ENAbled 1 for a delete that never happened.
+        using var cts = new CancellationTokenSource();
+        var host = FormatHost();
+        host.EnqueueResponse(
+            "DAQiFi/P001/dup.bin 12",
+            "DAQiFi/P002/dup.bin 13",
+            NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+        await ops.GetSdCardFilesAsync();
+
+        // A format the caller stopped waiting for: the card stays claimed until a later SD
+        // operation sees it over.
+        host.TimeProvider = new FakeTimeProvider();
+        host.EnqueueResponse("1,0");
+        host.AfterExchangeSetup = _ => cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => ops.FormatSdCardAsync(cts.Token).WaitAsync(ParkedTestBudget));
+        host.AfterExchangeSetup = null;
+        host.TimeProvider = new SkippingTimeProvider();
+        host.EnqueueResponse("2,100");
+        var before = host.Calls.Count;
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(
+            () => ops.DeleteSdCardFileAsync("dup.bin"));
+
+        Assert.Contains("P001/dup.bin", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("P002/dup.bin", ex.Message, StringComparison.Ordinal);
+        Assert.Empty(host.Calls.Skip(before));
+    }
+
+    [Fact]
+    public async Task DeleteSdCardFileAsync_AfterAReconnect_DoesNotUseTheOldConnectionsListing()
+    {
+        // Codex review on #1206: the board up now may not be the one that was listed, so a bare
+        // name goes out as the caller gave it until this connection has been listed.
+        var host = new FakeHost();
+        host.EnqueueResponse("DAQiFi/P001/only.bin 12", NoErrorTerminator);
+        host.EnqueueResponse("DAQiFi/P001/only.bin 12", NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+        await ops.GetSdCardFilesAsync();
+        ops.OnConnectionEnded();
+
+        await ops.DeleteSdCardFileAsync("only.bin");
+
+        Assert.Contains("send:SYSTem:STORage:SD:DELete \"only.bin\"", host.Calls);
+        Assert.DoesNotContain(host.Calls, c => c.Contains("DELete \"P001/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_AfterAReconnect_SendsTheNameUnchangedWithNoListedSize()
+    {
+        // The old connection's listing gives neither the path nor the size: P001's 0 bytes would
+        // have let an empty reply pass as the file.
+        var host = new FakeHost();
+        host.EnqueueResponse("DAQiFi/P001/only.bin 0", NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+        await ops.GetSdCardFilesAsync();
+        ops.OnConnectionEnded();
+
+        host.RawCaptureStreamFactory = () => ScriptedStream.Of(EofMarker, EofMarker);
+        using var destination = new MemoryStream();
+
+        var ex = await Assert.ThrowsAsync<SdCardEmptyTransferException>(
+            () => ops.DownloadSdCardFileAsync("only.bin", destination));
+
+        Assert.Null(ex.ListedSizeInBytes);
+        Assert.Contains("send:SYSTem:STORage:SD:GET \"only.bin\"", host.Calls);
+        Assert.DoesNotContain(host.Calls, c => c.Contains("GET \"P001/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_AListingThatEndedAfterAReconnect_IsNotUsed()
+    {
+        // A listing whose connection ended while it was out is the old board's card. It is not
+        // cached, so it cannot resolve a name on the connection that replaced it.
+        var host = new FakeHost();
+        host.EnqueueResponse("DAQiFi/P001/only.bin 1", NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+        host.AfterExchangeSetup = _ => ops.OnConnectionEnded();
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(() => ops.GetSdCardFilesAsync());
+        host.AfterExchangeSetup = null;
+
+        host.RawCaptureStreamFactory = () => ScriptedStream.Of(ReleasedPayload);
+        using var destination = new MemoryStream();
+
+        await ops.DownloadSdCardFileAsync("only.bin", destination);
+
+        Assert.Contains("send:SYSTem:STORage:SD:GET \"only.bin\"", host.Calls);
+        Assert.DoesNotContain(host.Calls, c => c.Contains("GET \"P001/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_ListedAgainAfterAReconnect_ResolvesAgainstTheNewListing()
+    {
+        var host = new FakeHost();
+        host.EnqueueResponse("DAQiFi/P001/only.bin 1", NoErrorTerminator);
+        host.EnqueueResponse("DAQiFi/P002/only.bin 1", NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+        await ops.GetSdCardFilesAsync();
+        ops.OnConnectionEnded();
+        await ops.GetSdCardFilesAsync();
+
+        host.RawCaptureStreamFactory = () => ScriptedStream.Of(ReleasedPayload);
+        using var destination = new MemoryStream();
+
+        await ops.DownloadSdCardFileAsync("only.bin", destination);
+
+        Assert.Contains("send:SYSTem:STORage:SD:GET \"P002/only.bin\"", host.Calls);
+        Assert.DoesNotContain(host.Calls, c => c.Contains("GET \"P001/", StringComparison.Ordinal));
     }
 
     [Fact]

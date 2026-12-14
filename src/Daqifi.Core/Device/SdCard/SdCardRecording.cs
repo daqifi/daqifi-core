@@ -37,8 +37,9 @@ public sealed class SdCardRecording
     /// <see cref="ISdCardOperations.DownloadSdCardFileAsync(string, System.IO.Stream, System.IProgress{SdCardTransferProgress}?, System.Threading.CancellationToken)"/>
     /// or <see cref="ISdCardOperations.DeleteSdCardFileAsync"/>: a bare name is resolved against
     /// that last listing to the <see cref="SdCardFileInfo.RelativePath"/> of the entry with this
-    /// <see cref="SdCardFileInfo.FileName"/> (issue #1174). Without a listing that includes the
-    /// file, the bare name is sent as it is, and a bucket file is not found.
+    /// <see cref="SdCardFileInfo.FileName"/> (issue #1174). Without a listing on the current
+    /// connection that includes the file (one read before a reconnect is not used), the bare name is sent
+    /// as it is, and a bucket file is not found.
     /// </remarks>
     public string FileName { get; }
 
