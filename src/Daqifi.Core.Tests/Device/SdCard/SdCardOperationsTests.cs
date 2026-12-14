@@ -2236,6 +2236,78 @@ public partial class SdCardOperationsTests
         Assert.Equal(1_048_576_000L, storage.FreeBytes);
     }
 
+    /// <summary>
+    /// Cancels a format on board 1001 so it is left unfinished, reconnects, and returns what a
+    /// storage query on the new connection then sends. <paramref name="deliverStatus"/> runs
+    /// after the reconnect, with the status readers of the old and the new connection.
+    /// </summary>
+    private static async Task<List<string>> StorageQueryAfterAnUnfinishedFormatAndAReconnect(
+        Action<Action<ulong>, Action<ulong>> deliverStatus)
+    {
+        using var cts = new CancellationTokenSource();
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.Connect();
+        var oldConnection = device.StatusReaderForThisConnection();
+        oldConnection(1001);
+        device.CannedTextResponse = new List<string> { "1,0" };
+        device.AfterSend = data =>
+        {
+            if (data == "SYSTem:STORage:SD:FORmat")
+            {
+                cts.Cancel();
+            }
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => device.FormatSdCardAsync(cts.Token));
+
+        device.AfterSend = null;
+        device.Disconnect();
+        device.Connect();
+        deliverStatus(oldConnection, device.StatusReaderForThisConnection());
+
+        device.SentMessages.Clear();
+        device.CannedTextResponse = new List<string> { "1048576000,2097152000" };
+        await Record.ExceptionAsync(() => device.GetSdCardStorageAsync());
+        return Sent(device).ToList();
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_LateStatusFromTheOldConnection_DoesNotHandTheNewBoardTheFormatCleanup()
+    {
+        // Codex review on #1138 (#1155 case 2): a status read on the old connection whose callback
+        // ran after the reconnect was taken as the new connection's identity. The next SD operation
+        // then asked the new board, which had not identified itself yet, for the old format's
+        // status and sent it SD:ENAble 0 and LAN:ENAbled 1.
+        var sent = await StorageQueryAfterAnUnfinishedFormatAndAReconnect(
+            (oldConnection, _) => oldConnection(1001));
+
+        Assert.DoesNotContain("SYSTem:STORage:SD:FORmat?", sent);
+        Assert.Equal(
+            new[]
+            {
+                "SYSTem:StopStreamData",
+                "SYSTem:ERRor?",
+                "SYSTem:COMMunicate:LAN:ENAbled 0",
+                "SYSTem:STORage:SD:ENAble 1",
+                "SYSTem:STORage:SD:SPACe?",
+                "SYSTem:ERRor?",
+                "SYSTem:STORage:SD:ENAble 0",
+                "SYSTem:COMMunicate:LAN:ENAbled 1",
+            },
+            sent);
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_StatusReadOnTheNewConnection_StillDrivesTheFormatCheck()
+    {
+        // The control: the same board reporting on the connection that is up now is identified,
+        // so the next SD operation asks it whether the unfinished format is over.
+        var sent = await StorageQueryAfterAnUnfinishedFormatAndAReconnect(
+            (_, newConnection) => newConnection(1001));
+
+        Assert.Equal("SYSTem:STORage:SD:FORmat?", sent[0]);
+    }
+
     #region GetSdCardStorageAsync Tests
 
     [Fact]
@@ -3899,6 +3971,16 @@ public partial class SdCardOperationsTests
         /// <summary>Delivers a status message that reports only <paramref name="serialNumber"/>, as the board on the current connection.</summary>
         public void ReportSerialNumber(ulong serialNumber) =>
             OnStatusMessageReceived(new DaqifiOutMessage { DeviceSn = serialNumber });
+
+        /// <summary>
+        /// The status handler a connection's protocol handler gets, built now: a status passed to it
+        /// is one read on the connection that is up now, however late it is delivered.
+        /// </summary>
+        public Action<ulong> StatusReaderForThisConnection()
+        {
+            var handler = CreateStatusMessageHandler();
+            return serialNumber => handler(new DaqifiOutMessage { DeviceSn = serialNumber });
+        }
 
         /// <summary>Production's settle period, for the tests that must suspend inside it.</summary>
         public static readonly TimeSpan RealSettleDelay = TimeSpan.FromMilliseconds(100);

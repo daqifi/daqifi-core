@@ -4275,7 +4275,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
             // Set up protocol handler for status messages
             _protocolHandler = new ProtobufProtocolHandler(
-                statusMessageHandler: OnStatusMessageReceived,
+                statusMessageHandler: CreateStatusMessageHandler(),
                 streamMessageHandler: OnStreamMessageReceived
             );
 
@@ -5182,8 +5182,48 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// itself (owner review on #1138).
     /// </summary>
     /// <param name="serialNumber">The reported serial number, as <see cref="DeviceMetadata.SerialNumber"/> spells it.</param>
-    internal virtual void OnSerialNumberReported(string serialNumber)
+    /// <param name="readOn">
+    /// The connection (<see cref="StatusConnectionStamp"/>) the status was read on, or
+    /// <see langword="null"/> when it did not come through a connection's protocol handler.
+    /// </param>
+    internal virtual void OnSerialNumberReported(string serialNumber, int? readOn)
     {
+    }
+
+    /// <summary>
+    /// Identifies the connection that is up now, for <see cref="OnSerialNumberReported"/>: a status
+    /// is tagged with it when its protocol handler is built, so a status read on a connection that
+    /// has since ended is told apart from one read on its replacement (Codex review on #1138).
+    /// </summary>
+    internal virtual int StatusConnectionStamp => 0;
+
+    /// <summary>
+    /// The connection the status being handled on this flow was read on, set by the handler
+    /// <see cref="CreateStatusMessageHandler"/> builds for the length of the call.
+    /// </summary>
+    private static readonly AsyncLocal<int?> StatusReadOn = new();
+
+    /// <summary>
+    /// Builds the status handler for the connection that is up now: it tags every status it
+    /// passes to <see cref="OnStatusMessageReceived"/> with that connection, however late the call
+    /// runs (a status callback can outlive the reader's shutdown wait).
+    /// </summary>
+    internal Action<DaqifiOutMessage> CreateStatusMessageHandler()
+    {
+        var readOn = StatusConnectionStamp;
+        return message =>
+        {
+            var previous = StatusReadOn.Value;
+            StatusReadOn.Value = readOn;
+            try
+            {
+                OnStatusMessageReceived(message);
+            }
+            finally
+            {
+                StatusReadOn.Value = previous;
+            }
+        };
     }
 
     /// <summary>
@@ -5201,7 +5241,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
         if (message.DeviceSn != 0)
         {
-            OnSerialNumberReported(message.DeviceSn.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            OnSerialNumberReported(
+                message.DeviceSn.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                StatusReadOn.Value);
         }
 
         // Update device metadata

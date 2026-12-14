@@ -542,10 +542,27 @@ internal sealed class SdCardOperations
     /// <see cref="DeviceMetadata.SerialNumber"/> still names the previous board after a reconnect,
     /// until the new board's first status arrives (owner review on #1138).
     /// </summary>
-    internal void OnBoardIdentified(string serialNumber) =>
-        Volatile.Write(
-            ref _identifiedBoard,
-            new IdentifiedBoard(serialNumber, Volatile.Read(ref _connectionGeneration)));
+    /// <param name="serialNumber">The reported serial number.</param>
+    /// <param name="readOn">
+    /// The connection (<see cref="ConnectionGeneration"/>) the status was read on, or
+    /// <see langword="null"/> for the current one. A status read on a connection that has since
+    /// ended is dropped: its callback can run after a reconnect, and taken as the new
+    /// connection's identity it would hand the new board an unfinished format's cleanup (Codex
+    /// review on #1138).
+    /// </param>
+    internal void OnBoardIdentified(string serialNumber, int? readOn = null)
+    {
+        var current = Volatile.Read(ref _connectionGeneration);
+        if (readOn is { } connection && connection != current)
+        {
+            return;
+        }
+
+        Volatile.Write(ref _identifiedBoard, new IdentifiedBoard(serialNumber, current));
+    }
+
+    /// <summary>The connection that is up now, as <see cref="OnConnectionEnded"/> counts them.</summary>
+    internal int ConnectionGeneration => Volatile.Read(ref _connectionGeneration);
 
     /// <summary>The serial number reported on <paramref name="connection"/>, or <see langword="null"/> when none has been.</summary>
     private string? BoardIdentifiedOn(int connection) =>

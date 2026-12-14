@@ -1288,13 +1288,17 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     /// <inheritdoc />
-    internal override void OnSerialNumberReported(string serialNumber)
+    internal override void OnSerialNumberReported(string serialNumber, int? readOn)
     {
-        base.OnSerialNumberReported(serialNumber);
+        base.OnSerialNumberReported(serialNumber, readOn);
 
         // Null only if a status arrives during construction, before the collaborator exists.
-        _sdCardOperations?.OnBoardIdentified(serialNumber);
+        _sdCardOperations?.OnBoardIdentified(serialNumber, readOn);
     }
+
+    /// <inheritdoc />
+    /// <remarks>The SD collaborator's connection counter, the one an unfinished format is bound to.</remarks>
+    internal override int StatusConnectionStamp => _sdCardOperations?.ConnectionGeneration ?? 0;
 
     /// <inheritdoc />
     internal override void ReleaseDerivedResources()
