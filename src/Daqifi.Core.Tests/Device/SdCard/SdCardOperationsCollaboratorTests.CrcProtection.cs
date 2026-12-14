@@ -125,6 +125,24 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.DoesNotContain("send:" + ProtectOn, host.Calls);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SetSdCardCrcProtectionAsync_CardInfoWithCapacity_ReadsTheModeBack(bool enabled)
+    {
+        // Firmware main puts the card's capacity before the CRC flag and resync count (#1179).
+        // Resyncs 1 is the value that, read from the end, would have looked like CRC on.
+        var host = new FakeHost();
+        host.EnqueueResponse(NoErrorTerminator);
+        host.EnqueueResponse(CardReady);
+        host.EnqueueResponse($"3,\"SD\",\"SC64G\",8.0,305419896,2021-05,63864569856,{(enabled ? 1 : 0)},1");
+        var ops = new SdCardOperations(host);
+
+        var result = await ops.SetSdCardCrcProtectionAsync(enabled);
+
+        Assert.Equal(SdCardCrcProtectionResult.Applied, result);
+    }
+
     [Fact]
     public async Task SetSdCardCrcProtectionAsync_WaitsOutTheFirmwaresTwoSecondApplyWindow()
     {

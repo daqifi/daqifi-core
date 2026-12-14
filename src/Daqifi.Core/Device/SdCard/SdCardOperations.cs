@@ -1744,38 +1744,143 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// Reads the card's CRC mode from a <c>SYSTem:STORage:SD:INFO?</c> reply
-    /// (<c>mid,"oid","pnm",major.minor,serial,yyyy-mm,crc,resyncs</c>).
+    /// Reads the card's CRC mode from a <c>SYSTem:STORage:SD:INFO?</c> reply.
     /// </summary>
     /// <remarks>
-    /// Read from the end: the two fields firmware v3.9.0 appended are last, and the quoted name
-    /// fields before them are the card's own text, which could hold a comma.
+    /// <para>
+    /// The reply is read by position from the front, and its field count picks the layout:
+    /// </para>
+    /// <list type="bullet">
+    /// <item><description>
+    /// 8 fields, firmware v3.9.x:
+    /// <c>MID,"OID","PNM",major.minor,PSN,YYYY-MM,CrcOn,Resyncs</c> (CRC flag at index 6).
+    /// </description></item>
+    /// <item><description>
+    /// 9 fields, firmware that reports the capacity:
+    /// <c>MID,"OID","PNM",major.minor,PSN,YYYY-MM,CapacityBytes,CrcOn,Resyncs</c> (CRC flag at
+    /// index 7).
+    /// </description></item>
+    /// </list>
+    /// <para>
+    /// Any other count, or a field that is not the shape its position calls for (a capacity of 0
+    /// or 1, which is a CRC flag one place early, included), is unreadable:
+    /// a layout Core does not know is never guessed at (#1179). Reading from the end instead
+    /// misread the CRC mode on a pre-release firmware that appended the capacity last. The split
+    /// is quote-aware, because the quoted OID and PNM are the card's own text and could hold a
+    /// comma.
+    /// </para>
     /// </remarks>
-    private static bool TryReadCardCrcMode(IReadOnlyList<string> lines, out bool crcOn)
+    /// <param name="lines">Every line the exchange returned; the last readable one wins.</param>
+    /// <param name="crcOn">Whether the card was initialized with CRC checking on.</param>
+    /// <returns>Whether a line of a known layout was found.</returns>
+    internal static bool TryReadCardCrcMode(IReadOnlyList<string> lines, out bool crcOn)
     {
         for (var i = lines.Count - 1; i >= 0; i--)
         {
-            var fields = lines[i].Trim().Split(',');
-            if (fields.Length < 8
-                || !ulong.TryParse(fields[^1].Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            if (TryReadCardInfoLine(lines[i], out crcOn))
             {
-                continue;
-            }
-
-            switch (fields[^2].Trim())
-            {
-                case "1":
-                    crcOn = true;
-                    return true;
-                case "0":
-                    crcOn = false;
-                    return true;
+                return true;
             }
         }
 
         crcOn = false;
         return false;
     }
+
+    /// <summary>Reads the CRC flag from one <c>SD:INFO?</c> line of a known layout.</summary>
+    private static bool TryReadCardInfoLine(string line, out bool crcOn)
+    {
+        crcOn = false;
+
+        if (!TrySplitQuotedFields(line, out var fields))
+        {
+            return false;
+        }
+
+        // The CRC flag and the resync count are the two fields after the date; the capacity,
+        // when present, sits between the date and them.
+        int crcIndex;
+        switch (fields.Count)
+        {
+            case 8:
+                crcIndex = 6;
+                break;
+            case 9:
+                // A capacity of 0 or 1 bytes is no card's: it is a CRC flag one place early,
+                // which is what an 8-field reply with one more field appended after the resync
+                // count looks like. Reading it as the capacity would take the resync count for
+                // the CRC flag.
+                crcIndex = 7;
+                if (!ulong.TryParse(fields[6], NumberStyles.None, CultureInfo.InvariantCulture, out var capacityBytes)
+                    || capacityBytes <= 1)
+                {
+                    return false;
+                }
+
+                break;
+            default:
+                return false;
+        }
+
+        if (!IsUnsignedInteger(fields[0])
+            || !IsQuoted(fields[1])
+            || !IsQuoted(fields[2])
+            || !IsUnsignedInteger(fields[crcIndex + 1]))
+        {
+            return false;
+        }
+
+        switch (fields[crcIndex])
+        {
+            case "1":
+                crcOn = true;
+                return true;
+            case "0":
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Splits a comma-separated SCPI reply into trimmed fields, keeping a comma inside a quoted
+    /// string in its field. A doubled quote inside a string (the SCPI escape) stays in it too.
+    /// </summary>
+    /// <returns><see langword="false"/> when a quoted string is never closed.</returns>
+    private static bool TrySplitQuotedFields(string line, out List<string> fields)
+    {
+        fields = new List<string>();
+        var inQuotes = false;
+        var fieldStart = 0;
+
+        for (var i = 0; i < line.Length; i++)
+        {
+            var c = line[i];
+            if (c == '"')
+            {
+                inQuotes = !inQuotes;
+            }
+            else if (c == ',' && !inQuotes)
+            {
+                fields.Add(line[fieldStart..i].Trim());
+                fieldStart = i + 1;
+            }
+        }
+
+        if (inQuotes)
+        {
+            return false;
+        }
+
+        fields.Add(line[fieldStart..].Trim());
+        return true;
+    }
+
+    private static bool IsUnsignedInteger(string field) =>
+        ulong.TryParse(field, NumberStyles.None, CultureInfo.InvariantCulture, out _);
+
+    private static bool IsQuoted(string field) =>
+        field.Length >= 2 && field[0] == '"' && field[^1] == '"';
 
     /// <summary>
     /// Turns the reply to <c>SYSTem:STORage:SD:PROTect n</c> + <c>SYSTem:ERRor?</c> into the
