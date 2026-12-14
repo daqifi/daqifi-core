@@ -33,7 +33,8 @@ namespace Daqifi.Core.Communication.Transport;
 /// report failures, and five consecutive failures with no successful transfer in between are
 /// treated as a drop. Under traffic this reports within a few hundred milliseconds; a single
 /// failed read that then recovers never disconnects, and a read or write that merely hits its
-/// timeout is not a failure at all.
+/// timeout is not a failure at all. A stream that has become unreadable is reported immediately.
+/// A zero-byte serial read remains an ordinary idle read.
 /// </description></item>
 /// </list>
 /// <para>
@@ -67,7 +68,7 @@ namespace Daqifi.Core.Communication.Transport;
 /// path whose timing the SCPI exchanges depend on.
 /// </para>
 /// </remarks>
-public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSink
+public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSink, IStreamSessionSource
 {
     /// <summary>
     /// Default cadence at which an established connection is checked for the continued presence of
@@ -694,6 +695,26 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     {
         ArgumentNullException.ThrowIfNull(error);
         _watchdog.RecordFault(error);
+    }
+
+    TransportConnectionWatchdog.Session? IStreamSessionSource.GetReaderSession(Stream stream)
+    {
+        var session = _watchdog.CurrentSession;
+        if (session?.Handle is not SerialPort port)
+        {
+            return null;
+        }
+
+        try
+        {
+            return ReferenceEquals(port.BaseStream, stream) ? session : null;
+        }
+        catch (InvalidOperationException)
+        {
+            // The port closed before we could obtain BaseStream. The watchdog still
+            // owns this closed session until a detector wins the race to report it.
+            return session;
+        }
     }
 
     /// <inheritdoc />

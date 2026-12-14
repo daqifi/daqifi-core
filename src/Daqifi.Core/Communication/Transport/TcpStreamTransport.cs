@@ -19,11 +19,10 @@ namespace Daqifi.Core.Communication.Transport;
 /// <list type="bullet">
 /// <item><description>
 /// <b>I/O fault escalation</b> via <see cref="ITransportHealthSink"/>. The reader loop reports
-/// failed reads — including a zero-byte read, which on a socket means the peer closed — and five
-/// consecutive failures with no successful transfer in between close the socket and raise
-/// <see cref="StatusChanged"/> with <c>IsConnected == false</c>. A closed or reset connection is
-/// therefore reported within a fraction of a second. A read that merely hits its timeout is not a
-/// failure and is never reported.
+/// an unreadable stream or a zero-byte socket read (peer shutdown) immediately and exits.
+/// Other I/O failures require five consecutive faults with no intervening success. Either
+/// condition closes the socket and raises <see cref="StatusChanged"/> with
+/// <c>IsConnected == false</c>. A read timeout is never reported as a failure.
 /// </description></item>
 /// <item><description>
 /// <b>TCP keep-alive</b> (10 s idle, 3 s probes, 3 retries), so a link that is silently severed —
@@ -37,7 +36,7 @@ namespace Daqifi.Core.Communication.Transport;
 /// disconnect and never a loss.
 /// </para>
 /// </remarks>
-public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink
+public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink, IStreamSessionSource
 {
     /// <summary>
     /// Idle time, in seconds, before TCP keep-alive probing starts on an established connection.
@@ -517,6 +516,12 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink
     {
         ArgumentNullException.ThrowIfNull(error);
         _watchdog.RecordFault(error);
+    }
+
+    TransportConnectionWatchdog.Session? IStreamSessionSource.GetReaderSession(Stream stream)
+    {
+        var session = _watchdog.CurrentSession;
+        return ReferenceEquals(session?.Handle, stream) ? session : null;
     }
 
     /// <inheritdoc />

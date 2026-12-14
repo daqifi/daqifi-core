@@ -16,6 +16,31 @@ public class TransportConnectionWatchdogTests
     }
 
     [Fact]
+    public void RetiredReader_CannotAddFaultsToOrResetTheReplacementSession()
+    {
+        var losses = new List<Exception>();
+        using var watchdog = CreateWatchdog(losses);
+        watchdog.Arm(Session);
+        var oldReader = Assert.IsType<TransportConnectionWatchdog.Session>(watchdog.CurrentSession);
+
+        watchdog.Disarm();
+        watchdog.Arm(new object());
+        Assert.False(oldReader.IsActive);
+        for (var i = 1; i < TransportConnectionWatchdog.ConsecutiveFaultThreshold; i++)
+        {
+            watchdog.RecordFault(new IOException("replacement failure"));
+        }
+
+        // Any late report from an in-flight read must stay with its original connection.
+        oldReader.ReportIoFault(new IOException("stale failure"));
+        oldReader.ReportStreamClosed(new EndOfStreamException());
+        oldReader.ReportIoSuccess();
+        Assert.Empty(losses);
+        watchdog.RecordFault(new IOException("replacement threshold"));
+        Assert.Single(losses);
+    }
+
+    [Fact]
     public void RecordFault_BelowThreshold_DoesNotSignalLoss()
     {
         var losses = new List<Exception>();

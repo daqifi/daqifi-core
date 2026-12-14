@@ -66,9 +66,7 @@ internal sealed class TransportConnectionWatchdog : IDisposable
     /// transport the session it took, so a loss detected for one connection can never be applied
     /// to the connection that replaced it.
     /// </summary>
-    private object? _armedSession;
-
-    private int _consecutiveFaults;
+    private Session? _armedSession;
     private int _presenceMisses;
     private int _pollInFlight;
     private Timer? _presenceTimer;
@@ -104,7 +102,46 @@ internal sealed class TransportConnectionWatchdog : IDisposable
     /// reports later (<see cref="DeclareLost"/>) reads it when it observes the connection, so its
     /// verdict lands only on that connection.
     /// </summary>
-    public object? ArmedSession => Volatile.Read(ref _armedSession);
+    public object? ArmedSession => CurrentSession?.Handle;
+
+    internal Session? CurrentSession => Volatile.Read(ref _armedSession);
+
+    /// <summary>
+    /// One per Arm. A reader that completes late can neither increment nor reset the
+    /// replacement connection's fault count. Disarm, presence loss and a writer fault
+    /// are visible to the reader without callbacks, waits or a lock on each read.
+    /// </summary>
+    internal sealed class Session(TransportConnectionWatchdog owner, object handle) : ITransportHealthSink
+    {
+        private int _consecutiveFaults;
+
+        internal object Handle { get; } = handle;
+
+        internal bool IsActive => ReferenceEquals(owner.CurrentSession, this);
+
+        public void ReportIoFault(Exception error)
+        {
+            if (Interlocked.Increment(ref _consecutiveFaults) >= ConsecutiveFaultThreshold)
+            {
+                owner.SignalConnectionLost(this, new TransportNotConnectedException(
+                    $"{owner._description} saw {ConsecutiveFaultThreshold} consecutive I/O failures with no " +
+                    "successful transfer in between; the connection is treated as lost.",
+                    error));
+            }
+        }
+
+        public void ReportIoSuccess()
+        {
+            if (Volatile.Read(ref _consecutiveFaults) != 0)
+            {
+                Interlocked.Exchange(ref _consecutiveFaults, 0);
+            }
+        }
+
+        internal void ReportStreamClosed(Exception error) =>
+            owner.SignalConnectionLost(this, new TransportNotConnectedException(
+                $"{owner._description}: the stream closed.", error));
+    }
 
     /// <summary>
     /// Gets a value indicating whether presence polling is currently running.
@@ -129,13 +166,12 @@ internal sealed class TransportConnectionWatchdog : IDisposable
     public void Arm(object session)
     {
         ArgumentNullException.ThrowIfNull(session);
-        Volatile.Write(ref _consecutiveFaults, 0);
         lock (_timerLock)
         {
             // Reset with the session, under the lock a presence poll commits its verdict under,
             // so a poll still running for the previous session cannot count against this one.
             _presenceMisses = 0;
-            Volatile.Write(ref _armedSession, session);
+            Volatile.Write(ref _armedSession, new Session(this, session));
         }
     }
 
@@ -155,7 +191,6 @@ internal sealed class TransportConnectionWatchdog : IDisposable
         }
 
         timer?.Dispose();
-        Volatile.Write(ref _consecutiveFaults, 0);
         Volatile.Write(ref _presenceMisses, 0);
     }
 
@@ -212,29 +247,11 @@ internal sealed class TransportConnectionWatchdog : IDisposable
     /// in between.
     /// </summary>
     /// <param name="error">The exception the failed operation raised.</param>
-    public void RecordFault(Exception error)
-    {
-        var session = Volatile.Read(ref _armedSession);
-        if (session is null)
-        {
-            return;
-        }
-
-        var faults = Interlocked.Increment(ref _consecutiveFaults);
-        if (faults < ConsecutiveFaultThreshold)
-        {
-            return;
-        }
-
-        SignalConnectionLost(session, new TransportNotConnectedException(
-            $"{_description} saw {ConsecutiveFaultThreshold} consecutive I/O failures with no " +
-            "successful transfer in between; the connection is treated as lost.",
-            error));
-    }
+    public void RecordFault(Exception error) => CurrentSession?.ReportIoFault(error);
 
     /// <summary>
     /// Declares the armed connection lost at once, for a signal that is already conclusive on its
-    /// own: the device's console stopped answering its keep-alive (issue #1105).
+    /// own, such as a confirmed stream closure or an unanswered console keep-alive.
     /// </summary>
     /// <param name="error">Why the connection is treated as lost.</param>
     /// <param name="session">
@@ -247,21 +264,17 @@ internal sealed class TransportConnectionWatchdog : IDisposable
         ArgumentNullException.ThrowIfNull(error);
         ArgumentNullException.ThrowIfNull(session);
 
-        SignalConnectionLost(session, error);
+        var current = CurrentSession;
+        if (current != null && ReferenceEquals(current.Handle, session))
+        {
+            SignalConnectionLost(current, error);
+        }
     }
 
     /// <summary>
     /// Records a successful read or write, clearing the current failure run.
     /// </summary>
-    public void RecordSuccess()
-    {
-        // Read first: the overwhelmingly common case is a healthy stream with the counter already
-        // at zero, and this runs once per successful read.
-        if (Volatile.Read(ref _consecutiveFaults) != 0)
-        {
-            Interlocked.Exchange(ref _consecutiveFaults, 0);
-        }
-    }
+    public void RecordSuccess() => CurrentSession?.ReportIoSuccess();
 
     /// <summary>
     /// Runs one presence probe. Exposed for tests so the polling decision can be exercised without
@@ -346,7 +359,7 @@ internal sealed class TransportConnectionWatchdog : IDisposable
     /// <summary>
     /// Declares <paramref name="session"/> lost, at most once per armed cycle.
     /// </summary>
-    private void SignalConnectionLost(object session, Exception error)
+    private void SignalConnectionLost(Session session, Exception error)
     {
         // Disarm and signal in one step, and only for the session the detector observed.
         // Whichever detector gets here first owns the notification; the other, or one that
@@ -368,7 +381,7 @@ internal sealed class TransportConnectionWatchdog : IDisposable
         }
 
         timer?.Dispose();
-        _onConnectionLost(error, session);
+        _onConnectionLost(error, session.Handle);
     }
 
     /// <summary>
