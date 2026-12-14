@@ -1282,9 +1282,23 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         // And an SD download in flight fails within about a second rather than at its idle timeout or deadline:
         // nothing more of the file can arrive (#1102). Only a signal here; the download does the
-        // rest on its own thread.
+        // rest on its own thread. A stream an unfinished SD format paused belongs to this
+        // connection too: a later one must not resume it (owner review on #1138).
         _sdCardOperations?.OnConnectionEnded();
     }
+
+    /// <inheritdoc />
+    internal override void OnSerialNumberReported(string serialNumber, int? readOn)
+    {
+        base.OnSerialNumberReported(serialNumber, readOn);
+
+        // Null only if a status arrives during construction, before the collaborator exists.
+        _sdCardOperations?.OnBoardIdentified(serialNumber, readOn);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The SD collaborator's connection counter, the one an unfinished format is bound to.</remarks>
+    internal override int StatusConnectionStamp => _sdCardOperations?.ConnectionGeneration ?? 0;
 
     /// <inheritdoc />
     internal override void ReleaseDerivedResources()

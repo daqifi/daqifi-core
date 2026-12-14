@@ -446,4 +446,114 @@ public partial class SdCardOperationsTests
     }
 
     #endregion
+
+    #region Format (issue #991)
+
+    /// <summary>
+    /// A format's first exchange as each fake answers it. The status (<c>0,0</c>: not running) sits
+    /// ahead of the queue reply only because these doubles treat a reply that ends in one as the
+    /// whole answer; the format reads both by their shape wherever they sit.
+    /// </summary>
+    public static TheoryData<string, string[]> FormatRefusals() => new()
+    {
+        // Today's firmware: the text, the volunteered line, and the queue reply.
+        { "no card, today's texts", new[] { "Error !! No SD Card Detected", "**ERROR: -200, \"Execution error\"", "0,0", QueueExecutionError } },
+        // Strict-SCPI firmware: nothing in-band, only -241 on the queue.
+        { "no card, queue only", new[] { "0,0", QueueHardwareMissing } },
+        { "refused, today's texts", new[] { "**ERROR: -200, \"Execution error\"", "0,0", QueueExecutionError } },
+        { "refused, queue only", new[] { "0,0", QueueExecutionError } },
+    };
+
+    [Theory]
+    [MemberData(nameof(FormatRefusals))]
+    public async Task FormatSdCardAsync_RefusedByTheDevice_IsReportedFromTheQueueNotFinished(string refusal, string[] reply)
+    {
+        // Issue #991: the format read its refusal only from the in-band texts, so on strict-SCPI
+        // firmware a format refused for no card reported Finished. It now reads the queue the way
+        // list, storage and delete do: drained first, then SYSTem:ERRor? right after the format.
+        var device = new RetryableSdCardStreamingDevice("TestDevice");
+        device.ResponseSequence.Enqueue(reply.ToList());
+        device.Connect();
+
+        var ex = await Assert.ThrowsAnyAsync<SdCardOperationException>(() => device.FormatSdCardAsync());
+
+        if (refusal.StartsWith("no card", System.StringComparison.Ordinal))
+        {
+            Assert.IsType<SdCardNotPresentException>(ex);
+        }
+        else
+        {
+            Assert.IsNotType<SdCardNotPresentException>(ex);
+            Assert.Contains("refused", ex.Message, System.StringComparison.Ordinal);
+        }
+
+        // The volunteered line is kept for the message while the firmware prints one; otherwise
+        // the queue's reply stands in for it.
+        Assert.Equal(reply.FirstOrDefault(l => l.StartsWith("**ERROR", System.StringComparison.Ordinal)) ?? reply[^1], ex.LastScpiError);
+
+        // The queue was read empty before the format, and asked right after it.
+        var sent = device.SentMessages.Select(m => m.Data).ToList();
+        var format = sent.IndexOf("SYSTem:STORage:SD:FORmat");
+        Assert.True(device.ErrorQueueReadCount >= 1);
+        Assert.Contains("SYSTem:ERRor?", sent.Take(format));
+        Assert.Equal("SYSTem:ERRor?", sent[format + 1]);
+        Assert.Equal(1, device.ExecuteTextCommandCallCount);
+
+        // And the bus was handed back.
+        Assert.Equal(new[] { "SYSTem:STORage:SD:ENAble 0", "SYSTem:COMMunicate:LAN:ENAbled 1" }, sent.TakeLast(2));
+    }
+
+    public static TheoryData<string, string[], string[]?> FormatRefusedWhileAnEarlierFormatRuns() => new()
+    {
+        // The earlier format is running, then done: this call's refusal is reported once it is over.
+        { "running then done, queue only", new[] { "1,40", QueueExecutionError }, new[] { "2,100" } },
+        { "running then done, today's texts", new[] { "**ERROR: -200, \"Execution error\"", "1,40", QueueExecutionError }, new[] { "2,100" } },
+        // The earlier format has just finished: its "done" is not this call's result.
+        { "already done, queue only", new[] { "2,100", QueueExecutionError }, null },
+    };
+
+    [Theory]
+    [MemberData(nameof(FormatRefusedWhileAnEarlierFormatRuns))]
+    public async Task FormatSdCardAsync_RefusedWhileAnEarlierFormatRuns_ReportsTheRefusalNotTheEarlierResult(
+        string scenario, string[] firstReply, string[]? laterReply)
+    {
+        // Codex review on #1138: the device refuses a second format while one runs, and FORmat?
+        // reports the earlier one. Its "running" made the queue's refusal look stale, and its
+        // "done" was reported as this call's success.
+        var device = new RetryableSdCardStreamingDevice("TestDevice");
+        device.ResponseSequence.Enqueue(firstReply.ToList());
+        if (laterReply != null)
+        {
+            device.ResponseSequence.Enqueue(laterReply.ToList());
+        }
+
+        device.Connect();
+
+        var ex = await Assert.ThrowsAsync<SdCardOperationException>(() => device.FormatSdCardAsync());
+
+        Assert.Contains("refused", ex.Message, System.StringComparison.Ordinal);
+        Assert.Equal(firstReply.FirstOrDefault(l => l.StartsWith("**ERROR", System.StringComparison.Ordinal)) ?? QueueExecutionError, ex.LastScpiError);
+
+        // The bus stayed with the card until the earlier format was over, then was handed back.
+        Assert.Equal(laterReply == null ? 1 : 2, device.ExecuteTextCommandCallCount);
+        Assert.Equal(new[] { "SYSTem:STORage:SD:ENAble 0", "SYSTem:COMMunicate:LAN:ENAbled 1" }, device.SentMessages.Select(m => m.Data).TakeLast(2));
+        Assert.False(string.IsNullOrEmpty(scenario));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_QueueRefusalAfterADrainThatDidNotEmptyTheQueue_IsNotPinnedOnTheFormat()
+    {
+        // The queue's reply belongs to the format only when the drain read it to "No error":
+        // otherwise it may be an older command's entry, and a finished format is not refused for it.
+        var device = new RetryableSdCardStreamingDevice("TestDevice");
+        device.UnansweredErrorQueueReads = 1;
+        device.ResponseSequence.Enqueue(new List<string> { "2,100", QueueHardwareMissing });
+        device.Connect();
+
+        await device.FormatSdCardAsync();
+
+        Assert.Equal(1, device.ExecuteTextCommandCallCount);
+    }
+
+    #endregion
 }
