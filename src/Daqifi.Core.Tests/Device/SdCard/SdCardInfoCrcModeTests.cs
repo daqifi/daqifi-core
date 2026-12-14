@@ -36,25 +36,56 @@ public class SdCardInfoCrcModeTests
         Assert.Equal(crc, crcOn);
     }
 
-    [Theory]
-    [InlineData("3,\"S,D\",\"SC64G\",8.0,305419896,2021-05,1,0")]
-    [InlineData("3,\"SD\",\"SC,64G\",8.0,305419896,2021-05,1,0")]
-    [InlineData("3,\"S,D\",\"S,C,6,4G\",8.0,305419896,2021-05,1,0")]
-    [InlineData("3,\"S,D\",\"SC,64G\",8.0,305419896,2021-05,63864569856,1,0")]
-    [InlineData("3,\"S\"\"D\",\"SC64G\",8.0,305419896,2021-05,1,0")]
-    public void CommaOrEscapedQuoteInsideAQuotedName_DoesNotSplitTheField(string line)
+    /// <summary>
+    /// Card names the firmware sends raw between quotes, unescaped: the CID's 2-character OID and
+    /// 5-character PNM, here holding commas and quotes.
+    /// </summary>
+    public static TheoryData<string, string> RawCardNames => new()
     {
-        Assert.True(SdCardOperations.TryReadCardCrcMode(new[] { line }, out var crcOn));
-        Assert.True(crcOn);
+        { "S,", "SC64G" },
+        { ",D", "SC,6G" },
+        { "SD", "S,C,6" },
+        { "SD", "SC\"4G" },
+        { "\"D", "SC64G" },
+        { "\"\"", "\"\"\"\"\"" },
+        { "S\"", "\",\"4G" },
+        { ",\"", "S\",\"," },
+        { ",,", ",,,,," },
+    };
+
+    [Theory]
+    [MemberData(nameof(RawCardNames))]
+    public void CommaOrQuoteInsideACardName_V3_9_Layout_ReadsTheCrcFlag(string oid, string pnm)
+    {
+        foreach (var crc in new[] { true, false })
+        {
+            var line = $"3,\"{oid}\",\"{pnm}\",8.0,305419896,2021-05,{(crc ? 1 : 0)},1";
+
+            Assert.True(SdCardOperations.TryReadCardCrcMode(new[] { line }, out var crcOn), line);
+            Assert.Equal(crc, crcOn);
+        }
     }
 
     [Theory]
-    [InlineData("3,\"S,D\",\"SC64G\",8.0,305419896,2021-05,0,0")]
-    [InlineData("3,\"SD\",\"SC,64G\",8.0,305419896,2021-05,63864569856,0,1")]
-    public void CommaInsideAQuotedName_ReadsCrcOff(string line)
+    [MemberData(nameof(RawCardNames))]
+    public void CommaOrQuoteInsideACardName_CapacityLayout_ReadsTheCrcFlag(string oid, string pnm)
     {
-        Assert.True(SdCardOperations.TryReadCardCrcMode(new[] { line }, out var crcOn));
-        Assert.False(crcOn);
+        foreach (var crc in new[] { true, false })
+        {
+            var line = $"3,\"{oid}\",\"{pnm}\",8.0,305419896,2021-05,{CapacityBytes},{(crc ? 1 : 0)},1";
+
+            Assert.True(SdCardOperations.TryReadCardCrcMode(new[] { line }, out var crcOn), line);
+            Assert.Equal(crc, crcOn);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(RawCardNames))]
+    public void CommaOrQuoteInsideACardName_CapacityAppendedLast_IsUnreadable(string oid, string pnm)
+    {
+        var line = $"3,\"{oid}\",\"{pnm}\",8.0,305419896,2021-05,1,0,{CapacityBytes}";
+
+        Assert.False(SdCardOperations.TryReadCardCrcMode(new[] { line }, out _));
     }
 
     /// <summary>
@@ -94,6 +125,13 @@ public class SdCardInfoCrcModeTests
     [InlineData("3,\"SD\",\"SC64G\",8.0,305419896,1,0")]
     [InlineData("3,\"SD,\"SC64G\",8.0,305419896,2021-05,1,0")]
     [InlineData("3,SD,SC64G,8.0,305419896,2021-05,1,0")]
+    [InlineData("3,\"S\",\"SC64G\",8.0,305419896,2021-05,1,0")]
+    [InlineData("3,\"SDX\",\"SC64G\",8.0,305419896,2021-05,1,0")]
+    [InlineData("3,\"SD\",\"SC64\",8.0,305419896,2021-05,1,0")]
+    [InlineData("3,\"SD\",\"SC64GB\",8.0,305419896,2021-05,1,0")]
+    [InlineData("3,\"SD\",\"SC64G\"")]
+    [InlineData("3,\"SD\",\"SC64G\",")]
+    [InlineData(",\"SD\",\"SC64G\",8.0,305419896,2021-05,1,0")]
     [InlineData("3,\"SD\",\"SC64G\",8.0,305419896,2021-05,2,0")]
     [InlineData("3,\"SD\",\"SC64G\",8.0,305419896,2021-05,1,-1")]
     [InlineData("3,\"SD\",\"SC64G\",8.0,305419896,2021-05,big,1,0")]

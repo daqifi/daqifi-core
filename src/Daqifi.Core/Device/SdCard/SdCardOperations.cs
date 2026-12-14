@@ -1765,9 +1765,9 @@ internal sealed class SdCardOperations
     /// Any other count, or a field that is not the shape its position calls for (a capacity of 0
     /// or 1, which is a CRC flag one place early, included), is unreadable:
     /// a layout Core does not know is never guessed at (#1179). Reading from the end instead
-    /// misread the CRC mode on a pre-release firmware that appended the capacity last. The split
-    /// is quote-aware, because the quoted OID and PNM are the card's own text and could hold a
-    /// comma.
+    /// misread the CRC mode on a pre-release firmware that appended the capacity last. The quoted
+    /// OID and PNM are the card's own text, sent raw, so they are read at their fixed widths: a
+    /// comma or a quote inside them does not move the fields after them.
     /// </para>
     /// </remarks>
     /// <param name="lines">Every line the exchange returned; the last readable one wins.</param>
@@ -1792,7 +1792,7 @@ internal sealed class SdCardOperations
     {
         crcOn = false;
 
-        if (!TrySplitQuotedFields(line, out var fields))
+        if (!TrySplitCardInfoFields(line, out var fields))
         {
             return false;
         }
@@ -1823,8 +1823,6 @@ internal sealed class SdCardOperations
         }
 
         if (!IsUnsignedInteger(fields[0])
-            || !IsQuoted(fields[1])
-            || !IsQuoted(fields[2])
             || !IsUnsignedInteger(fields[crcIndex + 1]))
         {
             return false;
@@ -1842,45 +1840,62 @@ internal sealed class SdCardOperations
         }
     }
 
+    /// <summary>The CID's OEM/application ID, as <c>SD:INFO?</c> quotes it: 2 characters.</summary>
+    private const int CardOidLength = 2;
+
+    /// <summary>The CID's product name, as <c>SD:INFO?</c> quotes it: 5 characters.</summary>
+    private const int CardPnmLength = 5;
+
     /// <summary>
-    /// Splits a comma-separated SCPI reply into trimmed fields, keeping a comma inside a quoted
-    /// string in its field. A doubled quote inside a string (the SCPI escape) stays in it too.
+    /// Splits an <c>SD:INFO?</c> line into its fields, taking the card's OID and PNM at their
+    /// fixed widths.
     /// </summary>
-    /// <returns><see langword="false"/> when a quoted string is never closed.</returns>
-    private static bool TrySplitQuotedFields(string line, out List<string> fields)
+    /// <remarks>
+    /// The firmware writes the CID's 2-character OID and 5-character PNM between quotes, raw: a
+    /// quote or a comma in the card's text is sent as is, not escaped. So the two names are read
+    /// by length, where any character is just data, and only the fields after them are split on
+    /// commas. Each name comes back without its quotes.
+    /// </remarks>
+    /// <returns><see langword="false"/> when the line does not open with <c>MID,"OID","PNM",</c>.</returns>
+    private static bool TrySplitCardInfoFields(string line, out List<string> fields)
     {
         fields = new List<string>();
-        var inQuotes = false;
-        var fieldStart = 0;
+        line = line.Trim();
 
-        for (var i = 0; i < line.Length; i++)
-        {
-            var c = line[i];
-            if (c == '"')
-            {
-                inQuotes = !inQuotes;
-            }
-            else if (c == ',' && !inQuotes)
-            {
-                fields.Add(line[fieldStart..i].Trim());
-                fieldStart = i + 1;
-            }
-        }
-
-        if (inQuotes)
+        var midEnd = line.IndexOf(',', StringComparison.Ordinal);
+        if (midEnd < 0)
         {
             return false;
         }
 
-        fields.Add(line[fieldStart..].Trim());
+        // ,"OO","PPPPP", after the MID: each name's quotes, then the comma after it.
+        var oidQuote = midEnd + 1;
+        var pnmQuote = oidQuote + CardOidLength + 3;
+        var tailStart = pnmQuote + CardPnmLength + 3;
+        if (line.Length < tailStart
+            || line[oidQuote] != '"'
+            || line[oidQuote + CardOidLength + 1] != '"'
+            || line[oidQuote + CardOidLength + 2] != ','
+            || line[pnmQuote] != '"'
+            || line[pnmQuote + CardPnmLength + 1] != '"'
+            || line[pnmQuote + CardPnmLength + 2] != ',')
+        {
+            return false;
+        }
+
+        fields.Add(line[..midEnd].Trim());
+        fields.Add(line.Substring(oidQuote + 1, CardOidLength));
+        fields.Add(line.Substring(pnmQuote + 1, CardPnmLength));
+        foreach (var field in line[tailStart..].Split(','))
+        {
+            fields.Add(field.Trim());
+        }
+
         return true;
     }
 
     private static bool IsUnsignedInteger(string field) =>
         ulong.TryParse(field, NumberStyles.None, CultureInfo.InvariantCulture, out _);
-
-    private static bool IsQuoted(string field) =>
-        field.Length >= 2 && field[0] == '"' && field[^1] == '"';
 
     /// <summary>
     /// Turns the reply to <c>SYSTem:STORage:SD:PROTect n</c> + <c>SYSTem:ERRor?</c> into the

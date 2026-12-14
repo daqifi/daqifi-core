@@ -126,16 +126,30 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task SetSdCardCrcProtectionAsync_CardInfoWithCapacity_ReadsTheModeBack(bool enabled)
+    [InlineData(true, false, "SD", "SC64G")]
+    [InlineData(false, false, "SD", "SC64G")]
+    [InlineData(true, true, "SD", "SC64G")]
+    [InlineData(false, true, "SD", "SC64G")]
+    [InlineData(true, false, "SD", "SC\"4G")]
+    [InlineData(false, false, "SD", "SC\"4G")]
+    [InlineData(true, true, "SD", "SC\"4G")]
+    [InlineData(false, true, "SD", "SC\"4G")]
+    [InlineData(true, false, "S\"", "S,\"4G")]
+    [InlineData(false, false, "S\"", "S,\"4G")]
+    [InlineData(true, true, "S\"", "S,\"4G")]
+    [InlineData(false, true, "S\"", "S,\"4G")]
+    public async Task SetSdCardCrcProtectionAsync_ReadsTheModeBackInEitherCardInfoLayout(
+        bool enabled, bool withCapacity, string oid, string pnm)
     {
-        // Firmware main puts the card's capacity before the CRC flag and resync count (#1179).
-        // Resyncs 1 is the value that, read from the end, would have looked like CRC on.
+        // Firmware main puts the card's capacity before the CRC flag and resync count (#1179);
+        // v3.9.x has no capacity. Either way the firmware sends the card's names raw, so a quote
+        // or a comma in them is just data. Resyncs 1 is the value that, read from the end, would
+        // have looked like CRC on.
+        var capacity = withCapacity ? "63864569856," : string.Empty;
         var host = new FakeHost();
         host.EnqueueResponse(NoErrorTerminator);
         host.EnqueueResponse(CardReady);
-        host.EnqueueResponse($"3,\"SD\",\"SC64G\",8.0,305419896,2021-05,63864569856,{(enabled ? 1 : 0)},1");
+        host.EnqueueResponse($"3,\"{oid}\",\"{pnm}\",8.0,305419896,2021-05,{capacity}{(enabled ? 1 : 0)},1");
         var ops = new SdCardOperations(host);
 
         var result = await ops.SetSdCardCrcProtectionAsync(enabled);
