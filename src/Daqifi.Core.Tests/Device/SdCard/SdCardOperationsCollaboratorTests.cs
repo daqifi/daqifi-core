@@ -1824,12 +1824,18 @@ public partial class SdCardOperationsCollaboratorTests
             new[]
             {
                 "send:" + StopStreaming,
+                // The queue read empty first, in the same exclusive block, so the SYSTem:ERRor?
+                // after the format pops the format's own verdict (#991).
+                "exclusive:begin",
+                "drain",
                 "exchange:begin",
                 "send:" + DisableLan,
                 "send:" + EnableSd,
                 "send:" + FormatCard,
+                "send:" + SystemError,
                 "send:" + FormatStatusQuery,
                 "exchange:end",
+                "exclusive:end",
                 "exchange:begin",
                 "send:" + FormatStatusQuery,
                 "exchange:end",
@@ -2008,7 +2014,7 @@ public partial class SdCardOperationsCollaboratorTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => ops.FormatSdCardAsync(cts.Token).WaitAsync(ParkedTestBudget));
 
-        Assert.Equal("exchange:end", host.Calls[^1]);
+        Assert.Equal(new[] { "exchange:end", "exclusive:end" }, host.Calls.TakeLast(2));
         Assert.DoesNotContain("send:" + DisableSd, host.Calls);
         Assert.False(host.IsStreaming);
         Assert.Equal(0, host.StartStreamingCallCount);

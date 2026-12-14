@@ -2122,9 +2122,12 @@ public partial class SdCardOperationsTests
             new[]
             {
                 "SYSTem:StopStreamData",
+                // The error queue read empty, so the queue reply after the format is its own (#991).
+                "SYSTem:ERRor?",
                 "SYSTem:COMMunicate:LAN:ENAbled 0",
                 "SYSTem:STORage:SD:ENAble 1",
                 "SYSTem:STORage:SD:FORmat",
+                "SYSTem:ERRor?",
                 "SYSTem:STORage:SD:FORmat?",
                 "SYSTem:STORage:SD:ENAble 0",
                 "SYSTem:COMMunicate:LAN:ENAbled 1",

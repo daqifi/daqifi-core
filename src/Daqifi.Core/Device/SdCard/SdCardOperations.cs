@@ -2738,6 +2738,12 @@ internal sealed class SdCardOperations
     /// SD operation sees the format over (<see cref="ResolveUnfinishedFormatAsync"/>), hands the
     /// bus back and resumes the stream.
     /// </para>
+    /// <para>
+    /// A refusal is read from the error queue (issue #991): the queue is read to "No error" and the
+    /// format is followed by <c>SYSTem:ERRor?</c>, in one exclusive block, so <c>-241</c> reports no
+    /// card and any other code a refusal, on firmware that no longer prints either in-band. Today's
+    /// "No SD Card Detected" text and <c>**ERROR</c> line still count when no queue reply arrived.
+    /// </para>
     /// </remarks>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected, or the connection the format started on was replaced; no command goes to the replacement.</exception>
     /// <exception cref="SdCardBusyException">Thrown when the device is logging to SD card, or another format holds the card.</exception>
@@ -2794,23 +2800,41 @@ internal sealed class SdCardOperations
             // listing: the card is not ready for a command straight after the switch. The first
             // status query goes in the same exchange, so a refusal of the format comes back with
             // the "not running" status that proves it.
-            var reply = await _host.ExecuteTextCommandAsync(
-                () =>
+            //
+            // SYSTem:ERRor? right after the format carries the device's verdict on it: strict-SCPI
+            // firmware (daqifi-nyquist-firmware#1274) prints neither "No SD Card Detected" nor the
+            // **ERROR line, and queues the refusal instead (issue #991). The queue is read to
+            // "No error" first, in the same exclusive block, so the entry that query pops is the
+            // format's own, as for a list, a storage query or a delete.
+            IReadOnlyList<string> reply = Array.Empty<string>();
+            var queueWasEmpty = false;
+            await _host.RunExclusiveAsync(
+                async ct =>
                 {
-                    // Under the exchange's lock, after the settle wait, with nothing between this
-                    // check and the send: a teardown waits for the exchange to finish before it
-                    // ends the connection.
-                    ThrowIfConnectionReplaced(connection, formatSent: false);
-                    _host.Send(ScpiMessageProducer.FormatSdCard);
-                    formatSent = true;
-                    _host.Send(ScpiMessageProducer.GetSdFormatStatus);
-                },
-                cancellationToken: cancellationToken,
-                prepareAsync: token => PrepareSdInterfaceAndSettleAsync(
-                    () => ThrowIfConnectionReplaced(connection, formatSent: false),
-                    token)).ConfigureAwait(false);
+                    queueWasEmpty = await ReadErrorQueueAsync(
+                            () => ThrowIfConnectionReplaced(connection, formatSent: false), ct)
+                        .ConfigureAwait(false) is { ReachedEmpty: true };
 
-            var (outcome, lastReply, refusal) = await WaitForFormatToFinishAsync(reply, connection, cancellationToken).ConfigureAwait(false);
+                    reply = await _host.ExecuteTextCommandAsync(
+                        () =>
+                        {
+                            // Under the exchange's lock, after the settle wait, with nothing
+                            // between this check and the send: a teardown waits for the exchange
+                            // to finish before it ends the connection.
+                            ThrowIfConnectionReplaced(connection, formatSent: false);
+                            _host.Send(ScpiMessageProducer.FormatSdCard);
+                            formatSent = true;
+                            _host.Send(ScpiMessageProducer.GetSystemError);
+                            _host.Send(ScpiMessageProducer.GetSdFormatStatus);
+                        },
+                        cancellationToken: ct,
+                        prepareAsync: token => PrepareSdInterfaceAndSettleAsync(
+                            () => ThrowIfConnectionReplaced(connection, formatSent: false),
+                            token)).ConfigureAwait(false);
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            var (outcome, lastReply, refusal) = await WaitForFormatToFinishAsync(reply, queueWasEmpty, connection, cancellationToken).ConfigureAwait(false);
 
             formatOver = outcome != SdFormatOutcome.StillRunning;
 
@@ -3004,7 +3028,7 @@ internal sealed class SdCardOperations
     /// from the replacement says nothing about this format (owner review on #1138).
     /// </exception>
     private async Task<(SdFormatOutcome Outcome, IReadOnlyList<string> Reply, string? Refusal)> WaitForFormatToFinishAsync(
-        IReadOnlyList<string> firstReply, int connection, CancellationToken cancellationToken)
+        IReadOnlyList<string> firstReply, bool queueWasEmpty, int connection, CancellationToken cancellationToken)
     {
         var start = Clock.GetTimestamp();
         var reply = firstReply;
@@ -3019,15 +3043,27 @@ internal sealed class SdCardOperations
 
             if (!sawRunning)
             {
-                if (ContainsNoSdCardMarker(reply))
+                // The format's verdict, from the SYSTem:ERRor? that followed it (issue #991):
+                // -241 is no card, any other code a refusal, and -113 is the status query's, not
+                // the format's. Strict-SCPI firmware puts it nowhere else. Read the way the list,
+                // storage and delete read theirs, so today's in-band texts still count as a
+                // fallback when no queue reply arrived, and a queue reply that cannot be pinned on
+                // the format (the drain stopped early) is not used.
+                var verdict = ErrorQueueVerdict.ReadAfterDrain(reply, queueWasEmpty);
+                var refused = verdict.IsRefusal && verdict.ErrorCode != ScpiErrorCodeUndefinedHeader;
+
+                // The volunteered line is preferred for the message while the firmware prints one,
+                // as for the storage query; the queue's reply stands in for it once it does not.
+                var error = refused
+                    ? ScpiResponseClassifier.GetLastScpiErrorLine(reply) ?? verdict.ErrorLine
+                    : null;
+
+                if (ContainsNoSdCardMarker(reply) || verdict.ErrorCode == ScpiErrorCodeHardwareMissing)
                 {
-                    return (SdFormatOutcome.NoCard, reply, ScpiResponseClassifier.GetLastScpiErrorLine(reply) ?? refusal);
+                    return (SdFormatOutcome.NoCard, reply, error ?? refusal);
                 }
 
-                if (!IsUndefinedHeaderReply(reply))
-                {
-                    refusal = ScpiResponseClassifier.GetLastScpiErrorLine(reply) ?? refusal;
-                }
+                refusal = error ?? refusal;
             }
 
             if (TryReadFormatStatus(reply, out var status))
