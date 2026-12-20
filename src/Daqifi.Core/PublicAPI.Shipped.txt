@@ -872,6 +872,8 @@ Daqifi.Core.Device.DeviceConnectionOptions.ConsoleKeepAliveInterval.set -> void
 Daqifi.Core.Device.DeviceConnectionOptions.DeviceConnectionOptions() -> void
 Daqifi.Core.Device.DeviceConnectionOptions.DeviceName.get -> string!
 Daqifi.Core.Device.DeviceConnectionOptions.DeviceName.set -> void
+Daqifi.Core.Device.DeviceConnectionOptions.ExpectedSerialNumber.get -> ulong?
+Daqifi.Core.Device.DeviceConnectionOptions.ExpectedSerialNumber.set -> void
 Daqifi.Core.Device.DeviceConnectionOptions.InitializeDevice.get -> bool
 Daqifi.Core.Device.DeviceConnectionOptions.InitializeDevice.set -> void
 Daqifi.Core.Device.DeviceConnectionOptions.Logger.get -> Microsoft.Extensions.Logging.ILogger?
@@ -1555,6 +1557,8 @@ Daqifi.Core.Device.SdCard.SdCardEmptyTransferException.SdCardEmptyTransferExcept
 Daqifi.Core.Device.SdCard.SdCardFileInfo
 Daqifi.Core.Device.SdCard.SdCardFileInfo.CreatedDate.get -> System.DateTime?
 Daqifi.Core.Device.SdCard.SdCardFileInfo.FileName.get -> string!
+Daqifi.Core.Device.SdCard.SdCardFileInfo.RelativePath.get -> string!
+Daqifi.Core.Device.SdCard.SdCardFileInfo.RelativePath.init -> void
 Daqifi.Core.Device.SdCard.SdCardFileInfo.SdCardFileInfo(string! fileName, System.DateTime? createdDate = null, long? sizeInBytes = null) -> void
 Daqifi.Core.Device.SdCard.SdCardFileInfo.SizeInBytes.get -> long?
 Daqifi.Core.Device.SdCard.SdCardFileNotFoundException
@@ -1730,8 +1734,10 @@ Daqifi.Core.Device.StreamFrameDecodedEventArgs.Samples.get -> System.Collections
 Daqifi.Core.Device.StreamFrameDecodedEventArgs.StreamFrameDecodedEventArgs(System.DateTime timestamp, uint deviceTimestamp, System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.LiveSample!>! samples, Daqifi.Core.Device.DeviceHealth! health) -> void
 Daqifi.Core.Device.StreamFrameDecodedEventArgs.Timestamp.get -> System.DateTime
 Daqifi.Core.Device.StreamFrameDiscardReason
+Daqifi.Core.Device.StreamFrameDiscardReason.InvalidAnalogData = 2 -> Daqifi.Core.Device.StreamFrameDiscardReason
 Daqifi.Core.Device.StreamFrameDiscardReason.PartialAnalogFrame = 0 -> Daqifi.Core.Device.StreamFrameDiscardReason
 Daqifi.Core.Device.StreamFrameDiscardReason.StaleLeftoverFrame = 1 -> Daqifi.Core.Device.StreamFrameDiscardReason
+Daqifi.Core.Device.StreamFrameDiscardReason.TornFrame = 3 -> Daqifi.Core.Device.StreamFrameDiscardReason
 Daqifi.Core.Device.StreamFrameDiscardedEventArgs
 Daqifi.Core.Device.StreamFrameDiscardedEventArgs.AnalogValueCount.get -> int
 Daqifi.Core.Device.StreamFrameDiscardedEventArgs.DeviceTimestamp.get -> uint
