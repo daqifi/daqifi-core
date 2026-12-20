@@ -654,8 +654,9 @@ public class CsvExporterTests
 
     [Theory]
     [InlineData(10_000L, new[] { 50, 99, 100 })]
-    // A count past int.MaxValue is a real total, not an overflow.
-    [InlineData(5_000_000_000L, new[] { 0, 0, 100 })]
+    // A count past int.MaxValue is a real total, not an overflow. The second 0 is not reported
+    // again: only a larger percentage is (#1213).
+    [InlineData(5_000_000_000L, new[] { 0, 100 })]
     // No total, no percentage: only completion is reported.
     [InlineData(null, new[] { 100 })]
     [InlineData(0L, new[] { 100 })]
@@ -686,6 +687,96 @@ public class CsvExporterTests
             for (var i = 0; i < 10_000; i++)
             {
                 yield return new SampleRow(T0 + i, Ch1.Key, 1.0);
+            }
+        }
+    }
+
+    // ── #1213 progress after a short timestamp row ───────────────────────────
+
+    // A short row of a size that the old exact-multiple test could not recover from: after it,
+    // the count is short + k * channels, and no k makes that a multiple of 5,000.
+    [Theory]
+    [InlineData(2, 1)]
+    [InlineData(4, 3)]
+    [InlineData(8, 5)]
+    [InlineData(16, 11)]
+    // All rows full: the case that already worked must keep working.
+    [InlineData(2, null)]
+    [InlineData(4, null)]
+    [InlineData(8, null)]
+    [InlineData(16, null)]
+    public async Task Export_AllSamples_ProgressKeepsMovingAfterAShortRow(int channels, int? shortRow)
+    {
+        var source = new RowSource(channels, shortRow);
+        var report = new ListProgress<int>();
+
+        await new CsvExporter().ExportAsync(source, new StringWriter(), new CsvExportOptions(), report);
+
+        AssertSteadyProgress(report.Reports, source.SampleCount);
+    }
+
+    [Theory]
+    [InlineData(16, 11)]
+    [InlineData(16, null)]
+    public async Task Export_Averaged_ProgressKeepsMovingAfterAShortRow(int channels, int? shortRow)
+    {
+        var source = new RowSource(channels, shortRow);
+        var report = new ListProgress<int>();
+
+        await new CsvExporter().ExportAsync(
+            source, new StringWriter(), new CsvExportOptions { AverageWindow = 10 }, report);
+
+        AssertSteadyProgress(report.Reports, source.SampleCount);
+    }
+
+    private static void AssertSteadyProgress(List<int> reports, long sampleCount)
+    {
+        Assert.Equal(100, reports[^1]);
+        var during = reports.Take(reports.Count - 1).ToList();
+
+        // Rises through the export, not frozen at its first value until the final 100.
+        Assert.True(during.Distinct().Count() >= 10, $"Progress values: {string.Join(", ", during)}");
+        Assert.True(during.Max() >= 90, $"Progress values: {string.Join(", ", during)}");
+        Assert.Equal(during.OrderBy(v => v), during);
+
+        // At most once per 5,000 samples, and each report a larger percentage than the last.
+        Assert.True(during.Count <= sampleCount / 5_000, $"{during.Count} reports for {sampleCount} samples");
+        Assert.Equal(during.Distinct().Count(), during.Count);
+    }
+
+    /// <summary>
+    /// 200,000 samples or close to it, one row of <c>channels</c> samples per timestamp, except the
+    /// second timestamp, which holds only <c>shortRow</c> samples when that is given (a frame that
+    /// lost channels at a stream gap).
+    /// </summary>
+    private sealed class RowSource(int channels, int? shortRow) : ISampleSource
+    {
+        private const int Rows = 200_000;
+
+        private readonly ChannelDescriptor[] _channels = Enumerable.Range(0, channels)
+            .Select(i => new ChannelDescriptor("DevA", "SN001", $"Channel{i}", ChannelType.Analog))
+            .ToArray();
+
+        private int RowCount => Rows / channels;
+
+        public long SampleCount => (long)RowCount * channels - (shortRow is { } s ? channels - s : 0);
+
+        public IReadOnlyList<ChannelDescriptor> Channels => _channels;
+
+        public string? ValueUnit => null;
+
+        public ValueTask<long?> GetSampleCountAsync(CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<long?>(SampleCount);
+
+        public async IAsyncEnumerable<SampleRow> StreamSamplesAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await Task.CompletedTask;
+            for (var row = 0; row < RowCount; row++)
+            {
+                var width = row == 1 && shortRow is { } s ? s : channels;
+                for (var c = 0; c < width; c++)
+                    yield return new SampleRow(T0 + row, _channels[c].Key, c);
             }
         }
     }
