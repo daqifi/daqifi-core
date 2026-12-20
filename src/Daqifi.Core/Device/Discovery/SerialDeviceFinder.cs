@@ -131,6 +131,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     private readonly Func<string[]>? _portNameProvider;
     private readonly Func<string, CancellationToken, Task<IDeviceInfo?>>? _probeOverride;
     private readonly ISerialPortHolderProvider _portHolderProvider;
+    private readonly Func<string, bool?> _portAccessProbe;
     // Process-wide per-port probe claims. A port is CLAIMED (atomically, via
     // GetOrAdd) before its probe starts and released when the probe completes,
     // so at most one probe can ever be in flight or abandoned per port across
@@ -281,13 +282,21 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     /// pass the platform provider, and tests that do not exercise the check stay free of an
     /// <c>lsof</c> run per probe.
     /// </param>
+    /// <param name="portAccessProbe">
+    /// Test seam: answers whether the current user may open a port that refused to open
+    /// (<see langword="true"/>, <see langword="false"/>, or <see langword="null"/> for unknown), so a
+    /// permission failure is reported as <see cref="BusySerialPortReason.AccessDenied"/> rather than
+    /// as a port in use (issue #1210). When null, <see cref="SerialPortAccess.CurrentUserMayOpen"/>
+    /// asks the OS.
+    /// </param>
     internal SerialDeviceFinder(
         int baudRate,
         IUsbPortDescriptorProvider? usbPortDescriptorProvider,
         Func<string[]>? portNameProvider = null,
         IUsbLocationProvider? usbLocationProvider = null,
         Func<string, CancellationToken, Task<IDeviceInfo?>>? probeOverride = null,
-        ISerialPortHolderProvider? portHolderProvider = null)
+        ISerialPortHolderProvider? portHolderProvider = null,
+        Func<string, bool?>? portAccessProbe = null)
     {
         _baudRate = baudRate;
         _usbPortDescriptorProvider = usbPortDescriptorProvider
@@ -297,6 +306,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             ?? UsbLocationProviderFactory.CreateForCurrentPlatform();
         _probeOverride = probeOverride;
         _portHolderProvider = portHolderProvider ?? NullSerialPortHolderProvider.Instance;
+        _portAccessProbe = portAccessProbe ?? SerialPortAccess.CurrentUserMayOpen;
     }
 
     #endregion
@@ -737,6 +747,26 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     }
 
     /// <summary>
+    /// Says why <paramref name="portName"/>, which is present, refused to open. A probe that
+    /// throws counts as unknown, which keeps <see cref="BusySerialPortReason.InUse"/>: the busy
+    /// report must not be lost to a misbehaving check.
+    /// </summary>
+    private BusySerialPortReason ClassifyRefusedOpen(string portName)
+    {
+        bool? mayOpen;
+        try
+        {
+            mayOpen = _portAccessProbe(portName);
+        }
+        catch
+        {
+            mayOpen = null;
+        }
+
+        return SerialPortAccess.ClassifyRefusedOpen(mayOpen);
+    }
+
+    /// <summary>
     /// The USB physical-location key of <paramref name="portName"/>, or null when the provider has
     /// none or throws. Location is enrichment metadata: a misbehaving custom provider must never
     /// discard a device or a busy report.
@@ -845,7 +875,12 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
                 return null;
             }
 
-            _busyPorts.Record(probePass, new BusyPort(portName, busyLocationKey));
+            // Present, but held or forbidden: the exception is the same for both on macOS and
+            // Linux (issue #1210). A Linux user who is not in dialout must not be told to close a
+            // program that does not exist, so the OS is asked about the permission separately.
+            _busyPorts.Record(
+                probePass,
+                new BusyPort(portName, busyLocationKey, Reason: ClassifyRefusedOpen(portName)));
             return null;
         }
         catch (OperationCanceledException)
