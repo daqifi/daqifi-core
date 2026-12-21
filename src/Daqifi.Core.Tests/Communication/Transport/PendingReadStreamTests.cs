@@ -107,7 +107,19 @@ public class PendingReadStreamTests
             // The next connection has its own port, and so its own stream.
             await transport.DisconnectAsync();
             await transport.ConnectAsync();
-            Assert.NotSame(stream, transport.Stream);
+            var next = Assert.IsType<PendingReadStream>(transport.Stream);
+            Assert.NotSame(stream, next);
+
+            // A getter that got the old port before the reconnect, and finishes only now, must not
+            // replace the new connection's stream and strand the bytes that stream holds.
+            Assert.Equal(3, (int)write(terminal, [4, 5, 6], 3));
+            Assert.Equal(1, await next.ReadAsync(buffer, 0, 1, CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Same(stream, SerialStreamTransport.GetReadStream(stream.Inner));
+            Assert.Same(next, transport.Stream);
+            Assert.Equal(2, await transport.Stream.ReadAsync(buffer, 0, buffer.Length, CancellationToken.None)
+                .WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Equal([5, 6], buffer[..2]);
         }
         finally
         {

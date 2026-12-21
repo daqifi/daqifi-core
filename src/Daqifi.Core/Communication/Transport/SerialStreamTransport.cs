@@ -1,4 +1,5 @@
 using System.IO.Ports;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using static Daqifi.Core.Internal.DiagnosticGuard;
 
@@ -78,11 +79,12 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     public static readonly TimeSpan DefaultLivenessCheckInterval =
         TransportConnectionWatchdog.DefaultPresencePollInterval;
 
+    private static readonly ConditionalWeakTable<Stream, PendingReadStream> ReadStreams = new();
+
     private readonly string _portName;
     private readonly SerialTransportOptions _options;
     private readonly TransportConnectionWatchdog _watchdog;
     private SerialPort? _serialPort;
-    private PendingReadStream? _readStream;
 
     // Signalled (and replaced) by every disconnect and dispose, to end the connects in flight. Never
     // disposed: it holds no timer or wait handle, and a late Cancel must stay safe.
@@ -269,23 +271,14 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     /// The one stream that every reader of an open port shares. Not on Windows, where .NET's serial
     /// read timeout is the driver's own and loses nothing.
     /// </summary>
-    private Stream GetReadStream(Stream baseStream)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            return baseStream;
-        }
-
-        lock (_handleLock)
-        {
-            if (!ReferenceEquals(_readStream?.Inner, baseStream))
-            {
-                _readStream = new PendingReadStream(baseStream);
-            }
-
-            return _readStream;
-        }
-    }
+    /// <remarks>
+    /// Tied to the port's own stream, not to the transport: a getter that was delayed across a
+    /// reconnect then gets the old connection's stream, and cannot replace the new one's.
+    /// </remarks>
+    internal static Stream GetReadStream(Stream baseStream) =>
+        OperatingSystem.IsWindows()
+            ? baseStream
+            : ReadStreams.GetValue(baseStream, static port => new PendingReadStream(port));
 
     /// <summary>
     /// Gets a value indicating whether the transport is connected.
