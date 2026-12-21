@@ -82,6 +82,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     private readonly SerialTransportOptions _options;
     private readonly TransportConnectionWatchdog _watchdog;
     private SerialPort? _serialPort;
+    private PendingReadStream? _readStream;
 
     // Signalled (and replaced) by every disconnect and dispose, to end the connects in flight. Never
     // disposed: it holds no timer or wait handle, and a late Cancel must stay safe.
@@ -249,7 +250,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
             try
             {
-                return port.BaseStream;
+                return GetReadStream(port.BaseStream);
             }
             catch (InvalidOperationException ex)
             {
@@ -261,6 +262,28 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
                 throw new TransportNotConnectedException(
                     $"Serial transport is not connected ({_portName}).", ex);
             }
+        }
+    }
+
+    /// <summary>
+    /// The one stream that every reader of an open port shares. Not on Windows, where .NET's serial
+    /// read timeout is the driver's own and loses nothing.
+    /// </summary>
+    private Stream GetReadStream(Stream baseStream)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return baseStream;
+        }
+
+        lock (_handleLock)
+        {
+            if (!ReferenceEquals(_readStream?.Inner, baseStream))
+            {
+                _readStream = new PendingReadStream(baseStream);
+            }
+
+            return _readStream;
         }
     }
 
@@ -707,7 +730,8 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
         try
         {
-            return ReferenceEquals(port.BaseStream, stream) ? session : null;
+            var portStream = stream is PendingReadStream pendingRead ? pendingRead.Inner : stream;
+            return ReferenceEquals(port.BaseStream, portStream) ? session : null;
         }
         catch (InvalidOperationException)
         {
