@@ -36,6 +36,7 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     private readonly Queue<string> _errors = new();
     private readonly List<string> _commandsInsideAFile = [];
     private bool _sendingFile;
+    private volatile bool _portIsClosed;
     private long _abortedAt = -1000;
     private uint _timestamp;
 
@@ -330,6 +331,11 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     {
         lock (_gate)
         {
+            if (_portIsClosed)
+            {
+                throw new IOException("The port is closed.");
+            }
+
             if (_toHost.Count == 0)
             {
                 Monitor.Wait(_gate, ReadTimeout);
@@ -396,15 +402,20 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 
     public Task ConnectAsync(ConnectionRetryOptions? retryOptions = null, CancellationToken cancellationToken = default)
     {
+        _portIsClosed = false;
         IsConnected = true;
         StatusChanged?.Invoke(this, new TransportStatusEventArgs(true, ConnectionInfo));
         return Task.CompletedTask;
     }
 
-    public Task DisconnectAsync(CancellationToken cancellationToken = default)
+    /// <summary>How long the port takes to close, after it has failed the reads.</summary>
+    public TimeSpan ClosingTakes { get; init; }
+
+    public async Task DisconnectAsync(CancellationToken cancellationToken = default)
     {
+        _portIsClosed = true;
+        await Task.Delay(ClosingTakes, CancellationToken.None);
         Drop();
-        return Task.CompletedTask;
     }
 
     public void Drop()

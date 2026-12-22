@@ -2,6 +2,7 @@ using Daqifi.Core.Channel;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -227,6 +228,33 @@ public class SdCardAbandonedReplyTests
         Assert.Equal(DeviceState.Lost, device.State);
         Assert.False(board.IsConnected);
         await reported.Task.WaitAsync(SdBoardDouble.Bound);
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_CancelledAndThenDisconnected_ReportsNoErrorAndConnectsAgain()
+    {
+        // The caller closes the port under the discard. That is no link that failed.
+        var board = new SdBoardDouble { Firmware = "3.9.1", ClosingTakes = TimeSpan.FromMilliseconds(200) };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        var errors = new ConcurrentQueue<Exception>();
+        var states = new ConcurrentQueue<DeviceState>();
+        device.ErrorOccurred += (_, e) => errors.Enqueue(e.Error);
+        device.StateChanged += (_, e) => states.Enqueue(e.CurrentState);
+        using var cancel = new CancellationTokenSource();
+        var download = device.DownloadSdCardFileAsync(FileName, new MemoryStream(), null, cancel.Token);
+        await board.Received("SYSTem:STORage:SD:GET");
+        board.SendFileBytes(1000);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download.WaitAsync(SdBoardDouble.Bound));
+
+        device.Disconnect();
+        device.Connect();
+        await Task.Delay(1000);
+
+        Assert.Empty(errors);
+        Assert.DoesNotContain(DeviceState.Lost, states);
+        Assert.True(device.IsConnected);
+        Assert.True(board.IsConnected);
     }
 
     [Fact]

@@ -3706,8 +3706,11 @@ internal sealed class SdCardOperations
                     failedBeforeTheEnd.TrySetResult(failure);
                 }
 
+                // A teardown closes the port under the reads here, and that is no link to close and to
+                // report. The connection is read last, so that the state was that of this one.
                 bool IsStillConnected() =>
-                    _host.IsConnected && Volatile.Read(ref _connectionGeneration) == connection;
+                    !_host.IsDisconnecting && _host.IsConnected
+                    && Volatile.Read(ref _connectionGeneration) == connection;
 
                 // Only over USB: an SD command during a stalled reply can silence a board on WiFi.
                 Action? stopSending = null;

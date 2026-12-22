@@ -161,6 +161,12 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
         Action? beforeEachQuery = null);
 
     /// <summary>
+    /// Whether the connection is being taken down, by the caller or by the device itself.
+    /// <see cref="IDeviceOperationHost.IsConnected"/> is still <c>true</c> then.
+    /// </summary>
+    bool IsDisconnecting => false;
+
+    /// <summary>
     /// Closes the link of a device that may still be sending a file nobody wants, so that the device
     /// is <see cref="DeviceState.Lost"/> and nothing takes those bytes for a reply or for samples.
     /// </summary>

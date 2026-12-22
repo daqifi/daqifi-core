@@ -2366,6 +2366,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         Action? beforeEachQuery)
         => DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout, cancellationToken, beforeEachQuery);
 
+    bool ISdCardOperationHost.IsDisconnecting => State == DeviceState.Disconnecting;
+
     async Task ISdCardOperationHost.CloseUnusableLinkAsync(string reason)
     {
         try
