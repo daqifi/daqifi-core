@@ -27,7 +27,7 @@ public class SdCardAbandonedReplyTests
     public async Task DownloadSdCardFileAsync_Cancelled_ReadsTheRestOfTheFileAndPutsTheBusBack()
     {
         var board = new SdBoardDouble();
-        using var device = board.ConnectDevice();
+        using var device = await board.ConnectInitializedDeviceAsync();
         using var cancel = new CancellationTokenSource();
         var download = device.DownloadSdCardFileAsync(FileName, new MemoryStream(), null, cancel.Token);
         await board.Received("SYSTem:STORage:SD:GET");
@@ -58,7 +58,7 @@ public class SdCardAbandonedReplyTests
     public async Task DownloadSdCardFileAsync_CancelledAndThenALiveStream_KeepsTheRecording()
     {
         var board = new SdBoardDouble();
-        using var device = board.ConnectDevice();
+        using var device = await board.ConnectInitializedDeviceAsync();
         using var cancel = new CancellationTokenSource();
         var download = device.DownloadSdCardFileAsync(FileName, new MemoryStream(), null, cancel.Token);
         await board.Received("SYSTem:STORage:SD:GET");
@@ -79,7 +79,7 @@ public class SdCardAbandonedReplyTests
     public async Task DownloadSdCardFileAsync_RightAfterACancelledOne_WaitsForItAndSucceeds()
     {
         var board = new SdBoardDouble();
-        using var device = board.ConnectDevice();
+        using var device = await board.ConnectInitializedDeviceAsync();
         using var cancel = new CancellationTokenSource();
         var cancelled = device.DownloadSdCardFileAsync(FileName, new MemoryStream(), null, cancel.Token);
         await board.Received("SYSTem:STORage:SD:GET");
@@ -106,7 +106,7 @@ public class SdCardAbandonedReplyTests
     public async Task DownloadSdCardFileAsync_WhenTheDestinationFails_PutsTheBusBackAfterTheRestOfTheFile()
     {
         var board = new SdBoardDouble();
-        using var device = board.ConnectDevice();
+        using var device = await board.ConnectInitializedDeviceAsync();
         var download = device.DownloadSdCardFileAsync(FileName, new FullDiskStream());
         await board.Received("SYSTem:STORage:SD:GET");
         board.SendFileBytes(1000);
@@ -128,8 +128,7 @@ public class SdCardAbandonedReplyTests
         // The rest of the file holds the same frames as a live stream, and came out as its first
         // samples: 45,146 rows on a real board (#1215).
         var board = new SdBoardDouble();
-        using var device = board.ConnectDevice();
-        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
+        using var device = await board.ConnectInitializedDeviceAsync();
         var channel = device.Channels.First(candidate => candidate.Type == ChannelType.Analog);
         device.EnableChannel(channel);
         var samples = new List<int>();
@@ -174,7 +173,7 @@ public class SdCardAbandonedReplyTests
     public async Task DownloadSdCardFileAsync_CancelledAndTheReplyEndsWithNoMarker_AsksTheBoardAndGoesOn()
     {
         var board = new SdBoardDouble();
-        using var device = board.ConnectDevice();
+        using var device = await board.ConnectInitializedDeviceAsync();
         using var cancel = new CancellationTokenSource();
         var download = device.DownloadSdCardFileAsync(FileName, new MemoryStream(), null, cancel.Token);
         await board.Received("SYSTem:STORage:SD:GET");
@@ -197,7 +196,7 @@ public class SdCardAbandonedReplyTests
     {
         // Whether it says that it is still busy, or says nothing.
         var board = new SdBoardDouble { AnswersSdState = answers };
-        using var device = board.ConnectDevice();
+        using var device = await board.ConnectInitializedDeviceAsync();
         var errors = new ConcurrentQueue<string>();
         device.ErrorOccurred += (_, e) => errors.Enqueue(e.Error.Message);
         using var cancel = new CancellationTokenSource();
@@ -237,7 +236,7 @@ public class SdCardAbandonedReplyTests
     public async Task DownloadSdCardFileAsync_WhenTheDestinationFailsInALongFile_ReportsItBeforeTheFileEnds()
     {
         var board = new SdBoardDouble();
-        using var device = board.ConnectDevice();
+        using var device = await board.ConnectInitializedDeviceAsync();
         var download = device.DownloadSdCardFileAsync(FileName, new FullDiskStream());
         await board.Received("SYSTem:STORage:SD:GET");
         board.SendFileBytes(1000);
