@@ -557,7 +557,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             : RunExclusiveAsync(
                 async token =>
                 {
-                    if (_session.SdCardDoubt == null || _session.IsAcquiringOnDevice)
+                    if (!_session.CanSettleSdCardDoubt())
                     {
                         // Settled, or an SD log started, while this waited for its turn. No start goes
                         // out while this holds the device, so what is true here stays true. A question

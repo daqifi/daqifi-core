@@ -294,6 +294,22 @@ internal sealed class StreamingSessionController
     internal object? SdCardDoubt =>
         _host.IsUsbConnection && !_cardSelectedForLiveStream ? Volatile.Read(ref _sdCardDoubt) : null;
 
+    /// <summary>
+    /// Whether the device has to be asked about its card, and can be: its answer would be lost among
+    /// the samples of a stream. For a caller that holds the device, so that no start goes out next.
+    /// </summary>
+    /// <remarks>
+    /// Waits for a start that is being sent, because one that is refused is recorded as running
+    /// until it has been taken back.
+    /// </remarks>
+    internal bool CanSettleSdCardDoubt()
+    {
+        lock (_transitions)
+        {
+            return SdCardDoubt != null && !IsAcquiringOnDevice;
+        }
+    }
+
     /// <summary>The device may be busy with its card from here on.</summary>
     internal void BeginSdCardDoubt() => Volatile.Write(ref _sdCardDoubt, new object());
 

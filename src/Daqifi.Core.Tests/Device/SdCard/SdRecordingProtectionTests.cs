@@ -497,6 +497,38 @@ public class SdRecordingProtectionTests
     }
 
     [Fact]
+    public async Task StartStreaming_RefusedSlowly_StillHasTheBoardAsked()
+    {
+        // The refused start is recorded as running until it has been taken back. The question that
+        // follows from it must not take that for a stream.
+        var board = new SdBoardDouble();
+        using var device = await board.ConnectInitializedDeviceAsync();
+        device.Disconnect();
+        device.Connect();
+        device.OnRefusal = () => Thread.Sleep(500);
+
+        Assert.Throws<SdCardBusyException>(device.StartStreaming);
+        device.OnRefusal = null;
+
+        await board.Received("SYSTem:STORage:SD:ENAble?");
+        Assert.True(SpinWait.SpinUntil(() => TryStart(device), SdBoardDouble.Bound));
+        await AssertNothingFollowsTheStartAsync(board);
+    }
+
+    private static bool TryStart(SdBoardDevice device)
+    {
+        try
+        {
+            device.StartStreaming();
+            return true;
+        }
+        catch (SdCardBusyException)
+        {
+            return false;
+        }
+    }
+
+    [Fact]
     public async Task StartStreaming_WhileTheConnectAsksTheBoard_IsReportedAndTheNextOneIsNotFollowedByAQuestion()
     {
         var board = new SdBoardDouble();

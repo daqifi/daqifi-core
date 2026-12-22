@@ -428,6 +428,22 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 /// <summary>A device on an <see cref="SdBoardDouble"/>.</summary>
 internal sealed class SdBoardDevice(SdBoardDouble board) : DaqifiStreamingDevice("Board", board)
 {
+    /// <summary>What a command that is refused does before its caller hears of it.</summary>
+    public Action? OnRefusal { get; set; }
+
+    public override void Send<T>(IOutboundMessage<T> message)
+    {
+        try
+        {
+            base.Send(message);
+        }
+        catch
+        {
+            OnRefusal?.Invoke();
+            throw;
+        }
+    }
+
     internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
 
     internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
