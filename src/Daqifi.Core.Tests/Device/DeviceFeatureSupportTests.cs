@@ -142,6 +142,16 @@ public class DeviceFeatureSupportTests
             DeviceOn(DeviceType.Nyquist1, firmwareVersion).Supports(DeviceFeature.SdGetOpenFailureError));
     }
 
+    [Theory]
+    [InlineData("3.4.4", false)]
+    [InlineData("3.5.0", true)]
+    public void Supports_SdTransferAbort_FromV3_5_0(string firmwareVersion, bool expected)
+    {
+        Assert.Equal(
+            expected,
+            DeviceOn(DeviceType.Nyquist1, firmwareVersion).Supports(DeviceFeature.SdTransferAbort));
+    }
+
     [Fact]
     public void RequirementTable_Identify_RequiresV3_9_0OnEveryBoard()
     {

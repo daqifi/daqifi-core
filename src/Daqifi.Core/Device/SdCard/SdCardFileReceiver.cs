@@ -231,6 +231,7 @@ internal sealed class SdCardFileReceiver
     {
         var bytesRead = await ReadSourceOnceAsync(buffer, cancellationToken).ConfigureAwait(false);
         KeepTail(buffer.AsSpan(0, bytesRead));
+        _replyBytes += bytesRead;
         return bytesRead;
     }
 
@@ -277,6 +278,12 @@ internal sealed class SdCardFileReceiver
 
     private int _tailLength;
 
+    /// <summary>How many bytes have been read for the reply so far, its framing included.</summary>
+    private long _replyBytes;
+
+    /// <summary>The size the listing gave for the file, or <c>null</c>.</summary>
+    private long? _listedSize;
+
     private void KeepTail(ReadOnlySpan<byte> read)
     {
         if (read.Length > _tail.Length)
@@ -303,23 +310,29 @@ internal sealed class SdCardFileReceiver
     private static readonly TimeSpan DiscardEmptyReadDelay = TimeSpan.FromMilliseconds(10);
 
     /// <summary>The most that can be the answer to a question, and not the file.</summary>
-    private const int MaxStateAnswerBytes = 64;
+    private const int MaxStateAnswerBytes = 256;
 
     /// <summary>
     /// Reads what the device still sends for a transfer that was given up, and throws it away.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The firmware has no command that ends an <c>SD:GET</c>. It sends the file to its end, and
-    /// whoever reads the link next takes the bytes for its own reply or for live samples (issue
-    /// #1215). A quiet link does not say that the end has come, because the device can pause.
+    /// Whoever reads the link next would take those bytes for its own reply, or for live samples
+    /// (issue #1215). A quiet link does not say that the end has come, because the device can pause.
     /// </para>
     /// <para>
-    /// Two things do. The terminal marker is the last thing that arrived; or, for a reply that has
-    /// none, the device answers that it has switched the card off, which it refuses while it is
-    /// sending a file.
+    /// Where the device can be asked, only its answer does: it switches the card off, which it
+    /// refuses while it is sending a file. Where it cannot, the terminal marker does, when it is the
+    /// last thing that arrived and is not inside the listed size, because a file can hold that text.
     /// </para>
     /// </remarks>
+    /// <param name="stopSending">
+    /// Sends <c>SD:ABORt</c>, which only makes this shorter, or <c>null</c>. Sent again while the
+    /// file keeps coming, because the device forgets one that arrives before it has begun to send.
+    /// No question follows it before the link has been quiet for <see cref="DiscardQuietWindow"/>:
+    /// a real board gave no answer to one sent directly after it. The device has dealt with the last
+    /// one before the answer that ends this, so none is left for the next transfer.
+    /// </param>
     /// <param name="switchCardOffAndAsk">
     /// Sends <c>SD:ENAble 0</c> and <c>SD:ENAble?</c>, or <c>null</c> where only the marker counts.
     /// </param>
@@ -329,43 +342,86 @@ internal sealed class SdCardFileReceiver
     /// <c>false</c> when it is not known that the reply has ended, so nothing may read this link.
     /// </returns>
     internal async Task<bool> DiscardRestOfReplyAsync(
-        Action? switchCardOffAndAsk, TimeSpan limit, Func<bool> isStillConnected)
+        Action? stopSending, Action? switchCardOffAndAsk, TimeSpan limit, Func<bool> isStillConnected)
     {
         var buffer = new byte[_bufferSize];
         var startedAt = Stopwatch.GetTimestamp();
         var lastFileByteAt = startedAt;
-        var bytesSinceAsked = -1L;
+        long? stopSentAt = null;
+
+        // What came since the device was asked, while it can be the answer.
+        StringBuilder? answer = null;
+        var endsWithMarker = false;
+
+        void StopSending()
+        {
+            if (stopSentAt is not { } sentAt || Stopwatch.GetElapsedTime(sentAt) >= DiscardQuietWindow)
+            {
+                stopSentAt = Stopwatch.GetTimestamp();
+                stopSending?.Invoke();
+            }
+        }
 
         try
         {
+            StopSending();
+
             while (isStillConnected() && Stopwatch.GetElapsedTime(startedAt) < limit)
             {
                 var bytesRead = await ReadUntilQuietAsync(buffer).ConfigureAwait(false);
+                if (bytesRead == 0)
+                {
+                    return false;
+                }
+
                 if (bytesRead > 0)
                 {
-                    if (bytesSinceAsked < 0 || (bytesSinceAsked += bytesRead) > MaxStateAnswerBytes)
+                    if (answer != null && answer.Length + bytesRead <= MaxStateAnswerBytes)
                     {
-                        bytesSinceAsked = -1;
+                        answer.Append(Encoding.ASCII.GetString(buffer, 0, bytesRead));
+                    }
+                    else
+                    {
+                        answer = null;
                         lastFileByteAt = Stopwatch.GetTimestamp();
+                        StopSending();
                     }
 
                     continue;
                 }
 
-                if (TailHasTerminalMarker() || (bytesSinceAsked > 0 && TailIsCardOffAnswer()))
+                var state = answer == null ? CardState.NotAnAnswer : ReadCardState(answer.ToString());
+                if (state == CardState.NotAnAnswer)
+                {
+                    endsWithMarker = TailEndsWithMarker();
+                    if (answer != null)
+                    {
+                        lastFileByteAt = Stopwatch.GetTimestamp();
+                    }
+                }
+
+                if (state == CardState.Off
+                    || (state == CardState.QuestionUnknown && endsWithMarker)
+                    || (switchCardOffAndAsk == null && endsWithMarker && !(_replyBytes < _listedSize)))
                 {
                     return true;
                 }
 
-                if (bytesRead == 0
-                    || Stopwatch.GetElapsedTime(lastFileByteAt) >= DiscardUnconfirmedLimit)
+                if (Stopwatch.GetElapsedTime(lastFileByteAt) >= DiscardUnconfirmedLimit)
                 {
-                    return false;
+                    // A file that ended short of its listed size, on a link that cannot be asked.
+                    return switchCardOffAndAsk == null && endsWithMarker;
                 }
 
-                if (switchCardOffAndAsk is not null)
+                if (state == CardState.Busy && stopSending != null)
                 {
-                    bytesSinceAsked = 0;
+                    // Asked again only when the link is quiet after this one.
+                    answer = null;
+                    StopSending();
+                }
+                else if (switchCardOffAndAsk != null)
+                {
+                    answer = new StringBuilder();
                     switchCardOffAndAsk();
                 }
             }
@@ -378,6 +434,55 @@ internal sealed class SdCardFileReceiver
 
         return false;
     }
+
+    /// <summary>What the device said to <c>SD:ENAble 0</c> and <c>SD:ENAble?</c>.</summary>
+    private enum CardState
+    {
+        /// <summary>Something else came, so it was the file.</summary>
+        NotAnAnswer,
+
+        /// <summary>Nothing came.</summary>
+        NoAnswer,
+
+        /// <summary>The card is off.</summary>
+        Off,
+
+        /// <summary>The device would not switch the card off.</summary>
+        Busy,
+
+        /// <summary>The firmware does not have the question.</summary>
+        QuestionUnknown,
+    }
+
+    private static CardState ReadCardState(string reply)
+    {
+        var state = CardState.NoAnswer;
+        foreach (var line in reply.Split(
+            ['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            CardState said;
+            if (ScpiResponseClassifier.TryExtractErrorCode(line, out var code))
+            {
+                said = code == UndefinedHeaderErrorCode ? CardState.QuestionUnknown : CardState.Busy;
+            }
+            else if (line is "0" or "1")
+            {
+                said = line == "0" ? CardState.Off : CardState.Busy;
+            }
+            else
+            {
+                return CardState.NotAnAnswer;
+            }
+
+            // One refusal is enough: the next question settles it.
+            state = state == CardState.Busy ? state : said;
+        }
+
+        return state;
+    }
+
+    /// <summary>The SCPI error of a command the firmware does not have.</summary>
+    private const int UndefinedHeaderErrorCode = -113;
 
     /// <summary>
     /// Waits for the next bytes, for at most <see cref="DiscardQuietWindow"/>.
@@ -406,17 +511,14 @@ internal sealed class SdCardFileReceiver
         }
     }
 
-    private bool TailHasTerminalMarker()
+    /// <summary>
+    /// Whether a terminal marker is the last thing that arrived, but for a line ending. One with
+    /// anything else behind it was content of the file.
+    /// </summary>
+    private bool TailEndsWithMarker()
     {
-        var tail = _tail.AsSpan(0, _tailLength);
-        return tail.IndexOf(EndOfFileMarker) >= 0 || tail.IndexOf(TransferErrorMarker) >= 0;
-    }
-
-    /// <summary>Whether the last line that arrived is the <c>0</c> of a card that is switched off.</summary>
-    private bool TailIsCardOffAnswer()
-    {
-        var lines = Encoding.ASCII.GetString(_tail, 0, _tailLength).TrimEnd();
-        return lines.Length > 0 && lines[^1] == '0' && (lines.Length == 1 || lines[^2] is '\r' or '\n');
+        var tail = _tail.AsSpan(0, _tailLength).TrimEnd("\r\n"u8);
+        return tail.EndsWith(EndOfFileMarker) || tail.EndsWith(TransferErrorMarker);
     }
 
     /// <summary>
@@ -617,8 +719,10 @@ internal sealed class SdCardFileReceiver
             cancellationToken, timeoutCts.Token);
         var token = linkedCts.Token;
 
-        // The marker of an earlier attempt says nothing about the reply to this one.
+        // What came for an earlier attempt says nothing about the reply to this one.
         _tailLength = 0;
+        _replyBytes = 0;
+        _listedSize = listedFileSizeBytes;
 
         var buffer = new byte[_bufferSize];
         long totalBytesReceived = 0;

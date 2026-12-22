@@ -3536,11 +3536,12 @@ internal sealed class SdCardOperations
     /// <para>
     /// The transfer itself puts the bus back (SD off, and over USB LAN on) before it releases the
     /// lock, so an abandoned one does it when it unwinds, not when this method throws. After a
-    /// cancellation that is once the device has sent the rest of the file, which the transfer reads
-    /// and throws away: the firmware cannot be told to stop, and refuses
-    /// <c>SYSTem:STORage:SD:ENAble 0</c> until then (#1215). What the caller sends or asks meanwhile
-    /// waits for that. If the device goes quiet and it cannot be confirmed that the file has ended,
-    /// Core closes the link: the device goes to <see cref="DeviceState.Lost"/>, and has to be
+    /// cancellation that is once the device sends no more of the file, which the transfer reads and
+    /// throws away: the device refuses <c>SYSTem:STORage:SD:ENAble 0</c> until then (#1215). Over USB
+    /// it is told to stop, from firmware v3.5.0 (<see cref="DeviceFeature.SdTransferAbort"/>); an
+    /// older one sends the file to its end. What the caller sends or asks meanwhile waits for that.
+    /// If the device goes quiet and it cannot be confirmed that the file has ended, Core closes the
+    /// link: the device goes to <see cref="DeviceState.Lost"/>, and has to be
     /// connected again. A transfer whose read never returns, or whose connection ended, puts nothing
     /// back. A live stream that this download paused is not started again after an abandoned
     /// transfer. On every other outcome it is.
@@ -3637,6 +3638,9 @@ internal sealed class SdCardOperations
         // interface as the caller had it.
         var busSwitched = false;
 
+        // Whether the end of a transfer that was given up was asked for with SD commands.
+        var askedForCardState = false;
+
         try
         {
             await RunWithHardDeadlineAsync(
@@ -3671,25 +3675,65 @@ internal sealed class SdCardOperations
                     {
                         RestoreBusAfterDownload();
                     }
+
+                    if (askedForCardState)
+                    {
+                        await ForgetRefusalsAsync().ConfigureAwait(false);
+                    }
                 }
             }
 
-            async Task DiscardRestOfFileAsync(SdCardFileReceiver receiver)
+            // Each time the device refused to switch the card off, it queued an error. None of them
+            // is the answer to what the caller does next.
+            async Task ForgetRefusalsAsync()
             {
+                try
+                {
+                    await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best effort; the transfer's own failure stands.
+                }
+            }
+
+            async Task EndTransferAsync(SdCardFileReceiver receiver, Exception failure, CancellationToken token)
+            {
+                _discardingRestOfFile = true;
+                if (!token.IsCancellationRequested)
+                {
+                    failedBeforeTheEnd.TrySetResult(failure);
+                }
+
                 bool IsStillConnected() =>
                     _host.IsConnected && Volatile.Read(ref _connectionGeneration) == connection;
 
-                // Only over USB: SD:ENAble 0 during a stalled reply can silence a board on WiFi.
-                Action? switchCardOffAndAsk = _host.IsUsbConnection
-                    ? () =>
+                // Only over USB: an SD command during a stalled reply can silence a board on WiFi.
+                Action? stopSending = null;
+                Action? switchCardOffAndAsk = null;
+                if (_host.IsUsbConnection)
+                {
+                    askedForCardState = true;
+                    switchCardOffAndAsk = () =>
                     {
-                        EnsureOnStartingConnection();
-                        _host.Send(ScpiMessageProducer.DisableStorageSd);
-                        _host.Send(ScpiMessageProducer.GetStorageSdEnabled);
+                        SendOnStartingConnection(ScpiMessageProducer.DisableStorageSd);
+                        SendOnStartingConnection(ScpiMessageProducer.GetStorageSdEnabled);
+                    };
+                    if (_host.Supports(DeviceFeature.SdTransferAbort))
+                    {
+                        stopSending = () => SendOnStartingConnection(ScpiMessageProducer.AbortSdTransfer);
                     }
-                    : null;
+                }
 
-                var ended = await receiver.DiscardRestOfReplyAsync(switchCardOffAndAsk, budget, IsStillConnected)
+                void SendOnStartingConnection(IOutboundMessage<string> command)
+                {
+                    EnsureOnStartingConnection();
+                    _host.Send(command);
+                }
+
+                var ended = await receiver
+                    .DiscardRestOfReplyAsync(stopSending, switchCardOffAndAsk, budget, IsStillConnected)
                     .ConfigureAwait(false);
                 if (ended || !IsStillConnected())
                 {
@@ -3794,6 +3838,10 @@ internal sealed class SdCardOperations
                             continue;
                         }
 
+                        // The device gave no reason, so it may only be late.
+                        await _host.ExecuteRawCaptureAsync(
+                            (stream, ct) => EndTransferAsync(NewReceiver(stream), stall, ct), token)
+                            .ConfigureAwait(false);
                         throw;
                     }
 
@@ -3832,6 +3880,12 @@ internal sealed class SdCardOperations
                     }
                 }
             }
+
+            SdCardFileReceiver NewReceiver(Stream stream) => new(
+                stream,
+                zeroLengthReadMeansClosed: !_host.IsUsbConnection,
+                idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout,
+                asyncReadsIgnoreCancellation: _host.AsyncReadsIgnoreCancellation);
 
             async Task ReceiveSdFileAsync(int attempt, CancellationToken token)
             {
@@ -3874,11 +3928,7 @@ internal sealed class SdCardOperations
                     // healthy GET can be slow to send its first byte, and the error queue cannot
                     // be asked why while the GET may still be answering, because the query's
                     // reply could land inside the file (Codex review on #1173).
-                    var receiver = new SdCardFileReceiver(
-                        stream,
-                        zeroLengthReadMeansClosed: !_host.IsUsbConnection,
-                        idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout,
-                        asyncReadsIgnoreCancellation: _host.AsyncReadsIgnoreCancellation);
+                    var receiver = NewReceiver(stream);
                     var listedFileSizeBytes = TryGetListedFileSize(fileName, connection);
                     long bytesReceived;
                     var retries = 0;
@@ -3941,15 +3991,9 @@ internal sealed class SdCardOperations
                         // The transfer is over for us and not for the device. What it still sends
                         // is read here, before the reader is back on the stream and before the bus
                         // is put back, which the device refuses until it has sent it all (#1215).
-                        catch (Exception ex) when (LeavesRestOfFileOnLink(ex, receiver))
+                        catch (Exception ex) when (LeavesRestOfFileOnLink(ex, receiver, silenceIsExplained: readsOpenFailure))
                         {
-                            _discardingRestOfFile = true;
-                            if (!ct.IsCancellationRequested)
-                            {
-                                failedBeforeTheEnd.TrySetResult(ex);
-                            }
-
-                            await DiscardRestOfFileAsync(receiver).ConfigureAwait(false);
+                            await EndTransferAsync(receiver, ex, ct).ConfigureAwait(false);
                             throw;
                         }
                     }
@@ -3981,15 +4025,22 @@ internal sealed class SdCardOperations
 
     /// <summary>
     /// Whether the device may still be sending the file after a transfer ended with
-    /// <paramref name="failure"/>: it was cancelled, ran out of time, could not write what it
-    /// received, or could not tell where the file ends. Every other failure is the device's own
-    /// answer, or a link that is silent or gone.
+    /// <paramref name="failure"/>. It may after each one but these: the device has answered that it
+    /// sends no file, or the link is gone. A quiet link says nothing, because the device can pause,
+    /// and neither does marker text that came too early, because a file can hold it.
     /// </summary>
-    private static bool LeavesRestOfFileOnLink(Exception failure, SdCardFileReceiver receiver) => failure switch
+    /// <param name="failure">How the transfer ended.</param>
+    /// <param name="receiver">The receiver it ended in.</param>
+    /// <param name="silenceIsExplained">
+    /// Whether the caller first asks the device why a reply never began.
+    /// </param>
+    private static bool LeavesRestOfFileOnLink(
+        Exception failure, SdCardFileReceiver receiver, bool silenceIsExplained) => failure switch
     {
-        SdCardTransferStalledException stall => stall.Reason == SdCardTransferStallReason.TransferTimeout,
-        SdCardAmbiguousTransferException => true,
-        SdCardOperationException => false,
+        SdCardTransferStalledException { Reason: SdCardTransferStallReason.TransportClosed } => false,
+        SdCardTransferStalledException { Reason: SdCardTransferStallReason.NoDataReceived, BytesReceived: 0 }
+            => !silenceIsExplained,
+        SdCardNotPresentException or SdCardEmptyTransferException => false,
         _ => !receiver.IsTransportReadFailure(failure),
     };
 
