@@ -34,6 +34,7 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     private readonly List<string> _commands = [];
     private readonly Queue<byte> _toHost = new();
     private bool _sendingFile;
+    private uint _timestamp;
 
     public string Card { get; set; } = Recording;
     public bool SdEnabled { get; set; }
@@ -88,9 +89,9 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// </summary>
     public void SendSamples(int value, int count)
     {
-        for (var sample = 1; sample <= count; sample++)
+        for (var sample = 0; sample < count; sample++)
         {
-            var frame = new DaqifiOutMessage { MsgTimeStamp = (uint)sample * 500_000 };
+            var frame = new DaqifiOutMessage { MsgTimeStamp = _timestamp += 500_000 };
             frame.AnalogInData.Add(value);
             Send(frame);
         }
@@ -193,6 +194,10 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         else if (command == "SYSTem:STORage:SD:ENAble?" && AnswersSdState)
         {
             Send(SdEnabled ? "1\r\n" : "0\r\n");
+        }
+        else if (command == "SYSTem:StreamData?")
+        {
+            Send(IsStreaming ? "1\r\n" : "0\r\n");
         }
         else if (command == "SYSTem:SYSInfoPB?")
         {
