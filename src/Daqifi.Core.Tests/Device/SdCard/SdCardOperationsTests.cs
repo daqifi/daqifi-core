@@ -2980,7 +2980,7 @@ public partial class SdCardOperationsTests
         Assert.Empty(destinationStream.ToArray());
 
         // Two GET attempts: the initial send plus one retry.
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(2, getCommands);
     }
 
@@ -3000,7 +3000,7 @@ public partial class SdCardOperationsTests
         Assert.Equal(fileData, destinationStream.ToArray());
         Assert.Equal(fileData.Length, result.SizeInBytes);
 
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(2, getCommands);
     }
 
@@ -3026,7 +3026,7 @@ public partial class SdCardOperationsTests
         Assert.Equal(0, result.SizeInBytes);
         Assert.Empty(destinationStream.ToArray());
 
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(1, getCommands);
     }
 
@@ -3145,7 +3145,7 @@ public partial class SdCardOperationsTests
             () => device.DownloadSdCardFileAsync("data.bin", destinationStream));
         Assert.Equal(4096, ex.ListedSizeInBytes);
 
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(2, getCommands);
     }
 
@@ -3174,7 +3174,7 @@ public partial class SdCardOperationsTests
 
         // A single GET: unlike the marker-only case this is NOT retried, because the partial
         // bytes are already in the caller's stream and a second attempt would append to them.
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(1, getCommands);
     }
 
@@ -3209,7 +3209,7 @@ public partial class SdCardOperationsTests
 
         // A single GET: like the short-transfer case this is NOT retried, because those bytes
         // are already in the caller's stream and a second attempt would append to them.
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(1, getCommands);
     }
 
@@ -3336,7 +3336,7 @@ public partial class SdCardOperationsTests
         var result = await device.DownloadSdCardFileAsync("data.bin", destinationStream);
 
         Assert.Equal(0, result.SizeInBytes);
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(1, getCommands);
     }
 
@@ -4459,6 +4459,12 @@ public partial class SdCardOperationsTests
         private int _getCommandCount;
         private int _executeTextCommandCallCount;
 
+        /// <summary>
+        /// How many times the file was asked for. Not counted in <see cref="SentMessages"/>, because
+        /// a download that failed part-way still sends commands after its caller has the failure.
+        /// </summary>
+        public int GetCommandCount => Volatile.Read(ref _getCommandCount);
+
         public List<IOutboundMessage<string>> SentMessages { get; } = new();
 
         /// <summary>
@@ -4517,7 +4523,7 @@ public partial class SdCardOperationsTests
                 if (stringMessage.Data.Contains("SD:GET"))
                 {
                     _stream.AttemptIndex = _getCommandCount;
-                    _getCommandCount++;
+                    Interlocked.Increment(ref _getCommandCount);
                     if (ErrorQueuedByGet != null)
                     {
                         QueuedErrors.Enqueue(ErrorQueuedByGet);

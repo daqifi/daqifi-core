@@ -87,6 +87,12 @@ internal static class DeviceFeatureRequirements
     internal static readonly FirmwareVersion SdListingEndMarkerMinFirmware = new(3, 8, 0, 0, null, 0);
 
     /// <summary>
+    /// Minimum firmware for <c>SYSTem:STORage:SD:ABORt</c>, first released in <b>v3.5.0</b>. Older
+    /// firmware answers it with <c>-113</c> (undefined header).
+    /// </summary>
+    internal static readonly FirmwareVersion SdTransferAbortMinFirmware = new(3, 5, 0, 0, null, 0);
+
+    /// <summary>
     /// Minimum firmware whose capability document advertises the PWM frequency floor it actually
     /// enforces (<c>features.pwm.min_freq_hz</c>, computed from the real peripheral clock;
     /// firmware <c>#902</c>/<c>#1244</c>), first released in <b>v3.9.0</b>. Below this version the
@@ -205,6 +211,11 @@ internal static class DeviceFeatureRequirements
 
             [DeviceFeature.SdCardCrcProtection] = new(
                 MinVersion: SdCardCrcProtectionMinFirmware,
+                Boards: null,
+                Hardware: HardwareRequirement.SdCard),
+
+            [DeviceFeature.SdTransferAbort] = new(
+                MinVersion: SdTransferAbortMinFirmware,
                 Boards: null,
                 Hardware: HardwareRequirement.SdCard)
         };

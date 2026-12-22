@@ -311,7 +311,7 @@ internal sealed class StreamingSessionController
     }
 
     /// <summary>The device may be busy with its card from here on.</summary>
-    internal void BeginSdCardDoubt() => Volatile.Write(ref _sdCardDoubt, new object());
+    private void BeginSdCardDoubt() => Volatile.Write(ref _sdCardDoubt, new object());
 
     /// <summary>The device has answered that SD logging is off.</summary>
     /// <param name="doubt">The <see cref="SdCardDoubt"/> it was asked because of.</param>

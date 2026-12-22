@@ -596,8 +596,6 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     Task IStreamingSessionHost.SwitchSdLoggingOffBeforeStartAsync(CancellationToken cancellationToken) =>
         SwitchSdLoggingOffBeforeStartAsync(cancellationToken);
 
-    void ISdCardOperationHost.NoteSdCardMayBeBusy() => _session.BeginSdCardDoubt();
-
     /// <summary>
     /// Starts streaming data from the device at the configured frequency, lowered first to what
     /// the enabled channel set can sustain (<see cref="CurrentMaximumSampleRateHz"/>).
@@ -2127,6 +2125,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     internal virtual TimeSpan SdCardTransferIdleTimeout => SdCardFileReceiver.DefaultIdleTimeout;
 
     /// <summary>
+    /// Whether a <c>ReadAsync</c> on the transport's stream cannot be cancelled once it has
+    /// started. True for a serial port on Windows, where it ends only when the device sends a byte
+    /// (issue #1220).
+    /// </summary>
+    /// <remarks>Virtual only as a test seam — no test has a Windows serial port.</remarks>
+    internal virtual bool AsyncReadsIgnoreCancellation =>
+        OperatingSystem.IsWindows() && Transport is SerialStreamTransport;
+
+    /// <summary>
     /// How long to wait after switching the shared SPI bus between the LAN and the SD card, so
     /// the firmware can finish the switch before the next command arrives.
     /// </summary>
@@ -2432,6 +2439,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     bool ISdCardOperationHost.IsUsbConnection => IsUsbConnection;
 
+    bool ISdCardOperationHost.AsyncReadsIgnoreCancellation => AsyncReadsIgnoreCancellation;
+
     bool ISdCardOperationHost.IsLoggingToSdCard => IsLoggingToSdCard;
 
     void ISdCardOperationHost.StartSdCardLogStream(int rateHz) => _session.StartSdCardLogStream(rateHz);
@@ -2501,6 +2510,26 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         CancellationToken cancellationToken,
         Action? beforeEachQuery)
         => DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout, cancellationToken, beforeEachQuery);
+
+    bool ISdCardOperationHost.IsDisconnecting => State == DeviceState.Disconnecting;
+
+    async Task ISdCardOperationHost.CloseUnusableLinkAsync(string reason)
+    {
+        try
+        {
+            // The transport reports this as it does a drop, which ends the session, makes the device
+            // Lost and starts an automatic reconnect if there is one.
+            if (Transport is { } transport)
+            {
+                await transport.DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            // After the close: a handler can connect again, and that connection must stay.
+            RaiseDeviceError(DeviceErrorSource.MessageConsumer, new IOException(reason));
+        }
+    }
 
     Task ISdCardOperationHost.RunAbandonableExclusiveAsync(
         Func<CancellationToken, Task> operation,

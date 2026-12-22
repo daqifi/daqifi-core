@@ -3467,6 +3467,24 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
+    public async Task DownloadSdCardFileAsync_ReadErrorOverTcp_KeepsTheConnection()
+    {
+        // The device's own answer, before the listed size, and nothing comes after it.
+        var host = new FakeHost { IsUsbConnection = false };
+        host.EnqueueResponse("Daqifi/log.bin 9000", NoErrorTerminator);
+        host.RawCaptureStreamFactory = () => new TimedSegmentsStream(
+            (TimeSpan.Zero, Encoding.ASCII.GetBytes("first half__TRANSFER_ERROR__")),
+            (Timeout.InfiniteTimeSpan, []));
+        var ops = new SdCardOperations(host);
+        await ops.GetSdCardFilesAsync();
+
+        await Assert.ThrowsAsync<SdCardTransferErrorException>(
+            () => ops.DownloadSdCardFileAsync("log.bin", new MemoryStream()).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.DoesNotContain("closelink", host.Calls);
+    }
+
+    [Fact]
     public async Task DownloadSdCardFileAsync_OverTcpOnV390_APauseAfterTheReplyHasStartedIsNotCut()
     {
         // A pause after the reply has started is the ordinary inactivity window's to judge.
@@ -3876,6 +3894,7 @@ public partial class SdCardOperationsCollaboratorTests
 
         public bool IsConnected { get; set; } = true;
         public bool IsUsbConnection { get; set; } = true;
+        public bool AsyncReadsIgnoreCancellation => false;
         public int SampleRateHz { get; set; } = 100;
 
         private bool _isStreaming;
@@ -4095,6 +4114,12 @@ public partial class SdCardOperationsCollaboratorTests
 
         public FeatureNotSupportedException CreateFeatureNotSupportedException(DeviceFeature feature, IReadOnlyList<string> rawDeviceResponse)
             => new(feature, null, null, null, rawDeviceResponse);
+
+        public Task CloseUnusableLinkAsync(string reason)
+        {
+            Record("closelink");
+            return Task.CompletedTask;
+        }
 
         public void RaiseLowSdSpaceWarning(LowSdSpaceWarningEventArgs e)
         {

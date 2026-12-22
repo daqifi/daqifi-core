@@ -236,6 +236,12 @@ public static class ScpiMessageProducer
     internal static IOutboundMessage<string> GetStorageSdEnabled { get; } = new ScpiMessage("SYSTem:STORage:SD:ENAble?");
 
     /// <summary>
+    /// Stops the file the device is sending (<see cref="DeviceFeature.SdTransferAbort"/>). It
+    /// answers nothing, and sends no terminal marker when part of the file is already out.
+    /// </summary>
+    internal static IOutboundMessage<string> AbortSdTransfer { get; } = new ScpiMessage("SYSTem:STORage:SD:ABORt");
+
+    /// <summary>
     /// Creates a query message to get the list of files on the SD card.
     /// </summary>
     /// <remarks>
