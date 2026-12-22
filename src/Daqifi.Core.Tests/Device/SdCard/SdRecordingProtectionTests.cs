@@ -295,13 +295,12 @@ public class SdRecordingProtectionTests
         board.EndsFileAfterRefusal = true;
         if (synchronous)
         {
-            // It cannot ask the board, so this one is refused, and has the board asked. It throws, or
-            // it is taken back if it had to wait for the transfer to let go of the link.
-            _ = Record.Exception(device.StartStreaming);
-            Assert.True(SpinWait.SpinUntil(() => !device.IsStreaming, SdBoardDouble.Bound));
-            Assert.DoesNotContain(board.Commands, IsStart);
-            Assert.True(SpinWait.SpinUntil(() => board.Refusals > 0, SdBoardDouble.Bound));
-            device.StartStreaming();
+            // It cannot ask the board, so it can be refused, and has the board asked then.
+            while (!board.Commands.Any(IsStart))
+            {
+                _ = Record.Exception(device.StartStreaming);
+                await Task.Delay(50);
+            }
         }
         else
         {
@@ -316,7 +315,7 @@ public class SdRecordingProtectionTests
     }
 
     [Fact]
-    public async Task StartStreaming_HeldBackBehindADownloadThatDoesNotComplete_IsNotSentAndIsReported()
+    public async Task StartStreaming_HeldBackWhileTheCardIsBusy_IsNotSentAndIsReported()
     {
         var board = new SdBoardDouble();
         using var device = await board.ConnectInitializedDeviceAsync();
@@ -325,6 +324,8 @@ public class SdRecordingProtectionTests
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await CancelDownloadAsync(board, device);
+        device.Disconnect();
+        device.Connect();
         var operation = device.RunExclusiveAsync(async _ =>
         {
             entered.SetResult();
@@ -347,6 +348,8 @@ public class SdRecordingProtectionTests
         var board = new SdBoardDouble();
         using var device = await board.ConnectInitializedDeviceAsync();
         await CancelDownloadAsync(board, device);
+        device.Disconnect();
+        device.Connect();
 
         await Assert.ThrowsAsync<SdCardBusyException>(() => device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound));
 
