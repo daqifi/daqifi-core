@@ -1,6 +1,7 @@
 using Daqifi.Core.Communication;
 using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
+using Daqifi.Core.Device.Internal;
 using Daqifi.Core.Device.SdCard;
 using System;
 using System.Collections.Concurrent;
@@ -447,6 +448,28 @@ public class SdRecordingProtectionTests
         await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
         Assert.Equal(SdBoardDouble.Recording, board.Card);
         Assert.False(board.SdEnabled);
+    }
+
+    [Fact]
+    public async Task StartStreaming_WhileTheBoardIsAskedTwice_IsNotFollowedByAQuestion()
+    {
+        // Each refused start has Core ask the board. The second question waits behind the first, and
+        // the start goes out in between. A question then would take the samples for its answer: on a
+        // real board none arrived for 5 s.
+        var board = new SdBoardDouble { AnswersSdState = false };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        var host = (IStreamingSessionHost)device;
+        var first = host.SwitchSdLoggingOffBeforeStartAsync(CancellationToken.None);
+        var second = host.SwitchSdLoggingOffBeforeStartAsync(CancellationToken.None);
+        await board.Received("SYSTem:STORage:SD:ENAble?");
+
+        device.StartStreaming();
+        board.AnswersSdState = true;
+        await Task.WhenAll(first, second).WaitAsync(SdBoardDouble.Bound);
+        await board.Received("SYSTem:StartStreamData");
+
+        Assert.True(IsStart(board.Commands[^1]), string.Join(" | ", board.Commands));
+        Assert.True(device.IsStreaming);
     }
 
     private static bool IsStart(string command) => command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal);

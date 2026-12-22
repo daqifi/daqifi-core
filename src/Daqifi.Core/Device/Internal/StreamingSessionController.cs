@@ -310,9 +310,8 @@ internal sealed class StreamingSessionController
         }
 
         var refusal = new SdCardBusyException(
-            "The stream was not started, because the device could write it over the last recording on its SD card: "
-            + "the card may still be busy, and Core does not know that SD logging is off. Core asks the device now. "
-            + "Start again, or call StartStreamingAsync, which waits for the answer.");
+            "The stream was not started, because the device may still be busy with its SD card, and the stream could "
+            + "replace the last recording on it. Wait a moment and start again.");
         _host.ReportSdCardInDoubt(refusal, startWasHeldBack);
         throw refusal;
     }

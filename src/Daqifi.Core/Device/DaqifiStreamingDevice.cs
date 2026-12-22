@@ -557,6 +557,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             : RunExclusiveAsync(
                 async token =>
                 {
+                    if (_session.SdCardDoubt == null)
+                    {
+                        // Settled while this waited for its turn, and a stream may run since. The
+                        // question for errors would read its samples as the answer.
+                        return;
+                    }
+
                     await SwitchSdLoggingOffAndConfirmAsync(SdLoggingOffStartLimit, token).ConfigureAwait(false);
                     await DrainErrorQueueAsync(cancellationToken: token).ConfigureAwait(false);
                 },
