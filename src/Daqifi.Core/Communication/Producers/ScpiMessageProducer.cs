@@ -456,7 +456,7 @@ public static class ScpiMessageProducer
             throw new ArgumentOutOfRangeException(nameof(streamInterface), streamInterface, "Unknown stream interface.");
         }
 
-        return new ScpiMessage($"SYSTem:STReam:INTerface {(int)streamInterface}");
+        return new ScpiMessage($"{SetStreamInterfaceCommand} {(int)streamInterface}");
     }
 
     /// <summary>
@@ -511,6 +511,12 @@ public static class ScpiMessageProducer
     /// <see cref="StartStreamingCommand"/> for why this is exposed.
     /// </summary>
     internal const string EnableAdcChannelsCommand = "ENAble:VOLTage:DC";
+
+    /// <summary>
+    /// The wire command <see cref="SetStreamInterface"/> emits, without its interface argument. See
+    /// <see cref="StartStreamingCommand"/> for why this is exposed.
+    /// </summary>
+    internal const string SetStreamInterfaceCommand = "SYSTem:STReam:INTerface";
 
     /// <summary>
     /// The wire command <see cref="SetProtobufStreamFormat"/>/<see cref="SetJsonStreamFormat"/>/

@@ -4541,6 +4541,19 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     }
 
     /// <summary>
+    /// Sends any command that has to follow the stop <see cref="InitializeAsync"/> begins with. The
+    /// base implementation sends nothing.
+    /// </summary>
+    /// <remarks>
+    /// Runs before the error queue is emptied, so a command the device may refuse belongs here and
+    /// not in <see cref="OnSendingInitializationCommands"/>: a refusal cannot fail the connect. Like
+    /// that one, it is not called for an observing initialization, and may only <see cref="Send{T}"/>.
+    /// </remarks>
+    private protected virtual void OnInitializationStopSent()
+    {
+    }
+
+    /// <summary>
     /// Runs the capability-document read during initialization, absorbing any failure.
     /// </summary>
     /// <remarks>
@@ -4731,6 +4744,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         var reader = _messageConsumer is StreamMessageConsumer<WireMessage> { IsRunning: true } running ? running : null;
         var stopSentAt = clock.GetTimestamp();
         Send(ScpiMessageProducer.StopStreaming);
+        OnInitializationStopSent();
 
         // Where the reader's count of reads stood when the window last ran out, and the frame it
         // ran out after. Null while the window is still running.

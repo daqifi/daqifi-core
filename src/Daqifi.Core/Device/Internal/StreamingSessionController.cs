@@ -245,9 +245,48 @@ internal sealed class StreamingSessionController
         return true;
     }
 
+    /// <summary>
+    /// Whether the last <c>SYSTem:STReam:INTerface</c> that went out on this connection includes the
+    /// SD card, so that a live stream writes the card because the caller wants it to.
+    /// </summary>
+    private volatile bool _cardSelectedForLiveStream;
+
+    /// <summary>
+    /// Switches SD logging off ahead of a live stream over USB that is not meant for the card.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// While <c>SYSTem:STORage:SD:ENAble</c> is 1, the firmware writes every stream that is not a
+    /// WiFi one to the card too, whatever interface is selected, and it empties the file that
+    /// <c>SD:FILE</c> names first. That file is the last recording. A crash, another program or a
+    /// download that did not finish leaves the board like that, so Core cannot know, and says so
+    /// each time.
+    /// </para>
+    /// <para>
+    /// It needs no answer. The firmware refuses it only while the card is busy, and then it refuses
+    /// a start that would write the card for the same reason. Not sent over WiFi, where a stream
+    /// never goes to the card. Not sent after the caller selected the card too
+    /// (<see cref="Daqifi.Core.Communication.StreamInterface.All"/>), because the firmware would take that back.
+    /// </para>
+    /// </remarks>
+    private void SwitchSdLoggingOffForLiveStream()
+    {
+        if (_host.IsUsbConnection && !_cardSelectedForLiveStream)
+        {
+            _host.SendNow(ScpiMessageProducer.DisableStorageSd);
+        }
+    }
+
     /// <summary>What a start or a stop changes besides the session, once it has gone out.</summary>
     private void NoteOut(StreamingSession session, StartRate rate)
     {
+        if (session.Kind == StreamingSessionKind.SdCardLog)
+        {
+            // Core selected the card for this log. That is not the caller asking for it on a later
+            // live stream, which would write over the log.
+            _cardSelectedForLiveStream = false;
+        }
+
         if (session.Kind == StreamingSessionKind.None)
         {
             NoteStopSent();
@@ -424,8 +463,13 @@ internal sealed class StreamingSessionController
     /// before the device leaves its connected states, so it still records the session as it was at
     /// the drop.
     /// </remarks>
-    internal void EndSessionOnConnectionEnd() =>
+    internal void EndSessionOnConnectionEnd()
+    {
+        // The interface the next connection finds is not known to be what was selected on this one.
+        _cardSelectedForLiveStream = false;
+
         TryChange(state => state.Settled(new StreamingSession(StreamingSessionKind.None)));
+    }
 
     private int _streamingFrequency;
 
@@ -1026,6 +1070,10 @@ internal sealed class StreamingSessionController
 
                 break;
 
+            case SessionCommandEffectKind.SelectStreamInterface:
+                send(new TrackedCommand(wentOut: () => _cardSelectedForLiveStream = effect.StreamsToSdCard));
+                break;
+
             default:
                 send(null);
                 break;
@@ -1092,6 +1140,7 @@ internal sealed class StreamingSessionController
                 BeginDecoder(before.OnDevice);
             }
 
+            SwitchSdLoggingOff();
             send();
             controller.NoteOut(session, rate);
         }
@@ -1133,6 +1182,7 @@ internal sealed class StreamingSessionController
                     BeginDecoder(state.OnDevice);
                 }
 
+                SwitchSdLoggingOff();
                 send();
 
                 controller.TryChange(now => now.Epoch != before.Epoch ? null : now with
@@ -1160,6 +1210,18 @@ internal sealed class StreamingSessionController
             controller.TryChange(state => ReferenceEquals(state.Last, this)
                 ? new State(state.OnDevice, state.OnDevice, state.Epoch, null)
                 : null);
+        }
+
+        /// <summary>
+        /// Part of a typed live start, so that nothing comes between the two and neither goes out
+        /// without the other. A raw start sends what it was given and no more.
+        /// </summary>
+        private void SwitchSdLoggingOff()
+        {
+            if (typed != null && session.Kind == StreamingSessionKind.LiveStream)
+            {
+                controller.SwitchSdLoggingOffForLiveStream();
+            }
         }
 
         /// <summary>

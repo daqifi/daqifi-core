@@ -476,6 +476,30 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     /// <summary>
+    /// Switches SD logging off on a USB connect, so the board does not keep the state of a session
+    /// that ended during an SD recording or an SD download.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// With SD logging on, the next live stream is written over the last recording; see
+    /// <see cref="StreamingSessionController"/>, which also switches it off ahead of each live
+    /// stream, for the case that this one is refused.
+    /// </para>
+    /// <para>
+    /// A board that records to its card with no computer loses nothing more by this. The stop just
+    /// before it has ended the recording already, and the firmware closes the file before it reads
+    /// the next command. Should the card still be busy, the firmware refuses this one.
+    /// </para>
+    /// </remarks>
+    private protected override void OnInitializationStopSent()
+    {
+        if (IsUsbConnection)
+        {
+            Send(ScpiMessageProducer.DisableStorageSd);
+        }
+    }
+
+    /// <summary>
     /// Starts streaming data from the device at the configured frequency, lowered first to what
     /// the enabled channel set can sustain (<see cref="CurrentMaximumSampleRateHz"/>).
     /// </summary>
@@ -484,6 +508,12 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <see cref="StartStreamingAsync"/>, which re-reads them for the channel set about to
     /// stream and then reads the device's verdict on the start; this overload sends no text
     /// command and so can do neither.
+    /// <para>
+    /// Over USB, SD logging is switched off first (<c>SYSTem:STORage:SD:ENAble 0</c>), because the
+    /// firmware would otherwise write the stream over the last recording on the card. To stream to
+    /// USB and to the card, select <see cref="StreamInterface.All"/> before this call; then nothing
+    /// is switched off.
+    /// </para>
     /// </remarks>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="Daqifi.Core.Communication.Consumers.ConsumerThreadNotExitedException">
@@ -2394,6 +2424,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     void IStreamingSessionHost.EnsureMessageReaderRunning() => EnsureMessageReaderRunning(nameof(StartStreaming));
 
     bool IStreamingSessionHost.PreserveActiveStream => PreserveActiveStream;
+
+    bool IStreamingSessionHost.IsUsbConnection => IsUsbConnection;
 
     void IStreamingSessionHost.Send<T>(IOutboundMessage<T> message) => Send(message);
 

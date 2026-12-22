@@ -203,6 +203,8 @@ public class StreamingSessionFrequencySourceTests
 
         public bool PreserveActiveStream => false;
 
+        public bool IsUsbConnection => false;
+
         public TimeProvider Clock => TimeProvider.System;
 
         public void EnsureConnected()
