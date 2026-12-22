@@ -1,2 +1,1 @@
 #nullable enable
-Daqifi.Core.Device.DeviceFeature.SdTransferAbort = 12 -> Daqifi.Core.Device.DeviceFeature

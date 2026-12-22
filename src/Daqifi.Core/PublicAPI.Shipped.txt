@@ -903,6 +903,7 @@ Daqifi.Core.Device.DeviceFeature.SdFileTransferOverWifi = 4 -> Daqifi.Core.Devic
 Daqifi.Core.Device.DeviceFeature.SdGetOpenFailureError = 9 -> Daqifi.Core.Device.DeviceFeature
 Daqifi.Core.Device.DeviceFeature.SdListingEndMarker = 5 -> Daqifi.Core.Device.DeviceFeature
 Daqifi.Core.Device.DeviceFeature.SdStorageQuery = 2 -> Daqifi.Core.Device.DeviceFeature
+Daqifi.Core.Device.DeviceFeature.SdTransferAbort = 12 -> Daqifi.Core.Device.DeviceFeature
 Daqifi.Core.Device.DeviceFeature.StoredSampleRateQuery = 10 -> Daqifi.Core.Device.DeviceFeature
 Daqifi.Core.Device.DeviceFeature.WifiLinkStatus = 8 -> Daqifi.Core.Device.DeviceFeature
 Daqifi.Core.Device.DeviceHealth
