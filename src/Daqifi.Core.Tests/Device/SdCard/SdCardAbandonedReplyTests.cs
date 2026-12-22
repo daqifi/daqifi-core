@@ -259,17 +259,20 @@ public class SdCardAbandonedReplyTests
     }
 
     [Theory]
-    [InlineData("__END_OF_FILE__", false)]
-    [InlineData("__TRANSFER_ERROR__", true)]
-    public async Task DiscardRestOfReplyAsync_WhenAMarkerComesBeforeTheListedSize_EndsOnlyAtAReadError(string marker, bool ends)
+    [InlineData("__END_OF_FILE__", 1001, false)]
+    [InlineData("__END_OF_FILE__\r\n", 1001, false)]
+    [InlineData("__END_OF_FILE__\r\n", 1000, true)]
+    [InlineData("__TRANSFER_ERROR__", 1001, false)]
+    [InlineData("__TRANSFER_ERROR__", 1000, true)]
+    public async Task DiscardRestOfReplyAsync_WithNothingToAsk_TakesNoMarkerInsideTheListedSize(
+        string marker, int listedSize, bool ends)
     {
-        // Nothing to ask, so the marker counts. The end of the file cannot come before the listed
-        // size, however long the board pauses after it. The board's own read error can.
+        // However long the board pauses after it.
         var board = new SdBoardDouble();
         var receiver = new SdCardFileReceiver(board, zeroLengthReadMeansClosed: false);
         board.SendFileBytes(1000);
         await Assert.ThrowsAsync<SdCardTransferStalledException>(
-            () => receiver.ReceiveAsync(new MemoryStream(), FileName, listedFileSizeBytes: 9000).WaitAsync(SdBoardDouble.Bound));
+            () => receiver.ReceiveAsync(new MemoryStream(), FileName, listedFileSizeBytes: listedSize).WaitAsync(SdBoardDouble.Bound));
         board.SendFileText(marker);
 
         Assert.Equal(ends, await receiver.DiscardRestOfReplyAsync(null, null, SdBoardDouble.Bound, () => true)

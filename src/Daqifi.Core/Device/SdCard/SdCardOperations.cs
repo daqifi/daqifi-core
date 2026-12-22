@@ -3991,7 +3991,7 @@ internal sealed class SdCardOperations
                         // The transfer is over for us and not for the device. What it still sends
                         // is read here, before the reader is back on the stream and before the bus
                         // is put back, which the device refuses until it has sent it all (#1215).
-                        catch (Exception ex) when (LeavesRestOfFileOnLink(ex, receiver, silenceIsExplained: readsOpenFailure))
+                        catch (Exception ex) when (LeavesRestOfFileOnLink(ex, receiver, readsOpenFailure, _host.IsUsbConnection))
                         {
                             await EndTransferAsync(receiver, ex, ct).ConfigureAwait(false);
                             throw;
@@ -4034,13 +4034,18 @@ internal sealed class SdCardOperations
     /// <param name="silenceIsExplained">
     /// Whether the caller first asks the device why a reply never began.
     /// </param>
+    /// <param name="canAsk">
+    /// Whether the device can be asked if it is done. Where it cannot, the receiver's own finding that
+    /// the device reported a read error stands.
+    /// </param>
     private static bool LeavesRestOfFileOnLink(
-        Exception failure, SdCardFileReceiver receiver, bool silenceIsExplained) => failure switch
+        Exception failure, SdCardFileReceiver receiver, bool silenceIsExplained, bool canAsk) => failure switch
     {
         SdCardTransferStalledException { Reason: SdCardTransferStallReason.TransportClosed } => false,
         SdCardTransferStalledException { Reason: SdCardTransferStallReason.NoDataReceived, BytesReceived: 0 }
             => !silenceIsExplained,
         SdCardNotPresentException or SdCardEmptyTransferException => false,
+        SdCardTransferErrorException => canAsk,
         _ => !receiver.IsTransportReadFailure(failure),
     };
 

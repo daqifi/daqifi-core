@@ -324,7 +324,6 @@ internal sealed class SdCardFileReceiver
     /// Where the device can be asked, only its answer does: it switches the card off, which it
     /// refuses while it is sending a file. Where it cannot, the terminal marker does, when it is the
     /// last thing that arrived and is not inside the listed size, because a file can hold that text.
-    /// The one of a read error comes before that size, as the file stopped there.
     /// </para>
     /// </remarks>
     /// <param name="stopSending">
@@ -403,8 +402,7 @@ internal sealed class SdCardFileReceiver
 
                 if (state == CardState.Off
                     || (state == CardState.QuestionUnknown && endsWithMarker)
-                    || (switchCardOffAndAsk == null && endsWithMarker
-                        && (!(_replyBytes < _listedSize) || TailEndsWith(TransferErrorMarker))))
+                    || (switchCardOffAndAsk == null && endsWithMarker && !MarkerIsInsideListedSize()))
                 {
                     return true;
                 }
@@ -516,13 +514,21 @@ internal sealed class SdCardFileReceiver
     /// Whether a terminal marker is the last thing that arrived, but for a line ending. One with
     /// anything else behind it was content of the file.
     /// </summary>
-    private bool TailEndsWithMarker()
+    private bool TailEndsWithMarker() =>
+        TailWithoutLineEnding.EndsWith(EndOfFileMarker) || TailWithoutLineEnding.EndsWith(TransferErrorMarker);
+
+    /// <summary>
+    /// Whether the marker that arrived last starts before the listed size, and so can be content of
+    /// the file.
+    /// </summary>
+    private bool MarkerIsInsideListedSize()
     {
-        return TailEndsWith(EndOfFileMarker) || TailEndsWith(TransferErrorMarker);
+        var tail = TailWithoutLineEnding;
+        var marker = tail.EndsWith(EndOfFileMarker) ? EndOfFileMarker : TransferErrorMarker;
+        return _replyBytes - (_tailLength - tail.Length) - marker.Length < _listedSize;
     }
 
-    private bool TailEndsWith(ReadOnlySpan<byte> marker) =>
-        _tail.AsSpan(0, _tailLength).TrimEnd("\r\n"u8).EndsWith(marker);
+    private ReadOnlySpan<byte> TailWithoutLineEnding => _tail.AsSpan(0, _tailLength).TrimEnd("\r\n"u8);
 
     /// <summary>
     /// Default read buffer size, in bytes.
