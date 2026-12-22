@@ -282,9 +282,8 @@ internal sealed class StreamingSessionController
     /// <summary>
     /// Set while the device may be busy with its card for all Core knows, which is until it has
     /// answered that SD logging is off: from the beginning of a connection, because an earlier
-    /// session can have left a file on its way, and after a download that did not complete. Every
-    /// other SD operation has the device's answer before it ends. Each doubt is an object of its
-    /// own, so that an answer ends the one it was asked for and not one that came up since.
+    /// session can have left a file on its way. Each doubt is an object of its own, so that an
+    /// answer ends the one it was asked for and not one of a connection that came up since.
     /// </summary>
     private object? _sdCardDoubt = new();
 

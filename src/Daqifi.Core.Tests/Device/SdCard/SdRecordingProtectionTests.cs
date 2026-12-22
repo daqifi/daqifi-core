@@ -576,6 +576,62 @@ public class SdRecordingProtectionTests
         Assert.True(IsStart(board.Commands[^1]), string.Join(" | ", board.Commands));
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(true, 50)]
+    [InlineData(true, 1000)]
+    public async Task StartStreaming_AfterACancelAndADisconnectAtOnce_KeepsTheRecording(bool async, int delayMs)
+    {
+        // The disconnect can come before the download has stopped the board, which then keeps SD on.
+        var board = new SdBoardDouble { Firmware = "3.9.1", ListedSize = 7_500_000 };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        await CancelDownloadAsync(board, device);
+        await Task.Delay(delayMs);
+        if (async)
+        {
+            await device.DisconnectAsync().WaitAsync(SdBoardDouble.Bound);
+        }
+        else
+        {
+            device.Disconnect();
+        }
+
+        if (board.IsSendingFile)
+        {
+            board.EndFile(withMarker: false);
+        }
+
+        device.Connect();
+        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
+        device.StartStreaming();
+        await board.Received("SYSTem:StartStreamData");
+
+        Assert.Equal(SdBoardDouble.Recording, board.Card);
+        Assert.True(device.IsStreaming);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadSdCardFileAsync_FailsAfterItPausedALiveStream_StartsTheStreamAgain(bool diskIsFull)
+    {
+        var board = new SdBoardDouble { Firmware = "3.9.1" };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
+        var download = device.DownloadSdCardFileAsync(FileName, diskIsFull ? new FullDiskStream() : new MemoryStream());
+        await board.Received("SYSTem:STORage:SD:GET");
+        board.SendFileBytes(50);
+
+        var failure = await Assert.ThrowsAnyAsync<Exception>(() => download.WaitAsync(SdBoardDouble.Bound));
+
+        Assert.IsType(diskIsFull ? typeof(IOException) : typeof(SdCardTransferStalledException), failure);
+        await board.Received("SYSTem:StartStreamData", times: 2);
+        Assert.True(device.IsStreaming);
+        Assert.True(board.IsStreaming);
+        Assert.Equal(SdBoardDouble.Recording, board.Card);
+    }
+
     private static bool IsStart(string command) => command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal);
 
     private static async Task CancelDownloadAsync(SdBoardDouble board, SdBoardDevice device)
