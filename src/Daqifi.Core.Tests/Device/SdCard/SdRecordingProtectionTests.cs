@@ -155,6 +155,25 @@ public class SdRecordingProtectionTests
     }
 
     [Fact]
+    public async Task StartSdCardLoggingAsync_WhenTheBoardRefusesTheFileName_KeepsTheLastRecording()
+    {
+        var board = new SdBoardDouble { FindsCard = false };
+        using var device = await board.ConnectInitializedDeviceAsync();
+
+        await Assert.ThrowsAsync<SdCardLogStartRefusedException>(
+            () => device.StartSdCardLoggingAsync("new.bin").WaitAsync(SdBoardDouble.Bound));
+
+        Assert.Equal(SdBoardDouble.Recording, board.Card);
+        Assert.DoesNotContain(board.Commands, command => command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal));
+        await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
+        Assert.False(board.SdEnabled);
+        Assert.False(board.IsStreaming);
+        Assert.False(device.IsLoggingToSdCard);
+        Assert.Equal(StreamInterface.Usb, board.Interface);
+        Assert.Equal(0, board.QueuedErrors);
+    }
+
+    [Fact]
     public async Task StartSdCardLoggingAsync_StillWritesTheCard()
     {
         var board = new SdBoardDouble();

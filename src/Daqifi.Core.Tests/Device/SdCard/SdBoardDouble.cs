@@ -41,6 +41,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 
     public string Card { get; set; } = Recording;
     public bool SdEnabled { get; set; }
+
+    /// <summary>
+    /// Whether the board finds its card when it is given a file name. A card with a bad contact is
+    /// gone one moment and back the next, so a start can still write to it.
+    /// </summary>
+    public bool FindsCard { get; set; } = true;
     public bool LanEnabled { get; private set; } = true;
     public bool IsStreaming { get; set; }
     public StreamInterface Interface { get; set; } = StreamInterface.Usb;
@@ -255,6 +261,11 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         else if (command.StartsWith("SYSTem:STReam:INTerface ", StringComparison.Ordinal))
         {
             Interface = (StreamInterface)int.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        else if (command.StartsWith("SYSTem:STORage:SD:FILE ", StringComparison.Ordinal) && !FindsCard)
+        {
+            // The name is not taken; the one before it stays.
+            _errors.Enqueue("-200,\"Execution error\"");
         }
         else if (command.StartsWith("SYSTem:STORage:SD:GET", StringComparison.Ordinal))
         {

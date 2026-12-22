@@ -1382,7 +1382,7 @@ public partial class SdCardOperationsCollaboratorTests
     public async Task StartSequence_HasTheNumberOfSpacedCommandsTheCancellationTheoryCovers()
     {
         // Keeps the theory above honest: if a command is added to the sequence, the theory must
-        // gain a case for cancelling after it. The two drains around the sequence are not sends.
+        // gain a case for cancelling after it. The three drains, one of them ahead of the start, are not sends.
         var host = HostWithChannels();
         var ops = new SdCardOperations(host);
 
@@ -1390,7 +1390,7 @@ public partial class SdCardOperationsCollaboratorTests
 
         var calls = host.Calls;
         Assert.Equal(SpacedStartCommands + 1, calls.Count(c => c.StartsWith("send:", StringComparison.Ordinal)));
-        Assert.Equal(SpacedStartCommands + 3, calls.Count);
+        Assert.Equal(SpacedStartCommands + 4, calls.Count);
     }
 
     [Theory]
