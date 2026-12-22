@@ -324,6 +324,7 @@ internal sealed class SdCardFileReceiver
     /// Where the device can be asked, only its answer does: it switches the card off, which it
     /// refuses while it is sending a file. Where it cannot, the terminal marker does, when it is the
     /// last thing that arrived and is not inside the listed size, because a file can hold that text.
+    /// The one of a read error comes before that size, as the file stopped there.
     /// </para>
     /// </remarks>
     /// <param name="stopSending">
@@ -402,7 +403,8 @@ internal sealed class SdCardFileReceiver
 
                 if (state == CardState.Off
                     || (state == CardState.QuestionUnknown && endsWithMarker)
-                    || (switchCardOffAndAsk == null && endsWithMarker && !(_replyBytes < _listedSize)))
+                    || (switchCardOffAndAsk == null && endsWithMarker
+                        && (!(_replyBytes < _listedSize) || TailEndsWith(TransferErrorMarker))))
                 {
                     return true;
                 }
@@ -516,9 +518,11 @@ internal sealed class SdCardFileReceiver
     /// </summary>
     private bool TailEndsWithMarker()
     {
-        var tail = _tail.AsSpan(0, _tailLength).TrimEnd("\r\n"u8);
-        return tail.EndsWith(EndOfFileMarker) || tail.EndsWith(TransferErrorMarker);
+        return TailEndsWith(EndOfFileMarker) || TailEndsWith(TransferErrorMarker);
     }
+
+    private bool TailEndsWith(ReadOnlySpan<byte> marker) =>
+        _tail.AsSpan(0, _tailLength).TrimEnd("\r\n"u8).EndsWith(marker);
 
     /// <summary>
     /// Default read buffer size, in bytes.
