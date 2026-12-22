@@ -2,7 +2,6 @@ using Daqifi.Core.Channel;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -206,8 +205,14 @@ public class SdCardAbandonedReplyTests
         // Whether it says that it is still busy, or says nothing.
         var board = new SdBoardDouble { AnswersSdState = answers };
         using var device = await board.ConnectInitializedDeviceAsync();
-        var errors = new ConcurrentQueue<string>();
-        device.ErrorOccurred += (_, e) => errors.Enqueue(e.Error.Message);
+        var reported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        device.ErrorOccurred += (_, e) =>
+        {
+            if (e.Error.Message.Contains("Connect the device again", StringComparison.Ordinal))
+            {
+                reported.TrySetResult();
+            }
+        };
         using var cancel = new CancellationTokenSource();
         var download = device.DownloadSdCardFileAsync(FileName, new MemoryStream(), null, cancel.Token);
         await board.Received("SYSTem:STORage:SD:GET");
@@ -221,7 +226,52 @@ public class SdCardAbandonedReplyTests
 
         Assert.Equal(DeviceState.Lost, device.State);
         Assert.False(board.IsConnected);
-        Assert.Contains(errors, message => message.Contains("Connect the device again", StringComparison.Ordinal));
+        await reported.Task.WaitAsync(SdBoardDouble.Bound);
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_WhenTheErrorHandlerConnectsAgain_LeavesThatConnectionOpen()
+    {
+        var board = new SdBoardDouble();
+        using var device = await board.ConnectInitializedDeviceAsync();
+        var connectedAgain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        device.ErrorOccurred += (_, e) =>
+        {
+            if (e.Error.Message.Contains("Connect the device again", StringComparison.Ordinal))
+            {
+                device.Disconnect();
+                device.Connect();
+                connectedAgain.SetResult();
+            }
+        };
+        using var cancel = new CancellationTokenSource();
+        var download = device.DownloadSdCardFileAsync(FileName, new MemoryStream(), null, cancel.Token);
+        await board.Received("SYSTem:STORage:SD:GET");
+        board.SendFileBytes(1000);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download.WaitAsync(SdBoardDouble.Bound));
+
+        await connectedAgain.Task.WaitAsync(SdBoardDouble.Bound);
+        await Task.Delay(500);
+
+        Assert.True(board.IsConnected);
+        Assert.True(device.IsConnected);
+    }
+
+    [Fact]
+    public async Task DiscardRestOfReplyAsync_WhenTheMarkerComesBeforeTheListedSize_IsNeverSure()
+    {
+        // Nothing to ask, so the marker counts, but this one is inside the file. However long the
+        // board pauses after it, the rest can still come.
+        var board = new SdBoardDouble();
+        var receiver = new SdCardFileReceiver(board, zeroLengthReadMeansClosed: false);
+        board.SendFileBytes(1000);
+        await Assert.ThrowsAsync<SdCardTransferStalledException>(
+            () => receiver.ReceiveAsync(new MemoryStream(), FileName, listedFileSizeBytes: 9000).WaitAsync(SdBoardDouble.Bound));
+        board.SendFileText("__END_OF_FILE__");
+
+        Assert.False(await receiver.DiscardRestOfReplyAsync(null, null, SdBoardDouble.Bound, () => true)
+            .WaitAsync(SdBoardDouble.Bound));
     }
 
     [Fact]

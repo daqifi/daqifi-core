@@ -2368,13 +2368,19 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     async Task ISdCardOperationHost.CloseUnusableLinkAsync(string reason)
     {
-        RaiseDeviceError(DeviceErrorSource.MessageConsumer, new IOException(reason));
-
-        // The transport reports this as it does a drop, which ends the session, makes the device Lost
-        // and starts an automatic reconnect if there is one.
-        if (Transport is { } transport)
+        try
         {
-            await transport.DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+            // The transport reports this as it does a drop, which ends the session, makes the device
+            // Lost and starts an automatic reconnect if there is one.
+            if (Transport is { } transport)
+            {
+                await transport.DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            // After the close: a handler can connect again, and that connection must stay.
+            RaiseDeviceError(DeviceErrorSource.MessageConsumer, new IOException(reason));
         }
     }
 

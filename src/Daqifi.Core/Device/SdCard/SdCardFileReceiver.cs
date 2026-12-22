@@ -409,8 +409,7 @@ internal sealed class SdCardFileReceiver
 
                 if (Stopwatch.GetElapsedTime(lastFileByteAt) >= DiscardUnconfirmedLimit)
                 {
-                    // A file that ended short of its listed size, on a link that cannot be asked.
-                    return switchCardOffAndAsk == null && endsWithMarker;
+                    return false;
                 }
 
                 if (state == CardState.Busy && stopSending != null)
