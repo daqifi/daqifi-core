@@ -4295,6 +4295,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // the entries belong to the session actually driving the device.
             if (!preserveActiveStream)
             {
+                await OnInitializationStreamStoppedAsync(cancellationToken).ConfigureAwait(false);
                 await DrainErrorQueueAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
             }
 
@@ -4541,17 +4542,16 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     }
 
     /// <summary>
-    /// Sends any command that has to follow the stop <see cref="InitializeAsync"/> begins with. The
-    /// base implementation sends nothing.
+    /// Does what has to follow the stop <see cref="InitializeAsync"/> begins with, once the frames of
+    /// the stopped stream have ended. The base implementation does nothing.
     /// </summary>
     /// <remarks>
     /// Runs before the error queue is emptied, so a command the device may refuse belongs here and
     /// not in <see cref="OnSendingInitializationCommands"/>: a refusal cannot fail the connect. Like
-    /// that one, it is not called for an observing initialization, and may only <see cref="Send{T}"/>.
+    /// that one, it is not called for an observing initialization.
     /// </remarks>
-    private protected virtual void OnInitializationStopSent()
-    {
-    }
+    private protected virtual Task OnInitializationStreamStoppedAsync(CancellationToken cancellationToken) =>
+        Task.CompletedTask;
 
     /// <summary>
     /// Runs the capability-document read during initialization, absorbing any failure.
@@ -4744,7 +4744,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         var reader = _messageConsumer is StreamMessageConsumer<WireMessage> { IsRunning: true } running ? running : null;
         var stopSentAt = clock.GetTimestamp();
         Send(ScpiMessageProducer.StopStreaming);
-        OnInitializationStopSent();
 
         // Where the reader's count of reads stood when the window last ran out, and the frame it
         // ran out after. Null while the window is still running.

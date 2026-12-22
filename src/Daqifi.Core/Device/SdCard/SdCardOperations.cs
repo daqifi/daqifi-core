@@ -3588,7 +3588,22 @@ internal sealed class SdCardOperations
 
         try
         {
-            await RunWithHardDeadlineAsync(
+            // Unless the file arrived to its end.
+            var completed = false;
+            try
+            {
+                await RunTransferAsync().ConfigureAwait(false);
+                completed = true;
+            }
+            finally
+            {
+                if (!completed && busSwitched)
+                {
+                    _host.NoteSdCardMayBeBusy();
+                }
+            }
+
+            Task RunTransferAsync() => RunWithHardDeadlineAsync(
                 // One operation from echo-off to the end of the capture on both paths, so no other
                 // caller's command (an echo-on among them) lands in between (#1083). Abandonable,
                 // so a disconnect after the worker is given up on does not wait for it (#1097).
@@ -3601,7 +3616,7 @@ internal sealed class SdCardOperations
                 () => received.Bytes,
                 connection,
                 cancellationToken,
-                onWorkerAbandoned: () => workerAbandoned = true).ConfigureAwait(false);
+                onWorkerAbandoned: () => workerAbandoned = true);
 
             // The v3.9.0+ download. All of it runs in one exclusive block, so no other caller's
             // command lands between the GET and the reads of the error queue around it: a query

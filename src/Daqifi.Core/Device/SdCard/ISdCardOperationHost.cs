@@ -36,6 +36,14 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     /// </remarks>
     bool IsUsbConnection { get; }
 
+    /// <summary>
+    /// Says that the device may still be sending a file, so that it may refuse to switch SD logging
+    /// off ahead of a live stream.
+    /// </summary>
+    void NoteSdCardMayBeBusy()
+    {
+    }
+
     /// <inheritdoc cref="DaqifiStreamingDevice.IsLoggingToSdCard"/>
     /// <remarks>
     /// Read from the device's one session value, so it cannot disagree with

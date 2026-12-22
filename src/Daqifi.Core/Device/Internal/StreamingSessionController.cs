@@ -5,6 +5,7 @@ using Daqifi.Core.Channel;
 using Daqifi.Core.Device.Capabilities;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Producers;
+using Daqifi.Core.Device.SdCard;
 using static Daqifi.Core.Internal.DiagnosticGuard;
 
 namespace Daqifi.Core.Device.Internal;
@@ -263,8 +264,9 @@ internal sealed class StreamingSessionController
     /// each time.
     /// </para>
     /// <para>
-    /// It needs no answer. The firmware refuses it only while the card is busy, and then it refuses
-    /// a start that would write the card for the same reason. Not sent over WiFi, where a stream
+    /// The firmware refuses it while the card is busy. It then refuses a start that would write the
+    /// card too, unless the card gets free between the two, so nothing is sent while that is
+    /// possible (<see cref="SdCardDoubt"/>). Not sent over WiFi, where a stream
     /// never goes to the card. Not sent after the caller selected the card too
     /// (<see cref="Daqifi.Core.Communication.StreamInterface.All"/>), because the firmware would take that back.
     /// </para>
@@ -275,6 +277,44 @@ internal sealed class StreamingSessionController
         {
             _host.SendNow(ScpiMessageProducer.DisableStorageSd);
         }
+    }
+
+    /// <summary>
+    /// Set while the device may be busy with its card for all Core knows, which is until it has
+    /// answered that SD logging is off: from the beginning of a connection, because an earlier
+    /// session can have left a file on its way, and after a download that did not complete. Every
+    /// other SD operation has the device's answer before it ends. Each doubt is an object of its
+    /// own, so that an answer ends the one it was asked for and not one that came up since.
+    /// </summary>
+    private object? _sdCardDoubt = new();
+
+    /// <summary>
+    /// What stands in the way of a live stream to USB only, or <c>null</c> when nothing does.
+    /// </summary>
+    internal object? SdCardDoubt =>
+        _host.IsUsbConnection && !_cardSelectedForLiveStream ? Volatile.Read(ref _sdCardDoubt) : null;
+
+    /// <summary>The device may be busy with its card from here on.</summary>
+    internal void BeginSdCardDoubt() => Volatile.Write(ref _sdCardDoubt, new object());
+
+    /// <summary>The device has answered that SD logging is off.</summary>
+    /// <param name="doubt">The <see cref="SdCardDoubt"/> it was asked because of.</param>
+    internal void EndSdCardDoubt(object doubt) => Interlocked.CompareExchange(ref _sdCardDoubt, null, doubt);
+
+    /// <summary>Refuses a live start that could be written over the last recording.</summary>
+    private void ThrowIfSdCardInDoubt(bool startWasHeldBack)
+    {
+        if (SdCardDoubt == null)
+        {
+            return;
+        }
+
+        var refusal = new SdCardBusyException(
+            "The stream was not started, because the device could write it over the last recording on its SD card: "
+            + "the card may still be busy, and Core does not know that SD logging is off. Core asks the device now. "
+            + "Start again, or call StartStreamingAsync, which waits for the answer.");
+        _host.ReportSdCardInDoubt(refusal, startWasHeldBack);
+        throw refusal;
     }
 
     /// <summary>What a start or a stop changes besides the session, once it has gone out.</summary>
@@ -465,11 +505,15 @@ internal sealed class StreamingSessionController
     /// </remarks>
     internal void EndSessionOnConnectionEnd()
     {
-        // The interface the next connection finds is not known to be what was selected on this one.
+        // What the next connection finds is not known to be what this one left.
         _cardSelectedForLiveStream = false;
+        BeginSdCardDoubt();
 
-        TryChange(state => state.Settled(new StreamingSession(StreamingSessionKind.None)));
+        EndSession();
     }
+
+    private void EndSession() =>
+        TryChange(state => state.Settled(new StreamingSession(StreamingSessionKind.None)));
 
     private int _streamingFrequency;
 
@@ -1135,6 +1179,8 @@ internal sealed class StreamingSessionController
 
         public void GoOut(Action send)
         {
+            ThrowIfSdCardInDoubt(startWasHeldBack: false);
+
             if (typed is not { DecoderBegun: true })
             {
                 BeginDecoder(before.OnDevice);
@@ -1164,6 +1210,8 @@ internal sealed class StreamingSessionController
                         + "another operation: the session has changed since it was sent.");
                     return;
                 }
+
+                ThrowIfSdCardInDoubt(startWasHeldBack: true);
 
                 var state = Volatile.Read(ref controller._state);
 
@@ -1212,13 +1260,24 @@ internal sealed class StreamingSessionController
                 : null);
         }
 
+        /// <summary>A raw start sends what it was given and no more.</summary>
+        private bool IsTypedLiveStart => typed != null && session.Kind == StreamingSessionKind.LiveStream;
+
+        private void ThrowIfSdCardInDoubt(bool startWasHeldBack)
+        {
+            if (IsTypedLiveStart)
+            {
+                controller.ThrowIfSdCardInDoubt(startWasHeldBack);
+            }
+        }
+
         /// <summary>
-        /// Part of a typed live start, so that nothing comes between the two and neither goes out
-        /// without the other. A raw start sends what it was given and no more.
+        /// Part of the start, so that nothing comes between the two and neither goes out without the
+        /// other.
         /// </summary>
         private void SwitchSdLoggingOff()
         {
-            if (typed != null && session.Kind == StreamingSessionKind.LiveStream)
+            if (IsTypedLiveStart)
             {
                 controller.SwitchSdLoggingOffForLiveStream();
             }
@@ -1270,7 +1329,7 @@ internal sealed class StreamingSessionController
     /// duration.
     /// </para>
     /// </remarks>
-    internal Task<bool> RestoreSessionSnapshotAsync(
+    internal async Task<bool> RestoreSessionSnapshotAsync(
         ReconnectOptions options,
         CancellationToken cancellationToken)
     {
@@ -1279,12 +1338,12 @@ internal sealed class StreamingSessionController
         // The session ended with the connection (EndSessionOnConnectionEnd), so nothing is
         // recorded as running here and the StartStreaming() below is not a silent no-op. This
         // repeats it for a caller that reaches this method without a state change.
-        EndSessionOnConnectionEnd();
+        EndSession();
 
         var snapshot = _sessionSnapshot;
         if (snapshot == null)
         {
-            return Task.FromResult(false);
+            return false;
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -1311,10 +1370,12 @@ internal sealed class StreamingSessionController
 
         if (resumeStreaming)
         {
+            // An initialization that observes has not done it.
+            await _host.SwitchSdLoggingOffBeforeStartAsync(cancellationToken).ConfigureAwait(false);
             StartStreaming();
         }
 
-        return Task.FromResult(resumeStreaming);
+        return resumeStreaming;
     }
 
     #endregion

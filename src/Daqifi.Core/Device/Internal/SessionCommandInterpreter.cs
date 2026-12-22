@@ -213,6 +213,12 @@ internal static class SessionCommandInterpreter
             return InterpretStreamInterface(trimmed.AsSpan(ScpiMessageProducer.SetStreamInterfaceCommand.Length));
         }
 
+        // With the card, the firmware takes away an interface that includes it: it goes to USB.
+        if (string.Equals(trimmed, ScpiMessageProducer.DisableStorageSd.Data, StringComparison.OrdinalIgnoreCase))
+        {
+            return SessionCommandEffect.SelectStreamInterface(streamsToSdCard: false);
+        }
+
         return SessionCommandEffect.None;
     }
 

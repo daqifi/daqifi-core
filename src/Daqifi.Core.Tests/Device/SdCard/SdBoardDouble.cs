@@ -45,6 +45,9 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// <summary>Whether the board answers when it is asked for its SD state.</summary>
     public bool AnswersSdState { get; set; } = true;
 
+    /// <summary>Whether the file ends right after the next refusal, ahead of the next command.</summary>
+    public bool EndsFileAfterRefusal { get; set; }
+
     /// <summary>How many commands the board has refused because it was sending a file.</summary>
     public int Refusals { get; private set; }
 
@@ -152,6 +155,11 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
                 || command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal)))
         {
             Refusals++;
+            if (EndsFileAfterRefusal)
+            {
+                EndFile();
+            }
+
             return;
         }
 
@@ -243,6 +251,19 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         => cancellationToken.IsCancellationRequested
             ? Task.FromCanceled<int>(cancellationToken)
             : Task.Run(() => Read(buffer, offset, count), CancellationToken.None);
+
+    /// <summary>A device on this board, connected and initialized. Forgets the commands of that.</summary>
+    public async Task<SdBoardDevice> ConnectInitializedDeviceAsync()
+    {
+        var device = ConnectDevice();
+        await device.InitializeAsync().WaitAsync(Bound);
+        lock (_gate)
+        {
+            _commands.Clear();
+        }
+
+        return device;
+    }
 
     /// <summary>A device on this board, connected but not initialized.</summary>
     public SdBoardDevice ConnectDevice()

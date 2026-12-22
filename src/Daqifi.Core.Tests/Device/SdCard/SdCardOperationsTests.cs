@@ -714,6 +714,7 @@ public partial class SdCardOperationsTests
         // Only an SD log is left alone. A live stream is started again, as it always was.
         var device = new InitializingSdCardDevice("TestDevice");
         device.Connect();
+        await device.InitializeAsync(TimeSpan.FromSeconds(10));
         device.StartStreaming();
 
         device.CaptureSessionAtTheDrop();
@@ -4080,6 +4081,13 @@ public partial class SdCardOperationsTests
 
                 // Execute the setup action so we can capture the SCPI commands
                 setupAction();
+
+                // The question whether the card is off is not an SD exchange.
+                if (SentMessages.Count > sentBefore
+                    && SentMessages[^1].Data == ScpiMessageProducer.GetStorageSdEnabled.Data)
+                {
+                    return new[] { "0" };
+                }
 
                 // The error-queue read ahead of each SD exchange (#1145) pops the queue and is not
                 // counted as an SD exchange.

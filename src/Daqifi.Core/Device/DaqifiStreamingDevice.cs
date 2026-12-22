@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging;
 using Daqifi.Core.Device.Network;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Firmware;
+using Daqifi.Core.Internal;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -476,28 +477,124 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     /// <summary>
+    /// How long a connect waits for a card that is busy to be switched off. It then goes on; a live
+    /// stream is refused until the card is off.
+    /// </summary>
+    private static readonly TimeSpan SdLoggingOffConnectLimit = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>How long a start waits for the same.</summary>
+    private static readonly TimeSpan SdLoggingOffStartLimit = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long to wait before a busy card is asked again.</summary>
+    private static readonly TimeSpan SdLoggingOffRetryDelay = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
     /// Switches SD logging off on a USB connect, so the board does not keep the state of a session
     /// that ended during an SD recording or an SD download.
     /// </summary>
     /// <remarks>
-    /// <para>
     /// With SD logging on, the next live stream is written over the last recording; see
-    /// <see cref="StreamingSessionController"/>, which also switches it off ahead of each live
-    /// stream, for the case that this one is refused.
-    /// </para>
-    /// <para>
-    /// A board that records to its card with no computer loses nothing more by this. The stop just
-    /// before it has ended the recording already, and the firmware closes the file before it reads
-    /// the next command. Should the card still be busy, the firmware refuses this one.
-    /// </para>
+    /// <see cref="StreamingSessionController"/>. A board that records to its card with no computer
+    /// loses nothing more by this: the stop before it has ended the recording already.
     /// </remarks>
-    private protected override void OnInitializationStopSent()
+    private protected override Task OnInitializationStreamStoppedAsync(CancellationToken cancellationToken) =>
+        SwitchSdLoggingOffAndConfirmAsync(SdLoggingOffConnectLimit, cancellationToken);
+
+    /// <summary>
+    /// Switches SD logging off and asks the device whether it is, again and again while it is not,
+    /// unless that is known already. Not for a device that is streaming.
+    /// </summary>
+    /// <remarks>
+    /// The firmware refuses to switch the card off while it sends a file, and the only thing that
+    /// says so where Core can act on it is the state it reports afterwards. Firmware that does not
+    /// know the question (before 3.5.0) is taken at its word that it knows no such state.
+    /// </remarks>
+    /// <param name="limit">How long to go on asking.</param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <returns>Whether the device was asked and refused at least once, and so queued an error.</returns>
+    private async Task<bool> SwitchSdLoggingOffAndConfirmAsync(TimeSpan limit, CancellationToken cancellationToken)
     {
-        if (IsUsbConnection)
+        var refused = false;
+        var startedAt = Clock.GetTimestamp();
+        while (_session.SdCardDoubt is { } doubt)
         {
-            Send(ScpiMessageProducer.DisableStorageSd);
+            var lines = await ExecuteTextCommandAsync(
+                () =>
+                {
+                    Send(ScpiMessageProducer.DisableStorageSd);
+                    Send(ScpiMessageProducer.GetStorageSdEnabled);
+                },
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            var answer = lines.LastOrDefault(line => line.Trim() is "0" or "1")?.Trim();
+            var unknownToDevice = answer == null && lines.Any(line =>
+                ScpiResponseClassifier.TryExtractErrorCode(line, out var code) && code == UndefinedHeaderErrorCode);
+            if (answer == "0" || unknownToDevice)
+            {
+                _session.EndSdCardDoubt(doubt);
+                return refused || unknownToDevice;
+            }
+
+            refused = true;
+            if (Clock.GetElapsedTime(startedAt) >= limit)
+            {
+                break;
+            }
+
+            await Task.Delay(SdLoggingOffRetryDelay, Clock, cancellationToken).ConfigureAwait(false);
         }
+
+        return refused;
     }
+
+    /// <summary>The SCPI error of a command the firmware does not have.</summary>
+    private const int UndefinedHeaderErrorCode = -113;
+
+    /// <summary>
+    /// Does <see cref="SwitchSdLoggingOffAndConfirmAsync"/> ahead of a start, and leaves the error
+    /// queue without the refusals, which the start would otherwise be blamed for. One operation, so
+    /// that a start another caller sends meanwhile goes out once the answer is there.
+    /// </summary>
+    private Task SwitchSdLoggingOffBeforeStartAsync(CancellationToken cancellationToken) =>
+        _session.SdCardDoubt == null
+            ? Task.CompletedTask
+            : RunExclusiveAsync(
+                async token =>
+                {
+                    if (await SwitchSdLoggingOffAndConfirmAsync(SdLoggingOffStartLimit, token).ConfigureAwait(false))
+                    {
+                        await DrainErrorQueueAsync(cancellationToken: token).ConfigureAwait(false);
+                    }
+                },
+                cancellationToken);
+
+    void IStreamingSessionHost.ReportSdCardInDoubt(Exception refusal, bool startWasHeldBack)
+    {
+        if (startWasHeldBack)
+        {
+            // Nobody is waiting for that start any more.
+            RaiseDeviceError(DeviceErrorSource.Unknown, refusal);
+        }
+
+        // So that the next start finds it settled. A synchronous start cannot ask the device. Not as
+        // part of the operation a held-back start is replayed from, which is about to end.
+        _ = CallerContextFree.Run(async () =>
+        {
+            try
+            {
+                await SwitchSdLoggingOffBeforeStartAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                SafeTrace(() => $"[{nameof(StartStreaming)}] Could not switch SD logging off: {ex.Message}");
+            }
+        });
+    }
+
+    Task IStreamingSessionHost.SwitchSdLoggingOffBeforeStartAsync(CancellationToken cancellationToken) =>
+        SwitchSdLoggingOffBeforeStartAsync(cancellationToken);
+
+    void ISdCardOperationHost.NoteSdCardMayBeBusy() => _session.BeginSdCardDoubt();
 
     /// <summary>
     /// Starts streaming data from the device at the configured frequency, lowered first to what
@@ -514,7 +611,16 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// USB and to the card, select <see cref="StreamInterface.All"/> before this call; then nothing
     /// is switched off.
     /// </para>
+    /// <para>
+    /// The device refuses that while the card is busy. After a download that did not complete, and
+    /// on a USB connection that <see cref="DaqifiDevice.InitializeAsync"/> has not set up, it is not
+    /// known whether it is. This overload then throws <see cref="SdCardBusyException"/>, and Core
+    /// asks the device; <see cref="StartStreamingAsync"/> asks first and then starts.
+    /// </para>
     /// </remarks>
+    /// <exception cref="SdCardBusyException">
+    /// Thrown over USB when it is not known that SD logging is off. Nothing was started.
+    /// </exception>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="Daqifi.Core.Communication.Consumers.ConsumerThreadNotExitedException">
     /// Thrown when an earlier SD file download left the device's message reader stopped and it
@@ -562,9 +668,18 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// Thrown when the device's message reader is stopped and cannot start again; see
     /// <see cref="StartStreaming"/>.
     /// </exception>
+    /// <exception cref="SdCardBusyException">
+    /// Thrown over USB when the device would not switch SD logging off within five seconds, because
+    /// its card is busy. Nothing was started.
+    /// </exception>
     public async Task StartStreamingAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (!IsStreaming)
+        {
+            await SwitchSdLoggingOffBeforeStartAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         await RefreshSampleRateCapAsync(cancellationToken).ConfigureAwait(false);
 
@@ -599,7 +714,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // start never reached the device goes out in place of either (issue #975).
         if (session.StartNotSent is { } notSent)
         {
-            if (notSent is not (ConsumerThreadNotExitedException or DeviceNotConnectedException))
+            if (notSent is not (ConsumerThreadNotExitedException or DeviceNotConnectedException or SdCardBusyException))
             {
                 throw DeviceCommandFailedException.NotSent(
                     ScpiMessageProducer.StartStreaming(SampleRateHz).Data.Trim(), notSent);
