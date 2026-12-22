@@ -1,5 +1,6 @@
 using Daqifi.Core.Communication.Producers;
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -226,7 +227,14 @@ internal sealed class SdCardFileReceiver
     /// <c>ReadTimeout</c>, which the serial driver itself applies, so short ones are repeated here
     /// until bytes arrive. The raw capture that owns the stream puts its read timeout back.
     /// </remarks>
-    private Task<int> ReadSourceAsync(byte[] buffer, CancellationToken cancellationToken)
+    private async Task<int> ReadSourceAsync(byte[] buffer, CancellationToken cancellationToken)
+    {
+        var bytesRead = await ReadSourceOnceAsync(buffer, cancellationToken).ConfigureAwait(false);
+        KeepTail(buffer.AsSpan(0, bytesRead));
+        return bytesRead;
+    }
+
+    private Task<int> ReadSourceOnceAsync(byte[] buffer, CancellationToken cancellationToken)
     {
         if (!_asyncReadsIgnoreCancellation)
         {
@@ -259,6 +267,156 @@ internal sealed class SdCardFileReceiver
                 }
             },
             CancellationToken.None);
+    }
+
+    /// <summary>
+    /// The last bytes that were read from the source, whatever became of them: a marker, and the line
+    /// ending the device may put behind it.
+    /// </summary>
+    private readonly byte[] _tail = new byte[MaxMarkerLength + 6];
+
+    private int _tailLength;
+
+    private void KeepTail(ReadOnlySpan<byte> read)
+    {
+        if (read.Length > _tail.Length)
+        {
+            read = read[^_tail.Length..];
+        }
+
+        var kept = Math.Min(_tailLength, _tail.Length - read.Length);
+        _tail.AsSpan(_tailLength - kept, kept).CopyTo(_tail);
+        read.CopyTo(_tail.AsSpan(kept));
+        _tailLength = kept + read.Length;
+    }
+
+    /// <summary>How long the link must be quiet before it is looked at whether the reply has ended.</summary>
+    internal static readonly TimeSpan DiscardQuietWindow = EndOfFileConfirmationWindow;
+
+    /// <summary>
+    /// How long the link may be quiet with no proof that the reply has ended, before the device is
+    /// taken to be stuck part-way through it.
+    /// </summary>
+    internal static readonly TimeSpan DiscardUnconfirmedLimit = TimeSpan.FromSeconds(10);
+
+    /// <summary>How long to wait after a read that returned at once with nothing.</summary>
+    private static readonly TimeSpan DiscardEmptyReadDelay = TimeSpan.FromMilliseconds(10);
+
+    /// <summary>The most that can be the answer to a question, and not the file.</summary>
+    private const int MaxStateAnswerBytes = 64;
+
+    /// <summary>
+    /// Reads what the device still sends for a transfer that was given up, and throws it away.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The firmware has no command that ends an <c>SD:GET</c>. It sends the file to its end, and
+    /// whoever reads the link next takes the bytes for its own reply or for live samples (issue
+    /// #1215). A quiet link does not say that the end has come, because the device can pause.
+    /// </para>
+    /// <para>
+    /// Two things do. The terminal marker is the last thing that arrived; or, for a reply that has
+    /// none, the device answers that it has switched the card off, which it refuses while it is
+    /// sending a file.
+    /// </para>
+    /// </remarks>
+    /// <param name="switchCardOffAndAsk">
+    /// Sends <c>SD:ENAble 0</c> and <c>SD:ENAble?</c>, or <c>null</c> where only the marker counts.
+    /// </param>
+    /// <param name="limit">The longest this may take while the device keeps sending.</param>
+    /// <param name="isStillConnected">Asked before each read; <c>false</c> ends it.</param>
+    /// <returns>
+    /// <c>false</c> when it is not known that the reply has ended, so nothing may read this link.
+    /// </returns>
+    internal async Task<bool> DiscardRestOfReplyAsync(
+        Action? switchCardOffAndAsk, TimeSpan limit, Func<bool> isStillConnected)
+    {
+        var buffer = new byte[_bufferSize];
+        var startedAt = Stopwatch.GetTimestamp();
+        var lastFileByteAt = startedAt;
+        var bytesSinceAsked = -1L;
+
+        try
+        {
+            while (isStillConnected() && Stopwatch.GetElapsedTime(startedAt) < limit)
+            {
+                var bytesRead = await ReadUntilQuietAsync(buffer).ConfigureAwait(false);
+                if (bytesRead > 0)
+                {
+                    if (bytesSinceAsked < 0 || (bytesSinceAsked += bytesRead) > MaxStateAnswerBytes)
+                    {
+                        bytesSinceAsked = -1;
+                        lastFileByteAt = Stopwatch.GetTimestamp();
+                    }
+
+                    continue;
+                }
+
+                if (TailHasTerminalMarker() || (bytesSinceAsked > 0 && TailIsCardOffAnswer()))
+                {
+                    return true;
+                }
+
+                if (bytesRead == 0
+                    || Stopwatch.GetElapsedTime(lastFileByteAt) >= DiscardUnconfirmedLimit)
+                {
+                    return false;
+                }
+
+                if (switchCardOffAndAsk is not null)
+                {
+                    bytesSinceAsked = 0;
+                    switchCardOffAndAsk();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException
+            or InvalidOperationException or OperationCanceledException)
+        {
+            // The link failed.
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Waits for the next bytes, for at most <see cref="DiscardQuietWindow"/>.
+    /// </summary>
+    /// <returns>The bytes read, 0 when the link is closed, or -1 when nothing came in the window.</returns>
+    private async Task<int> ReadUntilQuietAsync(byte[] buffer)
+    {
+        using var quiet = new CancellationTokenSource(DiscardQuietWindow);
+        try
+        {
+            while (true)
+            {
+                var bytesRead = await ReadSourceAsync(buffer, quiet.Token).ConfigureAwait(false);
+                if (bytesRead > 0 || _zeroLengthReadMeansClosed)
+                {
+                    return bytesRead;
+                }
+
+                // The port's own read timeout ran out, which can be shorter than the window.
+                await Task.Delay(DiscardEmptyReadDelay, quiet.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (quiet.IsCancellationRequested)
+        {
+            return -1;
+        }
+    }
+
+    private bool TailHasTerminalMarker()
+    {
+        var tail = _tail.AsSpan(0, _tailLength);
+        return tail.IndexOf(EndOfFileMarker) >= 0 || tail.IndexOf(TransferErrorMarker) >= 0;
+    }
+
+    /// <summary>Whether the last line that arrived is the <c>0</c> of a card that is switched off.</summary>
+    private bool TailIsCardOffAnswer()
+    {
+        var lines = Encoding.ASCII.GetString(_tail, 0, _tailLength).TrimEnd();
+        return lines.Length > 0 && lines[^1] == '0' && (lines.Length == 1 || lines[^2] is '\r' or '\n');
     }
 
     /// <summary>
@@ -458,6 +616,9 @@ internal sealed class SdCardFileReceiver
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken, timeoutCts.Token);
         var token = linkedCts.Token;
+
+        // The marker of an earlier attempt says nothing about the reply to this one.
+        _tailLength = 0;
 
         var buffer = new byte[_bufferSize];
         long totalBytesReceived = 0;

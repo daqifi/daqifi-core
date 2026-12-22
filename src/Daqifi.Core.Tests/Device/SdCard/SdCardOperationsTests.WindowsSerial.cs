@@ -168,6 +168,10 @@ public partial class SdCardOperationsTests
                 _stream.Deliver(Encoding.ASCII.GetBytes(FileReply));
                 FileRequested.TrySetResult();
             }
+            else if (command.Contains(ScpiMessageProducer.GetStorageSdEnabled.Data, StringComparison.Ordinal))
+            {
+                _stream.Deliver("0\r\n"u8.ToArray());
+            }
             else if (command.Contains(ScpiMessageProducer.GetDeviceInfo.Data, StringComparison.Ordinal))
             {
                 _stream.Deliver("REPLY-ONE\r\nREPLY-TWO\r\n"u8.ToArray());

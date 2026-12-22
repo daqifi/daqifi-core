@@ -232,6 +232,9 @@ public static class ScpiMessageProducer
     /// </remarks>
     public static IOutboundMessage<string> DisableStorageSd { get; } = new ScpiMessage("SYSTem:STORage:SD:ENAble 0");
 
+    /// <summary>Asks whether the SD card is enabled: <c>1</c> or <c>0</c>. Firmware 3.5.0 and later.</summary>
+    internal static IOutboundMessage<string> GetStorageSdEnabled { get; } = new ScpiMessage("SYSTem:STORage:SD:ENAble?");
+
     /// <summary>
     /// Creates a query message to get the list of files on the SD card.
     /// </summary>

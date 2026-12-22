@@ -160,6 +160,13 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
         CancellationToken cancellationToken = default,
         Action? beforeEachQuery = null);
 
+    /// <summary>
+    /// Closes the link of a device that may still be sending a file nobody wants, so that the device
+    /// is <see cref="DeviceState.Lost"/> and nothing takes those bytes for a reply or for samples.
+    /// </summary>
+    /// <param name="reason">What the device's <c>ErrorOccurred</c> reports.</param>
+    Task CloseUnusableLinkAsync(string reason) => Task.CompletedTask;
+
     /// <inheritdoc cref="DaqifiDevice.RunAbandonableExclusiveAsync"/>
     /// <remarks>
     /// The SD download runs its transfer through this, and cancels the signal when it abandons a

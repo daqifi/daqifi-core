@@ -2366,6 +2366,18 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         Action? beforeEachQuery)
         => DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout, cancellationToken, beforeEachQuery);
 
+    async Task ISdCardOperationHost.CloseUnusableLinkAsync(string reason)
+    {
+        RaiseDeviceError(DeviceErrorSource.MessageConsumer, new IOException(reason));
+
+        // The transport reports this as it does a drop, which ends the session, makes the device Lost
+        // and starts an automatic reconnect if there is one.
+        if (Transport is { } transport)
+        {
+            await transport.DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
     Task ISdCardOperationHost.RunAbandonableExclusiveAsync(
         Func<CancellationToken, Task> operation,
         CancellationToken abandonedSignal,
