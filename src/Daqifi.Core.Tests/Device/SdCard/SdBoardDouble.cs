@@ -42,6 +42,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 
     public string Card { get; set; } = Recording;
     public bool SdEnabled { get; set; }
+
+    /// <summary>
+    /// Whether the board finds its card when it is given a file name. A card with a bad contact is
+    /// gone one moment and back the next, so a start can still write to it.
+    /// </summary>
+    public bool FindsCard { get; set; } = true;
     public bool LanEnabled { get; private set; } = true;
     public bool IsStreaming { get; set; }
     public StreamInterface Interface { get; set; } = StreamInterface.Usb;
@@ -257,6 +263,11 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         {
             Interface = (StreamInterface)int.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
         }
+        else if (command.StartsWith("SYSTem:STORage:SD:FILE ", StringComparison.Ordinal) && !FindsCard)
+        {
+            // The name is not taken; the one before it stays.
+            _errors.Enqueue("-200,\"Execution error\"");
+        }
         else if (command.StartsWith("SYSTem:STORage:SD:GET", StringComparison.Ordinal))
         {
             _sendingFile = true;
@@ -428,6 +439,22 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 /// <summary>A device on an <see cref="SdBoardDouble"/>.</summary>
 internal sealed class SdBoardDevice(SdBoardDouble board) : DaqifiStreamingDevice("Board", board)
 {
+    /// <summary>What a command that is refused does before its caller hears of it.</summary>
+    public Action? OnRefusal { get; set; }
+
+    public override void Send<T>(IOutboundMessage<T> message)
+    {
+        try
+        {
+            base.Send(message);
+        }
+        catch
+        {
+            OnRefusal?.Invoke();
+            throw;
+        }
+    }
+
     internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
 
     internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)

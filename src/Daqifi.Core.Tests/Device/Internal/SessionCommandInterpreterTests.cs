@@ -166,4 +166,25 @@ public class SessionCommandInterpreterTests
 
         Assert.Equal(SessionCommandEffectKind.None, effect.Kind);
     }
+
+    [Theory]
+    [InlineData("SYSTem:STReam:INTerface 0", false)]
+    [InlineData("SYSTem:STReam:INTerface 1", false)]
+    [InlineData("SYSTem:STReam:INTerface 2", true)]
+    [InlineData("system:stream:interface 3", true)]
+    public void AStreamInterface_SaysWhetherItIncludesTheSdCard(string command, bool expected)
+    {
+        var effect = SessionCommandInterpreter.Interpret(command, MaximumSampleRateHz);
+
+        Assert.Equal(SessionCommandEffectKind.SelectStreamInterface, effect.Kind);
+        Assert.Equal(expected, effect.StreamsToSdCard);
+    }
+
+    [Fact]
+    public void AStreamInterfaceQuery_ChangesNothing()
+    {
+        var effect = SessionCommandInterpreter.Interpret("SYSTem:STReam:INTerface?", MaximumSampleRateHz);
+
+        Assert.Equal(SessionCommandEffectKind.None, effect.Kind);
+    }
 }

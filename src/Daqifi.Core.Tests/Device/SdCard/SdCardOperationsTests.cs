@@ -281,7 +281,7 @@ public partial class SdCardOperationsTests
         await device.StartSdCardLoggingAsync("mylog.bin");
 
         // Assert
-        // The error queue is read before the sequence and again after it (#1086). This device
+        // The error queue is read before the sequence, before the start and after it. This device
         // has described no channels, so there is no digital port enable to send (#1100).
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
         Assert.Equal(
@@ -293,6 +293,7 @@ public partial class SdCardOperationsTests
                 "SYSTem:STReam:INTerface 2",
                 "SYSTem:STORage:SD:FILE \"mylog.bin\"",
                 "SYSTem:STReam:FORmat 0",
+                "SYSTem:ERRor?",
                 "SYSTem:StartStreamData 100",
                 "SYSTem:ERRor?",
             },
@@ -324,7 +325,7 @@ public partial class SdCardOperationsTests
         Assert.Contains("SYSTem:StopStreamData", device.SentMessages.Select(m => m.Data));
 
         // The first query after the start waits out the device's own wait for the card.
-        Assert.Equal(TimeSpan.FromSeconds(15), device.ErrorQueryResponseTimeouts[1]);
+        Assert.Equal(TimeSpan.FromSeconds(15), device.ErrorQueryResponseTimeouts[2]);
     }
 
     [Fact]
@@ -714,6 +715,7 @@ public partial class SdCardOperationsTests
         // Only an SD log is left alone. A live stream is started again, as it always was.
         var device = new InitializingSdCardDevice("TestDevice");
         device.Connect();
+        await device.InitializeAsync(TimeSpan.FromSeconds(10));
         device.StartStreaming();
 
         device.CaptureSessionAtTheDrop();
@@ -830,7 +832,7 @@ public partial class SdCardOperationsTests
         await device.StartSdCardLoggingAsync("mylog.json", format: SdCardLogFormat.Json);
 
         // Assert
-        // The error queue is read before the sequence and again after it (#1086). This device
+        // The error queue is read before the sequence, before the start and after it. This device
         // has described no channels, so there is no digital port enable to send (#1100).
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
         Assert.Equal(
@@ -842,6 +844,7 @@ public partial class SdCardOperationsTests
                 "SYSTem:STReam:INTerface 2",
                 "SYSTem:STORage:SD:FILE \"mylog.json\"",
                 "SYSTem:STReam:FORmat 1",
+                "SYSTem:ERRor?",
                 "SYSTem:StartStreamData 100",
                 "SYSTem:ERRor?",
             },
@@ -859,7 +862,7 @@ public partial class SdCardOperationsTests
         await device.StartSdCardLoggingAsync("mylog.csv", format: SdCardLogFormat.Csv);
 
         // Assert
-        // The error queue is read before the sequence and again after it (#1086). This device
+        // The error queue is read before the sequence, before the start and after it. This device
         // has described no channels, so there is no digital port enable to send (#1100).
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
         Assert.Equal(
@@ -871,6 +874,7 @@ public partial class SdCardOperationsTests
                 "SYSTem:STReam:INTerface 2",
                 "SYSTem:STORage:SD:FILE \"mylog.csv\"",
                 "SYSTem:STReam:FORmat 2",
+                "SYSTem:ERRor?",
                 "SYSTem:StartStreamData 100",
                 "SYSTem:ERRor?",
             },
@@ -4080,6 +4084,13 @@ public partial class SdCardOperationsTests
 
                 // Execute the setup action so we can capture the SCPI commands
                 setupAction();
+
+                // The question whether the card is off is not an SD exchange.
+                if (SentMessages.Count > sentBefore
+                    && SentMessages[^1].Data == ScpiMessageProducer.GetStorageSdEnabled.Data)
+                {
+                    return new[] { "0" };
+                }
 
                 // The error-queue read ahead of each SD exchange (#1145) pops the queue and is not
                 // counted as an SD exchange.

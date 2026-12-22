@@ -12,7 +12,8 @@ namespace Daqifi.Core.Device.SdCard;
 /// <para>
 /// The device does not answer the commands that start a log, so a refusal used to go unseen and
 /// the start reported success while the card recorded nothing (issue #1086). Core now reads the
-/// device's error queue once the start has gone out, and any entry there fails the start. Core
+/// device's error queue ahead of the start, which is then not sent, and once the start has gone
+/// out; any entry there fails the start. Core
 /// then sends the same commands a stop sends, so the device is left as it was before the start
 /// and <see cref="DaqifiStreamingDevice.IsLoggingToSdCard"/> stays <c>false</c>.
 /// </para>
@@ -25,7 +26,7 @@ namespace Daqifi.Core.Device.SdCard;
 /// </para>
 /// <para>
 /// <see cref="DaqifiDeviceException.RawDeviceResponse"/> holds every entry read from the queue
-/// after the start, oldest first, and <see cref="SdCardOperationException.LastScpiError"/> the
+/// ahead of the start or after it, oldest first, and <see cref="SdCardOperationException.LastScpiError"/> the
 /// newest of them. Core empties the queue before the start (stopping a live stream first), so
 /// they come from the start. Only when the device twice failed to answer that first read can an
 /// entry left from an earlier command be among them; the start is refused all the same, since a
@@ -43,7 +44,7 @@ public class SdCardLogStartRefusedException : SdCardOperationException
     /// Initializes a new instance of the <see cref="SdCardLogStartRefusedException"/> class.
     /// </summary>
     /// <param name="fileName">The name of the log file the start asked for.</param>
-    /// <param name="queuedErrors">The error-queue entries read after the start, oldest first.</param>
+    /// <param name="queuedErrors">The error-queue entries read ahead of the start or after it, oldest first.</param>
     public SdCardLogStartRefusedException(string fileName, IReadOnlyList<string> queuedErrors)
         : base(
             string.Empty,

@@ -4295,6 +4295,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // the entries belong to the session actually driving the device.
             if (!preserveActiveStream)
             {
+                await OnInitializationStreamStoppedAsync(cancellationToken).ConfigureAwait(false);
                 await DrainErrorQueueAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
             }
 
@@ -4539,6 +4540,18 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private protected virtual void OnSendingInitializationCommands()
     {
     }
+
+    /// <summary>
+    /// Does what has to follow the stop <see cref="InitializeAsync"/> begins with, once the frames of
+    /// the stopped stream have ended. The base implementation does nothing.
+    /// </summary>
+    /// <remarks>
+    /// Runs before the error queue is emptied, so a command the device may refuse belongs here and
+    /// not in <see cref="OnSendingInitializationCommands"/>: a refusal cannot fail the connect. Like
+    /// that one, it is not called for an observing initialization.
+    /// </remarks>
+    private protected virtual Task OnInitializationStreamStoppedAsync(CancellationToken cancellationToken) =>
+        Task.CompletedTask;
 
     /// <summary>
     /// Runs the capability-document read during initialization, absorbing any failure.

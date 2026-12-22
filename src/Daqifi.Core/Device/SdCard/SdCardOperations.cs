@@ -2376,6 +2376,7 @@ internal sealed class SdCardOperations
             await _host.LowerInheritedStreamingFrequencyAsync(cancellationToken).ConfigureAwait(false);
 
             var startCommand = ScpiMessageProducer.StartStreaming(_host.SampleRateHz).Data;
+            await ConfirmLogSetupAsync(logFileName, startCommand, cancellationToken).ConfigureAwait(false);
             _host.StartSdCardLogStream(_host.SampleRateHz);
 
             // Read once the start is recorded: from here a channel change is refused, so this is
@@ -2452,6 +2453,29 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
+    /// Reads the error queue before an SD log start is sent and throws, with no start sent, unless
+    /// the device took every command that sets the log up.
+    /// </summary>
+    /// <remarks>
+    /// A device that refuses the file name keeps the name of the last log, and the start then
+    /// empties that file. Seen on firmware 3.9.1, which had reported "No SD card detected". As after
+    /// the start, only the first read can confirm.
+    /// </remarks>
+    /// <exception cref="SdCardLogStartRefusedException">The device queued an error.</exception>
+    /// <exception cref="DeviceCommandFailedException">The first read did not reach "No error", and a second read found no error.</exception>
+    private async Task ConfirmLogSetupAsync(string logFileName, string startCommand, CancellationToken cancellationToken)
+    {
+        if (!await ReadsNoRefusalAsync(logFileName, null, cancellationToken).ConfigureAwait(false))
+        {
+            throw DeviceCommandFailedException.NotSent(
+                startCommand,
+                new TimeoutException(
+                    "The device did not confirm the file name and the settings of the SD log, so the log " +
+                    "was not started: it could have been written over the last one. Check the connection and retry."));
+        }
+    }
+
+    /// <summary>
     /// Reads the error queue after an SD log start and throws unless it confirms the start: its
     /// first read reached "No error" with nothing queued (issue #1086).
     /// </summary>
@@ -2472,7 +2496,20 @@ internal sealed class SdCardOperations
     /// <exception cref="DeviceCommandFailedException">The first read did not reach "No error", and a second read found no error.</exception>
     private async Task ConfirmLogStartAsync(string logFileName, string startCommand, CancellationToken cancellationToken)
     {
-        if (await ReadErrorQueueAsync(SdLogStartErrorReplyTimeout, cancellationToken).ConfigureAwait(false) is { } first)
+        if (!await ReadsNoRefusalAsync(logFileName, SdLogStartErrorReplyTimeout, cancellationToken).ConfigureAwait(false))
+        {
+            throw DeviceCommandFailedException.Unconfirmed(startCommand, null);
+        }
+    }
+
+    /// <summary>
+    /// Reads the error queue, and once more when the first read does not reach "No error".
+    /// </summary>
+    /// <returns>Whether the first read reached "No error" with nothing queued.</returns>
+    /// <exception cref="SdCardLogStartRefusedException">A read found an error.</exception>
+    private async Task<bool> ReadsNoRefusalAsync(string logFileName, TimeSpan? firstReplyTimeout, CancellationToken cancellationToken)
+    {
+        if (await ReadErrorQueueAsync(firstReplyTimeout, cancellationToken).ConfigureAwait(false) is { } first)
         {
             if (first.Entries.Count > 0)
             {
@@ -2481,17 +2518,17 @@ internal sealed class SdCardOperations
 
             if (first.ReachedEmpty)
             {
-                return;
+                return true;
             }
         }
 
-        if (await ReadErrorQueueAsync(SdLogStartErrorReplyTimeout, cancellationToken).ConfigureAwait(false)
+        if (await ReadErrorQueueAsync(firstReplyTimeout, cancellationToken).ConfigureAwait(false)
             is { Entries.Count: > 0 } retry)
         {
             throw new SdCardLogStartRefusedException(logFileName, retry.Entries);
         }
 
-        throw DeviceCommandFailedException.Unconfirmed(startCommand, null);
+        return false;
     }
 
     /// <summary>

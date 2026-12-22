@@ -125,7 +125,7 @@ public partial class SdCardOperationsCollaboratorTests
 
         await ops.StartSdCardLoggingAsync("data.bin");
 
-        Assert.Equal(new TimeSpan?[] { null, TimeSpan.FromSeconds(15) }, host.DrainFirstResponseTimeouts);
+        Assert.Equal(new TimeSpan?[] { null, null, TimeSpan.FromSeconds(15) }, host.DrainFirstResponseTimeouts);
     }
 
     [Fact]
@@ -159,7 +159,7 @@ public partial class SdCardOperationsCollaboratorTests
         // off the queue; the reply is lost. The second read finds the queue empty, which proves
         // nothing about the first, so the start is not reported as a recording.
         var host = HostThatRefusesTheStart();
-        host.DrainsThatEmptyTheQueueAndLoseTheReply.Add(2);
+        host.DrainsThatEmptyTheQueueAndLoseTheReply.Add(3);
         var ops = new SdCardOperations(host);
 
         var unconfirmed = await Assert.ThrowsAsync<DeviceCommandFailedException>(
@@ -167,7 +167,7 @@ public partial class SdCardOperationsCollaboratorTests
 
         Assert.IsNotType<SdCardLogStartRefusedException>(unconfirmed);
         Assert.Equal(StartAt100Hz, unconfirmed.Command);
-        Assert.Equal(3, host.DrainCaps.Count);
+        Assert.Equal(4, host.DrainCaps.Count);
         Assert.Equal(StopSequence, host.Calls.Skip(host.Calls.Count - StopSequence.Length));
         Assert.False(host.IsLoggingToSdCard);
     }
@@ -199,16 +199,42 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
+    public async Task StartSdCardLoggingAsync_DeviceTakesTheRefusalOfTheFileNameButItsReplyIsLost_SendsNoStart()
+    {
+        // The device still holds the name of the last log, and the start would empty that file. The
+        // second read finds the queue empty, which proves nothing about the first.
+        var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
+        host.AfterSend = data =>
+        {
+            if (data.StartsWith("SYSTem:STORage:SD:FILE", StringComparison.Ordinal))
+            {
+                host.QueuedErrors.Add(ExecutionError);
+            }
+        };
+        host.DrainsThatEmptyTheQueueAndLoseTheReply.Add(2);
+        var ops = new SdCardOperations(host);
+
+        var notSent = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => ops.StartSdCardLoggingAsync("data.bin"));
+
+        Assert.IsNotType<SdCardLogStartRefusedException>(notSent);
+        Assert.Equal(StartAt100Hz, notSent.Command);
+        Assert.DoesNotContain("send:" + StartAt100Hz, host.Calls);
+        Assert.Equal(StopSequence, host.Calls.Skip(host.Calls.Count - StopSequence.Length));
+        Assert.False(host.IsLoggingToSdCard);
+    }
+
+    [Fact]
     public async Task StartSdCardLoggingAsync_ReadAfterTheStartGetsNoReplyTwice_FailsUnconfirmed()
     {
         var host = new FakeHost { IsUsbConnection = true, TimeProvider = new NoWaitTimeProvider() };
-        host.DrainsThatStopEarly.Add(2);
         host.DrainsThatStopEarly.Add(3);
+        host.DrainsThatStopEarly.Add(4);
         var ops = new SdCardOperations(host);
 
         await Assert.ThrowsAsync<DeviceCommandFailedException>(() => ops.StartSdCardLoggingAsync("data.bin"));
 
-        Assert.Equal(3, host.DrainCaps.Count);
+        Assert.Equal(4, host.DrainCaps.Count);
         Assert.False(host.IsLoggingToSdCard);
     }
 
@@ -218,14 +244,14 @@ public partial class SdCardOperationsCollaboratorTests
         // The read is asked again when its reply goes missing, and the second read finds the
         // refusal the first one missed.
         var host = HostThatRefusesTheStart();
-        host.DrainsThatStopEarly.Add(2);
+        host.DrainsThatStopEarly.Add(3);
         var ops = new SdCardOperations(host);
 
         var refused = await Assert.ThrowsAsync<SdCardLogStartRefusedException>(
             () => ops.StartSdCardLoggingAsync("data.bin"));
 
         Assert.Equal(new[] { ExecutionError }, refused.RawDeviceResponse);
-        Assert.Equal(new TimeSpan?[] { null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15) }, host.DrainFirstResponseTimeouts);
+        Assert.Equal(new TimeSpan?[] { null, null, TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(15) }, host.DrainFirstResponseTimeouts);
         Assert.False(host.IsLoggingToSdCard);
     }
 
