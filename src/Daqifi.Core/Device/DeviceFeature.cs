@@ -138,5 +138,15 @@ public enum DeviceFeature
     /// introduced by firmware <c>#1217</c>/<c>#1228</c> and first released in <b>v3.9.0</b>;
     /// requires SD hardware.
     /// </summary>
-    SdCardCrcProtection = 11
+    SdCardCrcProtection = 11,
+
+    /// <summary>
+    /// Stopping a file the device is sending (<c>SYSTem:STORage:SD:ABORt</c>). Firmware-gated:
+    /// first released in <b>v3.5.0</b>; requires SD hardware.
+    /// </summary>
+    /// <remarks>
+    /// Core sends it over USB when a download ends before the file does, such as on a cancellation.
+    /// Without it the device sends the file to its end, and the next operation waits for that.
+    /// </remarks>
+    SdTransferAbort = 12
 }

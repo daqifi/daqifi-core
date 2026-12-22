@@ -36,6 +36,9 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     /// </remarks>
     bool IsUsbConnection { get; }
 
+    /// <inheritdoc cref="DaqifiStreamingDevice.AsyncReadsIgnoreCancellation"/>
+    bool AsyncReadsIgnoreCancellation { get; }
+
     /// <inheritdoc cref="DaqifiStreamingDevice.IsLoggingToSdCard"/>
     /// <remarks>
     /// Read from the device's one session value, so it cannot disagree with
@@ -156,6 +159,19 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
         TimeSpan? firstResponseTimeout,
         CancellationToken cancellationToken = default,
         Action? beforeEachQuery = null);
+
+    /// <summary>
+    /// Whether the connection is being taken down, by the caller or by the device itself.
+    /// <see cref="IDeviceOperationHost.IsConnected"/> is still <c>true</c> then.
+    /// </summary>
+    bool IsDisconnecting => false;
+
+    /// <summary>
+    /// Closes the link of a device that may still be sending a file nobody wants, so that the device
+    /// is <see cref="DeviceState.Lost"/> and nothing takes those bytes for a reply or for samples.
+    /// </summary>
+    /// <param name="reason">What the device's <c>ErrorOccurred</c> reports.</param>
+    Task CloseUnusableLinkAsync(string reason) => Task.CompletedTask;
 
     /// <inheritdoc cref="DaqifiDevice.RunAbandonableExclusiveAsync"/>
     /// <remarks>
