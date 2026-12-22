@@ -296,10 +296,18 @@ public class SdRecordingProtectionTests
         if (synchronous)
         {
             // It cannot ask the board, so it can be refused, and has the board asked then.
+            var deadline = Environment.TickCount64 + (long)SdBoardDouble.Bound.TotalMilliseconds;
             while (!board.Commands.Any(IsStart))
             {
-                _ = Record.Exception(device.StartStreaming);
-                await Task.Delay(50);
+                Assert.True(Environment.TickCount64 < deadline, $"No start: {string.Join(" | ", board.Commands)}");
+                try
+                {
+                    device.StartStreaming();
+                }
+                catch (SdCardBusyException)
+                {
+                    await Task.Delay(50);
+                }
             }
         }
         else
@@ -312,6 +320,50 @@ public class SdRecordingProtectionTests
         Assert.Equal(SdBoardDouble.Recording, board.Card);
         Assert.False(board.SdEnabled);
         Assert.True(device.IsStreaming);
+    }
+
+    [Theory]
+    [InlineData("idle")]
+    [InlineData("full disk")]
+    [InlineData("cancel")]
+    public async Task StartStreaming_CalledDuringADownloadThatThenFails_KeepsTheRecording(string end)
+    {
+        // The start waits for the download, and goes out in the moment that ends it.
+        var board = new SdBoardDouble { EndsFileAfterRefusal = true };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        using var cancel = new CancellationTokenSource();
+        var options = new SdCardDownloadOptions { IdleTimeout = TimeSpan.FromMilliseconds(750) };
+        var download = device.DownloadSdCardFileAsync(
+            FileName, end == "full disk" ? new FullDiskStream() : new MemoryStream(), null, options, cancel.Token);
+        await board.Received("SYSTem:STORage:SD:GET");
+        device.StartStreaming();
+        Assert.DoesNotContain(board.Commands, IsStart);
+        board.SendFileBytes(1000);
+        await Task.Delay(50);
+        board.SendFileBytes(1000);
+        if (end == "cancel")
+        {
+            cancel.Cancel();
+        }
+
+        await Assert.ThrowsAnyAsync<Exception>(() => download.WaitAsync(SdBoardDouble.Bound));
+        await Task.Delay(1500);
+
+        // Held back, or sent after the board had confirmed that the card is off.
+        Assert.Equal(SdBoardDouble.Recording, board.Card);
+        await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
+        await board.Received("SYSTem:StartStreamData");
+        Assert.Equal(SdBoardDouble.Recording, board.Card);
+        Assert.False(board.SdEnabled);
+    }
+
+    private sealed class FullDiskStream : MemoryStream
+    {
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => throw new IOException("The disk is full.");
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            => throw new IOException("The disk is full.");
     }
 
     [Fact]

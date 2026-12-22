@@ -3588,27 +3588,12 @@ internal sealed class SdCardOperations
 
         try
         {
-            // Unless the file arrived to its end.
-            var completed = false;
-            try
-            {
-                await RunTransferAsync().ConfigureAwait(false);
-                completed = true;
-            }
-            finally
-            {
-                if (!completed && busSwitched)
-                {
-                    _host.NoteSdCardMayBeBusy();
-                }
-            }
-
-            Task RunTransferAsync() => RunWithHardDeadlineAsync(
+            await RunWithHardDeadlineAsync(
                 // One operation from echo-off to the end of the capture on both paths, so no other
                 // caller's command (an echo-on among them) lands in between (#1083). Abandonable,
                 // so a disconnect after the worker is given up on does not wait for it (#1097).
                 (token, abandonedSignal) => _host.RunAbandonableExclusiveAsync(
-                    readsOpenFailure ? DownloadReadingOpenFailureAsync : DownloadAsync,
+                    TransferAsync,
                     abandonedSignal,
                     token),
                 budget,
@@ -3616,7 +3601,40 @@ internal sealed class SdCardOperations
                 () => received.Bytes,
                 connection,
                 cancellationToken,
-                onWorkerAbandoned: () => workerAbandoned = true);
+                onWorkerAbandoned: () =>
+                {
+                    workerAbandoned = true;
+                    NoteCardMayBeBusy();
+                }).ConfigureAwait(false);
+
+            void NoteCardMayBeBusy()
+            {
+                if (busSwitched)
+                {
+                    _host.NoteSdCardMayBeBusy();
+                }
+            }
+
+            // Noted inside the block, because the sends that waited for it go out as it ends, a
+            // stream start among them (Codex review on #1223). And above, for a caller that hears of
+            // its cancellation before that.
+            async Task TransferAsync(CancellationToken token)
+            {
+                var completed = false;
+                try
+                {
+                    await (readsOpenFailure ? DownloadReadingOpenFailureAsync(token) : DownloadAsync(token))
+                        .ConfigureAwait(false);
+                    completed = true;
+                }
+                finally
+                {
+                    if (!completed)
+                    {
+                        NoteCardMayBeBusy();
+                    }
+                }
+            }
 
             // The v3.9.0+ download. All of it runs in one exclusive block, so no other caller's
             // command lands between the GET and the reads of the error queue around it: a query

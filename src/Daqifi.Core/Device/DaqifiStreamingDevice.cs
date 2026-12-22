@@ -511,10 +511,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </remarks>
     /// <param name="limit">How long to go on asking.</param>
     /// <param name="cancellationToken">A cancellation token to observe.</param>
-    /// <returns>Whether the device was asked and refused at least once, and so queued an error.</returns>
-    private async Task<bool> SwitchSdLoggingOffAndConfirmAsync(TimeSpan limit, CancellationToken cancellationToken)
+    private async Task SwitchSdLoggingOffAndConfirmAsync(TimeSpan limit, CancellationToken cancellationToken)
     {
-        var refused = false;
         var startedAt = Clock.GetTimestamp();
         while (_session.SdCardDoubt is { } doubt)
         {
@@ -532,10 +530,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             if (answer == "0" || unknownToDevice)
             {
                 _session.EndSdCardDoubt(doubt);
-                return refused || unknownToDevice;
+                return;
             }
 
-            refused = true;
             if (Clock.GetElapsedTime(startedAt) >= limit)
             {
                 break;
@@ -543,8 +540,6 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
             await Task.Delay(SdLoggingOffRetryDelay, Clock, cancellationToken).ConfigureAwait(false);
         }
-
-        return refused;
     }
 
     /// <summary>The SCPI error of a command the firmware does not have.</summary>
@@ -552,7 +547,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <summary>
     /// Does <see cref="SwitchSdLoggingOffAndConfirmAsync"/> ahead of a start, and leaves the error
-    /// queue without the refusals, which the start would otherwise be blamed for. One operation, so
+    /// queue without the refusals, also of what came before it, which the start would otherwise be
+    /// blamed for. One operation, so
     /// that a start another caller sends meanwhile goes out once the answer is there.
     /// </summary>
     private Task SwitchSdLoggingOffBeforeStartAsync(CancellationToken cancellationToken) =>
@@ -561,10 +557,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             : RunExclusiveAsync(
                 async token =>
                 {
-                    if (await SwitchSdLoggingOffAndConfirmAsync(SdLoggingOffStartLimit, token).ConfigureAwait(false))
-                    {
-                        await DrainErrorQueueAsync(cancellationToken: token).ConfigureAwait(false);
-                    }
+                    await SwitchSdLoggingOffAndConfirmAsync(SdLoggingOffStartLimit, token).ConfigureAwait(false);
+                    await DrainErrorQueueAsync(cancellationToken: token).ConfigureAwait(false);
                 },
                 cancellationToken);
 

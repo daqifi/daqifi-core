@@ -33,7 +33,10 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     private readonly object _gate = new();
     private readonly List<string> _commands = [];
     private readonly Queue<byte> _toHost = new();
+    private readonly Queue<string> _errors = new();
+    private readonly List<string> _commandsInsideAFile = [];
     private bool _sendingFile;
+    private long _abortedAt = -1000;
     private uint _timestamp;
 
     public string Card { get; set; } = Recording;
@@ -47,6 +50,56 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 
     /// <summary>Whether the file ends right after the next refusal, ahead of the next command.</summary>
     public bool EndsFileAfterRefusal { get; set; }
+
+    /// <summary>
+    /// The firmware the device object believes it has after
+    /// <see cref="ConnectInitializedDeviceAsync"/>. From 3.5.0 the board knows <c>SD:ABORt</c>.
+    /// </summary>
+    public string Firmware { get; init; } = "3.4.4";
+
+    /// <summary>How many <c>SD:ABORt</c> commands have no effect, from the next one on.</summary>
+    public int MissedAborts { get; set; }
+
+    /// <summary>The size a listing gives for <c>log.bin</c>.</summary>
+    public int ListedSize { get; init; } = 100;
+
+    /// <summary>
+    /// The commands that came while the board was sending a file, or before the host had read all of
+    /// it, but for those that ask for its end.
+    /// </summary>
+    public IReadOnlyList<string> CommandsInsideAFile
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _commandsInsideAFile.ToList();
+            }
+        }
+    }
+
+    public bool IsSendingFile
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _sendingFile;
+            }
+        }
+    }
+
+    /// <summary>The errors that nobody has read.</summary>
+    public int QueuedErrors
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _errors.Count;
+            }
+        }
+    }
 
     /// <summary>How many commands the board has refused because it was sending a file.</summary>
     public int Refusals { get; private set; }
@@ -85,6 +138,23 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     }
 
     public void SendFileBytes(int count) => Send(new string('x', count));
+
+    public void SendFileText(string text) => Send(text);
+
+    /// <summary>Sends more of the file, unless the board has stopped sending it.</summary>
+    /// <returns>Whether it sent anything.</returns>
+    public bool TrySendFileBytes(int count)
+    {
+        lock (_gate)
+        {
+            if (_sendingFile)
+            {
+                SendFileBytes(count);
+            }
+
+            return _sendingFile;
+        }
+    }
 
     /// <summary>
     /// Sends samples of <paramref name="value"/> on the first analog input. A log file and a live
@@ -150,11 +220,18 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     private void Execute(string command)
     {
         var argument = command.Split(' ').Last();
+        if ((_sendingFile || _toHost.Count > 0)
+            && command is not ("SYSTem:STORage:SD:ENAble 0" or "SYSTem:STORage:SD:ENAble?" or "SYSTem:STORage:SD:ABORt"))
+        {
+            _commandsInsideAFile.Add(command);
+        }
+
         if (_sendingFile
             && (command == "SYSTem:STORage:SD:ENAble 0"
                 || command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal)))
         {
             Refusals++;
+            _errors.Enqueue("-200,\"Execution error\"");
             if (EndsFileAfterRefusal)
             {
                 EndFile();
@@ -197,9 +274,32 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         }
         else if (command == "SYSTem:ERRor?")
         {
-            Send("0,\"No error\"\r\n");
+            Send((_errors.TryDequeue(out var error) ? error : "0,\"No error\"") + "\r\n");
         }
-        else if (command == "SYSTem:STORage:SD:ENAble?" && AnswersSdState)
+        else if (command.StartsWith("CONFigure:CAPabilities", StringComparison.Ordinal) || command == "SYSTem:STReam:START?")
+        {
+            Send("**ERROR: -113, \"Undefined header\"\r\n");
+        }
+        else if (command == "SYSTem:STORage:SD:ABORt")
+        {
+            if (Firmware == "3.4.4")
+            {
+                _errors.Enqueue("-113,\"Undefined header\"");
+            }
+            else if (MissedAborts-- <= 0)
+            {
+                // No marker, when part of the file is out.
+                _sendingFile = false;
+            }
+
+            // As on a real board, a question that follows at once gets no answer.
+            _abortedAt = Environment.TickCount64;
+        }
+        else if (command.StartsWith("SYSTem:STORage:SD:LIS", StringComparison.OrdinalIgnoreCase))
+        {
+            Send($"Daqifi/log.bin {ListedSize}\r\n__END_OF_LIST__ OK\r\n");
+        }
+        else if (command == "SYSTem:STORage:SD:ENAble?" && AnswersSdState && Environment.TickCount64 - _abortedAt > 200)
         {
             Send(SdEnabled ? "1\r\n" : "0\r\n");
         }
@@ -257,9 +357,11 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     {
         var device = ConnectDevice();
         await device.InitializeAsync().WaitAsync(Bound);
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = Firmware });
         lock (_gate)
         {
             _commands.Clear();
+            _commandsInsideAFile.Clear();
         }
 
         return device;
