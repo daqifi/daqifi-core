@@ -1,6 +1,8 @@
 using Daqifi.Core.Communication;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
+using Google.Protobuf;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -38,6 +40,9 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     public bool LanEnabled { get; private set; } = true;
     public bool IsStreaming { get; set; }
     public StreamInterface Interface { get; set; } = StreamInterface.Usb;
+
+    /// <summary>Whether the board answers when it is asked for its SD state.</summary>
+    public bool AnswersSdState { get; set; } = true;
 
     /// <summary>How many commands the board has refused because it was sending a file.</summary>
     public int Refusals { get; private set; }
@@ -77,20 +82,46 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 
     public void SendFileBytes(int count) => Send(new string('x', count));
 
-    public void EndFile()
+    /// <summary>
+    /// Sends samples of <paramref name="value"/> on the first analog input. A log file and a live
+    /// stream hold the same frames.
+    /// </summary>
+    public void SendSamples(int value, int count)
+    {
+        for (var sample = 1; sample <= count; sample++)
+        {
+            var frame = new DaqifiOutMessage { MsgTimeStamp = (uint)sample * 500_000 };
+            frame.AnalogInData.Add(value);
+            Send(frame);
+        }
+    }
+
+    public void EndFile(bool withMarker = true)
     {
         lock (_gate)
         {
             _sendingFile = false;
-            Send("__END_OF_FILE__");
+            if (withMarker)
+            {
+                Send("__END_OF_FILE__");
+            }
         }
     }
 
-    private void Send(string text)
+    private void Send(DaqifiOutMessage message)
+    {
+        using var frame = new MemoryStream();
+        message.WriteDelimitedTo(frame);
+        Send(frame.ToArray());
+    }
+
+    private void Send(string text) => Send(Encoding.ASCII.GetBytes(text));
+
+    private void Send(byte[] bytes)
     {
         lock (_gate)
         {
-            foreach (var value in Encoding.ASCII.GetBytes(text))
+            foreach (var value in bytes)
             {
                 _toHost.Enqueue(value);
             }
@@ -159,7 +190,25 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         {
             Send("0,\"No error\"\r\n");
         }
+        else if (command == "SYSTem:STORage:SD:ENAble?" && AnswersSdState)
+        {
+            Send(SdEnabled ? "1\r\n" : "0\r\n");
+        }
+        else if (command == "SYSTem:SYSInfoPB?")
+        {
+            Send(Status());
+        }
     }
+
+    // A firmware that Core does not ask for a capability document.
+    private static DaqifiOutMessage Status() => new()
+    {
+        DevicePn = "Nq1",
+        DeviceSn = 1234,
+        DeviceFwRev = "3.4.4",
+        AnalogInPortNum = 2,
+        DigitalPortNum = 2,
+    };
 
     public override bool CanTimeout => true;
     public override int ReadTimeout { get; set; } = 50;

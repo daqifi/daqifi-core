@@ -188,9 +188,7 @@ public class SdRecordingProtectionTests
         var board = new SdBoardDouble { SdEnabled = true, IsStreaming = true };
         using var device = board.ConnectDevice();
 
-        // The double does not answer the status request, so the connect fails; only what it sends
-        // first is looked at.
-        _ = await Record.ExceptionAsync(() => device.InitializeAsync(TimeSpan.FromMilliseconds(50)).WaitAsync(SdBoardDouble.Bound));
+        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
 
         Assert.False(board.SdEnabled);
         var commands = board.Commands;
@@ -208,7 +206,7 @@ public class SdRecordingProtectionTests
         var board = new SdBoardDouble { IsUsbConnection = false, SdEnabled = true };
         using var device = board.ConnectDevice();
 
-        _ = await Record.ExceptionAsync(() => device.InitializeAsync(TimeSpan.FromMilliseconds(50)).WaitAsync(SdBoardDouble.Bound));
+        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
 
         Assert.Contains("SYSTem:StopStreamData", board.Commands);
         Assert.DoesNotContain(board.Commands, command => command.Contains(":SD:", StringComparison.Ordinal));
@@ -221,7 +219,7 @@ public class SdRecordingProtectionTests
         using var device = board.ConnectDevice();
         device.PreserveActiveStream = true;
 
-        _ = await Record.ExceptionAsync(() => device.InitializeAsync(TimeSpan.FromMilliseconds(50)).WaitAsync(SdBoardDouble.Bound));
+        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
 
         Assert.True(board.SdEnabled);
         Assert.True(board.IsStreaming);
@@ -243,7 +241,7 @@ public class SdRecordingProtectionTests
 
         board.EndFile();
         device.Connect();
-        _ = await Record.ExceptionAsync(() => device.InitializeAsync(TimeSpan.FromMilliseconds(50)).WaitAsync(SdBoardDouble.Bound));
+        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
 
         Assert.False(board.SdEnabled);
     }
@@ -262,11 +260,10 @@ public class SdRecordingProtectionTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download.WaitAsync(SdBoardDouble.Bound));
         device.Disconnect();
         device.Connect();
-        _ = await Record.ExceptionAsync(() => device.InitializeAsync(TimeSpan.FromMilliseconds(50)).WaitAsync(SdBoardDouble.Bound));
+        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
         Assert.True(board.SdEnabled);
+        Assert.Equal(DeviceState.Ready, device.State);
         board.EndFile();
-        device.Disconnect();
-        device.Connect();
 
         device.StartStreaming();
         await board.Received("SYSTem:StartStreamData");
