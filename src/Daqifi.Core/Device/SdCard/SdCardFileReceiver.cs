@@ -64,12 +64,11 @@ internal sealed class SdCardFileReceiver
     /// when the caller does not specify a window of its own.
     /// </summary>
     /// <remarks>
-    /// Only a network transport actually needs this. On USB serial the port has a per-read
-    /// <c>ReadTimeout</c> and <c>SerialStream.ReadAsync</c> returns 0 bytes when it elapses, so
-    /// silence is noticed within half a second by the zero-length-read path below. A socket has no
-    /// equivalent: <c>NetworkStream.ReadAsync</c> ignores <c>Socket.ReceiveTimeout</c> and simply
-    /// waits, so without this window a device that stopped answering mid-file would keep the
-    /// transfer parked until the caller's whole (30-minute) download budget expired.
+    /// Neither transport reports silence itself. <c>NetworkStream.ReadAsync</c> ignores
+    /// <c>Socket.ReceiveTimeout</c> and <c>SerialStream.ReadAsync</c> ignores <c>ReadTimeout</c>;
+    /// both simply wait, so without this window a device that stopped answering mid-file would keep
+    /// the transfer parked until the caller's whole (30-minute) download budget expired. On Windows
+    /// a serial read ignores the window's token too; see <see cref="ReadSourceAsync"/>.
     /// <para>
     /// The value is well clear of the longest legitimate gap the firmware can produce: its SD
     /// reply writer retries a full TCP buffer for up to ten seconds before it gives up on a chunk.
@@ -175,6 +174,7 @@ internal sealed class SdCardFileReceiver
     private readonly Stream _sourceStream;
     private readonly int _bufferSize;
     private readonly bool _zeroLengthReadMeansClosed;
+    private readonly bool _asyncReadsIgnoreCancellation;
     private readonly TimeSpan? _idleTimeout;
 
     /// <summary>
@@ -206,6 +206,59 @@ internal sealed class SdCardFileReceiver
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// The read timeout of one blocking read in <see cref="ReadSourceAsync"/>, in milliseconds, and
+    /// so how late a cancellation can be noticed there.
+    /// </summary>
+    private const int BlockingReadTimeoutMs = 50;
+
+    /// <summary>
+    /// Reads the source stream once, and always ends when <paramref name="cancellationToken"/> is
+    /// cancelled, with no read left behind on the stream.
+    /// </summary>
+    /// <remarks>
+    /// On Windows, .NET's <c>SerialStream.ReadAsync</c> starts its read with an infinite timeout and
+    /// drops the token. It ends only when the device sends a byte, so a download waited for ever
+    /// after its last byte (issue #1220). Giving up on such a read is no answer: it stays on the
+    /// port and takes the first bytes of the device's next reply. The blocking <c>Read</c> does obey
+    /// <c>ReadTimeout</c>, which the serial driver itself applies, so short ones are repeated here
+    /// until bytes arrive. The raw capture that owns the stream puts its read timeout back.
+    /// </remarks>
+    private Task<int> ReadSourceAsync(byte[] buffer, CancellationToken cancellationToken)
+    {
+        if (!_asyncReadsIgnoreCancellation)
+        {
+            return _sourceStream.ReadAsync(buffer, 0, buffer.Length, cancellationToken);
+        }
+
+        return Task.Run(
+            () =>
+            {
+                _sourceStream.ReadTimeout = BlockingReadTimeoutMs;
+
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+
+                    try
+                    {
+                        return _sourceStream.Read(buffer, 0, buffer.Length);
+                    }
+                    catch (TimeoutException)
+                    {
+                        // Quiet for one read timeout; look at the token and read again.
+                    }
+                    catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        // Closing the port aborts a read in progress, which .NET reports as a
+                        // cancellation. Nobody cancelled this read: the link went away.
+                        throw new IOException("The serial port closed during a read.", ex);
+                    }
+                }
+            },
+            CancellationToken.None);
     }
 
     /// <summary>
@@ -266,6 +319,11 @@ internal sealed class SdCardFileReceiver
     /// to disable the window and rely solely on the overall transfer deadline.
     /// </param>
     /// <param name="bufferSize">Read buffer size in bytes. Defaults to 16384 (16 KB).</param>
+    /// <param name="asyncReadsIgnoreCancellation">
+    /// Whether <paramref name="sourceStream"/> is one whose <c>ReadAsync</c> cannot be cancelled
+    /// once it has started: a serial port on Windows. It is then read with short blocking reads
+    /// instead; see <see cref="ReadSourceAsync"/>.
+    /// </param>
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown when <paramref name="bufferSize"/> is not positive, or when
     /// <paramref name="idleTimeout"/> is neither positive nor
@@ -275,7 +333,8 @@ internal sealed class SdCardFileReceiver
         Stream sourceStream,
         bool zeroLengthReadMeansClosed,
         TimeSpan? idleTimeout = null,
-        int bufferSize = DefaultBufferSize)
+        int bufferSize = DefaultBufferSize,
+        bool asyncReadsIgnoreCancellation = false)
     {
         _sourceStream = sourceStream ?? throw new ArgumentNullException(nameof(sourceStream));
 
@@ -295,6 +354,7 @@ internal sealed class SdCardFileReceiver
 
         _bufferSize = bufferSize;
         _zeroLengthReadMeansClosed = zeroLengthReadMeansClosed;
+        _asyncReadsIgnoreCancellation = asyncReadsIgnoreCancellation;
         _idleTimeout = effectiveIdleTimeout == Timeout.InfiniteTimeSpan
             ? null
             : effectiveIdleTimeout;
@@ -554,8 +614,7 @@ internal sealed class SdCardFileReceiver
 
                 try
                 {
-                    bytesRead = await _sourceStream.ReadAsync(buffer, 0, buffer.Length, idleCts?.Token ?? token)
-                        .ConfigureAwait(false);
+                    bytesRead = await ReadSourceAsync(buffer, idleCts?.Token ?? token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException ex) when (
                     idleCts is { IsCancellationRequested: true }
@@ -564,13 +623,12 @@ internal sealed class SdCardFileReceiver
                 {
                     // Nothing arrived for the whole window while neither the caller nor the overall
                     // deadline had anything to say — the device stopped feeding the transfer. This
-                    // is the only stall signal a socket gives (see DefaultIdleTimeout); on serial
-                    // the zero-length-read path below gets there first and this never fires. An
-                    // expired overall deadline is left to the catch around the whole loop, which
-                    // reports it as the timeout it is. The deadline check is not redundant with
-                    // `token`: the deadline's own source is marked cancelled a moment before its
-                    // cancellation reaches the linked token, and an idle window expiring in that
-                    // moment must still be reported as the deadline.
+                    // is the only stall signal a socket or a serial port gives (see
+                    // DefaultIdleTimeout). An expired overall deadline is left to the catch around
+                    // the whole loop, which reports it as the timeout it is. The deadline check is
+                    // not redundant with `token`: the deadline's own source is marked cancelled a
+                    // moment before its cancellation reaches the linked token, and an idle window
+                    // expiring in that moment must still be reported as the deadline.
                     return await EndWithoutTerminatorAsync(SdCardTransferStallReason.NoDataReceived, idleWindow, ex).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (RecordTransportReadFailure(ex))
@@ -580,12 +638,11 @@ internal sealed class SdCardFileReceiver
                     throw;
                 }
 
-                // A read can complete without ever having observed the token: System.IO.Ports'
-                // SerialStream ignores the CancellationToken once a read is in flight, so a
-                // cancellation requested mid-read is only visible here. Checking it every
-                // iteration is what makes the accepted token actually honored rather than
-                // merely accepted (#399) — including on the zero-byte path below, which would
-                // otherwise report a cancelled transfer as a timeout.
+                // A read can complete with bytes after the token was cancelled, so a cancellation
+                // requested mid-read can be visible only here. Checking it every iteration is what
+                // makes the accepted token actually honored rather than merely accepted (#399) —
+                // including on the zero-byte path below, which would otherwise report a cancelled
+                // transfer as a timeout.
                 token.ThrowIfCancellationRequested();
 
                 if (bytesRead == 0)
@@ -1247,8 +1304,7 @@ internal sealed class SdCardFileReceiver
 
             try
             {
-                bytesRead = await _sourceStream.ReadAsync(buffer, 0, buffer.Length, confirmCts.Token)
-                    .ConfigureAwait(false);
+                bytesRead = await ReadSourceAsync(buffer, confirmCts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {

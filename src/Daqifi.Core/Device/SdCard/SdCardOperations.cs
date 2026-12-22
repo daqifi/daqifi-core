@@ -3751,7 +3751,8 @@ internal sealed class SdCardOperations
                     var receiver = new SdCardFileReceiver(
                         stream,
                         zeroLengthReadMeansClosed: !_host.IsUsbConnection,
-                        idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout);
+                        idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout,
+                        asyncReadsIgnoreCancellation: _host.AsyncReadsIgnoreCancellation);
                     var listedFileSizeBytes = TryGetListedFileSize(fileName, connection);
                     long bytesReceived;
                     var retries = 0;

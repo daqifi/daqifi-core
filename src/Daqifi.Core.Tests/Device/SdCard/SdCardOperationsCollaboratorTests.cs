@@ -3876,6 +3876,7 @@ public partial class SdCardOperationsCollaboratorTests
 
         public bool IsConnected { get; set; } = true;
         public bool IsUsbConnection { get; set; } = true;
+        public bool AsyncReadsIgnoreCancellation => false;
         public int SampleRateHz { get; set; } = 100;
 
         private bool _isStreaming;

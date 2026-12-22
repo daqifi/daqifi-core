@@ -1980,6 +1980,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     internal virtual TimeSpan SdCardTransferIdleTimeout => SdCardFileReceiver.DefaultIdleTimeout;
 
     /// <summary>
+    /// Whether a <c>ReadAsync</c> on the transport's stream cannot be cancelled once it has
+    /// started. True for a serial port on Windows, where it ends only when the device sends a byte
+    /// (issue #1220).
+    /// </summary>
+    /// <remarks>Virtual only as a test seam — no test has a Windows serial port.</remarks>
+    internal virtual bool AsyncReadsIgnoreCancellation =>
+        OperatingSystem.IsWindows() && Transport is SerialStreamTransport;
+
+    /// <summary>
     /// How long to wait after switching the shared SPI bus between the LAN and the SD card, so
     /// the firmware can finish the switch before the next command arrives.
     /// </summary>
@@ -2284,6 +2293,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => CreateFeatureNotSupportedException(feature, rawDeviceResponse);
 
     bool ISdCardOperationHost.IsUsbConnection => IsUsbConnection;
+
+    bool ISdCardOperationHost.AsyncReadsIgnoreCancellation => AsyncReadsIgnoreCancellation;
 
     bool ISdCardOperationHost.IsLoggingToSdCard => IsLoggingToSdCard;
 

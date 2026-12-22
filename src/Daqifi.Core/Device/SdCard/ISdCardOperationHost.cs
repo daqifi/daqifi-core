@@ -36,6 +36,9 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     /// </remarks>
     bool IsUsbConnection { get; }
 
+    /// <inheritdoc cref="DaqifiStreamingDevice.AsyncReadsIgnoreCancellation"/>
+    bool AsyncReadsIgnoreCancellation { get; }
+
     /// <inheritdoc cref="DaqifiStreamingDevice.IsLoggingToSdCard"/>
     /// <remarks>
     /// Read from the device's one session value, so it cannot disagree with
