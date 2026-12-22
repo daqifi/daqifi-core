@@ -557,10 +557,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             : RunExclusiveAsync(
                 async token =>
                 {
-                    if (_session.SdCardDoubt == null)
+                    if (_session.SdCardDoubt == null || _session.IsAcquiringOnDevice)
                     {
-                        // Settled while this waited for its turn, and a stream may run since. The
-                        // question for errors would read its samples as the answer.
+                        // Settled, or an SD log started, while this waited for its turn. No start goes
+                        // out while this holds the device, so what is true here stays true. A question
+                        // would read the samples of a stream as its answer.
                         return;
                     }
 
