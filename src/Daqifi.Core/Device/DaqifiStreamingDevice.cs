@@ -186,13 +186,14 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <para>
     /// Raised on the message-consumer thread, the thread that raises
     /// <see cref="IChannel.SampleReceived"/>, with no lock held. A frame that raises nothing:
-    /// one withheld in full (see <see cref="StreamFrameDiscarded"/>), one whose decode
-    /// failed (see <see cref="DecodeFailureCount"/>), one with no analog or digital payload,
+    /// one withheld in full (see <see cref="StreamFrameDiscarded"/>), one that could not be
+    /// decoded (see <see cref="DecodeFailureCount"/>), one with no analog or digital payload,
     /// any frame that arrives while the device is not streaming, and a frame whose streaming
     /// session ended while it was being delivered: a handler that stops streaming, or stops and
     /// starts again, from inside a callback for that frame gets nothing more of it, its remaining
     /// <see cref="IChannel.SampleReceived"/> included. A frame whose enabled channels
-    /// had no value in it is still raised, with no samples.
+    /// had no value in it is still raised, with no samples, and one on which a
+    /// <see cref="IChannel.SampleReceived"/> handler threw is still raised, with all of them.
     /// </para>
     /// <para>
     /// Each subscriber is called on its own. An exception it throws is caught and traced, and
@@ -269,10 +270,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public long DiscardedStreamFrameCount => _frameDecoder.DiscardedStreamFrameCount;
 
     /// <summary>
-    /// Gets the number of streaming frames whose decode threw and was discarded since the
-    /// current streaming session began.
+    /// Gets the number of streaming frames that went wrong since the current streaming session
+    /// began: the frame could not be decoded, or an <see cref="IChannel.SampleReceived"/> handler
+    /// threw on it.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// A frame counts once, however many handlers threw on it. One that could not be decoded is
+    /// discarded. One on which a handler threw is not: every other subscriber gets all its samples.
+    /// </para>
     /// <para>
     /// Per-frame decoding is deliberately best-effort — a single malformed frame must never tear
     /// down the stream — but that isolation used to be completely silent (issue #378): a decode

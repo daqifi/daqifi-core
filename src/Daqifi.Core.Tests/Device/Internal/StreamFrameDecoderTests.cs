@@ -1631,13 +1631,13 @@ public class StreamFrameDecoderTests
     {
         // Not every sample of a frame whose decode threw was published, so it is not reported.
         var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
-        var channel = host.AddAnalog(0, enabled: true);
-        var thrower = AttachThrowingSubscriber(channel);
+        host.AddAnalog(0, enabled: true);
+        host.DecodeError = new InvalidOperationException("the decode itself failed");
         var decoder = new StreamFrameDecoder(host);
         decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
 
         decoder.ProcessFrame(AnalogFrame(1000, 1f));
-        thrower.Error = null;
+        host.DecodeError = null;
         decoder.ProcessFrame(AnalogFrame(2000, 7f));
 
         Assert.Equal(new[] { "raw", "decode-failure", "raw", "decoded" }, host.Calls);
@@ -2023,7 +2023,14 @@ public class StreamFrameDecoderTests
             OnRaw?.Invoke();
         }
 
-        public bool HasStreamFrameDecodedSubscribers { get; set; }
+        /// <summary>Thrown from the middle of every decode while set.</summary>
+        public Exception? DecodeError { get; set; }
+
+        public bool HasStreamFrameDecodedSubscribers
+        {
+            get => DecodeError is null ? field : throw DecodeError;
+            set;
+        }
 
         public List<StreamFrameDecodedEventArgs> Decoded { get; } = new();
 

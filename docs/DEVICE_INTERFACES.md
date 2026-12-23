@@ -1573,7 +1573,7 @@ device.ErrorOccurred += (_, e) =>
 | Source | What it means |
 |---|---|
 | `MessageConsumer` | A read from the transport stream failed, a frame could not be parsed, or a `MessageReceived` or `ChannelsPopulated` subscriber threw. That frame is still decoded, and the other subscribers still get it |
-| `StreamDecode` | A streaming frame could not be decoded into channel samples. That frame is dropped; the stream continues |
+| `StreamDecode` | A streaming frame could not be decoded into channel samples, and is dropped; or a `SampleReceived` handler threw on one, and every other subscriber still gets it. The stream continues |
 | `StateNotification` | A `StateChanged` subscriber threw. The state change itself still completed |
 | `Reconnect` | Automatic reconnection ran out of attempts (see [Reconnecting automatically after a drop](#reconnecting-automatically-after-a-drop)) |
 
@@ -1606,16 +1606,21 @@ bucket is (`Source`, exception type):
 ### Decode failure counter
 
 `DaqifiStreamingDevice.DecodeFailureCount` is the always-on companion to the event: the number of
-frames whose decode threw and was discarded during the current streaming session. It is reset by
-`StartStreaming()`, and a healthy stream leaves it at zero — so a non-zero value while samples are
-missing is the fastest confirmation that frames are arriving but not decoding.
+frames in the current streaming session that could not be decoded, or on which a `SampleReceived`
+handler threw. It is reset by `StartStreaming()`, and a healthy stream leaves it at zero — so a
+non-zero value while samples are missing is the fastest confirmation that frames are arriving but not
+decoding.
+
+A handler that throws costs only itself: the other handlers, the other channels, `StreamSamplesAsync`
+and `StreamFrameDecoded` still get every sample of that frame. The frame counts once, however many
+handlers threw on it.
 
 ```csharp
 device.StartStreaming();
 // ...
 if (device.DecodeFailureCount > 0)
 {
-    Console.WriteLine($"{device.DecodeFailureCount} frame(s) failed to decode this session");
+    Console.WriteLine($"{device.DecodeFailureCount} frame(s) went wrong this session");
 }
 ```
 

@@ -1351,6 +1351,104 @@ public class DaqifiStreamingDeviceDecodeTests
         Assert.Empty(afterStop);
     }
 
+    [Fact]
+    public async Task SampleReceived_ThrowingHandler_CostsNoOtherSubscriberAnySample()
+    {
+        using var device = CreateStreamingDevice(analogCount: 3, digitalCount: 1);
+        AnalogChannel(device, 0).SampleReceived += (_, _) => throw new InvalidOperationException("ui");
+        using var statistics = new AcquisitionStatistics(device);
+        var samples = new List<string>();
+        foreach (var channel in device.Channels)
+        {
+            channel.SetEnabled(true);
+            channel.SampleReceived += (_, e) => samples.Add($"{e.Channel.Name}@{e.Sample.DeviceTimestamp}");
+        }
+
+        var frames = new List<int>();
+        device.StreamFrameDecoded += (_, e) => frames.Add(e.Samples.Count);
+        var live = new List<string>();
+        var reading = ReadEightLiveSamplesAsync(); // subscribed once it waits for the first one
+        device.StartStreaming();
+        var names = device.Channels.Select(c => c.Name).ToList();
+
+        foreach (var timestamp in new uint[] { 1000, 2000 })
+        {
+            var frame = FullFrame(timestamp, 1.0f, 2.0f, 3.0f);
+            frame.DigitalData = ByteString.CopyFrom(1);
+            device.InvokeStreamMessage(frame);
+        }
+
+        var expected = new[] { 1000, 2000 }.SelectMany(t => names.Select(name => $"{name}@{t}")).ToList();
+        Assert.Equal(expected, samples);
+        Assert.Equal([4, 4], frames);
+        Assert.All(statistics.Snapshot().Channels, channel => Assert.Equal(2, channel.SampleCount));
+        await reading.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(expected, live);
+
+        async Task ReadEightLiveSamplesAsync()
+        {
+            await foreach (var (channel, sample) in device.StreamSamplesAsync())
+            {
+                live.Add($"{channel.Name}@{sample.DeviceTimestamp}");
+                if (live.Count == 8)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void SampleReceived_SeveralThrowingHandlers_AreCountedAndReportedOncePerFrame()
+    {
+        using var device = CreateStreamingDevice(analogCount: 2);
+        var errors = new List<DeviceErrorEventArgs>();
+        device.ErrorOccurred += (_, e) => errors.Add(e);
+        var thrown = 0;
+        foreach (var channel in device.Channels)
+        {
+            channel.SetEnabled(true);
+            channel.SampleReceived += (_, _) => throw new InvalidOperationException($"{++thrown}");
+            channel.SampleReceived += (_, _) => throw new InvalidOperationException($"{++thrown}");
+        }
+
+        device.StartStreaming();
+        device.InvokeStreamMessage(FullFrame(1000, 1.0f, 2.0f));
+
+        Assert.Equal(4, thrown);
+        Assert.Equal(1, device.DecodeFailureCount);
+        var error = Assert.Single(errors);
+        Assert.Equal(DeviceErrorSource.StreamDecode, error.Source);
+        Assert.Equal("1", error.Error.Message);
+    }
+
+    [Fact]
+    public void SampleReceived_HandlerThatStopsTheStreamAndThrows_EndsTheFrameAndIsStillReported()
+    {
+        using var device = CreateStreamingDevice(analogCount: 2);
+        var later = 0;
+        var frames = 0;
+        foreach (var channel in device.Channels)
+        {
+            channel.SetEnabled(true);
+        }
+
+        AnalogChannel(device, 0).SampleReceived += (_, _) =>
+        {
+            device.StopStreaming();
+            throw new InvalidOperationException("ui");
+        };
+        AnalogChannel(device, 1).SampleReceived += (_, _) => later++;
+        device.StreamFrameDecoded += (_, _) => frames++;
+        device.StartStreaming();
+
+        device.InvokeStreamMessage(FullFrame(1000, 1.0f, 2.0f));
+
+        Assert.Equal(0, later);
+        Assert.Equal(0, frames);
+        Assert.Equal(1, device.DecodeFailureCount);
+    }
+
     private static DaqifiOutMessage FullFrame(uint timestamp, params float[] values)
     {
         var frame = new DaqifiOutMessage { MsgTimeStamp = timestamp };

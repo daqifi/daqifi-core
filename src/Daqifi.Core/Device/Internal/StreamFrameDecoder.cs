@@ -498,9 +498,10 @@ internal sealed class StreamFrameDecoder
         }
 
         StreamFrameDecodedEventArgs? decoded = null;
+        Exception? failure = null;
         try
         {
-            decoded = DecodeStreamFrame(message, suppressAnalog, generation);
+            decoded = DecodeStreamFrame(message, suppressAnalog, generation, ref failure);
         }
         catch (Exception ex)
         {
@@ -508,11 +509,17 @@ internal sealed class StreamFrameDecoder
             // consumers; decoding is best-effort per frame. That isolation stays exactly as it
             // was — the frame is dropped and the loop continues — but it is no longer silent
             // (issue #378): a decode that throws on every frame yields no samples, which used
-            // to be indistinguishable from a device sending nothing at all. Both the counter
-            // and the (throttled) event are observation only; neither changes what happens to
-            // this frame or the next one.
+            // to be indistinguishable from a device sending nothing at all.
+            failure = ex;
+        }
+
+        // Once per frame, whether it failed to decode or a SampleReceived subscriber threw on it
+        // (issue #1305). Both the counter and the (throttled) event are observation only; neither
+        // changes what happens to this frame or the next one.
+        if (failure != null)
+        {
             Interlocked.Increment(ref _decodeFailureCount);
-            _host.RaiseStreamDecodeFailure(ex);
+            _host.RaiseStreamDecodeFailure(failure);
         }
 
         // Outside the try: the frame is done, and what a subscriber does with it is not a decode
@@ -706,8 +713,12 @@ internal sealed class StreamFrameDecoder
     /// The session generation the frame arrived under. A subscriber that ends that session stops
     /// the frame's remaining samples.
     /// </param>
+    /// <param name="subscriberError">
+    /// Receives the first exception a <see cref="IChannel.SampleReceived"/> subscriber threw. The
+    /// frame is still delivered in full to everyone else.
+    /// </param>
     private StreamFrameDecodedEventArgs? DecodeStreamFrame(
-        DaqifiOutMessage message, bool isWarmupFrame, long generation)
+        DaqifiOutMessage message, bool isWarmupFrame, long generation, ref Exception? subscriberError)
     {
         var hasFloat = message.AnalogInDataFloat.Count > 0;
         var hasRawAnalog = message.AnalogInData.Count > 0;
@@ -755,12 +766,12 @@ internal sealed class StreamFrameDecoder
 
         if (hasFloat || hasRawAnalog)
         {
-            DecodeAnalog(message, activeAnalog, hostTimestamp, deviceTimestamp, hasFloat, published, generation);
+            DecodeAnalog(message, activeAnalog, hostTimestamp, deviceTimestamp, hasFloat, published, generation, ref subscriberError);
         }
 
         if (hasDigital)
         {
-            DecodeDigital(message, channels, hostTimestamp, deviceTimestamp, published, generation);
+            DecodeDigital(message, channels, hostTimestamp, deviceTimestamp, published, generation, ref subscriberError);
         }
 
         return published == null
@@ -874,6 +885,7 @@ internal sealed class StreamFrameDecoder
     /// </param>
     /// <param name="published">Collects each sample once it is published; <c>null</c> for none.</param>
     /// <param name="generation">The session generation the frame arrived under.</param>
+    /// <param name="subscriberError">See <see cref="DecodeStreamFrame"/>.</param>
     private void DecodeAnalog(
         DaqifiOutMessage message,
         AnalogChannel[] activeAnalog,
@@ -881,7 +893,8 @@ internal sealed class StreamFrameDecoder
         uint deviceTimestamp,
         bool hasFloat,
         List<LiveSample>? published,
-        long generation)
+        long generation,
+        ref Exception? subscriberError)
     {
         var dataCount = hasFloat ? message.AnalogInDataFloat.Count : message.AnalogInData.Count;
         var count = Math.Min(dataCount, activeAnalog.Length);
@@ -928,7 +941,8 @@ internal sealed class StreamFrameDecoder
             // per sample because scaling can change at any time without a channel-state version
             // bump, which is what the cached channel array keys off (#501).
             var sample = new DataSample(hostTimestamp, scaled, raw, deviceTimestamp) { Scaling = channel.Scaling };
-            channel.SetActiveSample(sample);
+            var thrown = channel.SetActiveSample(sample);
+            subscriberError ??= thrown;
             published?.Add(new LiveSample(channel, sample));
         }
     }
@@ -951,7 +965,8 @@ internal sealed class StreamFrameDecoder
         DateTime hostTimestamp,
         uint deviceTimestamp,
         List<LiveSample>? published,
-        long generation)
+        long generation,
+        ref Exception? subscriberError)
     {
         var digitalData = message.DigitalData;
         var bitCount = digitalData.Length * 8;
@@ -978,7 +993,8 @@ internal sealed class StreamFrameDecoder
             var bit = (digitalData[bitIndex / 8] & (1 << (bitIndex % 8))) != 0;
 
             var sample = new DataSample(hostTimestamp, bit ? 1.0 : 0.0, bit ? 1 : 0, deviceTimestamp);
-            digital.SetActiveSample(sample);
+            var thrown = digital.SetActiveSample(sample);
+            subscriberError ??= thrown;
             published?.Add(new LiveSample(digital, sample));
         }
     }
