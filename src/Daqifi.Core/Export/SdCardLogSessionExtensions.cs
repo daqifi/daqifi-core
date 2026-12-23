@@ -55,8 +55,9 @@ public static class SdCardLogSessionExtensions
     /// which, so the two could not be read together (issue #903). The unit is
     /// <see cref="SampleValueUnits.Volts"/> when the parse had the device's resolution
     /// to convert the log's values with, and <see cref="SampleValueUnits.Unscaled"/>
-    /// when it did not. A JSON log the device wrote in volts or millivolts is in volts without a
-    /// resolution too (issue #1234). If such a log, or one in raw ADC codes, changes between the
+    /// when it did not. A JSON log the device wrote in volts or millivolts, or a CSV log whose
+    /// header states one of the two, is in volts without a resolution too (issues #1234 and
+    /// #1251). If such a log, or one in raw ADC codes, changes between the
     /// two later on and there is no resolution, the export stops with an
     /// <see cref="System.IO.InvalidDataException"/>: one column header cannot name both.
     /// </para>
