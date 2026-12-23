@@ -5,6 +5,7 @@ using Daqifi.Core.Device;
 using Daqifi.Core.Device.Internal;
 using Daqifi.Core.Tests.TestSupport;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -146,9 +147,37 @@ public class EventSubscriberIsolationTests
         Assert.Equal(DeviceState.Ready, device.State);
         Assert.Null(CurrentWait());
 
-        object? CurrentWait() => typeof(DaqifiDevice)
-            .GetField("_channelPopulationWait", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(device);
+        object? CurrentWait() => ChannelWaitOf(device);
+    }
+
+    [Fact]
+    public async Task AnOvertakenInitialization_DoesNotInstallItsChannelWaitOverTheNewOnes()
+    {
+        // The old call reads its setup reply after its last ownership check and just before it
+        // installs its wait, so a reply that runs a whole reconnect when it is read lands there.
+        var hang = TimeSpan.FromSeconds(30);
+        DaqifiDevice? reconnecting = null;
+        Task? onNewConnection = null;
+        object? newWait = null;
+        var reply = new ReplyWithSideEffect("0,\"No error\"", () =>
+        {
+            reconnecting!.Disconnect();
+            reconnecting.Connect();
+            onNewConnection = reconnecting.InitializeAsync(hang);
+            WaitUntil.That(() => (newWait = ChannelWaitOf(reconnecting)) != null, "the second wait never started");
+        });
+        using var device = new DaqifiDeviceInitializeTests.TestableDaqifiDevice(
+            "TestDevice", reply, populateChannelsOnDeviceInfo: false);
+        reconnecting = device;
+        device.Connect();
+
+        await Assert.ThrowsAsync<DeviceNotConnectedException>(() => device.InitializeAsync(hang));
+
+        Assert.NotNull(newWait);
+        Assert.Same(newWait, ChannelWaitOf(device));
+        device.PopulateChannelsOnDeviceInfo = true;
+        await onNewConnection!;
+        Assert.Equal(DeviceState.Ready, device.State);
     }
 
     [Fact]
@@ -273,6 +302,10 @@ public class EventSubscriberIsolationTests
 
     private static object? _sink;
 
+    private static object? ChannelWaitOf(DaqifiDevice device) => typeof(DaqifiDevice)
+        .GetField("_channelPopulationWait", BindingFlags.Instance | BindingFlags.NonPublic)!
+        .GetValue(device);
+
     private static ProbeDevice StreamingProbe()
     {
         var device = new ProbeDevice();
@@ -358,6 +391,30 @@ public class EventSubscriberIsolationTests
         public override void Send<T>(IOutboundMessage<T> message)
         {
         }
+    }
+
+    /// <summary>A one-line reply that runs an action the first time its line is read.</summary>
+    private sealed class ReplyWithSideEffect(string line, Action onFirstRead) : IReadOnlyList<string>
+    {
+        private Action? _onFirstRead = onFirstRead;
+
+        public int Count => 1;
+
+        public string this[int index]
+        {
+            get
+            {
+                Interlocked.Exchange(ref _onFirstRead, null)?.Invoke();
+                return line;
+            }
+        }
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            yield return this[0];
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private sealed class UnwritableStream : MemoryStream

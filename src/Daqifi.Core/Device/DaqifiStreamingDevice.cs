@@ -494,9 +494,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// that ended during an SD recording or an SD download.
     /// </summary>
     /// <remarks>
-    /// With SD logging on, the next live stream is written over the last recording; see
-    /// <see cref="StreamingSessionController"/>. A board that records to its card with no computer
-    /// loses nothing more by this: the stop before it has ended the recording already.
+    /// With SD logging on, the next live stream is written over the last recording, or refused by
+    /// firmware from 3.10.0 on; see <see cref="StreamingSessionController"/>. A board that records to
+    /// its card with no computer loses nothing more by this: the stop before it has ended the
+    /// recording already.
     /// </remarks>
     private protected override Task OnInitializationStreamStoppedAsync(CancellationToken cancellationToken) =>
         SwitchSdLoggingOffAndConfirmAsync(SdLoggingOffConnectLimit, cancellationToken);
@@ -610,9 +611,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// stream and then reads the device's verdict on the start; this overload sends no text
     /// command and so can do neither.
     /// <para>
-    /// SD logging is switched off first (<c>SYSTem:STORage:SD:ENAble 0</c>). Over USB, the firmware
-    /// would otherwise write the stream over the last recording on the card; over WiFi, firmware
-    /// from 3.10.0 on would refuse the start. To stream to USB and to the card, select
+    /// SD logging is switched off first (<c>SYSTem:STORage:SD:ENAble 0</c>). Over USB, firmware
+    /// before 3.10.0 would otherwise write the stream over the last recording on the card. Firmware
+    /// from 3.10.0 on would refuse the start, over USB while that recording exists and over WiFi
+    /// always. To stream to USB and to the card, select
     /// <see cref="StreamInterface.All"/> before this call; then nothing is switched off.
     /// </para>
     /// <para>
