@@ -76,7 +76,7 @@ public class SdCardTransferEndsTests
                 IdleTimeout = end is End.QuietInTheFile or End.QuietBeforeTheFile ? TimeSpan.FromMilliseconds(300) : null,
             };
             var download = device.DownloadSdCardFileAsync(
-                FileName, end == End.FullDisk ? new SdCardAbandonedReplyTests.FullDiskStream() : new MemoryStream(), null, options, cancel.Token);
+                FileName, end == End.FullDisk ? new FullDiskStream() : new MemoryStream(), null, options, cancel.Token);
             await board.Received("SYSTem:STORage:SD:GET");
             if (end != End.QuietBeforeTheFile)
             {
