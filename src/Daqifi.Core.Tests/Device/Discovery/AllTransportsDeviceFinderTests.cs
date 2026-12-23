@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Discovery;
+using Daqifi.Core.Tests.TestSupport;
 using Xunit;
 
 namespace Daqifi.Core.Tests.Device.Discovery;
@@ -298,6 +299,313 @@ public class AllTransportsDeviceFinderTests
         Assert.Equal("OK", Assert.Single(result).SerialNumber);
     }
 
+    // ---- DeviceDiscovered while the pass runs (issue #1262) ----
+
+    // Bounds a wait that only a broken finder reaches.
+    private static readonly TimeSpan Guard = TimeSpan.FromSeconds(10);
+
+    [Fact]
+    public async Task DiscoverAsync_OneTransportStillListening_AnnouncesTheOtherTransportsDeviceNow()
+    {
+        var wifiWindow = new TaskCompletionSource();
+        var usbDevice = Info("USB", ConnectionType.Serial);
+        var wifiDevice = Info("WIFI", ConnectionType.Wifi);
+        var wifi = new LiveDeviceFinder(async (self, _) =>
+        {
+            await wifiWindow.Task;
+            self.Raise(wifiDevice);
+            return [wifiDevice];
+        });
+        var usb = new LiveDeviceFinder((self, _) =>
+        {
+            self.Raise(usbDevice);
+            return Task.FromResult<IReadOnlyList<IDeviceInfo>>([usbDevice]);
+        });
+        var finder = new AllTransportsDeviceFinder([wifi, usb]);
+        var announced = new List<IDeviceInfo>();
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        finder.DeviceDiscovered += (_, e) =>
+        {
+            announced.Add(e.DeviceInfo);
+            first.TrySetResult();
+        };
+
+        var pass = finder.DiscoverAsync();
+        await first.Task.WaitAsync(Guard);
+        Assert.False(pass.IsCompleted);
+        wifiWindow.SetResult();
+        var devices = await pass.WaitAsync(Guard);
+
+        // The events come in the order of discovery, the list in the order of the finders.
+        Assert.Equal([usbDevice, wifiDevice], announced);
+        Assert.Equal([wifiDevice, usbDevice], devices);
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_RealSerialFinder_IsAnnouncedWhileAnotherTransportListens()
+    {
+        // The composite recognizes its own pass by what flows with the call, so check that it does
+        // flow through a real finder's probe tasks.
+        var window = new TaskCompletionSource();
+        var listening = new LiveDeviceFinder(async (_, _) =>
+        {
+            await window.Task;
+            return [];
+        });
+        using var serial = new SerialDeviceFinder(
+            115200,
+            NullUsbPortDescriptorProvider.Instance,
+            () => ["COM_COMPOSITE_1262"],
+            NullUsbLocationProvider.Instance,
+            async (_, _) =>
+            {
+                await Task.Yield();
+                return Info("USB", ConnectionType.Serial);
+            });
+        var finder = new AllTransportsDeviceFinder([listening, serial]);
+        var announced = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        finder.DeviceDiscovered += (_, e) => announced.TrySetResult(e.DeviceInfo.SerialNumber);
+
+        var pass = finder.DiscoverAsync();
+
+        Assert.Equal("USB", await announced.Task.WaitAsync(Guard));
+        Assert.False(pass.IsCompleted);
+        window.SetResult();
+        Assert.Single(await pass.WaitAsync(Guard));
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_TwoFindersReportOneIdentity_AnnouncesTheFirstReportAndListsTheFirstFinder()
+    {
+        var announced = new List<string>();
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slowDevice = Info("SHARED", ConnectionType.Wifi, name: "wifi");
+        var fastDevice = Info("SHARED", ConnectionType.Serial, name: "usb");
+        var slow = new LiveDeviceFinder(async (self, _) =>
+        {
+            await first.Task;
+            self.Raise(slowDevice);
+            return [slowDevice];
+        });
+        var fast = new LiveDeviceFinder((self, _) =>
+        {
+            self.Raise(fastDevice);
+            return Task.FromResult<IReadOnlyList<IDeviceInfo>>([fastDevice]);
+        });
+        var finder = new AllTransportsDeviceFinder([slow, fast], d => d.SerialNumber);
+        finder.DeviceDiscovered += (_, e) =>
+        {
+            announced.Add(e.DeviceInfo.Name);
+            first.TrySetResult();
+        };
+
+        var devices = await finder.DiscoverAsync().WaitAsync(Guard);
+
+        Assert.Equal(["usb"], announced);
+        Assert.Equal("wifi", Assert.Single(devices).Name);
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_ManyFindersRaiseAtOnce_HandlersRunOneAtATimeAndOncePerDevice()
+    {
+        const int finderCount = 8;
+        const int perFinder = 25;
+        var finders = Enumerable.Range(0, finderCount).Select(f => new LiveDeviceFinder(async (self, _) =>
+        {
+            var devices = Enumerable.Range(0, perFinder)
+                .Select(d => (IDeviceInfo)Info($"{f}-{d}", ConnectionType.Serial)).ToList();
+            await Task.WhenAll(devices.Select(d => Task.Run(() => self.Raise(d))));
+            return devices;
+        })).ToList();
+        var finder = new AllTransportsDeviceFinder(finders);
+        var running = 0;
+        var overlapped = false;
+        var announced = new List<string>();
+        finder.DeviceDiscovered += (_, e) =>
+        {
+            overlapped |= Interlocked.Increment(ref running) != 1;
+            Thread.Yield();
+            announced.Add(e.DeviceInfo.SerialNumber);
+            Interlocked.Decrement(ref running);
+        };
+
+        var devices = await finder.DiscoverAsync().WaitAsync(Guard);
+
+        Assert.False(overlapped);
+        Assert.Equal(finderCount * perFinder, devices.Count);
+        Assert.Equal(devices.Select(d => d.SerialNumber).Order(), announced.Order());
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_HandlerBlocks_TheFindersStillRunToTheirEnd()
+    {
+        // The WiFi finder raises its event under its own lock, from its receive loop. A handler that
+        // waits for something the finder does next must not stop the finder from doing it.
+        var finderEnded = new ManualResetEventSlim();
+        var device = Info("A", ConnectionType.Wifi);
+        var wifi = new LiveDeviceFinder((self, _) =>
+        {
+            lock (self)
+            {
+                self.Raise(device);
+            }
+
+            finderEnded.Set();
+            return Task.FromResult<IReadOnlyList<IDeviceInfo>>([device]);
+        });
+        var finder = new AllTransportsDeviceFinder([wifi]);
+        var sawTheEnd = false;
+        var completedAfterHandler = false;
+        finder.DeviceDiscovered += (_, _) => sawTheEnd = finderEnded.Wait(Guard);
+        finder.DiscoveryCompleted += (_, _) => completedAfterHandler = sawTheEnd;
+
+        await finder.DiscoverAsync().WaitAsync(Guard * 2);
+
+        Assert.True(sawTheEnd, "the handler held the finder up");
+        Assert.True(completedAfterHandler);
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_LiveHandlerThrows_StillAnnouncesAndReturnsTheRest()
+    {
+        var devices = new IDeviceInfo[] { Info("A", ConnectionType.Serial), Info("B", ConnectionType.Serial) };
+        var finder = new AllTransportsDeviceFinder([LiveDeviceFinder.Finding(devices)]);
+        var announced = 0;
+        finder.DeviceDiscovered += (_, _) =>
+        {
+            announced++;
+            throw new InvalidOperationException("boom");
+        };
+
+        Assert.Equal(devices, await finder.DiscoverAsync().WaitAsync(Guard));
+        Assert.Equal(2, announced);
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_FinderRaisesLate_TheEventDoesNotReachTheNextPass()
+    {
+        // A probe that the first pass gave up on can finish, and raise its event, at any time after.
+        ExecutionContext? firstPass = null;
+        var passes = 0;
+        var secondPassEnds = new TaskCompletionSource();
+        var usb = new LiveDeviceFinder(async (_, _) =>
+        {
+            if (++passes == 1)
+            {
+                firstPass = ExecutionContext.Capture();
+                return [];
+            }
+
+            await secondPassEnds.Task;
+            return [];
+        });
+        var finder = new AllTransportsDeviceFinder([usb]);
+        var announced = 0;
+        finder.DeviceDiscovered += (_, _) => Interlocked.Increment(ref announced);
+        await finder.DiscoverAsync().WaitAsync(Guard);
+        void RaiseLate() => ExecutionContext.Run(
+            firstPass!, _ => usb.Raise(Info("GONE", ConnectionType.Serial)), null);
+
+        RaiseLate();
+        var second = finder.DiscoverAsync();
+        RaiseLate();
+        secondPassEnds.SetResult();
+
+        Assert.Empty(await second.WaitAsync(Guard));
+        Assert.Equal(0, Volatile.Read(ref announced));
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_TwoPassesAtOnce_EachAnnouncesOnlyWhatItsOwnFindersFound()
+    {
+        var bothRunning = new TaskCompletionSource();
+        var passes = 0;
+        var usb = new LiveDeviceFinder(async (self, _) =>
+        {
+            var pass = Interlocked.Increment(ref passes);
+            if (pass == 2)
+            {
+                bothRunning.SetResult();
+            }
+
+            await bothRunning.Task;
+            var device = Info($"pass-{pass}", ConnectionType.Serial);
+            self.Raise(device);
+            return [device];
+        });
+        var finder = new AllTransportsDeviceFinder([usb]);
+        var announced = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        finder.DeviceDiscovered += (_, e) => announced.Enqueue(e.DeviceInfo.SerialNumber);
+
+        await Task.WhenAll(finder.DiscoverAsync(), finder.DiscoverAsync()).WaitAsync(Guard);
+
+        Assert.Equal(["pass-1", "pass-2"], announced.Order());
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_HandlerCancelsThePass_NothingMoreIsAnnounced()
+    {
+        using var cts = new CancellationTokenSource();
+        var usb = new LiveDeviceFinder(async (self, token) =>
+        {
+            self.Raise(Info("A", ConnectionType.Serial));
+            await Task.Delay(Timeout.InfiniteTimeSpan, token).ContinueWith(_ => { }, TaskScheduler.Default);
+            self.Raise(Info("B", ConnectionType.Serial));
+            return [Info("A", ConnectionType.Serial), Info("B", ConnectionType.Serial)];
+        });
+        var finder = new AllTransportsDeviceFinder([usb]);
+        var announced = new List<string>();
+        finder.DeviceDiscovered += (_, e) =>
+        {
+            announced.Add(e.DeviceInfo.SerialNumber);
+            cts.Cancel();
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => finder.DiscoverAsync(cancellationToken: cts.Token).WaitAsync(Guard));
+
+        Assert.Equal(["A"], announced);
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_LeavesNoHandlerOnTheFinders()
+    {
+        // The caller owns these finders and can use them for longer than the composite.
+        var working = LiveDeviceFinder.Finding(Info("A", ConnectionType.Serial));
+        var failing = new LiveDeviceFinder((_, _) => throw new InvalidOperationException("wifi down"));
+        var finder = new AllTransportsDeviceFinder([working, failing]);
+
+        await finder.DiscoverAsync().WaitAsync(Guard);
+
+        Assert.False(working.HasDeviceDiscoveredHandlers);
+        Assert.False(failing.HasDeviceDiscoveredHandlers);
+    }
+
+    [Fact]
+    public async Task ContinuousDiscovery_OverLiveFinders_AnnouncesTheDeviceOnceAcrossPasses()
+    {
+        var passes = 0;
+        var device = Info("A", ConnectionType.Serial);
+        var usb = new LiveDeviceFinder((self, _) =>
+        {
+            self.Raise(device);
+            Interlocked.Increment(ref passes);
+            return Task.FromResult<IReadOnlyList<IDeviceInfo>>([device]);
+        });
+        await using var continuous = new ContinuousDeviceFinder(
+            new AllTransportsDeviceFinder([usb]),
+            new ContinuousDiscoveryOptions { Interval = TimeSpan.FromMilliseconds(10) });
+        var announced = 0;
+        continuous.DeviceDiscovered += (_, _) => Interlocked.Increment(ref announced);
+
+        continuous.Start();
+        await WaitUntil.ThatAsync(() => Volatile.Read(ref passes) >= 3, "the passes never ran");
+        await continuous.StopAsync();
+
+        Assert.Equal(1, Volatile.Read(ref announced));
+        Assert.Single(continuous.Devices);
+    }
+
     // ---- DaqifiDeviceFactory.DiscoverAndConnectAsync selection paths ----
 
     [Fact]
@@ -424,6 +732,38 @@ public class AllTransportsDeviceFinderTests
     }
 
     #endregion
+
+    /// <summary>Raises its events while its pass runs, as the real finders do.</summary>
+    private sealed class LiveDeviceFinder(
+        Func<LiveDeviceFinder, CancellationToken, Task<IReadOnlyList<IDeviceInfo>>> pass) : IDeviceFinder
+    {
+        public static LiveDeviceFinder Finding(params IDeviceInfo[] devices) => new((self, _) =>
+        {
+            foreach (var device in devices)
+            {
+                self.Raise(device);
+            }
+
+            return Task.FromResult<IReadOnlyList<IDeviceInfo>>(devices);
+        });
+
+        public event EventHandler<DeviceDiscoveredEventArgs>? DeviceDiscovered;
+
+#pragma warning disable CS0067 // interface event unused by this fake
+        public event EventHandler? DiscoveryCompleted;
+#pragma warning restore CS0067
+
+        public bool HasDeviceDiscoveredHandlers => DeviceDiscovered != null;
+
+        public void Raise(IDeviceInfo device) => DeviceDiscovered?.Invoke(this, new DeviceDiscoveredEventArgs(device));
+
+        public Task<IReadOnlyList<IDeviceInfo>> DiscoverAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+            => pass(this, cancellationToken);
+
+        public void Dispose()
+        {
+        }
+    }
 
     private sealed class ListDeviceFinder : IDeviceFinder
     {
