@@ -142,6 +142,31 @@ public class SerialStreamTransportTests
         Assert.Empty(reported);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhenAPortGoes_TheReportNamesIt(bool closedByTheCaller)
+    {
+        // How a device tells a report held up past a reconnect from one about the port it is on.
+        using var transport = new SerialStreamTransport("COM1", new SerialTransportOptions { LivenessCheckInterval = TimeSpan.Zero });
+        var port = new DisposalTrackingSerialPort();
+        transport.SetSerialPortForTesting(port);
+        transport.StartDropDetection();
+        var reported = new List<object?>();
+        transport.StatusChanged += (_, e) => reported.Add(e.Connection);
+
+        if (closedByTheCaller)
+        {
+            await transport.DisconnectAsync();
+        }
+        else
+        {
+            transport.HandleConnectionLost(new IOException("port gone"), port);
+        }
+
+        Assert.Same(port, Assert.Single(reported));
+    }
+
     [Fact]
     public void SerialStreamTransport_Stream_WhenPortClosedMidOperation_ThrowsTypedException_NotRawBaseStreamMessage()
     {

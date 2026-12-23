@@ -628,6 +628,50 @@ public class SampleRateToolContractTests
         Assert.Equal(300, agent.GetStatus(AgentHarness.DeviceId).SampleRateHz);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SetSampleRate_WhileTheDeviceAcquires_IsRefusedAndNamesTheToolThatEndsIt(bool sdLog)
+    {
+        // The rate only goes out with the next start (#1259), so storing one here reported a rate
+        // the running recording does not have.
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, new[] { 0 });
+        await agent.SetSampleRateAsync(AgentHarness.DeviceId, 100);
+        await StartAcquiringAsync(agent, device, sdLog);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => agent.SetSampleRateAsync(AgentHarness.DeviceId, 1_000));
+
+        Assert.Contains("stop_sd_logging", ex.Message);
+        Assert.Equal(100, agent.GetStatus(AgentHarness.DeviceId).SampleRateHz);
+    }
+
+    [Fact]
+    public async Task SetSampleRate_AfterTheLogIsStopped_IsAccepted()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, new[] { 0 });
+        await StartAcquiringAsync(agent, device, sdLog: true);
+        await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+
+        var result = await agent.SetSampleRateAsync(AgentHarness.DeviceId, 1_000);
+
+        Assert.Equal(1_000, result.SampleRateHz);
+    }
+
+    private static async Task StartAcquiringAsync(DaqifiAgent agent, FakeStreamingDevice device, bool sdLog)
+    {
+        if (sdLog)
+        {
+            await agent.StartLoggingAsync(AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
+        }
+        else
+        {
+            device.StartStreaming();
+        }
+    }
+
     [Fact]
     public async Task SetSampleRate_BelowOne_IsRejectedBeforeTheDeviceIsTouched()
     {

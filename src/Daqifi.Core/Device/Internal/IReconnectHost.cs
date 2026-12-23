@@ -97,7 +97,8 @@ internal interface IReconnectHost
     /// Opens the transport and starts the pumps, without the supersede step a caller's
     /// <c>Connect()</c> performs — the loop must not cancel itself.
     /// </summary>
-    void ConnectCore();
+    /// <param name="sessionEpoch">The session epoch the loop is running for.</param>
+    void ConnectCore(int sessionEpoch);
 
     /// <summary>
     /// Tears the session down and settles the device on <paramref name="finalState"/>.

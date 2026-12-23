@@ -7,6 +7,9 @@ namespace Daqifi.Core.Tests.Firmware;
 
 public sealed class NativeProcessFamilyTests
 {
+    // For the cases that must not time out: a hang detector, so a slow CI runner cannot reach it.
+    private static readonly TimeSpan RealProcessTimeout = TimeSpan.FromSeconds(30);
+
     [Fact]
     public async Task RunAsync_UnixWorkerOutlivesLauncher_UsesTheRequestedBudget()
     {
@@ -16,8 +19,8 @@ public sealed class NativeProcessFamilyTests
         {
             FileName = "/bin/sh",
             Arguments = "-c \"(sleep 0.3; echo worker-done) &\"",
-            Timeout = TimeSpan.FromSeconds(5)
-        }).WaitAsync(TimeSpan.FromSeconds(10));
+            Timeout = RealProcessTimeout
+        }).WaitAsync(RealProcessTimeout * 2);
         Assert.False(result.TimedOut);
         Assert.Contains("worker-done", result.StandardOutputLines);
     }
@@ -80,7 +83,7 @@ public sealed class NativeProcessFamilyTests
                 Arguments = $"\"{script}\"",
                 WorkingDirectory = directory,
                 StandardInputResponseFactory = line => line == "ready" ? "answer with spaces" : null,
-                Timeout = TimeSpan.FromSeconds(5)
+                Timeout = RealProcessTimeout
             });
             Assert.Equal(7, result.ExitCode);
             Assert.False(result.TimedOut);

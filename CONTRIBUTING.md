@@ -103,9 +103,11 @@ name in the message is already the exact line to add).
 And a *removal* is never automatic: the `*REMOVED*` line is the deliberate act of declaring a
 breaking change, and ADR 0002 says what that costs.
 
-Until 2.0 ships, a break also needs a row in [docs/migration/2.0.md](docs/migration/2.0.md).
-`python3 scripts/check-migration-guide.py` lists what the guide misses and any name in it that no longer
-exists; `--compile` also builds its code samples. CI does not run it.
+[docs/migration/2.0.md](docs/migration/2.0.md) covers 1.x to 2.0 only, so a later break gets no row in
+it. A rename or removal can still leave it pointing at a name that is gone:
+`python3 scripts/check-migration-guide.py` lists those, and `--compile` also builds its code samples.
+Its report of members the guide does not cover was for the 2.0 release; ignore it for a later break.
+CI does not run it.
 
 ### Regenerating `DaqifiOutMessage`
 
