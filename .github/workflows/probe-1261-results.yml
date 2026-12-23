@@ -1,0 +1,49 @@
+name: probe-1261-results
+# Temporary, for issue 1261. Removed before review. What needs.<job>.result says for each way
+# a job that did get a runner can end.
+on:
+  push:
+    branches: [ chore/ci-macos-intel-fallback ]
+permissions:
+  contents: read
+jobs:
+  failed:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs: { started: "${{ steps.s.outputs.started }}" }
+    steps:
+    - { id: s, run: echo started=true >> "$GITHUB_OUTPUT" }
+    - run: exit 1
+  timedout:
+    timeout-minutes: 1
+    runs-on: ubuntu-latest
+    outputs: { started: "${{ steps.s.outputs.started }}" }
+    steps:
+    - { id: s, run: echo started=true >> "$GITHUB_OUTPUT" }
+    - run: sleep 200
+  worker-killed:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs: { started: "${{ steps.s.outputs.started }}" }
+    steps:
+    - { id: s, run: echo started=true >> "$GITHUB_OUTPUT" }
+    - run: sleep 5; sudo pkill -9 -f Runner.Worker; sleep 60
+  vm-lost:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs: { started: "${{ steps.s.outputs.started }}" }
+    steps:
+    - { id: s, run: echo started=true >> "$GITHUB_OUTPUT" }
+    - run: sleep 5; sudo shutdown -h now; sleep 60
+  report:
+    needs: [failed, timedout, worker-killed, vm-lost]
+    if: always()
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+    - env:
+        NEEDS: ${{ toJSON(needs) }}
+        CANCELLED: ${{ cancelled() }}
+      run: |
+        echo "cancelled=$CANCELLED"
+        echo "$NEEDS"
