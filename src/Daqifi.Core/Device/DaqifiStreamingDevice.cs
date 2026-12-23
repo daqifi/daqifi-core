@@ -2084,10 +2084,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// is part of this device's public surface, so subscribers must keep seeing this device as
     /// the <c>sender</c>, and a subclass override must keep intercepting it.
     /// </remarks>
-    private protected virtual void OnLowSdSpaceWarning(LowSdSpaceWarningEventArgs e)
-    {
-        LowSdSpaceWarning?.Invoke(this, e);
-    }
+    private protected virtual void OnLowSdSpaceWarning(LowSdSpaceWarningEventArgs e) =>
+        EventRaiser.Raise(LowSdSpaceWarning, this, e, nameof(LowSdSpaceWarning), TraceSubscriberError);
 
     /// <summary>
     /// Overall wall-clock budget for one

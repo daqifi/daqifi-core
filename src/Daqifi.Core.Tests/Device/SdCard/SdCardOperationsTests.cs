@@ -2513,6 +2513,24 @@ public partial class SdCardOperationsTests
     }
 
     [Fact]
+    public async Task CheckSdCardSpaceAsync_WhenAWarningHandlerThrows_StillReturnsTheResultAndWarnsTheOthers()
+    {
+        // The warning is advisory: a broken handler must not make the space check fail (#1247).
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.CannedTextResponse = new List<string> { "52428800,4294967296" };
+        device.Connect();
+
+        var laterHandlerRuns = 0;
+        device.LowSdSpaceWarning += (_, _) => throw new InvalidOperationException("broken handler");
+        device.LowSdSpaceWarning += (_, _) => laterHandlerRuns++;
+
+        var result = await device.CheckSdCardSpaceAsync();
+
+        Assert.True(result.ShouldWarn);
+        Assert.Equal(1, laterHandlerRuns);
+    }
+
+    [Fact]
     public async Task CheckSdCardSpaceAsync_WhenPlentyOfSpace_DoesNotRaiseWarning()
     {
         // ~3.7 GB free of a 4 GB card.
