@@ -22,6 +22,15 @@ namespace Daqifi.Core.Device.SdCard;
 /// </list>
 /// </para>
 /// <para>
+/// Firmware 3.8.0 and newer can also write a compact form (<c>SYSTem:STReam:FORmat 3</c>, issue #1289),
+/// whose column header starts with <c>timestamp</c>: <c>timestamp,ain0_val,ain1_val,...,dio_ts,dio_val</c>.
+/// Its rows have one timestamp for all the analog values, the one a normal log repeats for each
+/// channel, so both forms of one recording give the same entries. The one difference is a blank
+/// value. A normal row says whether the channel had no sample or a non-finite one, by its timestamp
+/// cell. A compact row cannot, so the channel is absent from the entry either way: NaN would claim a
+/// sample that may not have been taken.
+/// </para>
+/// <para>
 /// An analog value is not always a raw ADC count. The <c># Units:</c> line says which unit the
 /// values are in, and it decides (issue #1251). A log from older firmware has no such line. There,
 /// firmware writes volts with a decimal point, and writes raw ADC counts and millivolts as whole
@@ -68,7 +77,7 @@ namespace Daqifi.Core.Device.SdCard;
 /// <see cref="SdCardParseProgress.RowsSkipped"/> with the other rows the parser cannot read.
 /// </para>
 /// <para>
-/// The header names only the channels the recording had enabled, and it names them by number,
+/// The column header names only the channels the recording had enabled, and it names them by number,
 /// so a file of channel 7 alone reads <c>ain7_ts,ain7_val</c>. Each column that holds a raw ADC
 /// code is therefore scaled with the calibration, port range, and internal scale of the channel
 /// its own header names, not of the channel sitting at its position. A column header that states
@@ -248,24 +257,30 @@ internal sealed class SdCardCsvFileParser
     /// <summary>
     /// Describes the column layout parsed from the CSV header row.
     /// </summary>
-    /// <param name="AnalogPairCount">Number of analog channel column pairs (ts + val).</param>
+    /// <param name="AnalogPairCount">Number of analog channels: column pairs (ts + val), or values in a compact log.</param>
     /// <param name="HasDigitalPair">Whether the last column pair is a digital I/O pair (dio_ts, dio_val).</param>
     /// <param name="AnalogChannelIndices">
     /// The channel number each analog column pair carries, read from the header name
     /// (<c>ain7_ts</c> is channel 7), or else the caller's
     /// <see cref="SdCardParseOptions.AnalogChannelNumbers"/>. Empty when neither names them.
     /// </param>
+    /// <param name="IsCompact">
+    /// Whether a row has one timestamp for all its analog values, in its first column, and so one
+    /// column per analog channel. The digital pair is the same in both forms.
+    /// </param>
     private sealed record CsvColumnLayout(
         int AnalogPairCount,
         bool HasDigitalPair,
-        IReadOnlyList<int> AnalogChannelIndices)
+        IReadOnlyList<int> AnalogChannelIndices,
+        bool IsCompact)
     {
         /// <summary>
         /// Gets the header's own column count, or 0 when the file states no column header and there
         /// is nothing to match a row against. Every pair is a timestamp and a value, including the
         /// digital pair.
         /// </summary>
-        public int ColumnCount => (AnalogPairCount + (HasDigitalPair ? 1 : 0)) * 2;
+        public int ColumnCount =>
+            (IsCompact ? 1 + AnalogPairCount : AnalogPairCount * 2) + (HasDigitalPair ? 2 : 0);
     }
 
     /// <summary>
@@ -317,6 +332,7 @@ internal sealed class SdCardCsvFileParser
         var analogChannelCount = 0;
         var digitalChannelCount = 0;
         var hasDigitalPair = false;
+        var isCompact = false;
         var analogChannelIndices = new List<int>();
 
         var index = 0;
@@ -386,6 +402,20 @@ internal sealed class SdCardCsvFileParser
             {
                 if (!headerDone)
                 {
+                    // Only the first column header states the layout; anything after it is
+                    // no longer part of the metadata region.
+                    headerDone = true;
+
+                    if (IsCompactHeaderLine(line))
+                    {
+                        isCompact = true;
+                        (analogChannelIndices, hasDigitalPair) = ReadCompactHeader(line, entry.IsTerminated);
+                        analogChannelCount = analogChannelIndices.Count;
+                        digitalChannelCount = hasDigitalPair ? 1 : 0;
+                        index++;
+                        continue;
+                    }
+
                     // Column header: ain0_ts,ain0_val,ain1_ts,ain1_val,...,dio_ts,dio_val
                     // Count channel pairs, identify digital columns, and read the channel
                     // number out of every analog column name. The firmware names only the
@@ -416,10 +446,6 @@ internal sealed class SdCardCsvFileParser
                         analogChannelCount++;
                         analogChannelIndices.Add(channelIndex);
                     }
-
-                    // Only the first column header states the layout; anything after it is
-                    // no longer part of the metadata region.
-                    headerDone = true;
                 }
 
                 index++;
@@ -470,7 +496,7 @@ internal sealed class SdCardCsvFileParser
             leadingUnit,
             sawAnalogValue);
 
-        CsvColumnLayout Layout() => new(analogChannelCount, hasDigitalPair, analogChannelIndices);
+        CsvColumnLayout Layout() => new(analogChannelCount, hasDigitalPair, analogChannelIndices, isCompact);
 
         bool EndsRowScan(SdCardLogLine row, CsvColumnLayout columns)
         {
@@ -561,9 +587,85 @@ internal sealed class SdCardCsvFileParser
     /// otherwise throw <see cref="IndexOutOfRangeException"/> (closes #365).
     /// </summary>
     private static bool IsColumnHeaderLine(string line) =>
+        IsCompactHeaderLine(line) ||
         line.Contains("_ts,", StringComparison.OrdinalIgnoreCase) ||
         (line.StartsWith("ch", StringComparison.OrdinalIgnoreCase) && line.Length > 2 && !char.IsDigit(line[2])) ||
         line.StartsWith("ain", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Determines whether a line is the column header of a compact log: its first column is named
+    /// <c>timestamp</c>.
+    /// </summary>
+    private static bool IsCompactHeaderLine(string line)
+    {
+        var comma = line.IndexOf(',');
+        return line.AsSpan(0, comma < 0 ? line.Length : comma).Trim()
+            .Equals("timestamp", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Reads the column header of a compact log: <c>timestamp</c>, one <c>ain&lt;N&gt;_val</c> or
+    /// <c>ch&lt;N&gt;_val</c> per channel, then <c>dio_ts,dio_val</c> or nothing.
+    /// </summary>
+    /// <remarks>
+    /// Any other name is refused. A compact row has no time next to each value to check a column by,
+    /// so a reordered or damaged header would give readings that look right and are not.
+    /// </remarks>
+    /// <param name="line">The header line.</param>
+    /// <param name="isTerminated">
+    /// Whether the line ends in a newline. When it does not, the log was cut off inside its header. It
+    /// has no rows to misread, so the name it was cut in is left out instead of refused.
+    /// </param>
+    /// <returns>The channel numbers, in column order, and whether the digital pair is there.</returns>
+    /// <exception cref="InvalidDataException">The columns are not those of a compact log.</exception>
+    private static (List<int> AnalogChannelIndices, bool HasDigitalPair) ReadCompactHeader(string line, bool isTerminated)
+    {
+        var names = line.Split(',', StringSplitOptions.TrimEntries).AsSpan(1);
+        var hasDigitalPair = names.Length >= 2 && IsNamed(names[^2], "dio_ts") && IsNamed(names[^1], "dio_val");
+        if (hasDigitalPair)
+        {
+            names = names[..^2];
+        }
+        else if (!isTerminated)
+        {
+            if (names.Length > 0 && !TryParseCompactValueColumn(names[^1], out _))
+            {
+                names = names[..^1];
+            }
+
+            if (names.Length > 0 && IsNamed(names[^1], "dio_ts"))
+            {
+                names = names[..^1];
+            }
+        }
+
+        var channels = new List<int>(names.Length);
+        foreach (var name in names)
+        {
+            if (!TryParseCompactValueColumn(name, out var channel) || channels.Contains(channel))
+            {
+                throw new InvalidDataException(
+                    $"SD card CSV column '{name}' does not belong in the header '{line}'. After 'timestamp', " +
+                    "expected 'ain<N>_val' or 'ch<N>_val' once per channel, then 'dio_ts,dio_val' or nothing.");
+            }
+
+            channels.Add(channel);
+        }
+
+        if (isTerminated && channels.Count == 0 && !hasDigitalPair)
+        {
+            throw new InvalidDataException($"SD card CSV column header '{line}' names no column to read.");
+        }
+
+        return (channels, hasDigitalPair);
+
+        static bool IsNamed(string name, string expected) =>
+            name.Equals(expected, StringComparison.OrdinalIgnoreCase);
+
+        static bool TryParseCompactValueColumn(string name, out int channel) =>
+            TryParseAnalogChannelIndex(name, out channel)
+            && name.AsSpan(name.IndexOf('_') + 1).Equals("val", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>
     /// Determines whether a non-comment line is malformed header-region noise: it starts with
@@ -614,7 +716,7 @@ internal sealed class SdCardCsvFileParser
         var heldMismatch = false;
 
         // Whether the row before this one took its timestamp from the digital pair.
-        var previousRowWasDigitalOnly = false;
+        var previousTimeWasDigital = false;
 
         await foreach (var entry in openLines(ct).WithCancellation(ct).ConfigureAwait(false))
         {
@@ -670,7 +772,7 @@ internal sealed class SdCardCsvFileParser
                 continue;
             }
 
-            var (rowTimestamp, rawAnalogValues, digitalData, hasDigitalData, perChannelTimestamps, finiteValueCount, decimalFormCount, presentChannels) = parsed.Value;
+            var (rowTimestamp, rawAnalogValues, digitalData, hasDigitalData, perChannelTimestamps, finiteValueCount, decimalFormCount, presentChannels, isDigitalTime) = parsed.Value;
 
             // Read the row's unit from the file, then convert for that unit. The unit the header
             // states wins; without one, the form the numbers are written in decides. A value the device
@@ -704,12 +806,11 @@ internal sealed class SdCardCsvFileParser
             // samples, and pair the two by queue position. So between an analog row and a
             // digital-only row the count can go back a little, and reading that as a wraparound
             // would move the rest of the log by a full turn of the counter (102 s at 42 MHz).
-            var isDigitalOnly = perChannelTimestamps.Count == 0;
             var hasDeviceTimestamp = timestampReconstructor.HasDeviceClock;
             var absoluteTime = hasDeviceTimestamp
-                ? timestampReconstructor.Advance(rowTimestamp, baseTime, mayStepBack: isDigitalOnly != previousRowWasDigitalOnly)
+                ? timestampReconstructor.Advance(rowTimestamp, baseTime, mayStepBack: isDigitalTime != previousTimeWasDigital)
                 : baseTime;
-            previousRowWasDigitalOnly = isDigitalOnly;
+            previousTimeWasDigital = isDigitalTime;
 
             yield return new SdCardLogEntry
             {
@@ -850,7 +951,8 @@ internal sealed class SdCardCsvFileParser
     /// <summary>
     /// Parses a firmware CSV data row with interleaved per-channel timestamp/value pairs.
     /// Separates analog channel pairs from the digital I/O pair based on the column layout.
-    /// Format: ain0_ts,ain0_val,...,dio_ts,dio_val
+    /// Format: ain0_ts,ain0_val,...,dio_ts,dio_val, or timestamp,ain0_val,...,dio_ts,dio_val in a
+    /// compact log.
     /// <para>
     /// Also counts how many analog values the row wrote with a decimal point or an exponent.
     /// That count is what says whether the row holds volts, and it has to be taken here,
@@ -860,25 +962,29 @@ internal sealed class SdCardCsvFileParser
     /// </para>
     /// <para>
     /// <c>presentChannels</c> is the channel number of each value when the row left some channel
-    /// blank, and <c>null</c> when every channel has a reading.
+    /// blank, and <c>null</c> when every channel has a reading. <c>isDigitalTime</c> says that
+    /// <c>rowTimestamp</c> is that of the digital pair, because the row has no analog one.
     /// </para>
     /// </summary>
-    private static (uint rowTimestamp, IReadOnlyList<double> analogValues, uint digitalData, bool hasDigitalData, IReadOnlyList<uint> perChannelTimestamps, int finiteValueCount, int decimalFormCount, IReadOnlyList<int>? presentChannels)?
+    private static (uint rowTimestamp, IReadOnlyList<double> analogValues, uint digitalData, bool hasDigitalData, IReadOnlyList<uint> perChannelTimestamps, int finiteValueCount, int decimalFormCount, IReadOnlyList<int>? presentChannels, bool isDigitalTime)?
         TryParseCsvDataRow(string line, CsvColumnLayout layout)
     {
         try
         {
             var columns = line.Split(',');
+            var compact = layout.IsCompact;
+
             // Must have at least one channel pair (2 columns: ts + val)
-            if (columns.Length < 2 || columns.Length % 2 != 0)
+            if (compact ? columns.Length != layout.ColumnCount : columns.Length < 2 || columns.Length % 2 != 0)
             {
                 return null;
             }
 
             var totalPairs = columns.Length / 2;
-            var analogPairCount = layout.AnalogPairCount > 0
-                ? Math.Min(layout.AnalogPairCount, totalPairs)
+            var analogPairCount = compact ? layout.AnalogPairCount
+                : layout.AnalogPairCount > 0 ? Math.Min(layout.AnalogPairCount, totalPairs)
                 : (layout.HasDigitalPair ? totalPairs - 1 : totalPairs);
+            var analogColumnCount = compact ? 1 + analogPairCount : analogPairCount * 2;
 
             var analogValues = new List<double>(analogPairCount);
             var perChannelTimestamps = new List<uint>(analogPairCount);
@@ -889,13 +995,14 @@ internal sealed class SdCardCsvFileParser
             // Parse analog channel pairs
             for (var ch = 0; ch < analogPairCount; ch++)
             {
-                var tsCol = columns[ch * 2];
-                var valCol = columns[ch * 2 + 1];
+                var tsCol = columns[compact ? 0 : ch * 2];
+                var valCol = columns[compact ? ch + 1 : ch * 2 + 1];
 
-                if (tsCol.Length == 0 && valCol.Length == 0)
+                if (valCol.Length == 0 && (compact || tsCol.Length == 0))
                 {
-                    // No sample of this channel on this row. The values after it are no longer at
-                    // their column's position, so the row has to name its channels itself.
+                    // No sample of this channel on this row, or in a compact log perhaps a non-finite
+                    // one: the row does not say. The values after it are no longer at their column's
+                    // position, so the row has to name its channels itself.
                     presentChannels ??= Enumerable.Range(0, ch).Select(ChannelAt).ToList();
                     continue;
                 }
@@ -937,11 +1044,10 @@ internal sealed class SdCardCsvFileParser
             var hasDigitalData = false;
             uint dioTimestamp = 0;
             var hasDigitalTimestamp = false;
-            if (layout.HasDigitalPair && totalPairs > analogPairCount)
+            if (layout.HasDigitalPair && columns.Length > analogColumnCount)
             {
-                var dioIndex = analogPairCount;
-                var dioTsCol = columns[dioIndex * 2];
-                var dioValCol = columns[dioIndex * 2 + 1];
+                var dioTsCol = columns[analogColumnCount];
+                var dioValCol = columns[analogColumnCount + 1];
                 hasDigitalTimestamp = uint.TryParse(dioTsCol, NumberStyles.None, CultureInfo.InvariantCulture, out dioTimestamp);
                 if (uint.TryParse(dioValCol, NumberStyles.None, CultureInfo.InvariantCulture, out var dioVal))
                 {
@@ -950,10 +1056,26 @@ internal sealed class SdCardCsvFileParser
                 }
             }
 
-            // Use first analog channel's timestamp, or fall back to dio timestamp
-            var rowTimestamp = perChannelTimestamps.Count > 0
-                ? perChannelTimestamps[0]
-                : dioTimestamp;
+            // Use first analog channel's timestamp, or fall back to dio timestamp. A compact row can
+            // state the analog one and no analog value.
+            var isDigitalTime = false;
+            uint rowTimestamp;
+            if (perChannelTimestamps.Count > 0)
+            {
+                rowTimestamp = perChannelTimestamps[0];
+            }
+            else if (compact && columns[0].Length > 0)
+            {
+                if (!uint.TryParse(columns[0], NumberStyles.None, CultureInfo.InvariantCulture, out rowTimestamp))
+                {
+                    return null;
+                }
+            }
+            else
+            {
+                rowTimestamp = dioTimestamp;
+                isDigitalTime = true;
+            }
 
             // With no analog sample, only a complete digital pair makes the row a reading.
             if (perChannelTimestamps.Count == 0 && !(hasDigitalTimestamp && hasDigitalData))
@@ -961,7 +1083,7 @@ internal sealed class SdCardCsvFileParser
                 return null;
             }
 
-            return (rowTimestamp, analogValues, digitalData, hasDigitalData, perChannelTimestamps, finiteValueCount, decimalFormCount, presentChannels);
+            return (rowTimestamp, analogValues, digitalData, hasDigitalData, perChannelTimestamps, finiteValueCount, decimalFormCount, presentChannels, isDigitalTime);
         }
         catch
         {
