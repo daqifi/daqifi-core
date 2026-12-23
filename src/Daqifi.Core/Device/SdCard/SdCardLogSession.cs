@@ -72,12 +72,12 @@ public sealed class SdCardLogSession
     /// file while reporting a successful export (issue #902).
     /// </para>
     /// <para>
-    /// Only the protobuf path has to measure this. A CSV or JSON log names its columns in its
-    /// own header, so <see cref="DeviceConfig"/> already states the width and this stays
-    /// <c>0</c>.
+    /// A CSV log names its columns in its own header, so <see cref="DeviceConfig"/> already states
+    /// the width and this stays <c>0</c>. For a JSON log it is the number of channels in the
+    /// analog readings up to the first one with a finite value, which is normally the first one.
     /// </para>
     /// <para>
-    /// It is the widest entry seen while the configuration scan ran, so it is bounded by
+    /// For a protobuf log it is the widest entry seen while the configuration scan ran, so it is bounded by
     /// <see cref="SdCardParseOptions.ConfigurationScanMessageLimit"/> rather than by the file's
     /// length. A log whose first values appear beyond that window still exports short, and
     /// <see cref="Daqifi.Core.Export.SdCardLogSampleSource.DroppedAnalogColumns"/> is
@@ -112,7 +112,8 @@ public sealed class SdCardLogSession
     /// scaling. That is right only for a log whose enabled channels start at AI0 with no gaps.
     /// </para>
     /// <para>
-    /// For a JSON log this is the layout of the first analog reading only, because a JSON log
+    /// For a JSON log this is the layout of the first analog reading only, or, when that has no
+    /// finite value, of the readings that <see cref="ObservedAnalogValueCount"/> counts. A JSON log
     /// names the channels reading by reading and a later reading can name different ones. Read
     /// <see cref="SdCardLogEntry.AnalogChannelNumbers"/> to label each entry's values; it is
     /// exact for every format.
@@ -143,7 +144,7 @@ public sealed class SdCardLogSession
     public bool RawAdcCodesScaled { get; init; }
 
     /// <summary>
-    /// Gets the unit the file holds its first analog reading in, or <c>null</c> when the parse
+    /// Gets the unit the file holds its first finite analog reading in, or <c>null</c> when the parse
     /// does not know it before the samples are read. The JSON parser sets it, and the CSV parser does when
     /// the log's header states the unit.
     /// </summary>
