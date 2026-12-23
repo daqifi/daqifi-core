@@ -79,8 +79,8 @@ public sealed class SdCardLogSession
     /// </para>
     /// <para>
     /// A JSON log does not state its width, and an entry can be missing a channel. So there it is the
-    /// number of channels named by the readings up to the first one with a finite value and by the 512
-    /// after that one. A channel that first appears later gets no export column, and
+    /// number of channels named by the readings up to the first one in which every value is finite and
+    /// by the 512 after that one. A channel that first appears later gets no export column, and
     /// <see cref="Daqifi.Core.Export.SdCardLogSampleSource.UnmappedAnalogValueCount"/> counts its
     /// values.
     /// </para>

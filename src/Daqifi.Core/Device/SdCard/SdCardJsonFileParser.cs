@@ -61,7 +61,7 @@ namespace Daqifi.Core.Device.SdCard;
 internal sealed class SdCardJsonFileParser
 {
     /// <summary>
-    /// How many analog readings after the first with a finite value are read to find the channels of
+    /// How many analog readings after the first with no <c>null</c> are read to find the channels of
     /// the log. The same number of messages as the scan of a <c>.bin</c> log reads by default.
     /// </summary>
     private const int ChannelScanReadingLimit = 512;
@@ -249,11 +249,14 @@ internal sealed class SdCardJsonFileParser
     /// reads on: a wrong unit after a limit would cost it every later reading.
     /// </para>
     /// <para>
-    /// The channels come from that reading, those before it, and the
-    /// <see cref="ChannelScanReadingLimit"/> after it. The header does not state them, and the
+    /// The channels come from the first reading in which every value is finite, those before it, and
+    /// the <see cref="ChannelScanReadingLimit"/> after it. The header does not state them, and the
     /// firmware leaves a channel with no sample out of its reading: firmware older than 3.8.0 can do
     /// that to all but one channel of the first reading of a log. This has a limit because nothing in
-    /// the file says when every channel has been seen.
+    /// the file says when every channel has been seen. The limit counts only from a reading with no
+    /// <c>null</c>: versions that refused a reading with one got the channels from there, however far
+    /// in it was, and a log must not lose a column it had. So a log with a <c>null</c> in every
+    /// reading is read through once here, keeping nothing.
     /// </para>
     /// </remarks>
     private static async Task<JsonHeader> ReadHeaderAsync(
@@ -275,7 +278,8 @@ internal sealed class SdCardJsonFileParser
         var sawAnyObject = false;
         var sawLoss = false;
         var sawFiniteReading = false;
-        var readingsAfterFinite = 0;
+        var sawReadingWithoutNull = false;
+        var readingsAfterThat = 0;
 
         await foreach (var jsonObject in SdCardJsonObjectReader.ReadObjectsAsync(openLines, ct)
                            .WithCancellation(ct)
@@ -297,14 +301,15 @@ internal sealed class SdCardJsonFileParser
                 continue;
             }
 
-            if (parsed.Meta != null)
+            // A later header belongs to another recording joined to this one, and speaks for its own
+            // part only.
+            if (parsed.Meta != null && sawReadingWithoutNull)
             {
-                if (sawFiniteReading)
-                {
-                    // Another recording joined to this one. It speaks for its own part only.
-                    break;
-                }
+                break;
+            }
 
+            if (parsed.Meta != null && !sawFiniteReading)
+            {
                 deviceName = parsed.Meta.DeviceName;
                 serialNumber = parsed.Meta.SerialNumber;
                 timestampFrequency = parsed.Meta.TickHz;
@@ -325,19 +330,25 @@ internal sealed class SdCardJsonFileParser
                 widestReading = Math.Max(widestReading, reading.Values.Count);
                 analogChannelNumbers = Union(analogChannelNumbers, reading.Channels);
 
-                if (sawFiniteReading)
+                if (!sawFiniteReading)
                 {
-                    readingsAfterFinite++;
-                    continue;
+                    sawFiniteReading = reading.FiniteValueCount > 0;
+                    firstAnalogValueUnit ??= sawFiniteReading
+                        ? ResolveUnit(statedUnit, null, reading, integerValueUnits, jsonObject.Text)
+                        : statedUnit;
                 }
 
-                sawFiniteReading = reading.FiniteValueCount > 0;
-                firstAnalogValueUnit ??= sawFiniteReading
-                    ? ResolveUnit(statedUnit, null, reading, integerValueUnits, jsonObject.Text)
-                    : statedUnit;
+                if (sawReadingWithoutNull)
+                {
+                    readingsAfterThat++;
+                }
+                else
+                {
+                    sawReadingWithoutNull = reading.FiniteValueCount == reading.Values.Count;
+                }
             }
 
-            if (readingsAfterFinite >= ChannelScanReadingLimit)
+            if (readingsAfterThat >= ChannelScanReadingLimit)
             {
                 break;
             }

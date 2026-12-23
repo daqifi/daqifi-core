@@ -150,13 +150,13 @@ public class SdCardJsonNullValueTests
     }
 
     [Theory]
-    [InlineData("1:2.0", true)]
+    [InlineData("1:2.0", false)]
+    [InlineData("2:2.0,1:4.0", false)]
     [InlineData("1:null,2:2.0", true)]
-    [InlineData("2:2.0,1:4.0", true)]
-    [InlineData("1:null", false)]
-    public async Task ChannelsTheFirstReadingsLeaveOut_AreExportedOrCounted(string sparse, bool isFinite)
+    [InlineData("1:null", true)]
+    public async Task ChannelsTheFirstReadingsLeaveOut_AreExportedOrCounted(string sparse, bool hasNull)
     {
-        foreach (var leading in new[] { 1, 511, 512, 513 })
+        foreach (var leading in new[] { 1, 511, 512, 513, 5000 })
         {
             var text = new StringBuilder(MetaWithoutUnits);
             for (var i = 1u; i <= leading; i++)
@@ -164,8 +164,8 @@ public class SdCardJsonNullValueTests
                 text.Append(Sample(i * 1000, Values(sparse)));
             }
 
-            text.Append(Sample(1_000_000, Values("0:3.0,1:4.0,2:5.0")));
-            text.Append(Sample(2_000_000, Values("0:3.0,1:4.0,2:5.0")));
+            text.Append(Sample(10_000_000, Values("0:3.0,1:4.0,2:5.0")));
+            text.Append(Sample(20_000_000, Values("0:3.0,1:4.0,2:5.0")));
 
             var log = await ReadAsync(text.ToString());
             var source = log.Session.AsSampleSource();
@@ -175,8 +175,8 @@ public class SdCardJsonNullValueTests
                 exported += row.ChannelKey.EndsWith(":DIO", StringComparison.Ordinal) ? 0 : 1;
             }
 
-            // The limit is 512 readings after the first with a finite value.
-            var found = !isFinite || leading <= 512;
+            // The limit is 512 readings after the first with no null, however far in that one is.
+            var found = hasNull || leading <= 512;
             int[] channels = found ? [0, 1, 2] : [.. Values(sparse).Select(v => v.Channel)];
             Assert.Equal(channels, log.Session.AnalogChannelNumbers);
             Assert.Equal(channels.Length, log.Session.ObservedAnalogValueCount);
@@ -187,6 +187,20 @@ public class SdCardJsonNullValueTests
             Assert.Equal(log.Entries.Sum(e => e.AnalogValues.Count), exported + source.UnmappedAnalogValueCount);
             Assert.Equal(3 - channels.Length, source.DroppedAnalogColumns);
         }
+    }
+
+    [Fact]
+    public async Task ALaterHeader_DoesNotEndTheSearchBeforeAReadingWithoutNull()
+    {
+        var log = await ReadAsync(
+            Meta("V") + Sample(1000, (1, "null"), (2, "1.5000"))
+            + "{\"meta\":{\"dev\":\"Other 3\",\"sn\":\"1\",\"tick_hz\":5,\"units\":\"raw\"}}\n"
+            + Sample(2000, (0, "100"), (1, "100"), (2, "100")));
+
+        Assert.Equal([0, 1, 2], log.Session.AnalogChannelNumbers);
+        Assert.Equal("Nyquist 1", log.Session.DeviceConfig!.DevicePartNumber);
+        Assert.Equal(42_000_000u, log.Session.TimestampFrequencyHz);
+        Assert.Equal(SdCardAnalogValueUnit.Volts, log.Session.FirstAnalogValueUnit);
     }
 
     [Fact]
@@ -243,15 +257,9 @@ public class SdCardJsonNullValueTests
     }
 
     [Fact]
-    public async Task AChannelThatIsAlwaysNull_DoesNotMakeTheParseReadTheWholeFile()
+    public async Task ALogWithNoNull_IsNotReadThroughByTheParse()
     {
-        var text = new StringBuilder(MetaWithoutUnits);
-        for (var i = 1u; i <= 20_000; i++)
-        {
-            text.Append(Sample(i * 1000, (0, "1.5000"), (1, "null")));
-        }
-
-        var bytes = Encoding.UTF8.GetBytes(text.ToString());
+        var bytes = LongLog("2.5000");
         long furthest = 0;
         await using var watched = new WatchedStream(bytes, position => furthest = Math.Max(furthest, position));
 
@@ -260,6 +268,39 @@ public class SdCardJsonNullValueTests
         Assert.Equal(SdCardAnalogValueUnit.Volts, session.FirstAnalogValueUnit);
         Assert.Equal(2, session.ObservedAnalogValueCount);
         Assert.InRange(furthest, 1, bytes.Length / 2);
+    }
+
+    [Fact]
+    public async Task AChannelThatIsAlwaysNull_IsReadThroughByTheParse_WhichACancelStops()
+    {
+        // The search for a reading with no null has no limit, so the caller must be able to stop it.
+        var bytes = LongLog("null");
+        using var cancel = new System.Threading.CancellationTokenSource();
+        long furthest = 0;
+        await using var watched = new WatchedStream(bytes, position =>
+        {
+            furthest = Math.Max(furthest, position);
+            if (position > bytes.Length / 4)
+            {
+                cancel.Cancel();
+            }
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => new SdCardJsonFileParser().ParseAsync(watched, "log.json", new SdCardParseOptions(), cancel.Token));
+
+        Assert.InRange(furthest, bytes.Length / 4, bytes.Length / 2);
+    }
+
+    private static byte[] LongLog(string secondValue)
+    {
+        var text = new StringBuilder(MetaWithoutUnits);
+        for (var i = 1u; i <= 20_000; i++)
+        {
+            text.Append(Sample(i * 1000, (0, "1.5000"), (1, secondValue)));
+        }
+
+        return Encoding.UTF8.GetBytes(text.ToString());
     }
 
     [Fact]
