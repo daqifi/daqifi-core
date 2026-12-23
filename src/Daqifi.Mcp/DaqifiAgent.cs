@@ -1093,9 +1093,6 @@ public sealed class DaqifiAgent
         return new SdDeleteResult(deviceId, name);
     }
 
-    /// <summary>What firmware v3.10.0 and later appends to a recording's name to name its manifest.</summary>
-    private const string ManifestExtension = ".mfst";
-
     /// <summary>
     /// Confirms the file is actually on the card before a transfer is attempted, and returns the
     /// file's path in the log directory exactly as the card spells it (Core #1174).
@@ -1124,9 +1121,14 @@ public sealed class DaqifiAgent
     internal static async Task<string> ResolveFileNameAsync(
         ISdCardOperations sd, string fileName, bool listingIsAuthoritative, CancellationToken cancellationToken)
     {
+        // Core leaves the manifest of a listed recording out of its listing (Core #1235), and in a
+        // cached one its recording may be missing only because it was recorded since. So a manifest
+        // is looked up in a fresh, full listing.
+        var isManifest = SdCardManifest.IsManifestName(fileName);
+
         // An ambiguous name in the cached listing is checked against a fresh one too: a file
         // deleted since may have made it unique.
-        var match = Match(sd.SdCardFiles, fileName, out _);
+        var match = isManifest ? null : Match(sd.SdCardFiles, fileName, out _);
         if (match is not null)
         {
             return match;
@@ -1135,7 +1137,9 @@ public sealed class DaqifiAgent
         IReadOnlyList<SdCardFileInfo> files;
         try
         {
-            files = await sd.GetSdCardFilesAsync(cancellationToken).ConfigureAwait(false);
+            files = isManifest
+                ? await sd.GetSdCardFilesWithManifestsAsync(cancellationToken).ConfigureAwait(false)
+                : await sd.GetSdCardFilesAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -1152,6 +1156,14 @@ public sealed class DaqifiAgent
         match = Match(files, fileName, out var candidates);
         if (match is not null)
         {
+            // Deleting it alone would only take the checksums from a recording that stays.
+            if (listingIsAuthoritative && SdCardManifest.PairByName(files).TryGetValue(match, out var recording))
+            {
+                throw new InvalidOperationException(
+                    $"'{match}' has the name of the manifest of '{recording}', so it is not deleted on its own. "
+                    + $"Delete '{recording}' instead: the manifest goes with the last part of the recording.");
+            }
+
             return match;
         }
 
@@ -1160,24 +1172,6 @@ public sealed class DaqifiAgent
             throw new InvalidOperationException(
                 $"More than one file on the SD card is named '{fileName}'. Pass the path of the one you mean: "
                 + string.Join(", ", candidates.Select(f => f.RelativePath)) + ".");
-        }
-
-        // Core lists no manifest while its recording is on the card (Core #1235), so "there is no
-        // such file" would be wrong for one. Downloading it is fine; the transfer itself fails if
-        // it is not there. Deleting it alone would only take the checksums from a recording that
-        // stays.
-        if (fileName.EndsWith(ManifestExtension, StringComparison.OrdinalIgnoreCase))
-        {
-            var recording = Match(files, fileName[..^ManifestExtension.Length], out var recordings)
-                ?? recordings.FirstOrDefault()?.RelativePath;
-            if (recording is not null)
-            {
-                return listingIsAuthoritative
-                    ? throw new InvalidOperationException(
-                        $"'{fileName}' names the manifest of the recording '{recording}', which is deleted "
-                        + $"together with it. Delete '{recording}' to remove both.")
-                    : fileName;
-            }
         }
 
         var available = files.Count == 0

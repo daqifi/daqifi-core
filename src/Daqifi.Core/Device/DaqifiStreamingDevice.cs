@@ -1980,6 +1980,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => _sdCardOperations.GetSdCardFilesAsync(cancellationToken);
 
     /// <inheritdoc />
+    Task<IReadOnlyList<SdCardFileInfo>> ISdCardOperations.GetSdCardFilesWithManifestsAsync(CancellationToken cancellationToken)
+        => _sdCardOperations.GetSdCardFilesWithManifestsAsync(cancellationToken);
+
+    /// <inheritdoc />
     public Task<SdCardStorageInfo> GetSdCardStorageAsync(CancellationToken cancellationToken = default)
         => _sdCardOperations.GetSdCardStorageAsync(cancellationToken);
 

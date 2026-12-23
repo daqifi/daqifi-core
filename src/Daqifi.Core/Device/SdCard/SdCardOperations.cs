@@ -10,6 +10,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.ExceptionServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using static Daqifi.Core.Device.SdCard.SdCardListReplyClassifier;
@@ -206,9 +207,9 @@ internal sealed class SdCardOperations
     /// <summary>
     /// Caches <paramref name="files"/> as the listing read on <paramref name="generation"/>. A
     /// result that arrives after a listing from a later connection was cached does not replace it.
-    /// Returns the files as callers are given them.
     /// </summary>
-    private IReadOnlyList<SdCardFileInfo> CacheListing(int generation, IReadOnlyList<SdCardFileInfo> files)
+    /// <returns>The listing of <paramref name="files"/>.</returns>
+    private SdCardListing CacheListing(int generation, IReadOnlyList<SdCardFileInfo> files)
     {
         var next = new SdCardListing(generation, files);
         var current = Volatile.Read(ref _sdCardListing);
@@ -223,7 +224,7 @@ internal sealed class SdCardOperations
             current = seen;
         }
 
-        return next.LogFiles;
+        return next;
     }
 
     /// <summary>
@@ -876,6 +877,13 @@ internal sealed class SdCardOperations
     /// </para>
     /// </remarks>
     internal async Task<IReadOnlyList<SdCardFileInfo>> GetSdCardFilesAsync(CancellationToken cancellationToken = default)
+        => (await ReadListingAsync(cancellationToken).ConfigureAwait(false)).LogFiles;
+
+    /// <inheritdoc cref="ISdCardOperations.GetSdCardFilesWithManifestsAsync" />
+    internal async Task<IReadOnlyList<SdCardFileInfo>> GetSdCardFilesWithManifestsAsync(CancellationToken cancellationToken)
+        => (await ReadListingAsync(cancellationToken).ConfigureAwait(false)).Files;
+
+    private async Task<SdCardListing> ReadListingAsync(CancellationToken cancellationToken)
     {
         // Bound to the connection that is up now, before the connection check (#1151).
         using var connection = BindToConnection(cancellationToken);
@@ -2289,35 +2297,17 @@ internal sealed class SdCardOperations
         connection.EnsureCurrent();
         var wasStreaming = PauseStreamingForSdOperation();
 
+        var linkIsFree = true;
+
         try
         {
             var (files, goneFromCard) = await DeleteFileAndRelistAsync(connection, fileName, cancellationToken)
                 .ConfigureAwait(false);
 
-            // The recording's manifest goes with it: left behind, it makes the firmware refuse a
-            // new recording under the name (issue #1235). Only one the fresh listing holds is
-            // deleted, because the firmware answers a delete of an absent file with an error, and
-            // only once that listing proves the recording is gone.
-            if (goneFromCard && SdCardManifest.FindLeftBehindBy(fileName, files) is { } manifest)
+            if (goneFromCard)
             {
-                try
-                {
-                    await DeleteFileAndRelistAsync(connection, manifest.RelativePath, cancellationToken)
-                        .ConfigureAwait(false);
-                }
-                catch (SdCardOperationException ex) when (ex.GetType() == typeof(SdCardOperationException))
-                {
-                    // Not swallowed: the caller would learn of it only from a later, unexplained
-                    // start refusal. The subclasses (no card, an incomplete listing) already say
-                    // what happened, and callers catch them by type.
-                    throw new SdCardOperationException(
-                        $"'{fileName}' was deleted, but the removal of its manifest '{manifest.RelativePath}' did not "
-                        + "complete. While the manifest is on the card the device refuses a new recording under that "
-                        + $"name; delete '{manifest.RelativePath}' to clear it. {ex.Message}",
-                        ex.RawDeviceResponse,
-                        ex.LastScpiError,
-                        ex);
-                }
+                linkIsFree = await DeleteSpentManifestsAsync(connection, fileName, files, cancellationToken)
+                    .ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
@@ -2326,9 +2316,63 @@ internal sealed class SdCardOperations
         }
         finally
         {
-            // Only on the connection the stream was paused on (#1151).
-            RestoreStreamingIfNeeded(wasStreaming, connection.EnsureCurrent);
+            // Only on the connection the stream was paused on (#1151), and not while a manifest's
+            // download that was given up on still reads the link, as after any download (#399).
+            RestoreStreamingIfNeeded(wasStreaming && linkIsFree, connection.EnsureCurrent);
         }
+    }
+
+    /// <summary>
+    /// Deletes the manifest of the recording <paramref name="deletedPath"/> was the last part of.
+    /// Left behind, it makes the firmware refuse a new recording under the name (issue #1235).
+    /// </summary>
+    /// <remarks>
+    /// A user's own file can have a manifest's name, so one is deleted only after it was read and
+    /// found to describe the deleted file and none that is still on the card. Best effort: the
+    /// recording is gone, and no failure here may read as if it were not. A file that was not
+    /// deleted for any reason, a cancelled call included, is in <see cref="SdCardFiles"/>.
+    /// </remarks>
+    /// <param name="connection">The connection the delete is bound to.</param>
+    /// <param name="deletedPath">The file that was deleted.</param>
+    /// <param name="files">The listing read after it was deleted.</param>
+    /// <param name="cancellationToken">Ends the cleanup.</param>
+    /// <returns><c>false</c> when a download that was given up on still holds the link.</returns>
+    private async Task<bool> DeleteSpentManifestsAsync(
+        SdOperationConnection connection,
+        string deletedPath,
+        IReadOnlyList<SdCardFileInfo> files,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            foreach (var path in SdCardManifest.PossiblePaths(deletedPath))
+            {
+                var manifest = files.FirstOrDefault(
+                    f => string.Equals(f.RelativePath, path, StringComparison.OrdinalIgnoreCase));
+                if (manifest is not { SizeInBytes: > 0 and <= SdCardManifest.MaxSizeInBytes })
+                {
+                    continue;
+                }
+
+                connection.EnsureCurrent();
+                using var contents = new MemoryStream();
+                await DownloadSdCardFileAsync(manifest.RelativePath, contents, progress: null, connection.Token)
+                    .ConfigureAwait(false);
+
+                if (SdCardManifest.IsSpent(Encoding.UTF8.GetString(contents.ToArray()), deletedPath, files))
+                {
+                    await DeleteFileAndRelistAsync(connection, manifest.RelativePath, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
+        }
+        catch
+        {
+            // See the remarks.
+            return _sdDownloadGate.CurrentCount > 0;
+        }
+
+        return true;
     }
 
     /// <summary>

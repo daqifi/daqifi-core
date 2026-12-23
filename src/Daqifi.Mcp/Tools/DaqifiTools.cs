@@ -237,7 +237,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.DownloadSdFileAsync(deviceId, fileName, exportCsv, cancellationToken));
 
     [McpServerTool(Name = "delete_sd_file", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Permanently delete a file from the device's SD card, with its .mfst manifest if it has one. No undo — download first if the data matters. A name the card does not list is refused, naming the files that are there, so a success means that file was found and removed. Refused in --read-only mode and while logging.")]
+    [Description("Permanently delete a file from the device's SD card, and its .mfst manifest with the last part of a recording. No undo — download first if the data matters. A name the card does not list is refused, naming the files that are there, so a success means that file was found and removed. Refused in --read-only mode and while logging.")]
     public static Task<SdDeleteResult> DeleteSdFile(
         DaqifiAgent agent,
         [Description("The deviceId to delete from.")] string deviceId,

@@ -65,6 +65,7 @@
     <AdditionalFiles Include="PublicAPI.Unshipped.txt" />
     <InternalsVisibleTo Include="Daqifi.Core.Tests" />
     <InternalsVisibleTo Include="Daqifi.Core.Benchmarks" />
+    <InternalsVisibleTo Include="daqifi-mcp" />
     <InternalsVisibleTo Include="Daqifi.Mcp.Tests" />
   </ItemGroup>
 
