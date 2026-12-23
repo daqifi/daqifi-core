@@ -237,7 +237,9 @@ public class SdRecordingProtectionTests
         Assert.True(board.IsStreaming);
         Assert.False(board.SdEnabled);
         Assert.Equal(SdBoardDouble.Recording, board.Card);
-        Assert.Equal(["SYSTem:STORage:SD:ENAble 0", "SYSTem:StartStreamData 100"], board.Commands);
+        Assert.Equal(
+            ["SYSTem:STReam:INTerface 0", "SYSTem:STORage:SD:ENAble 0", "SYSTem:StartStreamData 100"],
+            board.Commands);
         Assert.Equal(0, board.QueuedErrors);
     }
 
@@ -325,6 +327,45 @@ public class SdRecordingProtectionTests
         Assert.Equal(1, board.Refusals);
         Assert.True(device.IsStreaming);
         Assert.True(board.IsStreaming);
+    }
+
+    [Theory]
+    [InlineData("3.9.1", StreamInterface.SdCard, false)]
+    [InlineData("3.9.1", StreamInterface.SdCard, true)]
+    [InlineData("3.9.1", StreamInterface.All, false)]
+    [InlineData("3.9.1", StreamInterface.All, true)]
+    [InlineData("3.10.0", StreamInterface.SdCard, false)]
+    [InlineData("3.10.0", StreamInterface.SdCard, true)]
+    [InlineData("3.10.0", StreamInterface.All, false)]
+    [InlineData("3.10.0", StreamInterface.All, true)]
+    public async Task StartStreaming_OverWifiWhenTheCardGetsFreeAfterItsRefusal_KeepsTheRecording(
+        string firmware, StreamInterface left, bool confirmed)
+    {
+        // SD logging stays on, and so would an interface that was left on the card.
+        var board = new SdBoardDouble { IsUsbConnection = false, Firmware = firmware, EndsFileAfterRefusal = true };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        board.SdEnabled = true;
+        board.Interface = left;
+        board.BeginFile();
+
+        if (!confirmed)
+        {
+            device.StartStreaming();
+        }
+        else if (firmware == "3.9.1")
+        {
+            await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<DeviceCommandFailedException>(
+                () => device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound));
+        }
+
+        await board.Received("SYSTem:StartStreamData");
+        Assert.Equal(1, board.Refusals);
+        Assert.Equal(SdBoardDouble.Recording, board.Card);
+        Assert.Equal(firmware == "3.9.1", board.IsStreaming);
     }
 
     [Fact]

@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Channel;
+using Daqifi.Core.Communication;
 using Daqifi.Core.Device.Capabilities;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Producers;
@@ -261,8 +262,7 @@ internal sealed class StreamingSessionController
     /// WiFi one to the card too, whatever interface is selected, and it empties the file that
     /// <c>SD:FILE</c> names first. That file is the last recording. A stream that is a WiFi one never
     /// goes to the card, but from 3.10.0 on the firmware refuses its start with <c>-221</c> in that
-    /// state (#1238). A start sent over WiFi is not a WiFi stream when an interface that includes the
-    /// card was left selected; this command takes that selection back too.
+    /// state (#1238).
     /// </para>
     /// <para>
     /// A crash, another program or a download that did not finish leaves the board like that, so
@@ -271,18 +271,30 @@ internal sealed class StreamingSessionController
     /// <para>
     /// The firmware refuses it while the card is busy. Over USB the start that follows could then
     /// still write the card, so nothing is sent while that is possible (<see cref="SdCardDoubt"/>).
-    /// A WiFi stream cannot do that: its start is refused too, or it streams as it did before. So Core
-    /// does not ask there first, which would cost an exchange on each connection.
+    /// A WiFi stream cannot do that: its start is refused too, or it streams and leaves the card alone.
+    /// So Core does not ask there first, which would cost an exchange on each connection.
+    /// </para>
+    /// <para>
+    /// A start sent over WiFi is a WiFi stream unless an interface that includes the card was left
+    /// selected. So interface 0 goes out first: with it, a start streams to the link it came from, and
+    /// the firmware takes it while the card is busy too. Interface 1 would do the same for this start,
+    /// but from 3.10.0 on the board keeps it as the user's choice, and sends a later USB stream to
+    /// WiFi. A USB connection has selected its interface when it was initialized.
     /// </para>
     /// <para>
     /// Not sent after the caller selected the card too
-    /// (<see cref="Daqifi.Core.Communication.StreamInterface.All"/>), because the firmware would take that back.
+    /// (<see cref="StreamInterface.All"/>), because the firmware would take that back.
     /// </para>
     /// </remarks>
     private void SwitchSdLoggingOffForLiveStream()
     {
         if (!_cardSelectedForLiveStream)
         {
+            if (!_host.IsUsbConnection)
+            {
+                _host.SendNow(ScpiMessageProducer.SetStreamInterface(StreamInterface.Usb));
+            }
+
             _host.SendNow(ScpiMessageProducer.DisableStorageSd);
         }
     }
