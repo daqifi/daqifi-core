@@ -25,13 +25,18 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
     /// </summary>
     /// <param name="rawTimestamp">The sample's raw device tick count.</param>
     /// <param name="baseTime">The absolute time the session anchors its first sample to.</param>
+    /// <param name="mayStepBack">
+    /// <c>true</c> when this sample can be earlier than the one before it, because the two were
+    /// stamped by different sources. A lower tick count is then a step back when that is the
+    /// shorter way round the counter, and not a wraparound.
+    /// </param>
     /// <returns>
     /// <paramref name="baseTime"/> for the first sample or an unknown clock. Otherwise,
     /// <paramref name="baseTime"/> plus the elapsed device-clock time accumulated since,
     /// computed via <see cref="SdCardTickDelta.Compute"/> so a wraparound of the 32-bit tick
     /// counter is treated as elapsed time rather than time moving backwards.
     /// </returns>
-    public DateTime Advance(uint rawTimestamp, DateTime baseTime)
+    public DateTime Advance(uint rawTimestamp, DateTime baseTime, bool mayStepBack = false)
     {
         if (!HasDeviceClock || _previousTimestamp == null)
         {
@@ -39,7 +44,9 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
             return baseTime;
         }
 
-        _elapsedDeviceTicks += SdCardTickDelta.Compute(_previousTimestamp.Value, rawTimestamp);
+        _elapsedDeviceTicks += mayStepBack
+            ? unchecked((int)(rawTimestamp - _previousTimestamp.Value))
+            : SdCardTickDelta.Compute(_previousTimestamp.Value, rawTimestamp);
         _previousTimestamp = rawTimestamp;
 
         // Scale the cumulative count so fractions of a DateTime tick carry into later
