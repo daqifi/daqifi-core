@@ -17,7 +17,7 @@ namespace Daqifi.Core.Device.SdCard;
 /// </para>
 /// <list type="bullet">
 ///   <item><description>A one-line metadata header, <c>{"meta":{"dev":...,"sn":...,"tick_hz":...}}</c>,
-///   written once at the start of a session.</description></item>
+///   written once at the start of a session. Firmware 3.10.0 adds <c>"units"</c>.</description></item>
 ///   <item><description>Sample objects that open with a bare <c>{</c> and spend one line on each
 ///   field: <c>"ts"</c>, then <c>"ai":[{"ch":0,"val":...},...]</c> with one entry per enabled
 ///   channel, plus an optional <c>"di"</c> array of digital samples.</description></item>
@@ -36,6 +36,17 @@ namespace Daqifi.Core.Device.SdCard;
 /// thing that pairs a reading with its time, so a legacy object parses in any order. And a
 /// damaged object costs one object, not the rest of the file
 /// (<see cref="SdCardJsonObjectReader"/>).
+/// </para>
+/// <para>
+/// An analog value is not always a raw ADC code (issue #1234). The header's <c>"units"</c> says
+/// what the values are: <c>"V"</c>, <c>"mV"</c> or <c>"raw"</c>. A log without it (firmware 3.9.1
+/// and older) is read with the CSV parser's rule: a decimal point means volts, and
+/// <see cref="SdCardParseOptions.IntegerValueUnits"/> says what a whole number means. Every entry
+/// reports the unit in <see cref="SdCardLogEntry.SourceAnalogValueUnit"/>. A header that states
+/// a unit this version does not know, and a sample that mixes the two number forms in a log that
+/// states none, are refused with <see cref="InvalidDataException"/>: by the parse itself up to the
+/// first analog reading, and after it when <see cref="SdCardLogSession.Samples"/> is enumerated.
+/// See <see cref="SdCardAnalogValueUnitRule"/>.
 /// </para>
 /// </summary>
 internal sealed class SdCardJsonFileParser
@@ -124,7 +135,7 @@ internal sealed class SdCardJsonFileParser
         var fileCreatedDate = options.SessionStartTime
                               ?? SdCardFileListParser.TryParseDateFromLogFileName(fileName);
 
-        var header = await ReadHeaderAsync(openLines, ct).ConfigureAwait(false);
+        var header = await ReadHeaderAsync(openLines, options.IntegerValueUnits, ct).ConfigureAwait(false);
 
         if (!header.SawAnyObject)
         {
@@ -162,6 +173,7 @@ internal sealed class SdCardJsonFileParser
             // be enumerated more than once must not shift its timestamps between reads when the
             // file name carries no date.
             fileCreatedDate ?? DateTime.UtcNow,
+            options.IntegerValueUnits,
             options.Progress,
             ct);
 
@@ -170,7 +182,8 @@ internal sealed class SdCardJsonFileParser
             TimestampFrequencyHz = timestampFrequency,
             TimestampFrequencySource = timestampSource,
             AnalogChannelNumbers = header.AnalogChannelNumbers ?? optionChannels,
-            RawAdcCodesScaled = config.FullScaleCount != 0
+            RawAdcCodesScaled = config.FullScaleCount != 0,
+            FirstAnalogValueUnit = header.FirstAnalogValueUnit
         };
     }
 
@@ -184,10 +197,12 @@ internal sealed class SdCardJsonFileParser
     /// The <c>"ch"</c> of each value in the first analog reading, or <c>null</c> when that
     /// reading names no channels.
     /// </param>
+    /// <param name="FirstAnalogValueUnit">The unit of the first analog reading, or <c>null</c> when there is none.</param>
     private sealed record JsonHeader(
         bool SawAnyObject,
         SdCardDeviceConfiguration Config,
-        IReadOnlyList<int>? AnalogChannelNumbers);
+        IReadOnlyList<int>? AnalogChannelNumbers,
+        SdCardAnalogValueUnit? FirstAnalogValueUnit);
 
     /// <summary>
     /// Reads the metadata header and the first object that carries samples, and stops there.
@@ -196,6 +211,7 @@ internal sealed class SdCardJsonFileParser
     /// </summary>
     private static async Task<JsonHeader> ReadHeaderAsync(
         Func<CancellationToken, IAsyncEnumerable<SdCardLogLine>> openLines,
+        SdCardIntegerValueUnits? integerValueUnits,
         CancellationToken ct)
     {
         string? deviceName = null;
@@ -207,6 +223,8 @@ internal sealed class SdCardJsonFileParser
         var timestampFrequency = 0u;
         var analogChannelCount = 0;
         IReadOnlyList<int>? analogChannelNumbers = null;
+        SdCardAnalogValueUnit? statedUnit = null;
+        SdCardAnalogValueUnit? firstAnalogValueUnit = null;
         var sawAnyObject = false;
 
         await foreach (var jsonObject in SdCardJsonObjectReader.ReadObjectsAsync(openLines, ct)
@@ -226,6 +244,7 @@ internal sealed class SdCardJsonFileParser
                 deviceName = parsed.Meta.DeviceName;
                 serialNumber = parsed.Meta.SerialNumber;
                 timestampFrequency = parsed.Meta.TickHz;
+                statedUnit = StatedUnit(parsed.Meta);
             }
 
             // A digital-only sample states no analog layout, so keep reading until a reading
@@ -233,10 +252,11 @@ internal sealed class SdCardJsonFileParser
             // pass over a file that holds nothing else to find.
             foreach (var sample in parsed.Samples)
             {
-                if (sample.AnalogValues.Count > 0)
+                if (sample.Analog.Values.Count > 0)
                 {
-                    analogChannelCount = sample.AnalogValues.Count;
-                    analogChannelNumbers = sample.Channels;
+                    analogChannelCount = sample.Analog.Values.Count;
+                    analogChannelNumbers = sample.Analog.Channels;
+                    firstAnalogValueUnit = ResolveUnit(statedUnit, sample.Analog, integerValueUnits, jsonObject.Text);
                     break;
                 }
             }
@@ -258,8 +278,27 @@ internal sealed class SdCardJsonFileParser
             CalibrationValues = null
         };
 
-        return new JsonHeader(sawAnyObject, config, analogChannelNumbers);
+        return new JsonHeader(sawAnyObject, config, analogChannelNumbers, firstAnalogValueUnit);
     }
+
+    /// <summary>The unit a header states, or <c>null</c> when it states none.</summary>
+    private static SdCardAnalogValueUnit? StatedUnit(JsonMeta meta) =>
+        meta.Units is { } units ? SdCardAnalogValueUnitRule.FromStatedName(units) : null;
+
+    /// <summary>
+    /// The unit of one reading. What the file states wins. Without that, the form the numbers are
+    /// written in decides, as in a CSV log (issue #1234).
+    /// </summary>
+    private static SdCardAnalogValueUnit ResolveUnit(
+        SdCardAnalogValueUnit? statedUnit,
+        JsonAnalogReading reading,
+        SdCardIntegerValueUnits? integerValueUnits,
+        string objectText) =>
+        statedUnit ?? SdCardAnalogValueUnitRule.ResolveRowUnit(
+            reading.FiniteValueCount,
+            reading.DecimalFormCount,
+            integerValueUnits,
+            objectText);
 
     private static async IAsyncEnumerable<SdCardLogEntry> ParseJsonObjects(
         Func<CancellationToken, IAsyncEnumerable<SdCardLogLine>> openLines,
@@ -267,6 +306,7 @@ internal sealed class SdCardJsonFileParser
         SdCardDeviceConfiguration config,
         IReadOnlyList<int>? optionChannels,
         DateTime baseTime,
+        SdCardIntegerValueUnits? integerValueUnits,
         IProgress<SdCardParseProgress>? progress,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
@@ -282,6 +322,9 @@ internal sealed class SdCardJsonFileParser
         // next report, so the last reported state carries forward. Null until the log has
         // reported one, so a log with no digital port is not read as every line low.
         uint? digitalState = null;
+
+        // The unit the header in force states, or null when it states none.
+        SdCardAnalogValueUnit? statedUnit = null;
 
         await foreach (var jsonObject in SdCardJsonObjectReader.ReadObjectsAsync(openLines, ct)
                            .WithCancellation(ct)
@@ -300,14 +343,22 @@ internal sealed class SdCardJsonFileParser
 
             digitalState = parsed.DigitalState;
 
+            if (parsed.Meta != null)
+            {
+                statedUnit = StatedUnit(parsed.Meta);
+            }
+
             foreach (var sample in parsed.Samples)
             {
+                var valueUnit = ResolveUnit(statedUnit, sample.Analog, integerValueUnits, jsonObject.Text);
+
                 // Scale raw ADC values with each value's own channel calibration: the "ch" the
                 // file names, not the position in the array (issue #1088). Each reading names
                 // its own channels, so the entry carries them: two readings need not share one.
-                var channelNumbers = sample.Channels ?? optionChannels;
-                var analogValues = SdCardAnalogScaling.ScaleRawAnalogValues(
-                    sample.AnalogValues,
+                var channelNumbers = sample.Analog.Channels ?? optionChannels;
+                var analogValues = SdCardAnalogScaling.ToVolts(
+                    sample.Analog.Values,
+                    valueUnit,
                     config,
                     channelNumbers);
 
@@ -324,6 +375,7 @@ internal sealed class SdCardJsonFileParser
                     DigitalData = sample.DigitalData ?? 0u,
                     AnalogTimestamps = null,
                     HasDeviceTimestamp = hasDeviceTimestamp,
+                    SourceAnalogValueUnit = valueUnit,
                     HasDigitalData = sample.DigitalData.HasValue,
                     AnalogChannelNumbers = SdCardAnalogScaling.EffectiveChannelNumbers(channelNumbers, analogValues.Count)
                 };
@@ -359,27 +411,48 @@ internal sealed class SdCardJsonFileParser
     /// in both the JSON and the CSV log, and the CSV parser reports it the same way.
     /// </param>
     /// <param name="TickHz">The <c>"tick_hz"</c> value, or zero when the header states none.</param>
-    private sealed record JsonMeta(string? DeviceName, string? SerialNumber, uint TickHz);
+    /// <param name="Units">
+    /// The <c>"units"</c> value, exactly as written, or <c>null</c> when the header states none:
+    /// firmware 3.9.1 and older.
+    /// </param>
+    private sealed record JsonMeta(string? DeviceName, string? SerialNumber, uint TickHz, string? Units);
 
-    /// <summary>One sample read out of a JSON object, before scaling.</summary>
-    /// <param name="Timestamp">The raw device tick count.</param>
-    /// <param name="AnalogValues">
-    /// The channel readings, in the order the file states them. The firmware writes one entry
+    /// <summary>One analog reading: the values of one <c>"ai"</c> or <c>"analog"</c> array.</summary>
+    /// <param name="Values">
+    /// The channel values, in the order the file states them. The firmware writes one entry
     /// per enabled channel, in ascending channel order, and names the channel in each entry's
     /// <c>"ch"</c> field.
     /// </param>
     /// <param name="Channels">
-    /// The <c>"ch"</c> of each reading, or <c>null</c> when the reading names no channels — the
-    /// legacy <c>"analog"</c> array, or an <c>"ai"</c> entry without a usable <c>"ch"</c>.
+    /// The <c>"ch"</c> of each value, or <c>null</c> when the reading names no channels — the
+    /// legacy <c>"analog"</c> array, or an <c>"ai"</c> entry without a usable <c>"ch"</c>. It is
+    /// all or nothing, because a partial list could pair a value with the wrong channel.
     /// </param>
+    /// <param name="FiniteValueCount">How many of the values are finite, and so state a unit.</param>
+    /// <param name="DecimalFormCount">
+    /// How many of those the file writes with a decimal point or an exponent. Taken from the
+    /// text, because <c>245</c> and <c>245.0</c> parse to the same number and mean different units.
+    /// </param>
+    private sealed record JsonAnalogReading(
+        IReadOnlyList<double> Values,
+        IReadOnlyList<int>? Channels,
+        int FiniteValueCount,
+        int DecimalFormCount)
+    {
+        /// <summary>The reading of a digital-only sample: no values at all.</summary>
+        internal static readonly JsonAnalogReading None = new(Array.Empty<double>(), null, 0, 0);
+    }
+
+    /// <summary>One sample read out of a JSON object, before scaling.</summary>
+    /// <param name="Timestamp">The raw device tick count.</param>
+    /// <param name="Analog">The analog reading.</param>
     /// <param name="DigitalData">
     /// The digital state in force when this sample was taken, or <c>null</c> when the log has
     /// reported none by then.
     /// </param>
     private sealed record JsonSample(
         uint Timestamp,
-        IReadOnlyList<double> AnalogValues,
-        IReadOnlyList<int>? Channels,
+        JsonAnalogReading Analog,
         uint? DigitalData);
 
     /// <summary>One digital reading: the state a port was left in, and when.</summary>
@@ -443,7 +516,7 @@ internal sealed class SdCardJsonFileParser
             }
 
             JsonMeta? meta = null;
-            var analogReadings = new List<(uint Timestamp, IReadOnlyList<double> Values, IReadOnlyList<int>? Channels)>();
+            var analogReadings = new List<(uint Timestamp, JsonAnalogReading Reading)>();
             var digitalReadings = new List<JsonDigitalReading>();
 
             // The legacy "digital" hex string belongs to its own object: that shape puts one
@@ -460,18 +533,16 @@ internal sealed class SdCardJsonFileParser
             uint? trigger = null;
 
             uint? pendingTimestamp = null;
-            IReadOnlyList<double>? pendingAnalog = null;
-            IReadOnlyList<int>? pendingChannels = null;
+            JsonAnalogReading? pendingAnalog = null;
 
             void CloseReading(bool keepTimestamp)
             {
                 if (pendingTimestamp != null && pendingAnalog != null)
                 {
-                    analogReadings.Add((pendingTimestamp.Value, pendingAnalog, pendingChannels));
+                    analogReadings.Add((pendingTimestamp.Value, pendingAnalog));
                 }
 
                 pendingAnalog = null;
-                pendingChannels = null;
                 if (!keepTimestamp)
                 {
                     pendingTimestamp = null;
@@ -514,7 +585,7 @@ internal sealed class SdCardJsonFileParser
                             CloseReading(keepTimestamp: true);
                         }
 
-                        pendingAnalog = TryReadAnalogObjects(property.Value, out pendingChannels);
+                        pendingAnalog = TryReadAnalogObjects(property.Value);
                         break;
 
                     case "analog":
@@ -524,7 +595,6 @@ internal sealed class SdCardJsonFileParser
                         }
 
                         pendingAnalog = TryReadAnalogNumbers(property.Value);
-                        pendingChannels = null;
                         break;
 
                     case "di":
@@ -572,7 +642,7 @@ internal sealed class SdCardJsonFileParser
     /// objects before it, or stated by a legacy <c>"digital"</c> field.
     /// </param>
     private static IReadOnlyList<JsonSample> BuildSamples(
-        List<(uint Timestamp, IReadOnlyList<double> Values, IReadOnlyList<int>? Channels)> analogReadings,
+        List<(uint Timestamp, JsonAnalogReading Reading)> analogReadings,
         List<JsonDigitalReading> digitalReadings,
         uint? reference,
         uint? baselineDigital)
@@ -610,7 +680,7 @@ internal sealed class SdCardJsonFileParser
         var samples = new List<(int Order, int Index, JsonSample Sample)>(
             analogReadings.Count + sortedDigital.Length);
 
-        foreach (var (tick, values, channels) in analogReadings)
+        foreach (var (tick, reading) in analogReadings)
         {
             var order = Order(tick);
 
@@ -626,7 +696,7 @@ internal sealed class SdCardJsonFileParser
                 state = digital.State;
             }
 
-            samples.Add((order, samples.Count, new JsonSample(tick, values, channels, state)));
+            samples.Add((order, samples.Count, new JsonSample(tick, reading, state)));
         }
 
         foreach (var digital in sortedDigital)
@@ -635,7 +705,7 @@ internal sealed class SdCardJsonFileParser
 
             // A digital reading on an analog sample's tick is already carried by that sample.
             var carried = false;
-            foreach (var (tick, _, _) in analogReadings)
+            foreach (var (tick, _) in analogReadings)
             {
                 if (Order(tick) == order)
                 {
@@ -649,7 +719,7 @@ internal sealed class SdCardJsonFileParser
                 samples.Add((
                     order,
                     samples.Count,
-                    new JsonSample(digital.Timestamp, Array.Empty<double>(), null, digital.State)));
+                    new JsonSample(digital.Timestamp, JsonAnalogReading.None, digital.State)));
             }
         }
 
@@ -672,7 +742,7 @@ internal sealed class SdCardJsonFileParser
     {
         if (element.ValueKind != JsonValueKind.Object)
         {
-            return new JsonMeta(null, null, 0u);
+            return new JsonMeta(null, null, 0u, null);
         }
 
         var deviceName = element.TryGetProperty("dev", out var dev) && dev.ValueKind == JsonValueKind.String
@@ -690,28 +760,24 @@ internal sealed class SdCardJsonFileParser
             ? hz
             : 0u;
 
-        return new JsonMeta(deviceName, serialNumber, tickHz);
+        // Firmware 3.10.0 and newer (daqifi/daqifi-nyquist-firmware#1179).
+        var units = element.TryGetProperty("units", out var unitName) && unitName.ValueKind == JsonValueKind.String
+            ? unitName.GetString()
+            : null;
+
+        return new JsonMeta(deviceName, serialNumber, tickHz, units);
     }
 
     /// <summary>
     /// Reads the firmware's <c>"ai":[{"ch":0,"val":...},...]</c> array.
     /// </summary>
     /// <param name="element">The <c>"ai"</c> value.</param>
-    /// <param name="channels">
-    /// The <c>"ch"</c> of each entry, in the same order as the values, or <c>null</c> when any
-    /// entry names no usable channel number — a partial list could pair a value with the wrong
-    /// channel, so it is all or nothing.
-    /// </param>
     /// <returns>
-    /// The values, in the order the array states them, or <c>null</c> when any entry is not a
-    /// channel reading — in which case the sample is dropped rather than reported short.
+    /// The reading, or <c>null</c> when any entry is not a channel reading — in which case the
+    /// sample is dropped rather than reported short.
     /// </returns>
-    private static IReadOnlyList<double>? TryReadAnalogObjects(
-        JsonElement element,
-        out IReadOnlyList<int>? channels)
+    private static JsonAnalogReading? TryReadAnalogObjects(JsonElement element)
     {
-        channels = null;
-
         if (element.ValueKind != JsonValueKind.Array)
         {
             return null;
@@ -719,17 +785,16 @@ internal sealed class SdCardJsonFileParser
 
         var values = new List<double>();
         List<int>? channelNumbers = new();
+        var finiteValueCount = 0;
+        var decimalFormCount = 0;
         foreach (var item in element.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object
                 || !item.TryGetProperty("val", out var value)
-                || value.ValueKind != JsonValueKind.Number
-                || !value.TryGetDouble(out var reading))
+                || !TryReadAnalogValue(value, values, ref finiteValueCount, ref decimalFormCount))
             {
                 return null;
             }
-
-            values.Add(reading);
 
             if (channelNumbers != null
                 && item.TryGetProperty("ch", out var ch)
@@ -745,18 +810,17 @@ internal sealed class SdCardJsonFileParser
             }
         }
 
-        channels = channelNumbers;
-        return values;
+        return new JsonAnalogReading(values, channelNumbers, finiteValueCount, decimalFormCount);
     }
 
     /// <summary>
     /// Reads the legacy <c>"analog":[1.0,2.0]</c> array.
     /// </summary>
     /// <returns>
-    /// The values, or <c>null</c> when any element is not a number — in which case the sample is
+    /// The reading, or <c>null</c> when any element is not a number — in which case the sample is
     /// dropped, as it was before the firmware shape was supported.
     /// </returns>
-    private static IReadOnlyList<double>? TryReadAnalogNumbers(JsonElement element)
+    private static JsonAnalogReading? TryReadAnalogNumbers(JsonElement element)
     {
         if (element.ValueKind != JsonValueKind.Array)
         {
@@ -764,17 +828,48 @@ internal sealed class SdCardJsonFileParser
         }
 
         var values = new List<double>();
+        var finiteValueCount = 0;
+        var decimalFormCount = 0;
         foreach (var item in element.EnumerateArray())
         {
-            if (item.ValueKind != JsonValueKind.Number || !item.TryGetDouble(out var reading))
+            if (!TryReadAnalogValue(item, values, ref finiteValueCount, ref decimalFormCount))
             {
                 return null;
             }
-
-            values.Add(reading);
         }
 
-        return values;
+        return new JsonAnalogReading(values, null, finiteValueCount, decimalFormCount);
+    }
+
+    /// <summary>
+    /// Reads one analog value and counts the form it is written in, for
+    /// <see cref="SdCardAnalogValueUnitRule.ResolveRowUnit"/>.
+    /// </summary>
+    /// <returns><c>false</c> when the element is not a number.</returns>
+    private static bool TryReadAnalogValue(
+        JsonElement element,
+        List<double> values,
+        ref int finiteValueCount,
+        ref int decimalFormCount)
+    {
+        if (element.ValueKind != JsonValueKind.Number || !element.TryGetDouble(out var value))
+        {
+            return false;
+        }
+
+        values.Add(value);
+
+        if (!SdCardAnalogValueUnitRule.IsUnitlessValue(value))
+        {
+            finiteValueCount++;
+
+            if (SdCardAnalogValueUnitRule.IsDecimalForm(element.GetRawText()))
+            {
+                decimalFormCount++;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -244,6 +245,13 @@ public sealed class SdCardLogSampleSource : ISampleSource
     public string? ValueUnit { get; init; }
 
     /// <summary>
+    /// Whether every analog value must be one the device calibrated itself (<c>true</c>) or a raw
+    /// ADC code (<c>false</c>), so that <see cref="ValueUnit"/> is true of the whole column.
+    /// <c>null</c> when the log cannot contradict it, or the parse does not know the unit.
+    /// </summary>
+    internal bool? RequiredDeviceCalibrated { get; init; }
+
+    /// <summary>
     /// Gets the number of analog columns this source was built with, excluding the digital column.
     /// </summary>
     /// <remarks>
@@ -336,6 +344,10 @@ public sealed class SdCardLogSampleSource : ISampleSource
     /// </para>
     /// </remarks>
     /// <param name="cancellationToken">Ends the enumeration, and with it the read of the log.</param>
+    /// <exception cref="InvalidDataException">
+    /// The source comes from a JSON log parsed without an ADC resolution, and the log changes
+    /// between volts and raw ADC codes.
+    /// </exception>
     public async IAsyncEnumerable<SampleRow> StreamSamplesAsync(
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
@@ -365,6 +377,16 @@ public sealed class SdCardLogSampleSource : ISampleSource
             previousTicks = ticks;
 
             var values = entry.AnalogValues;
+            if (RequiredDeviceCalibrated is { } required
+                && values.Count > 0
+                && (entry.SourceAnalogValueUnit != SdCardAnalogValueUnit.RawAdcCodes) != required)
+            {
+                throw new InvalidDataException(
+                    $"The SD card log changes between volts and raw ADC codes at {entry.Timestamp:O}, and there " +
+                    "is no ADC resolution to convert the codes with, so one column cannot hold both. Parse the " +
+                    "log with the configuration of the device that recorded it.");
+            }
+
             var overflow = values.Count - _analogKeys.Length;
             if (overflow > DroppedAnalogColumns)
             {

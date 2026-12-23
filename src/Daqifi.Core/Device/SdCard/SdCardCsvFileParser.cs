@@ -565,15 +565,11 @@ internal sealed class SdCardCsvFileParser
             // Only a raw ADC code needs that conversion, and the conversion uses each column's
             // own channel calibration, named by the header rather than implied by the column's
             // position (#849).
-            var analogValues = valueUnit switch
-            {
-                SdCardAnalogValueUnit.Volts => rawAnalogValues,
-                SdCardAnalogValueUnit.Millivolts => SdCardAnalogValueUnitRule.MillivoltsToVolts(rawAnalogValues),
-                _ => SdCardAnalogScaling.ScaleRawAnalogValues(
-                    rawAnalogValues,
-                    config,
-                    columnLayout.AnalogChannelIndices)
-            };
+            var analogValues = SdCardAnalogScaling.ToVolts(
+                rawAnalogValues,
+                valueUnit,
+                config,
+                columnLayout.AnalogChannelIndices);
 
             // Reconstruct absolute timestamp using first channel timestamp
             var hasDeviceTimestamp = timestampReconstructor.HasDeviceClock;
