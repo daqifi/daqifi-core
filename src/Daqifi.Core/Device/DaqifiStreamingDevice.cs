@@ -542,6 +542,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         }
     }
 
+    /// <summary>The SCPI error of a command the firmware could not carry out, for whatever reason.</summary>
+    private const int ExecutionErrorCode = -200;
+
     /// <summary>The SCPI error of a command the firmware does not have.</summary>
     private const int UndefinedHeaderErrorCode = -113;
 
@@ -606,15 +609,17 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// stream and then reads the device's verdict on the start; this overload sends no text
     /// command and so can do neither.
     /// <para>
-    /// Over USB, SD logging is switched off first (<c>SYSTem:STORage:SD:ENAble 0</c>), because the
-    /// firmware would otherwise write the stream over the last recording on the card. To stream to
-    /// USB and to the card, select <see cref="StreamInterface.All"/> before this call; then nothing
-    /// is switched off.
+    /// SD logging is switched off first (<c>SYSTem:STORage:SD:ENAble 0</c>). Over USB, the firmware
+    /// would otherwise write the stream over the last recording on the card; over WiFi, firmware
+    /// from 3.10.0 on would refuse the start. To stream to USB and to the card, select
+    /// <see cref="StreamInterface.All"/> before this call; then nothing is switched off.
     /// </para>
     /// <para>
-    /// The device refuses that while the card is busy. After a download that did not complete, and
-    /// on a USB connection that <see cref="DaqifiDevice.InitializeAsync"/> has not set up, it is not
-    /// known whether it is. This overload then throws <see cref="SdCardBusyException"/>, and Core
+    /// The device refuses that while the card is busy. Over WiFi, firmware from 3.10.0 on then
+    /// refuses the start too, which only <see cref="StartStreamingAsync"/> reports. Over USB, after a
+    /// download that did not complete, and on a connection that
+    /// <see cref="DaqifiDevice.InitializeAsync"/> has not set up, it is not known whether it is.
+    /// This overload then throws <see cref="SdCardBusyException"/>, and Core
     /// asks the device; <see cref="StartStreamingAsync"/> asks first and then starts.
     /// </para>
     /// </remarks>
@@ -971,9 +976,25 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     {
         try
         {
-            return LastScpiErrorReply(
-                await DrainErrorQueueAsync(StartConfirmationErrorQueueReads, cancellationToken)
-                    .ConfigureAwait(false));
+            var errors = await DrainErrorQueueAsync(StartConfirmationErrorQueueReads, cancellationToken)
+                .ConfigureAwait(false);
+            var refusal = LastScpiErrorReply(errors);
+
+            // Over WiFi, SD logging is switched off ahead of the start without waiting for the
+            // answer. A card that is busy for a moment refuses that with the same code a start can
+            // be refused with, and the start can still be taken. When both are refused there are
+            // two errors; when there is one, only the device knows which command it was for.
+            if (!IsUsbConnection
+                && errors.Count == 1
+                && ScpiResponseClassifier.TryParseSystemErrorReplyCode(errors[0], out var code)
+                && code == ExecutionErrorCode
+                && (await QueryStreamingStateAsync(StartedStateResponseTimeout, cancellationToken)
+                    .ConfigureAwait(false)).IsStreaming == true)
+            {
+                return null;
+            }
+
+            return refusal;
         }
         catch (OperationCanceledException)
         {

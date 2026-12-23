@@ -14,7 +14,8 @@ using Xunit;
 namespace Daqifi.Core.Tests.Device.SdCard;
 
 /// <summary>
-/// A live stream does not write over the last recording on the SD card.
+/// A live stream does not write over the last recording on the SD card, and starts although the board
+/// was left with SD logging on.
 /// </summary>
 public class SdRecordingProtectionTests
 {
@@ -209,17 +210,135 @@ public class SdRecordingProtectionTests
         Assert.Equal(SdBoardDouble.Recording, board.Card);
     }
 
-    [Fact]
-    public async Task StartStreaming_OverWifi_SendsNoSdCommand()
+    #endregion
+
+    #region Live stream start over WiFi
+
+    [Theory]
+    [InlineData("3.9.1", StreamInterface.Usb)]
+    [InlineData("3.9.1", StreamInterface.Wifi)]
+    [InlineData("3.9.1", StreamInterface.SdCard)]
+    [InlineData("3.9.1", StreamInterface.All)]
+    [InlineData("3.10.0", StreamInterface.Usb)]
+    [InlineData("3.10.0", StreamInterface.Wifi)]
+    [InlineData("3.10.0", StreamInterface.SdCard)]
+    [InlineData("3.10.0", StreamInterface.All)]
+    public async Task StartStreaming_OverWifiOnABoardLeftWithSdLoggingOn_StreamsAndKeepsTheRecording(
+        string firmware, StreamInterface left)
     {
-        var board = new SdBoardDouble { IsUsbConnection = false, Interface = StreamInterface.Wifi, SdEnabled = true };
+        var board = new SdBoardDouble { IsUsbConnection = false, Firmware = firmware };
         using var device = await board.ConnectInitializedDeviceAsync();
+        board.SdEnabled = true;
+        board.Interface = left;
 
         device.StartStreaming();
         await board.Received("SYSTem:StartStreamData");
 
-        Assert.Equal(["SYSTem:StartStreamData 100"], board.Commands);
+        Assert.True(board.IsStreaming);
+        Assert.False(board.SdEnabled);
         Assert.Equal(SdBoardDouble.Recording, board.Card);
+        Assert.Equal(["SYSTem:STORage:SD:ENAble 0", "SYSTem:StartStreamData 100"], board.Commands);
+        Assert.Equal(0, board.QueuedErrors);
+    }
+
+    [Theory]
+    [InlineData("3.9.1")]
+    [InlineData("3.10.0")]
+    public async Task StartStreamingAsync_OverWifiOnABoardLeftWithSdLoggingOn_IsConfirmedAndAsksNothingAboutTheCard(string firmware)
+    {
+        var board = new SdBoardDouble { IsUsbConnection = false, Firmware = firmware };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        board.SdEnabled = true;
+
+        await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
+
+        Assert.True(device.IsStreaming);
+        Assert.True(board.IsStreaming);
+
+        // The start does not wait for an answer about the card: that would delay every start.
+        var commands = board.Commands.ToList();
+        Assert.Equal("SYSTem:STORage:SD:ENAble 0", commands[commands.FindIndex(IsStart) - 1]);
+        Assert.DoesNotContain("SYSTem:STORage:SD:ENAble?", board.Commands);
+    }
+
+    [Theory]
+    [InlineData("3.9.1", StreamInterface.SdCard)]
+    [InlineData("3.9.1", StreamInterface.All)]
+    [InlineData("3.10.0", StreamInterface.SdCard)]
+    [InlineData("3.10.0", StreamInterface.All)]
+    public async Task StartStreaming_OverWifiAfterTheCallerSelectedTheCard_WritesTheCard(
+        string firmware, StreamInterface selected)
+    {
+        var board = new SdBoardDouble { IsUsbConnection = false, Firmware = firmware };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        device.Send(ScpiMessageProducer.EnableStorageSd);
+        device.Send(ScpiMessageProducer.SetStreamInterface(selected));
+
+        device.StartStreaming();
+        await board.Received("SYSTem:StartStreamData");
+
+        Assert.Equal(SdBoardDouble.NewLog, board.Card);
+        Assert.Equal(selected, board.Interface);
+        Assert.DoesNotContain("SYSTem:STORage:SD:ENAble 0", board.Commands);
+    }
+
+    [Fact]
+    public async Task StartStreamingAsync_OverWifiWhileTheCardIsBusy_ReportsTheRefusalAndTheNextStartWorks()
+    {
+        // The board refuses to switch the card off, and then the start, because the card is on.
+        var board = new SdBoardDouble
+        {
+            IsUsbConnection = false, Firmware = "3.10.0", EndsFileAfterRefusal = true,
+        };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        board.SdEnabled = true;
+        board.BeginFile();
+
+        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound));
+
+        Assert.Equal(-221, failure.ErrorCode);
+        Assert.False(device.IsStreaming);
+        Assert.False(board.IsStreaming);
+
+        await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
+
+        Assert.True(board.IsStreaming);
+        Assert.Equal(SdBoardDouble.Recording, board.Card);
+    }
+
+    [Theory]
+    [InlineData("3.9.1", true)]
+    [InlineData("3.10.0", false)]
+    public async Task StartStreamingAsync_OverWifiWhenOnlyTheSwitchOffIsRefused_IsConfirmed(string firmware, bool sdEnabled)
+    {
+        // Its error is the only one in the queue, and is not the start's.
+        var board = new SdBoardDouble
+        {
+            IsUsbConnection = false, Firmware = firmware, EndsFileAfterRefusal = true, SdEnabled = sdEnabled,
+        };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        board.BeginFile();
+
+        await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
+
+        Assert.Equal(1, board.Refusals);
+        Assert.True(device.IsStreaming);
+        Assert.True(board.IsStreaming);
+    }
+
+    [Fact]
+    public async Task StartStreamingAsync_OverWifiWhenTheCardStaysBusy_Throws()
+    {
+        var board = new SdBoardDouble { IsUsbConnection = false, Firmware = "3.9.1", SdEnabled = true };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        board.BeginFile();
+
+        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound));
+
+        Assert.Equal(-200, failure.ErrorCode);
+        Assert.False(device.IsStreaming);
     }
 
     #endregion

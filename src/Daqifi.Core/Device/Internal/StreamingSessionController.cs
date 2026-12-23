@@ -253,27 +253,35 @@ internal sealed class StreamingSessionController
     private volatile bool _cardSelectedForLiveStream;
 
     /// <summary>
-    /// Switches SD logging off ahead of a live stream over USB that is not meant for the card.
+    /// Switches SD logging off ahead of a live stream that is not meant for the card.
     /// </summary>
     /// <remarks>
     /// <para>
     /// While <c>SYSTem:STORage:SD:ENAble</c> is 1, the firmware writes every stream that is not a
     /// WiFi one to the card too, whatever interface is selected, and it empties the file that
-    /// <c>SD:FILE</c> names first. That file is the last recording. A crash, another program or a
-    /// download that did not finish leaves the board like that, so Core cannot know, and says so
-    /// each time.
+    /// <c>SD:FILE</c> names first. That file is the last recording. A stream that is a WiFi one never
+    /// goes to the card, but from 3.10.0 on the firmware refuses its start with <c>-221</c> in that
+    /// state (#1238). A start sent over WiFi is not a WiFi stream when an interface that includes the
+    /// card was left selected; this command takes that selection back too.
     /// </para>
     /// <para>
-    /// The firmware refuses it while the card is busy. It then refuses a start that would write the
-    /// card too, unless the card gets free between the two, so nothing is sent while that is
-    /// possible (<see cref="SdCardDoubt"/>). Not sent over WiFi, where a stream
-    /// never goes to the card. Not sent after the caller selected the card too
+    /// A crash, another program or a download that did not finish leaves the board like that, so
+    /// Core cannot know, and says so each time.
+    /// </para>
+    /// <para>
+    /// The firmware refuses it while the card is busy. Over USB the start that follows could then
+    /// still write the card, so nothing is sent while that is possible (<see cref="SdCardDoubt"/>).
+    /// A WiFi stream cannot do that: its start is refused too, or it streams as it did before. So Core
+    /// does not ask there first, which would cost an exchange on each connection.
+    /// </para>
+    /// <para>
+    /// Not sent after the caller selected the card too
     /// (<see cref="Daqifi.Core.Communication.StreamInterface.All"/>), because the firmware would take that back.
     /// </para>
     /// </remarks>
     private void SwitchSdLoggingOffForLiveStream()
     {
-        if (_host.IsUsbConnection && !_cardSelectedForLiveStream)
+        if (!_cardSelectedForLiveStream)
         {
             _host.SendNow(ScpiMessageProducer.DisableStorageSd);
         }

@@ -18,6 +18,8 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 /// A board, as its SD state looks from the other end of the link, by the rules of firmware 3.9.1:
 /// with <c>SD:ENAble</c> at 1, each start that is not a WiFi one empties the file <c>SD:FILE</c>
 /// names and writes to it, and while a file is being sent <c>SD:ENAble 0</c> and a start are refused.
+/// With interface 0, a start goes to the link it came from. From 3.10.0, one that goes to WiFi is
+/// refused with <c>-221</c> while <c>SD:ENAble</c> is 1.
 /// </summary>
 internal sealed class SdBoardDouble : Stream, IStreamTransport
 {
@@ -95,6 +97,19 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
             }
         }
     }
+
+    /// <summary>Has the board send a file that this link did not ask for.</summary>
+    public void BeginFile()
+    {
+        lock (_gate)
+        {
+            _sendingFile = true;
+        }
+    }
+
+    /// <summary>Whether a start would stream over WiFi.</summary>
+    private bool StartsOverWifi =>
+        Interface == StreamInterface.Wifi || (Interface == StreamInterface.Usb && !IsUsbConnection);
 
     /// <summary>The errors that nobody has read.</summary>
     public int QueuedErrors
@@ -278,8 +293,14 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         }
         else if (command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal))
         {
+            if (SdEnabled && StartsOverWifi && Version.Parse(Firmware) >= new Version(3, 10, 0))
+            {
+                _errors.Enqueue("-221,\"Settings conflict\"");
+                return;
+            }
+
             IsStreaming = true;
-            if (SdEnabled && Interface != StreamInterface.Wifi)
+            if (SdEnabled && !StartsOverWifi)
             {
                 Card = NewLog;
             }
