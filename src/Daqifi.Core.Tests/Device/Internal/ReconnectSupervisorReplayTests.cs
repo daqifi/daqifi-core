@@ -148,7 +148,7 @@ public class ReconnectSupervisorReplayTests
 
         public bool? IsEndpointPresent() => null;
 
-        public void ConnectCore()
+        public void ConnectCore(int sessionEpoch)
         {
             var attempt = Interlocked.Increment(ref _connectAttempts);
             if (attempt == 1)

@@ -91,10 +91,12 @@ internal sealed class ReconnectSupervisor
     /// Cancels any reconnect in progress <i>and</i> declares the session it was rebuilding
     /// obsolete, so the unwinding loop leaves the caller's new session strictly alone.
     /// </summary>
-    internal void Supersede()
+    /// <returns>The session epoch as this call left it: the caller's own.</returns>
+    internal int Supersede()
     {
-        Interlocked.Increment(ref _sessionEpoch);
+        var epoch = Interlocked.Increment(ref _sessionEpoch);
         Cancel();
+        return epoch;
     }
 
     /// <summary>
@@ -343,7 +345,7 @@ internal sealed class ReconnectSupervisor
 
                 cancellationToken.ThrowIfCancellationRequested();
 
-                _host.ConnectCore();
+                _host.ConnectCore(epoch);
 
                 // Connect() blocks for as long as opening the port takes, so a caller can — and
                 // on a slow serial open, will — land squarely in the middle of it. There is now
