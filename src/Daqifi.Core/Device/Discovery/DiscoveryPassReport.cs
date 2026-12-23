@@ -122,14 +122,18 @@ public readonly record struct DiscoveryPassReport
 
     /// <summary>
     /// Gets the serial ports this pass found but did not probe, because another program had them
-    /// open, with the holding processes when the platform can tell (issue #1098). Empty when no
-    /// port was busy, or when the finder cannot report busy ports.
+    /// open, with the holding processes when the platform can tell (issue #1098), or because the
+    /// current user has no permission to open them (issue #1210). <see cref="BusySerialPort.Reason"/>
+    /// tells the two apart. Empty when no port was busy, or when the finder cannot report busy
+    /// ports.
     /// </summary>
     /// <remarks>
     /// A device behind a busy port does not appear in <see cref="DevicesSeen"/>, but a device the
     /// live set already holds on that port can keep its place. Use this list to tell the user why a
-    /// device is not found, for example "cat (PID 4242) has /dev/cu.usbmodem1101 open". A pass
-    /// that did not reach reconciliation reports an empty list.
+    /// device is not found, for example "cat (PID 4242) has /dev/cu.usbmodem1101 open", or, for
+    /// <see cref="BusySerialPortReason.AccessDenied"/>, "you have no permission for /dev/ttyACM0;
+    /// add your user to the dialout group". A pass that did not reach reconciliation reports an
+    /// empty list.
     /// </remarks>
     public IReadOnlyList<BusySerialPort> BusyPorts
     {
