@@ -215,6 +215,100 @@ public class Pic32BootloaderEmptyImageTests
     }
 
     // ---------------------------------------------------------------------------------------
+    // Images that were cut short (#1254)
+    // ---------------------------------------------------------------------------------------
+
+    private const string NotComplete = "Firmware HEX file is incomplete";
+
+    /// <summary>
+    /// A complete image shaped like a release: data under two extended-linear-address records,
+    /// closed by the one end-of-file record.
+    /// </summary>
+    private static readonly string[] CompleteImage =
+    [
+        ":020000041D00DD",
+        ":10000000000102030405060708090A0B0C0D0E0F78",
+        ":10001000000102030405060708090A0B0C0D0E0F68",
+        ":020000041D01DC",
+        ":10000000000102030405060708090A0B0C0D0E0F78",
+        ":010010007F70",
+        ":00000001FF"
+    ];
+
+    public static TheoryData<int> LineCountsOfACutImage =>
+        new(Enumerable.Range(0, CompleteImage.Length));
+
+    [Theory]
+    [MemberData(nameof(LineCountsOfACutImage))]
+    public async Task UpdateFirmwareAsync_WithAnImageCutAtALineEnd_SendsNothingToTheDevice(int linesKept)
+    {
+        // Every line that is left is a valid record, so nothing in the records themselves shows
+        // that the rest is missing, and the CRC pass after the flash would agree with the cut file.
+        var hidTransport = new FakeHidTransport();
+        var service = CreateService(hidTransport);
+        var device = new FakeStreamingDevice("COM3");
+        var hexPath = WriteTempHexFile(CompleteImage[..linesKept]);
+
+        try
+        {
+            var error = await Assert.ThrowsAsync<InvalidDataException>(
+                () => service.UpdateFirmwareAsync(device, hexPath));
+
+            // With no data record left there is nothing to write, which is refused first.
+            Assert.Contains(
+                linesKept < 2 ? NothingToProgram : NotComplete, error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(hexPath);
+        }
+
+        Assert.Empty(hidTransport.Writes);
+        Assert.Equal(0, hidTransport.ConnectAttempts);
+        Assert.Empty(device.SentCommands);
+        Assert.Equal(FirmwareUpdateState.Idle, service.CurrentState);
+    }
+
+    [Fact]
+    public void PrepareHexImage_WithAnImageCutAtAnyCharacter_RefusesIt()
+    {
+        var session = CreateSession();
+        var image = string.Join("\n", CompleteImage);
+
+        for (var length = 0; length < image.Length; length++)
+        {
+            var lines = image[..length].Split('\n');
+            var error = Record.Exception(() => session.PrepareHexImage(lines));
+            Assert.True(
+                error is InvalidDataException,
+                $"The image cut to {length} of {image.Length} characters gave {error?.GetType().Name ?? "no error"}.");
+        }
+    }
+
+    [Theory]
+    [InlineData(":020000041D02DB", ":010000007F80", ":00000001FF")]
+    [InlineData(":020000041D02DB", ":010000007F80")]
+    // The parser drops a record in the protected range, so only the file itself shows this one.
+    [InlineData(":020000041D1EBF", ":010000007F80")]
+    public void PrepareHexImage_WithRecordsAfterTheEndOfFileRecord_RefusesTheImage(params string[] linesAfter)
+    {
+        var error = Assert.Throws<InvalidDataException>(
+            () => CreateSession().PrepareHexImage([.. CompleteImage, .. linesAfter]));
+
+        Assert.Contains("after its end-of-file record", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData]
+    [InlineData("", "   ", "")]
+    public void PrepareHexImage_WithACompleteImage_AcceptsIt(params string[] blankLinesAfter)
+    {
+        var (hexRecords, _, _) = CreateSession().PrepareHexImage([.. CompleteImage, .. blankLinesAfter]);
+
+        Assert.Equal(CompleteImage.Length, hexRecords.Count);
+    }
+
+    // ---------------------------------------------------------------------------------------
     // The count itself
     // ---------------------------------------------------------------------------------------
 
@@ -290,6 +384,16 @@ public class Pic32BootloaderEmptyImageTests
 
         frame.Add(0x04);
         return frame.ToArray();
+    }
+
+    private static Pic32BootloaderSession CreateSession()
+    {
+        return new Pic32BootloaderSession(
+            new FirmwareUpdateContext(new object(), NullLogger.Instance, FastOptions()),
+            new FakeHidTransport(),
+            new Pic32BootloaderProtocol(),
+            new FakeHidDeviceEnumerator([]),
+            new FakeUsbLocationProvider(new Dictionary<string, string>()));
     }
 
     private static FirmwareUpdateService CreateService(FakeHidTransport hidTransport)

@@ -67,13 +67,15 @@ internal sealed class Pic32BootloaderSession
     /// image refused any later than here costs the board its firmware.
     /// </para>
     /// <para>
-    /// Two separate conditions are checked here, and both have to hold. An image that programs no
+    /// Three separate conditions are checked here, and all have to hold. An image that programs no
     /// flash byte at all is refused, because erasing the board to write nothing leaves it with no
-    /// application (#838). And a record that cannot be framed inside one HID OUT report is
-    /// refused: a PROGRAM_FLASH frame has to fit one report, and DLE escaping can take a legal
-    /// 32-byte HEX record past that length; the transport then refuses the write during
-    /// programming, with the application flash already erased (#840). So the records are re-packed
-    /// to fit here, and an image that still cannot fit is refused here, while the device is whole.
+    /// application (#838). An image that does not end with its end-of-file record is refused,
+    /// because part of it is missing (#1254). And a record that cannot be framed inside one HID
+    /// OUT report is refused: a PROGRAM_FLASH frame has to fit one report, and DLE escaping can
+    /// take a legal 32-byte HEX record past that length; the transport then refuses the write
+    /// during programming, with the application flash already erased (#840). So the records are
+    /// re-packed to fit here, and an image that still cannot fit is refused here, while the device
+    /// is whole.
     /// </para>
     /// </remarks>
     internal (IReadOnlyList<byte[]> HexRecords, IReadOnlyList<FlashCrcRegion> CrcRegions, long TotalBytes)
@@ -87,6 +89,7 @@ internal sealed class Pic32BootloaderSession
         // parsed records, before the re-packing below, so the count the refusal reports is the
         // count the file itself parsed to.
         Pic32BootloaderImageContent.EnsureImageHasDataToProgram(parsedRecords);
+        Pic32BootloaderImageContent.EnsureImageIsComplete(hexLines);
 
         // Split any record whose escaped frame could outgrow one HID report, then confirm that
         // nothing is left over. Same bytes, same addresses — only the records they arrive in
