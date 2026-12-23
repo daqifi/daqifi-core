@@ -287,8 +287,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// signal; <see cref="DaqifiDevice.ErrorOccurred"/> carries the exception behind it.
     /// </para>
     /// <para>
-    /// Reset by <see cref="StartStreaming"/>, so it describes the current session. A healthy
-    /// stream leaves it at zero.
+    /// Reset by <see cref="StartStreaming"/>, so it describes the current session: a frame that was
+    /// still being delivered when a new session began counts for neither, and is not reported. A
+    /// healthy stream leaves it at zero.
     /// </para>
     /// </remarks>
     public long DecodeFailureCount => _frameDecoder.DecodeFailureCount;
@@ -2543,8 +2544,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     void IDeviceOperationHost.RaiseRawStreamFrame(DaqifiOutMessage message)
         => base.OnStreamMessageReceived(message);
 
-    void IDeviceOperationHost.RaiseStreamDecodeFailure(Exception error)
-        => RaiseDeviceError(DeviceErrorSource.StreamDecode, error);
+    Action? IDeviceOperationHost.PrepareStreamDecodeFailure(Exception error)
+        => PrepareDeviceError(DeviceErrorSource.StreamDecode, error);
 
     #endregion
 

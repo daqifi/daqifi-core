@@ -1,6 +1,7 @@
 using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Firmware;
+using Daqifi.Core.Internal;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -152,6 +153,13 @@ internal sealed class StreamFrameDecoder
     private long _sessionGeneration;
 
     /// <summary>
+    /// Makes counting a failure for the session its frame arrived under, and beginning the next
+    /// session, one step each, so a failure of the old session is never the new one's. Held only for
+    /// that, and never while consumer code runs.
+    /// </summary>
+    private readonly Lock _failureLock = new();
+
+    /// <summary>
     /// The <see cref="IDeviceOperationHost.ChannelStateVersion"/> the two cached views below
     /// were built from, or -1 before the first build. Any other value means they are stale.
     /// </summary>
@@ -246,7 +254,6 @@ internal sealed class StreamFrameDecoder
         // consumer thread. Once per session, so there is nothing to save here anyway.
         (_awaitingFirstFullAnalogFrame, _digitalEnabledAtStart) = EnabledInputs(_host.SnapshotChannels());
         _suppressedWarmupFrameCount = 0;
-        Interlocked.Exchange(ref _decodeFailureCount, 0);
 
         // Re-arm the cross-session leftover guard against the counter value this session
         // inherits, and at this session's rate — the window is measured in sample periods. On
@@ -259,7 +266,11 @@ internal sealed class StreamFrameDecoder
             validateFirstFramesWithoutReference: DeviceLatchesFramesAcrossSessions());
         Interlocked.Exchange(ref _discardedStreamFrameCount, 0);
         Interlocked.Exchange(ref _admittedStreamFrameCount, 0);
-        Interlocked.Increment(ref _sessionGeneration);
+        lock (_failureLock)
+        {
+            Interlocked.Exchange(ref _decodeFailureCount, 0);
+            Interlocked.Increment(ref _sessionGeneration);
+        }
     }
 
     /// <summary>
@@ -518,8 +529,7 @@ internal sealed class StreamFrameDecoder
         // changes what happens to this frame or the next one.
         if (failure != null)
         {
-            Interlocked.Increment(ref _decodeFailureCount);
-            _host.RaiseStreamDecodeFailure(failure);
+            ReportFailure(failure, generation);
         }
 
         // Outside the try: the frame is done, and what a subscriber does with it is not a decode
@@ -532,6 +542,39 @@ internal sealed class StreamFrameDecoder
         {
             _host.RaiseStreamFrameDecoded(decoded);
         }
+    }
+
+    /// <summary>
+    /// Counts and reports what went wrong on a frame, unless a new session has begun since the frame
+    /// arrived: that session's counter, throttle and subscribers are not for the old one's failures.
+    /// After a stop alone it is still reported.
+    /// </summary>
+    /// <param name="failure">What went wrong.</param>
+    /// <param name="generation">The session generation the frame arrived under.</param>
+    private void ReportFailure(Exception failure, long generation)
+    {
+        Action? report = null;
+        bool isCurrent;
+        lock (_failureLock)
+        {
+            isCurrent = Interlocked.Read(ref _sessionGeneration) == generation;
+            if (isCurrent)
+            {
+                Interlocked.Increment(ref _decodeFailureCount);
+                report = _host.PrepareStreamDecodeFailure(failure);
+            }
+        }
+
+        if (!isCurrent)
+        {
+            DiagnosticGuard.SafeTrace(() =>
+                $"[{nameof(StreamFrameDecoder)}] A frame of a session that has since been replaced failed: {failure}");
+            return;
+        }
+
+        // The subscribers were picked in the step above, so one that a new session adds from here on
+        // does not get this.
+        report?.Invoke();
     }
 
     /// <summary>

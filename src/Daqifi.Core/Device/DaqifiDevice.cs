@@ -4174,17 +4174,32 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// raisers use.
     /// </remarks>
     protected void RaiseDeviceError(DeviceErrorSource source, Exception error, byte[]? rawData = null)
+        => PrepareDeviceError(source, error, rawData)?.Invoke();
+
+    /// <summary>
+    /// The part of <see cref="RaiseDeviceError"/> that decides whether there is a report and who
+    /// gets it. Runs no consumer code, so a caller can do it in one step with the check that the
+    /// failure still belongs to what is running, and send the report after that.
+    /// </summary>
+    /// <returns>Logs and raises the report; <c>null</c> when the throttle collapsed it.</returns>
+    private protected Action? PrepareDeviceError(DeviceErrorSource source, Exception error, byte[]? rawData = null)
     {
-        if (error == null)
+        if (error == null || !_errorThrottle.ShouldRaise(source, error, out var suppressedCount))
         {
-            return;
+            return null;
         }
 
-        if (!_errorThrottle.ShouldRaise(source, error, out var suppressedCount))
-        {
-            return;
-        }
+        var handler = ErrorOccurred;
+        return () => SendDeviceError(handler, source, error, suppressedCount, rawData);
+    }
 
+    private void SendDeviceError(
+        EventHandler<DeviceErrorEventArgs>? handler,
+        DeviceErrorSource source,
+        Exception error,
+        int suppressedCount,
+        byte[]? rawData)
+    {
         SafeLog(() => _logger.LogWarning(
             error,
             "[{Source}] Device '{DeviceName}' background failure ({SuppressedCount} like failure(s) suppressed since the last report).",
@@ -4192,7 +4207,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             Name,
             suppressedCount));
 
-        var handler = ErrorOccurred;
         if (handler == null)
         {
             return;
