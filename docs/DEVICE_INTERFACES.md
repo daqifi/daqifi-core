@@ -294,6 +294,12 @@ var device = await DaqifiDeviceFactory.DiscoverAndConnectAsync(
     timeout: TimeSpan.FromSeconds(5));
 ```
 
+`DiscoverAndConnectAsync` stops discovery at the first device that matches, so `timeout` is the
+longest wait for a match, not a fixed delay. The first match is the first device to **answer**. When
+several boards match, or one board is reachable on both USB and WiFi, that can differ from call to
+call: name the board (`d => d.SerialNumber == "..."`) or the transport in the filter if it matters.
+It tries one device, and throws the connection's exception if that fails.
+
 Because `AllTransportsDeviceFinder` is itself an `IDeviceFinder`, wrapping it in a
 `ContinuousDeviceFinder` (below) gives deduplicated *continuous* discovery across every
 transport for free. A transport finder that fails (e.g. WiFi discovery with no network) is
