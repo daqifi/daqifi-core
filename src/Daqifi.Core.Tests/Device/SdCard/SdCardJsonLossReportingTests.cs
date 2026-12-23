@@ -91,8 +91,6 @@ public class SdCardJsonLossReportingTests
     // Valid JSON, but the reading or its time is not a number.
     [InlineData("1.5000}", "\"1.5\"}")]
     [InlineData("\"ts\":2000", "\"ts\":-2000")]
-    // Firmware writes null for a value that is not finite, and the reading is dropped for it.
-    [InlineData("1.5000}", "null}")]
     public async Task ADamagedObjectInTheMiddle_CountsOnce(string intact, string damaged)
     {
         var broken = Analog(2000).Replace(intact, damaged, StringComparison.Ordinal);
@@ -102,6 +100,18 @@ public class SdCardJsonLossReportingTests
 
         Assert.Equal(2, samples);
         AssertLoss(progress, skipped: 1, truncated: false);
+    }
+
+    [Fact]
+    public async Task ANullValue_IsAReadingAndNotALoss()
+    {
+        // Firmware writes null for a value that is not finite (issue #1282).
+        var nonFinite = Analog(2000).Replace("1.5000}", "null}", StringComparison.Ordinal);
+
+        var (samples, progress) = await ParseAsync(Meta + Analog(1000) + nonFinite + Analog(3000));
+
+        Assert.Equal(3, samples);
+        AssertLoss(progress, skipped: 0, truncated: false);
     }
 
     [Theory]

@@ -678,13 +678,13 @@ internal sealed class SdCardCsvFileParser
             // conversion as well (closes #848). Only the values that state a unit are counted:
             // a non-finite reading states none, so it cannot make a volts row look mixed
             // (closes #883).
-            var valueUnit = statedUnit
-                ?? (finiteValueCount == 0 ? knownUnit : null)
-                ?? SdCardAnalogValueUnitRule.ResolveRowUnit(
-                    finiteValueCount,
-                    decimalFormCount,
-                    integerValueUnits,
-                    line);
+            var valueUnit = SdCardAnalogValueUnitRule.Resolve(
+                statedUnit,
+                knownUnit,
+                finiteValueCount,
+                decimalFormCount,
+                integerValueUnits,
+                line);
             if (finiteValueCount > 0)
             {
                 knownUnit = valueUnit;

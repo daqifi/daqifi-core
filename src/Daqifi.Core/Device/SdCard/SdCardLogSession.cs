@@ -74,9 +74,15 @@ public sealed class SdCardLogSession
     /// <para>
     /// The protobuf path has to measure this. A CSV log names its columns in its header, so there it
     /// is the number of analog columns, even when the first entries are missing a channel, and
-    /// <c>0</c> only when no entry of the log carries values. It stays <c>0</c> for a JSON
-    /// log, where <see cref="DeviceConfig"/> states the width, and for a CSV log with no column
-    /// header, where nothing does.
+    /// <c>0</c> only when no entry of the log carries values. It stays <c>0</c> for a CSV log with no
+    /// column header, where nothing states the width.
+    /// </para>
+    /// <para>
+    /// A JSON log does not state its width, and an entry can be missing a channel. So there it is the
+    /// number of channels named by the readings up to the first one in which every value is finite and
+    /// by the 512 after that one. A channel that first appears later gets no export column, and
+    /// <see cref="Daqifi.Core.Export.SdCardLogSampleSource.UnmappedAnalogValueCount"/> counts its
+    /// values.
     /// </para>
     /// <para>
     /// For a protobuf log it is the widest entry seen while the configuration scan ran, so it is bounded by
@@ -114,8 +120,9 @@ public sealed class SdCardLogSession
     /// scaling. That is right only for a log whose enabled channels start at AI0 with no gaps.
     /// </para>
     /// <para>
-    /// For a JSON log this is the layout of the first analog reading only, because a JSON log
-    /// names the channels reading by reading and a later reading can name different ones. Read
+    /// For a JSON log this is the channels of the readings that
+    /// <see cref="ObservedAnalogValueCount"/> counts. A JSON log names the channels reading by
+    /// reading, and one reading can name different ones or fewer. Read
     /// <see cref="SdCardLogEntry.AnalogChannelNumbers"/> to label each entry's values; it is
     /// exact for every format.
     /// </para>
@@ -145,7 +152,7 @@ public sealed class SdCardLogSession
     public bool RawAdcCodesScaled { get; init; }
 
     /// <summary>
-    /// Gets the unit the file holds its first analog reading in, or <c>null</c> when the parse
+    /// Gets the unit the file holds its first finite analog reading in, or <c>null</c> when the parse
     /// does not know it before the samples are read. The JSON parser sets it, and the CSV parser does when
     /// the log's header states the unit.
     /// </summary>
