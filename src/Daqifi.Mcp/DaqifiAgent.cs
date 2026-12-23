@@ -1093,6 +1093,9 @@ public sealed class DaqifiAgent
         return new SdDeleteResult(deviceId, name);
     }
 
+    /// <summary>What firmware v3.10.0 and later appends to a recording's name to name its manifest.</summary>
+    private const string ManifestExtension = ".mfst";
+
     /// <summary>
     /// Confirms the file is actually on the card before a transfer is attempted, and returns the
     /// file's path in the log directory exactly as the card spells it (Core #1174).
@@ -1157,6 +1160,24 @@ public sealed class DaqifiAgent
             throw new InvalidOperationException(
                 $"More than one file on the SD card is named '{fileName}'. Pass the path of the one you mean: "
                 + string.Join(", ", candidates.Select(f => f.RelativePath)) + ".");
+        }
+
+        // Core lists no manifest while its recording is on the card (Core #1235), so "there is no
+        // such file" would be wrong for one. Downloading it is fine; the transfer itself fails if
+        // it is not there. Deleting it alone would only take the checksums from a recording that
+        // stays.
+        if (fileName.EndsWith(ManifestExtension, StringComparison.OrdinalIgnoreCase))
+        {
+            var recording = Match(files, fileName[..^ManifestExtension.Length], out var recordings)
+                ?? recordings.FirstOrDefault()?.RelativePath;
+            if (recording is not null)
+            {
+                return listingIsAuthoritative
+                    ? throw new InvalidOperationException(
+                        $"'{fileName}' names the manifest of the recording '{recording}', which is deleted "
+                        + $"together with it. Delete '{recording}' to remove both.")
+                    : fileName;
+            }
         }
 
         var available = files.Count == 0

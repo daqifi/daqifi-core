@@ -484,6 +484,46 @@ public class SdCardFileNameResolutionTests
         Assert.Contains("P001/log_b.bin", ex.Message);
     }
 
+    [Theory]
+    [InlineData("exp.csv", "exp.csv.mfst")]
+    [InlineData("P001/exp.csv", "EXP.CSV.MFST")]
+    public async Task ManifestOfAListedRecording_CanBeDownloadedButNotDeletedAlone(string recording, string manifest)
+    {
+        // Core leaves the manifest out of the listing, so "there is no file named" would be wrong.
+        var sd = new FakeSdCard { Fresh = [new SdCardFileInfo("exp.csv") { RelativePath = recording }] };
+
+        Assert.Equal(manifest, await DaqifiAgent.ResolveFileNameAsync(
+            sd, manifest, listingIsAuthoritative: false, CancellationToken.None));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DaqifiAgent.ResolveFileNameAsync(
+                sd, manifest, listingIsAuthoritative: true, CancellationToken.None));
+        Assert.Contains($"Delete '{recording}' to remove both", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManifestWhoseRecordingIsGone_ResolvesLikeAnyListedFile(bool listingIsAuthoritative)
+    {
+        var sd = new FakeSdCard { Fresh = [new SdCardFileInfo("exp.csv.mfst")] };
+
+        Assert.Equal("exp.csv.mfst", await DaqifiAgent.ResolveFileNameAsync(
+            sd, "EXP.csv.mfst", listingIsAuthoritative, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ManifestNameWithNoSuchRecording_IsRefused()
+    {
+        var sd = new FakeSdCard { Fresh = [new SdCardFileInfo("log_a.bin")] };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DaqifiAgent.ResolveFileNameAsync(
+                sd, "typo.bin.mfst", listingIsAuthoritative: false, CancellationToken.None));
+
+        Assert.Contains("There is no file named 'typo.bin.mfst'", ex.Message, StringComparison.Ordinal);
+    }
+
     private sealed class FakeSdCard : ISdCardOperations
     {
         public IReadOnlyList<SdCardFileInfo> Cached { get; init; } = [];

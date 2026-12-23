@@ -32,13 +32,21 @@ public interface ISdCardOperations
     bool IsLoggingToSdCard { get; }
 
     /// <summary>
-    /// Gets the most recently retrieved list of files on the SD card.
+    /// Gets the most recently retrieved list of files on the SD card, without the manifests of the
+    /// recordings in it (see <see cref="GetSdCardFilesAsync"/>).
     /// </summary>
     IReadOnlyList<SdCardFileInfo> SdCardFiles { get; }
 
     /// <summary>
     /// Retrieves the list of files stored on the device's SD card.
     /// </summary>
+    /// <remarks>
+    /// Firmware v3.10.0 and later writes an integrity manifest, <c>&lt;recording&gt;.mfst</c>, for
+    /// each recording. It is not a log file, so it is left out while its recording is listed; it
+    /// can still be downloaded or deleted by name. A manifest whose recording is gone is listed,
+    /// under its own <c>.mfst</c> name: the device refuses a new recording under that name until
+    /// the manifest is deleted (issue #1235).
+    /// </remarks>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>A task that represents the asynchronous operation, containing the list of files.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
@@ -317,14 +325,23 @@ public interface ISdCardOperations
     Task StopSdCardLoggingAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Deletes a file from the SD card.
+    /// Deletes a file from the SD card. Deleting a recording also deletes its manifest,
+    /// <c>&lt;recording&gt;.mfst</c>, if the card has one, so the name can be recorded again.
     /// </summary>
+    /// <remarks>
+    /// The manifest is kept while a recording of the same name is still in the log directory or a
+    /// bucket folder, and on firmware below v3.8.0, whose listing cannot prove the recording is gone.
+    /// When a recording is split into parts (<c>exp.csv</c>, <c>exp-1.csv</c>), the one manifest
+    /// covers them all and goes with the first, <c>exp.csv</c>. Naming a <c>.mfst</c> file deletes
+    /// only that file.
+    /// </remarks>
     /// <param name="fileName">The file to delete: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder. A bare <see cref="SdCardFileInfo.FileName"/> (such as <see cref="SdCardRecording.FileName"/>) is resolved against the last <see cref="GetSdCardFilesAsync"/> listing on the current connection: to the entry with that path if there is one, else to the path of the one entry with that name; a name nothing listed matches is sent unchanged.</param>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>A task that represents the asynchronous operation.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="SdCardBusyException">Thrown when the device is currently logging to SD card.</exception>
     /// <exception cref="System.ArgumentException">Thrown when the filename is null, empty, or contains invalid characters, or is a bare name more than one bucket folder in the last listing holds; the message names every candidate path, and nothing is sent to the device.</exception>
+    /// <exception cref="SdCardOperationException">Thrown when the device refused the delete or it could not be confirmed. When only the removal of the manifest failed, the message says that the recording was deleted, and <see cref="SdCardFiles"/> then lists the manifest.</exception>
     Task DeleteSdCardFileAsync(string fileName, CancellationToken cancellationToken = default);
 
     /// <summary>
