@@ -61,6 +61,12 @@ namespace Daqifi.Core.Device.SdCard;
 internal sealed class SdCardJsonFileParser
 {
     /// <summary>
+    /// How many analog readings after the first with a finite value are read to find the channels of
+    /// the log. The same number of messages as the scan of a <c>.bin</c> log reads by default.
+    /// </summary>
+    private const int ChannelScanReadingLimit = 512;
+
+    /// <summary>
     /// Parses an SD card JSON log file from a <see cref="Stream"/>.
     /// </summary>
     /// <param name="fileStream">A readable stream containing the JSON log data.</param>
@@ -233,14 +239,22 @@ internal sealed class SdCardJsonFileParser
         SdCardAnalogValueUnit? FirstAnalogValueUnit);
 
     /// <summary>
-    /// Reads the metadata header and the first analog reading, and stops there when it has a finite
-    /// value, as in a normal log. Otherwise it reads on, keeping no objects, to the first analog
-    /// reading that has one.
+    /// Reads the metadata header and the start of the log, for its unit and its analog channels. It
+    /// keeps no objects.
     /// </summary>
     /// <remarks>
-    /// A reading with no finite value holds no evidence for the unit. A caller can take the unit of
-    /// the log from here, so there is no limit to how far this reads on: a wrong unit after a limit
-    /// would cost it every later reading. The price is that the objects up to there are read twice.
+    /// <para>
+    /// The unit comes from the first reading with a finite value; one without holds no evidence for
+    /// it. A caller can take the unit of the log from here, so there is no limit to how far this
+    /// reads on: a wrong unit after a limit would cost it every later reading.
+    /// </para>
+    /// <para>
+    /// The channels come from that reading, those before it, and the
+    /// <see cref="ChannelScanReadingLimit"/> after it. The header does not state them, and the
+    /// firmware leaves a channel with no sample out of its reading: firmware older than 3.8.0 can do
+    /// that to all but one channel of the first reading of a log. This has a limit because nothing in
+    /// the file says when every channel has been seen.
+    /// </para>
     /// </remarks>
     private static async Task<JsonHeader> ReadHeaderAsync(
         Func<CancellationToken, IAsyncEnumerable<SdCardLogLine>> openLines,
@@ -261,6 +275,7 @@ internal sealed class SdCardJsonFileParser
         var sawAnyObject = false;
         var sawLoss = false;
         var sawFiniteReading = false;
+        var readingsAfterFinite = 0;
 
         await foreach (var jsonObject in SdCardJsonObjectReader.ReadObjectsAsync(openLines, ct)
                            .WithCancellation(ct)
@@ -284,6 +299,12 @@ internal sealed class SdCardJsonFileParser
 
             if (parsed.Meta != null)
             {
+                if (sawFiniteReading)
+                {
+                    // Another recording joined to this one. It speaks for its own part only.
+                    break;
+                }
+
                 deviceName = parsed.Meta.DeviceName;
                 serialNumber = parsed.Meta.SerialNumber;
                 timestampFrequency = parsed.Meta.TickHz;
@@ -303,18 +324,20 @@ internal sealed class SdCardJsonFileParser
 
                 widestReading = Math.Max(widestReading, reading.Values.Count);
                 analogChannelNumbers = Union(analogChannelNumbers, reading.Channels);
-                firstAnalogValueUnit ??= reading.FiniteValueCount > 0
+
+                if (sawFiniteReading)
+                {
+                    readingsAfterFinite++;
+                    continue;
+                }
+
+                sawFiniteReading = reading.FiniteValueCount > 0;
+                firstAnalogValueUnit ??= sawFiniteReading
                     ? ResolveUnit(statedUnit, null, reading, integerValueUnits, jsonObject.Text)
                     : statedUnit;
-
-                if (reading.FiniteValueCount > 0)
-                {
-                    sawFiniteReading = true;
-                    break;
-                }
             }
 
-            if (sawFiniteReading)
+            if (readingsAfterFinite >= ChannelScanReadingLimit)
             {
                 break;
             }

@@ -147,9 +147,61 @@ public class SdCardJsonNullValueTests
             Assert.Equal(3, log.Session.DeviceConfig!.AnalogPortCount);
             Assert.Equal(Values(first).Select(v => v.Channel), log.Entries[0].AnalogChannelNumbers);
         }
+    }
 
-        static (int Channel, string Value)[] Values(string text) =>
-            text.Split(',').Select(pair => (pair[0] - '0', pair[2..])).ToArray();
+    [Theory]
+    [InlineData("1:2.0", true)]
+    [InlineData("1:null,2:2.0", true)]
+    [InlineData("2:2.0,1:4.0", true)]
+    [InlineData("1:null", false)]
+    public async Task ChannelsTheFirstReadingsLeaveOut_AreExportedOrCounted(string sparse, bool isFinite)
+    {
+        foreach (var leading in new[] { 1, 511, 512, 513 })
+        {
+            var text = new StringBuilder(MetaWithoutUnits);
+            for (var i = 1u; i <= leading; i++)
+            {
+                text.Append(Sample(i * 1000, Values(sparse)));
+            }
+
+            text.Append(Sample(1_000_000, Values("0:3.0,1:4.0,2:5.0")));
+            text.Append(Sample(2_000_000, Values("0:3.0,1:4.0,2:5.0")));
+
+            var log = await ReadAsync(text.ToString());
+            var source = log.Session.AsSampleSource();
+            var exported = 0;
+            await foreach (var row in source.StreamSamplesAsync())
+            {
+                exported += row.ChannelKey.EndsWith(":DIO", StringComparison.Ordinal) ? 0 : 1;
+            }
+
+            // The limit is 512 readings after the first with a finite value.
+            var found = !isFinite || leading <= 512;
+            int[] channels = found ? [0, 1, 2] : [.. Values(sparse).Select(v => v.Channel)];
+            Assert.Equal(channels, log.Session.AnalogChannelNumbers);
+            Assert.Equal(channels.Length, log.Session.ObservedAnalogValueCount);
+            Assert.Equal(channels.Length, source.Channels.Count(c => c.ChannelName != "DIO"));
+
+            // A value with no column is counted.
+            Assert.Equal(2 * (3 - channels.Length), source.UnmappedAnalogValueCount);
+            Assert.Equal(log.Entries.Sum(e => e.AnalogValues.Count), exported + source.UnmappedAnalogValueCount);
+            Assert.Equal(3 - channels.Length, source.DroppedAnalogColumns);
+        }
+    }
+
+    [Fact]
+    public async Task ALaterHeader_EndsTheSearchForChannelsAndStatesNothingForTheFirstPart()
+    {
+        // Two recordings joined into one file.
+        var log = await ReadAsync(
+            Meta("V") + Sample(1000, (0, "1.5000"))
+            + "{\"meta\":{\"dev\":\"Other 3\",\"sn\":\"1\",\"tick_hz\":5,\"units\":\"raw\"}}\n"
+            + Sample(2000, (4, "100")));
+
+        Assert.Equal([0], log.Session.AnalogChannelNumbers);
+        Assert.Equal("Nyquist 1", log.Session.DeviceConfig!.DevicePartNumber);
+        Assert.Equal(42_000_000u, log.Session.TimestampFrequencyHz);
+        Assert.Equal(SdCardAnalogValueUnit.Volts, log.Session.FirstAnalogValueUnit);
     }
 
     [Fact]
@@ -230,6 +282,9 @@ public class SdCardJsonNullValueTests
         await Assert.ThrowsAsync<InvalidDataException>(
             () => ReadAsync(MetaWithoutUnits + Sample(1000, (0, "null"), (1, "2"), (2, "2.5"))));
     }
+
+    private static (int Channel, string Value)[] Values(string text) =>
+        text.Split(',').Select(pair => (pair[0] - '0', pair[2..])).ToArray();
 
     private sealed record Log(
         SdCardLogSession Session,

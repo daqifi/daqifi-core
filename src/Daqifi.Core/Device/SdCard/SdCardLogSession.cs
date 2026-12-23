@@ -74,7 +74,9 @@ public sealed class SdCardLogSession
     /// <para>
     /// A CSV log names its columns in its own header, so <see cref="DeviceConfig"/> already states
     /// the width and this stays <c>0</c>. For a JSON log it is the number of channels in the
-    /// analog readings up to the first one with a finite value, which is normally the first one.
+    /// analog readings up to the first one with a finite value, and the 512 after that one. A channel
+    /// that first appears later has no column, and
+    /// <see cref="Daqifi.Core.Export.SdCardLogSampleSource.UnmappedAnalogValueCount"/> counts its values.
     /// </para>
     /// <para>
     /// For a protobuf log it is the widest entry seen while the configuration scan ran, so it is bounded by
@@ -112,9 +114,9 @@ public sealed class SdCardLogSession
     /// scaling. That is right only for a log whose enabled channels start at AI0 with no gaps.
     /// </para>
     /// <para>
-    /// For a JSON log this is the layout of the first analog reading only, or, when that has no
-    /// finite value, of the readings that <see cref="ObservedAnalogValueCount"/> counts. A JSON log
-    /// names the channels reading by reading and a later reading can name different ones. Read
+    /// For a JSON log this is the channels of the readings that
+    /// <see cref="ObservedAnalogValueCount"/> counts. A JSON log names the channels reading by
+    /// reading, and one reading can name different ones or fewer. Read
     /// <see cref="SdCardLogEntry.AnalogChannelNumbers"/> to label each entry's values; it is
     /// exact for every format.
     /// </para>

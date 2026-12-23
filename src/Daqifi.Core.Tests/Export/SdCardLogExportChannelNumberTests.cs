@@ -196,9 +196,12 @@ public class SdCardLogExportChannelNumberTests
     [Fact]
     public async Task Json_LaterReadingOfAChannelWithNoColumn_IsCountedNotWrittenUnderAnotherPin()
     {
+        // The parse looks for channels in the first reading and the 512 after it.
         using var stream = Text(
-            "{\"ts\":1000,\"ai\":[{\"ch\":0,\"val\":10}]}",
-            "{\"ts\":2000,\"ai\":[{\"ch\":5,\"val\":4567}]}");
+        [
+            .. Enumerable.Range(1, 513).Select(i => $"{{\"ts\":{i * 1000},\"ai\":[{{\"ch\":0,\"val\":10}}]}}"),
+            "{\"ts\":514000,\"ai\":[{\"ch\":5,\"val\":4567}]}"
+        ]);
 
         var session = await new SdCardJsonFileParser().ParseAsync(stream, "log.json");
         var source = session.AsSampleSource();
