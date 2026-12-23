@@ -267,11 +267,11 @@ public sealed class SdCardCsvValueUnitTests
     }
 
     [Fact]
-    public async Task ParseAsync_RowHoldsOnlyNonFiniteValues_TakesTheCallersWholeNumberDefault()
+    public async Task ParseAsync_RowHoldsOnlyNonFiniteValues_TakesTheUnitOfTheRowBeforeIt()
     {
         // Arrange — no value in the row states a unit, so there is nothing to read the unit
-        // from. The caller's default is the only answer available, and it costs nothing:
-        // no conversion changes a NaN.
+        // from, and the log does not change its unit there: the caller's default is for whole
+        // numbers, which this log has none of.
         await using var stream = Csv(
             "ain0_ts,ain0_val,ain1_ts,ain1_val",
             "1000,0.100,1000,0.200",
@@ -285,7 +285,7 @@ public sealed class SdCardCsvValueUnitTests
 
         // Assert
         Assert.Equal(2, samples.Count);
-        Assert.Equal(SdCardAnalogValueUnit.Millivolts, samples[1].SourceAnalogValueUnit);
+        Assert.Equal(SdCardAnalogValueUnit.Volts, samples[1].SourceAnalogValueUnit);
         Assert.All(samples[1].AnalogValues, v => Assert.True(double.IsNaN(v)));
     }
 

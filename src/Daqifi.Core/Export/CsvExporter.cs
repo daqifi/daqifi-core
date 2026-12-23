@@ -269,7 +269,8 @@ public sealed class CsvExporter
             lastTick = sample.TimestampTicks;
             lastKind = sample.TimestampKind;
 
-            if (totals.ContainsKey(sample.ChannelKey))
+            // NaN is "no valid reading"; added to the total it would blank the whole window.
+            if (!double.IsNaN(sample.Value) && totals.ContainsKey(sample.ChannelKey))
             {
                 totals[sample.ChannelKey] += sample.Value;
                 counts[sample.ChannelKey]++;

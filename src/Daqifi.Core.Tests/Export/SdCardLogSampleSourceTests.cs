@@ -3,6 +3,7 @@ using Daqifi.Core.Channel;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Export;
+using Daqifi.Core.Tests.Device.SdCard;
 
 namespace Daqifi.Core.Tests.Export;
 
@@ -240,6 +241,83 @@ public class SdCardLogSampleSourceTests
 
         Assert.Equal(4, source.SampleCount);
         Assert.Equal(4, source.RowCount);
+    }
+
+    // ── Entries with no digital reading (issue #1290) ───────────────────────
+
+    [Fact]
+    public async Task EntryWithNoDigitalReading_LeavesTheCellEmpty_AndKeepsTheColumn()
+    {
+        // The second and third entries used to look like "every line low".
+        var source = new SdCardLogSampleSource(
+            Entries(Entry(0, 5, 1.0), EntryWithoutDigital(1, 2.0), EntryWithoutDigital(2, 3.0), Entry(3, 0, 4.0)),
+            analogChannelCount: 1,
+            deviceName: null,
+            "SN");
+
+        var lines = await Export(source, new CsvExportOptions { UseRelativeTime = true });
+
+        Assert.Equal("Relative Time (s),DAQiFi Device:SN:AI0,DAQiFi Device:SN:DIO", lines[0]);
+        Assert.Equal(
+            new[] { "0.0000000,1,5", "1.0000000,2,", "2.0000000,3,", "3.0000000,4,0" },
+            lines.Skip(1));
+        Assert.Equal(4, source.SampleCount);
+        Assert.Equal(4, source.RowCount);
+    }
+
+    [Fact]
+    public async Task EntryWithNothingToWrite_IsNotCountedAsALine()
+    {
+        // No digital reading, and the one analog value is of a channel with no column. The entries on
+        // each side of the first such entry share a timestamp, so they still make one line.
+        var unmapped = EntryWithoutDigital(1, 9.0) with { AnalogChannelNumbers = [7] };
+        var source = new SdCardLogSampleSource(
+            Entries(Entry(0, 1, 1.0), unmapped, Entry(0, 2, 2.0), Entry(2, 3, 3.0), unmapped),
+            analogChannelCount: 1,
+            deviceName: null,
+            "SN",
+            analogChannelNumbers: [0]);
+
+        var lines = await Export(source, new CsvExportOptions { UseRelativeTime = true });
+
+        Assert.Equal(new[] { "0.0000000,2,2", "2.0000000,3,3" }, lines.Skip(1));
+        Assert.Equal(2, source.RowCount);
+        Assert.Equal(5, source.SampleCount);
+        Assert.Equal(2, source.UnmappedAnalogValueCount);
+        Assert.Equal(2, source.NonMonotonicEntryCount);
+    }
+
+    [Theory]
+    [InlineData("log.csv", "ain0_ts,ain0_val\n1000,5\n", "5,")]
+    [InlineData("log.csv", "ain0_ts,ain0_val,dio_ts,dio_val\n1000,5,1000,0\n", "5,0")]
+    [InlineData("log.csv", "ain0_ts,ain0_val,dio_ts,dio_val\n1000,5,,\n", "5,")]
+    [InlineData("log.json", "{\"ts\":1000,\"ai\":[{\"ch\":0,\"val\":5}]}\n", "5,")]
+    [InlineData("log.json", "{\"ts\":1000,\"di\":[{\"ts\":0,\"mask\":65535,\"val\":0}],\"ai\":[{\"ch\":0,\"val\":5}]}\n", "5,0")]
+    public async Task TextLog_SaysWhetherTheDigitalPortWasRecorded(string fileName, string text, string expectedCells)
+    {
+        using var stream = new MemoryStream(System.Text.Encoding.ASCII.GetBytes(text));
+        var session = await SdCardLogFile.ParseAsync(stream, fileName);
+
+        var lines = await Export(session.AsSampleSource(), new CsvExportOptions { UseRelativeTime = true });
+
+        Assert.EndsWith(":DIO", lines[0], StringComparison.Ordinal);
+        Assert.EndsWith("," + expectedCells, lines[^1], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null, "5,")]
+    [InlineData(new byte[] { 0, 0 }, "5,0")]
+    public async Task BinLog_SaysWhetherTheDigitalPortWasRecorded(byte[]? digitalData, string expectedCells)
+    {
+        using var stream = new SdCardTestFileBuilder()
+            .AddMessage(SdCardTestFileBuilder.CreateStatusMessage(analogPortNum: 1, timestampFreq: 1000, serialNumber: 42))
+            .AddMessage(SdCardTestFileBuilder.CreateStreamMessage(1000, analogIntValues: [5], digitalData: digitalData))
+            .Build();
+        var session = await SdCardLogFile.ParseAsync(stream, "log.bin");
+
+        var lines = await Export(session.AsSampleSource(), new CsvExportOptions { UseRelativeTime = true });
+
+        Assert.EndsWith("," + expectedCells, lines[^1], StringComparison.Ordinal);
     }
 
     // ── Cancellation ────────────────────────────────────────────────────────
@@ -496,14 +574,25 @@ public class SdCardLogSampleSourceTests
 
     // ── Helpers ─────────────────────────────────────────────────────────────
 
+    private static async Task<string[]> Export(SdCardLogSampleSource source, CsvExportOptions options)
+    {
+        await using var writer = new StringWriter();
+        await new CsvExporter().ExportAsync(source, writer, options);
+        return writer.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+    }
+
     private static SdCardLogEntry Entry(int secondsFromT0, uint digital, params double[] analog) =>
         new()
         {
             Timestamp = T0.AddSeconds(secondsFromT0),
             AnalogValues = analog,
             DigitalData = digital,
+            HasDigitalData = true,
             AnalogTimestamps = null
         };
+
+    private static SdCardLogEntry EntryWithoutDigital(int secondsFromT0, params double[] analog) =>
+        Entry(secondsFromT0, digital: 0, analog) with { HasDigitalData = false };
 
     private static SdCardDeviceConfiguration Config(int analogPorts, string? serial) =>
         new()

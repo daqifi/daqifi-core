@@ -29,11 +29,12 @@ public sealed record SdCardLogEntry
     /// is shorter than the entry, the values past its end were taken by position and are
     /// reported by position, so <c>[5]</c> for a two-value entry reports <c>[5, 1]</c>. A JSON log names the channels reading by reading (its <c>"ch"</c> field), so two
     /// entries of one JSON log can carry different lists, and only this list says which channel a
-    /// value belongs to; <see cref="SdCardLogSession.AnalogChannelNumbers"/> describes the first
-    /// reading only. A CSV log states one layout for the whole file, and every entry carries the
-    /// session's list. So does a <c>.bin</c> log, except for an entry that is missing a channel: its
-    /// list holds only the channels it has values for. With no session list, those are positions
-    /// among the enabled channels, the same names a full entry's values have.
+    /// value belongs to; <see cref="SdCardLogSession.AnalogChannelNumbers"/> lists the
+    /// channels found near the start of the log. A <c>.bin</c> or CSV log states one layout for the whole file, and every entry
+    /// carries the session's list, except an entry with no sample of some channel: that channel is
+    /// absent from this list and from <see cref="AnalogValues"/>. When nothing names the channels, the
+    /// list of such an entry holds positions, the same names a full entry's values have: among the
+    /// enabled channels in a <c>.bin</c> log, among the columns in a CSV log.
     /// </remarks>
     public IReadOnlyList<int>? AnalogChannelNumbers { get; init; }
 

@@ -395,9 +395,7 @@ internal sealed class SdCardJsonFileParser
         meta.Units is { } units ? SdCardAnalogValueUnitRule.FromStatedName(units) : null;
 
     /// <summary>
-    /// The unit of one reading. What the file states wins. Without that, the form the numbers are
-    /// written in decides, as in a CSV log (issue #1234). A reading with no finite value has no
-    /// such form, and takes <paramref name="knownUnit"/>, the unit of a reading near it.
+    /// The unit of one reading, by the same rule as a CSV row (issue #1234).
     /// </summary>
     private static SdCardAnalogValueUnit ResolveUnit(
         SdCardAnalogValueUnit? statedUnit,
@@ -405,9 +403,9 @@ internal sealed class SdCardJsonFileParser
         JsonAnalogReading reading,
         SdCardIntegerValueUnits? integerValueUnits,
         string objectText) =>
-        statedUnit
-        ?? (reading.FiniteValueCount == 0 ? knownUnit : null)
-        ?? SdCardAnalogValueUnitRule.ResolveRowUnit(
+        SdCardAnalogValueUnitRule.Resolve(
+            statedUnit,
+            knownUnit,
             reading.FiniteValueCount,
             reading.DecimalFormCount,
             integerValueUnits,

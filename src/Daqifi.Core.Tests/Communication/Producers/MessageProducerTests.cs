@@ -258,6 +258,22 @@ public class MessageProducerTests
     }
 
     [Fact]
+    public void AThrowingSendFailedHandler_DoesNotStarveTheHandlersAfterIt()
+    {
+        using var stream = new ThrowOnWriteStream();
+        using var producer = new MessageProducer<string>(stream);
+        using var laterHandlerRan = new ManualResetEventSlim();
+        producer.SendFailed += (_, _) => throw new InvalidOperationException("broken handler");
+        producer.SendFailed += (_, _) => laterHandlerRan.Set();
+        producer.Start();
+
+        producer.Send(new ScpiMessage("TEST:COMMAND"));
+
+        Assert.True(laterHandlerRan.Wait(TimeSpan.FromSeconds(30)));
+        Assert.True(producer.IsRunning);
+    }
+
+    [Fact]
     public void MessageProducer_WhenWriteTimesOut_ShouldRaiseSendFailedWithIsTimeoutTrue()
     {
         // Arrange

@@ -721,36 +721,37 @@ public class DaqifiDeviceStaleTextLineTests
     [Fact]
     public async Task ExecuteTextCommand_EndsAsSoonAsTheReplyItAskedToFinishOnArrives()
     {
-        // The completion window is deliberately huge next to the reply, so an exchange that waits
-        // it out cannot be mistaken for one that recognised the terminator. On the real device this
-        // window is 500ms (connect) or 1000ms (SD listing, confirmed commands), and every
-        // millisecond of it used to be spent waiting for lines that by construction never come.
+        // On the real device the completion window is 500ms (connect) or 1000ms (SD listing,
+        // confirmed commands), and every millisecond of it used to be spent waiting for lines that
+        // by construction never come.
         //
-        // The bound sits halfway between the two outcomes rather than close to either: recognising
-        // the terminator costs the reader's latency and nothing else, while waiting the window out
-        // takes 4000ms, so a loaded runner has 2 full seconds of slack before this says the wrong
-        // thing (issue #687).
+        // On the device's stepped clock (issue #637), held still once the exchange has sent: no
+        // window can run out then, so recognising the terminator is the only way it can end.
+        var clock = new FakeTimeProvider();
+        var sendBoundary = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
-        using var device = new StaleLineTestableDevice("Terminating Device", transport);
+        using var device = new StaleLineTestableDevice(
+            "Terminating Device", transport, onSendBoundaryCaptured: () => sendBoundary.TrySetResult());
+        device.SetTimeProviderForTesting(clock);
 
         device.Connect();
 
-        var sw = Stopwatch.StartNew();
-        var lines = await device.CallExecuteTextCommandAsync(
+        var call = device.CallExecuteTextCommandAsync(
             () =>
             {
+                transport.ReleaseOnWrite();
                 device.Send(ScpiMessageProducer.GetSystemError);
-                transport.Release();
             },
             responseTimeoutMs: 3000,
             completionTimeoutMs: 4000,
             terminatorShortCircuit: true);
-        sw.Stop();
 
-        Assert.Contains(lines, l => l.Contains("No error"));
+        await PumpToSendBoundaryAsync(clock, call, sendBoundary.Task);
         Assert.True(
-            sw.ElapsedMilliseconds < 2000,
-            $"Expected the exchange to end on the terminator, not to wait out its 4000ms completion window; took {sw.ElapsedMilliseconds}ms.");
+            await Task.WhenAny(call, Task.Delay(TimeSpan.FromSeconds(30))) == call,
+            "Expected the exchange to end on the terminator, not to wait out its completion window.");
+
+        Assert.Contains(await call, l => l.Contains("No error"));
 
         device.Disconnect();
     }
@@ -784,8 +785,8 @@ public class DaqifiDeviceStaleTextLineTests
         var call = device.CallExecuteTextCommandAsync(
             () =>
             {
+                transport.ReleaseOnWrite();
                 device.Send(ScpiMessageProducer.GetSystemError);
-                transport.Release();
             },
             responseTimeoutMs: 3000,
             completionTimeoutMs: 1500);
@@ -822,8 +823,8 @@ public class DaqifiDeviceStaleTextLineTests
         var call = device.CallExecuteTextCommandAsync(
             () =>
             {
+                transport.ReleaseOnWrite();
                 device.Send(new ScpiMessage("SYSTem:LOG?"));
-                transport.Release();
             },
             responseTimeoutMs: 3000,
             completionTimeoutMs: 400,
@@ -1237,6 +1238,13 @@ public class DaqifiDeviceStaleTextLineTests
         /// <summary>Releases the withheld line immediately.</summary>
         public void Release() => _stream.Release();
 
+        /// <summary>
+        /// Releases the withheld line when the next command is written, as a board that answers it
+        /// would. <c>Send</c> only queues the command, and a reply that is read before the write
+        /// has begun is a leftover to the exchange (#593).
+        /// </summary>
+        public void ReleaseOnWrite() => _stream.ReleaseOnWrite();
+
         /// <summary>See <see cref="WithheldLineStream.WaitForLineCollected"/>.</summary>
         public bool WaitForLineCollected(TimeSpan timeout) => _stream.WaitForLineCollected(timeout);
 
@@ -1269,6 +1277,7 @@ public class DaqifiDeviceStaleTextLineTests
             private readonly TaskCompletionSource<bool> _lineCollected =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
             private bool _released;
+            private bool _releaseOnWrite;
             private int _position;
 
             public WithheldLineStream(string line) => _line = Encoding.ASCII.GetBytes(line);
@@ -1278,6 +1287,14 @@ public class DaqifiDeviceStaleTextLineTests
                 lock (_gate)
                 {
                     _released = true;
+                }
+            }
+
+            public void ReleaseOnWrite()
+            {
+                lock (_gate)
+                {
+                    _releaseOnWrite = true;
                 }
             }
 
@@ -1330,7 +1347,13 @@ public class DaqifiDeviceStaleTextLineTests
 
             public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
             public override void SetLength(long value) => throw new NotSupportedException();
-            public override void Write(byte[] buffer, int offset, int count) { }
+            public override void Write(byte[] buffer, int offset, int count)
+            {
+                lock (_gate)
+                {
+                    _released |= _releaseOnWrite;
+                }
+            }
         }
     }
 

@@ -226,7 +226,7 @@ public class SdCardLogExportChannelNumberTests
         var rows = await Collect(source);
 
         Assert.Equal(
-            new[] { ("Bench:42:AI0", 4567.0), ("Bench:42:DIO", 0.0) },
+            new[] { ("Bench:42:AI0", 4567.0) },   // the log has no digital columns
             rows.Select(r => (r.ChannelKey, r.Value)).ToArray());
         Assert.Equal(0, source.UnmappedAnalogValueCount);
     }
@@ -288,6 +288,7 @@ public class SdCardLogExportChannelNumberTests
             AnalogValues = analog,
             AnalogChannelNumbers = channelNumbers,
             DigitalData = 0,
+            HasDigitalData = true,
             AnalogTimestamps = null
         };
 
@@ -303,6 +304,7 @@ public class SdCardLogExportChannelNumberTests
             Timestamp = T0.AddSeconds(secondsFromT0),
             AnalogValues = analog,
             DigitalData = 0,
+            HasDigitalData = true,
             AnalogTimestamps = null
         };
 

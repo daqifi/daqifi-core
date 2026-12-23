@@ -197,6 +197,25 @@ public class AllTransportsDeviceFinderTests
     }
 
     [Fact]
+    public async Task DiscoverAsync_ThrowingSubscriber_DoesNotStarveTheSubscribersAfterIt()
+    {
+        var wifi = new ListDeviceFinder(new[] { Info("A", ConnectionType.Wifi) });
+        var serial = new ListDeviceFinder(new[] { Info("B", ConnectionType.Serial) });
+        using var finder = new AllTransportsDeviceFinder(new IDeviceFinder[] { wifi, serial });
+        var discovered = new List<string>();
+        var completed = 0;
+        finder.DeviceDiscovered += (_, _) => throw new InvalidOperationException("boom");
+        finder.DeviceDiscovered += (_, e) => discovered.Add(e.DeviceInfo.SerialNumber);
+        finder.DiscoveryCompleted += (_, _) => throw new InvalidOperationException("boom");
+        finder.DiscoveryCompleted += (_, _) => completed++;
+
+        await finder.DiscoverAsync();
+
+        Assert.Equal(["A", "B"], discovered.Order());
+        Assert.Equal(1, completed);
+    }
+
+    [Fact]
     public async Task DiscoverAsync_Timeout_FinderThrowsCancellation_ReturnsOthersAndCompletes()
     {
         // A finder that breaks the contract by throwing OperationCanceledException on its timeout

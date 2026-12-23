@@ -38,6 +38,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     private readonly Queue<string> _errors = new();
     private readonly List<string> _commandsInsideAFile = [];
     private bool _sendingFile;
+
+    /// <summary>
+    /// How many bytes the host has to read to have all of the file that was sent so far. A reply
+    /// that comes later does not count: a slow host can leave one unread while it sends on.
+    /// </summary>
+    private int _unreadFileBytes;
     private volatile bool _portIsClosed;
     private long _abortedAt = -1000;
     private uint _timestamp;
@@ -162,9 +168,16 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         }
     }
 
-    public void SendFileBytes(int count) => Send(new string('x', count));
+    public void SendFileBytes(int count) => SendFileText(new string('x', count));
 
-    public void SendFileText(string text) => Send(text);
+    public void SendFileText(string text)
+    {
+        lock (_gate)
+        {
+            Send(text);
+            _unreadFileBytes = _toHost.Count;
+        }
+    }
 
     /// <summary>Sends more of the file, unless the board has stopped sending it.</summary>
     /// <returns>Whether it sent anything.</returns>
@@ -202,7 +215,7 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
             _sendingFile = false;
             if (withMarker)
             {
-                Send("__END_OF_FILE__");
+                SendFileText("__END_OF_FILE__");
             }
         }
     }
@@ -245,7 +258,7 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     private void Execute(string command)
     {
         var argument = command.Split(' ').Last();
-        if ((_sendingFile || _toHost.Count > 0)
+        if ((_sendingFile || _unreadFileBytes > 0)
             && command is not ("SYSTem:STORage:SD:ENAble 0" or "SYSTem:STORage:SD:ENAble?" or "SYSTem:STORage:SD:ABORt"))
         {
             _commandsInsideAFile.Add(command);
@@ -381,6 +394,8 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
             {
                 buffer[offset + read++] = value;
             }
+
+            _unreadFileBytes = Math.Max(0, _unreadFileBytes - read);
 
             return read;
         }

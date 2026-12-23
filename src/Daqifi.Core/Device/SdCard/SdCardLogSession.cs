@@ -72,11 +72,17 @@ public sealed class SdCardLogSession
     /// file while reporting a successful export (issue #902).
     /// </para>
     /// <para>
-    /// A CSV log names its columns in its own header, so <see cref="DeviceConfig"/> already states
-    /// the width and this stays <c>0</c>. For a JSON log it is the number of channels in the
-    /// analog readings up to the first one with a finite value, and the 512 after that one. A channel
-    /// that first appears later has no column, and
-    /// <see cref="Daqifi.Core.Export.SdCardLogSampleSource.UnmappedAnalogValueCount"/> counts its values.
+    /// The protobuf path has to measure this. A CSV log names its columns in its header, so there it
+    /// is the number of analog columns, even when the first entries are missing a channel, and
+    /// <c>0</c> only when no entry of the log carries values. It stays <c>0</c> for a CSV log with no
+    /// column header, where nothing states the width.
+    /// </para>
+    /// <para>
+    /// A JSON log does not state its width, and an entry can be missing a channel. So there it is the
+    /// number of channels named by the readings up to the first one with a finite value and by the 512
+    /// after that one. A channel that first appears later gets no export column, and
+    /// <see cref="Daqifi.Core.Export.SdCardLogSampleSource.UnmappedAnalogValueCount"/> counts its
+    /// values.
     /// </para>
     /// <para>
     /// For a protobuf log it is the widest entry seen while the configuration scan ran, so it is bounded by
@@ -87,8 +93,8 @@ public sealed class SdCardLogSession
     /// </para>
     /// <para>
     /// An entry can be missing a channel. When the file names its channels, this is at least their
-    /// number; otherwise the scan reads on past entries that say they are short, to a full one. If
-    /// it finds none, this is the fewest channels those entries allow (issue #1255).
+    /// number; otherwise the scan of a protobuf log reads on past entries that say they are short, to
+    /// a full one. If it finds none, this is the fewest channels those entries allow (issue #1255).
     /// <see cref="SdCardParseOptions.AnalogChannelNumbers"/> never changes it, so it can be used to
     /// check that a list fits the log.
     /// </para>

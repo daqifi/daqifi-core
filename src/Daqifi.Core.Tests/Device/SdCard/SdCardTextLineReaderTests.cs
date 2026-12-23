@@ -99,6 +99,53 @@ public class SdCardTextLineReaderTests
 
     #endregion
 
+    #region Line endings
+
+    [Theory]
+    [InlineData("alpha\nbravo\n", true)]
+    [InlineData("alpha\r\nbravo\r\n", true)]
+    [InlineData("alpha\rbravo\r", true)]
+    [InlineData("alpha\nbravo", false)]
+    public async Task ReadLines_SaysWhetherTheLastLineHadALineEnding(string text, bool lastIsTerminated)
+    {
+        using var stream = new MemoryStream(Encoding.ASCII.GetBytes(text));
+
+        var lines = await ReadAllAsync(stream);
+
+        Assert.Equal(new[] { "alpha", "bravo" }, lines.Select(l => l.Text));
+        Assert.Equal(new[] { true, lastIsTerminated }, lines.Select(l => l.IsTerminated));
+    }
+
+    [Fact]
+    public async Task ReadLines_SplitsLikeStreamReader_WhereverTheReadBufferEnds()
+    {
+        // Every offset of a line ending against the end of the read buffer, for a line shorter and
+        // a line longer than the buffer.
+        foreach (var padding in Enumerable.Range(1015, 15).Concat(Enumerable.Range(2040, 15)))
+        {
+            var text = new string('x', padding) + "\r\nbravo\r\rcharlie\n\ndelta\r\n" + new string('y', padding);
+            var expected = new List<string>();
+            using (var reader = new StringReader(text))
+            {
+                while (await reader.ReadLineAsync() is { } line)
+                {
+                    if (line.Length > 0)
+                    {
+                        expected.Add(line);
+                    }
+                }
+            }
+
+            using var stream = new MemoryStream(Encoding.ASCII.GetBytes(text));
+            var lines = await ReadAllAsync(stream);
+
+            Assert.Equal(expected, lines.Select(l => l.Text));
+            Assert.Equal(new[] { true, true, true, true, false }, lines.Select(l => l.IsTerminated));
+        }
+    }
+
+    #endregion
+
     #region Where reading starts, and what happens to the stream afterwards
 
     [Fact]

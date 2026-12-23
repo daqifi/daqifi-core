@@ -204,6 +204,44 @@ public class SdCardJsonNullValueTests
         Assert.Equal(SdCardAnalogValueUnit.Volts, log.Session.FirstAnalogValueUnit);
     }
 
+    [Theory]
+    [InlineData(null, "2.0000")]
+    [InlineData(null, "2048")]
+    [InlineData("mV", "2048")]
+    [InlineData(null, "nan")]
+    [InlineData("V", "nan")]
+    public async Task TheSameLogAsCsv_HasTheSameUnitsWidthAndChannels(string? units, string value)
+    {
+        // The first entry has no sample of AI0, and none of the first two has a finite value.
+        var jsonValue = value == "nan" ? "null" : value;
+        var json = await ReadAsync(
+            Meta(units)
+            + Sample(1000, (2, "null"))
+            + Sample(2000, (0, "null"), (2, "null"))
+            + Sample(3000, (0, jsonValue), (2, jsonValue))
+            + Sample(4000, (0, "null"), (2, "null")));
+
+        var csvText = "# Device: Nyquist 1\n"
+            + (units == null ? "" : $"# Units: {units}\n")
+            + "# Timestamp Tick Rate: 42000000 Hz\n"
+            + "ain0_ts,ain0_val,ain2_ts,ain2_val\n"
+            + ",,1000,nan\n2000,nan,2000,nan\n"
+            + $"3000,{value},3000,{value}\n4000,nan,4000,nan\n";
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(csvText));
+        var csv = await new SdCardCsvFileParser().ParseAsync(stream, "log.csv");
+        var rows = new List<SdCardLogEntry>();
+        await foreach (var row in csv.Samples)
+        {
+            rows.Add(row);
+        }
+
+        Assert.Equal(rows.Select(e => e.SourceAnalogValueUnit), json.Entries.Select(e => e.SourceAnalogValueUnit));
+        Assert.Equal(rows.Select(e => e.AnalogValues), json.Entries.Select(e => e.AnalogValues));
+        Assert.Equal(rows.Select(e => e.AnalogChannelNumbers), json.Entries.Select(e => e.AnalogChannelNumbers));
+        Assert.Equal(csv.ObservedAnalogValueCount, json.Session.ObservedAnalogValueCount);
+        Assert.Equal(csv.AnalogChannelNumbers, json.Session.AnalogChannelNumbers);
+    }
+
     [Fact]
     public async Task AChannelThatIsAlwaysNull_DoesNotMakeTheParseReadTheWholeFile()
     {
