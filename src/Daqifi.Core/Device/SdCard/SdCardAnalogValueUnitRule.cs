@@ -10,13 +10,13 @@ namespace Daqifi.Core.Device.SdCard;
 /// <remarks>
 /// <para>
 /// The rule reads the unit from the file rather than assuming every value is a raw ADC code.
-/// Firmware writes a reading in one of three forms. From 3.10.0 a JSON log names the one it used
-/// in its <c>"meta"</c> header (daqifi/daqifi-nyquist-firmware#1179), and
-/// <see cref="FromStatedName"/> reads that name. The rest of this rule is for a JSON log that names
-/// none (firmware 3.9.1 and older) and for every CSV log: the CSV parser does not read the
-/// <c># Units:</c> line of firmware 3.10.0. There the lexical form of the value separates the volts
-/// case from the other two: <c>csv_encoder.c</c> and <c>JSON_Encoder.c</c> write volts with a
-/// decimal point, and write both raw ADC codes and millivolts as whole numbers.
+/// Firmware writes a reading in one of three forms. From 3.10.0 a log names the one it used in its
+/// header (daqifi/daqifi-nyquist-firmware#1179), in the <c># Units:</c> line of a CSV log and in the
+/// <c>"meta"</c> object of a JSON log, and <see cref="FromStatedName"/> reads that name. The rest of
+/// this rule is for a log that names none (firmware 3.9.1 and older). There the lexical form of the
+/// value separates the volts case from the other two: <c>csv_encoder.c</c> and
+/// <c>JSON_Encoder.c</c> write volts with a decimal point, and write both raw ADC codes and
+/// millivolts as whole numbers.
 /// </para>
 /// <para>
 /// So: a value with a decimal point or an exponent is volts. A whole number is a raw ADC code
@@ -25,8 +25,8 @@ namespace Daqifi.Core.Device.SdCard;
 /// a reading that is wrong by a factor of 1000 is worse than a refused file.
 /// </para>
 /// <para>
-/// A non-finite reading is outside all of that. Firmware's <c>printf("%f")</c> writes
-/// <c>nan</c> or <c>inf</c> for one, and neither token carries a unit: there is no quantity to
+/// A non-finite reading is outside all of that. Firmware 3.8.0 and older write <c>nan</c> or
+/// <c>inf</c> for one with <c>printf("%f")</c>, and neither token carries a unit: there is no quantity to
 /// be wrong by a factor of 1000. So a non-finite value is excluded from the counts the rule
 /// decides on, and a row whose finite values all agree resolves to their form rather than being
 /// refused because one channel read non-finite (closes #883). A row with no finite value at all

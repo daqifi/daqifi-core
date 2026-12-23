@@ -64,7 +64,7 @@ public class Pic32BootloaderSessionTests
         var transport = new FakeHidTransport();
         var (session, _) = CreateSession(transport, new FakeBootloaderProtocol(records));
 
-        var error = Assert.Throws<InvalidDataException>(() => session.PrepareHexImage(["dummy"]));
+        var error = Assert.Throws<InvalidDataException>(() => session.PrepareHexImage([":00000001FF"]));
 
         Assert.Contains("did not contain any writable records", error.Message, StringComparison.Ordinal);
 
@@ -87,7 +87,7 @@ public class Pic32BootloaderSessionTests
             new FakeHidTransport(),
             new FakeBootloaderProtocol([[0xA1, 0x01], [0xA1, 0x02, 0x03]], regions));
 
-        var (hexRecords, crcRegions, totalBytes) = session.PrepareHexImage(["dummy"]);
+        var (hexRecords, crcRegions, totalBytes) = session.PrepareHexImage([":00000001FF"]);
 
         Assert.Equal(2, hexRecords.Count);
 

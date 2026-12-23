@@ -51,6 +51,10 @@ public interface IFirmwareUpdateService
     /// <paramref name="hexFilePath"/> is empty, or <paramref name="target"/> holds an identifier that
     /// is empty or whitespace.
     /// </exception>
+    /// <exception cref="System.IO.InvalidDataException">
+    /// The HEX file cannot be flashed: for example a record is malformed, or the file is incomplete
+    /// because it does not end with its end-of-file record. Nothing has been sent to the device.
+    /// </exception>
     Task UpdateFirmwareAsync(
         IStreamingDevice device,
         string hexFilePath,
