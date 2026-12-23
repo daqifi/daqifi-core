@@ -1,0 +1,101 @@
+namespace Daqifi.Mcp.Tests;
+
+/// <summary>
+/// Core stops the board before it reads the card, so a <c>--read-only</c> server must first know that
+/// there is no stream or recording to end (issue #1237). These are the refusals.
+/// </summary>
+public class ReadOnlySdToolsRefusalTests
+{
+    [Theory]
+    [InlineData("1", "is streaming or recording")]
+    [InlineData("**ERROR: -221, \"Settings conflict\"", "is streaming or recording")]
+    [InlineData("**ERROR: -200, \"Execution error\"", "did not say")]
+    [InlineData("maybe", "did not say")]
+    [InlineData(null, "did not say")]
+    public async Task ABoardThatIsNotKnownToBeIdle_IsOnlyAsked(string? answer, string expected)
+    {
+        await using var board = new LoopbackBoard { StreamingAnswer = answer };
+        var agent = board.NewAgent(readOnly: true);
+        await agent.ConnectAsync(LoopbackBoard.DeviceId, CancellationToken.None);
+        board.ForgetCommands();
+
+        foreach (var tool in SdTool.All)
+        {
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => tool.Call(agent));
+            Assert.Contains(expected, ex.Message);
+            Assert.Contains("--read-only", ex.Message);
+        }
+
+        await agent.DisconnectAsync(LoopbackBoard.DeviceId);
+        Assert.Equal([LoopbackBoard.AskIfBusy], await board.NextSessionAsync());
+    }
+
+    // The download lists the card first, which can take seconds.
+    [Fact]
+    public async Task ADownload_AsksAgainAfterItsListing()
+    {
+        await using var board = new LoopbackBoard { StreamingAnswer = "0", StreamsAfterListing = true };
+        var agent = board.NewAgent(readOnly: true);
+        await agent.ConnectAsync(LoopbackBoard.DeviceId, CancellationToken.None);
+        board.ForgetCommands();
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => SdTool.Download.Call(agent));
+        Assert.Contains("is streaming or recording", ex.Message);
+
+        await agent.DisconnectAsync(LoopbackBoard.DeviceId);
+        Assert.Equal([LoopbackBoard.AskIfBusy, .. SdTool.List.Commands], await board.NextSessionAsync());
+    }
+}
+
+/// <summary>What the same tools send to an idle board, in a class of its own to run in parallel.</summary>
+public class ReadOnlySdToolsIdleBoardTests
+{
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheCardIsRead_AndTheBoardAskedFirstOnlyInReadOnly(bool readOnly)
+    {
+        await using var board = new LoopbackBoard { StreamingAnswer = "0" };
+        var agent = board.NewAgent(readOnly);
+
+        foreach (var tool in SdTool.All)
+        {
+            await agent.ConnectAsync(LoopbackBoard.DeviceId, CancellationToken.None);
+            board.ForgetCommands();
+
+            await tool.Call(agent);
+
+            await agent.DisconnectAsync(LoopbackBoard.DeviceId);
+            Assert.Equal(
+                readOnly ? [LoopbackBoard.AskIfBusy, .. tool.Commands] : tool.Commands,
+                await board.NextSessionAsync());
+        }
+    }
+}
+
+/// <summary>An SD tool that <c>--read-only</c> allows, and what it sends over WiFi to read the card.</summary>
+internal sealed record SdTool(Func<DaqifiAgent, Task> Call, string[] Commands)
+{
+    internal static readonly SdTool List = new(
+        agent => agent.ListSdFilesAsync(LoopbackBoard.DeviceId, CancellationToken.None),
+        [
+            "SYSTem:StopStreamData", "SYSTem:ERRor?", "SYSTem:STORage:SD:ENAble 1",
+            "SYSTem:STORage:SD:LIST?", "SYSTem:STORage:SD:ENAble 0",
+        ]);
+
+    internal static readonly SdTool Storage = new(
+        agent => agent.GetSdStorageAsync(LoopbackBoard.DeviceId, CancellationToken.None),
+        [
+            "SYSTem:StopStreamData", "SYSTem:ERRor?", "SYSTem:STORage:SD:ENAble 1",
+            "SYSTem:STORage:SD:SPACe?", "SYSTem:STORage:SD:ENAble 0",
+        ]);
+
+    /// <summary>Lists the card first, to find the file.</summary>
+    internal static readonly SdTool Download = new(
+        async agent => File.Delete(
+            (await agent.DownloadSdFileAsync(
+                LoopbackBoard.DeviceId, "log.bin", exportCsv: false, CancellationToken.None)).FilePath),
+        [.. List.Commands, "SYSTem:ECHO -1", "SYSTem:ECHO?", "SYSTem:STORage:SD:GET \"log.bin\""]);
+
+    internal static readonly SdTool[] All = [List, Storage, Download];
+}

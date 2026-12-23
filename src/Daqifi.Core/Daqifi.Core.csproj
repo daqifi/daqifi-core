@@ -66,6 +66,9 @@
     <InternalsVisibleTo Include="Daqifi.Core.Tests" />
     <InternalsVisibleTo Include="Daqifi.Core.Benchmarks" />
     <InternalsVisibleTo Include="Daqifi.Mcp.Tests" />
+    <!-- Daqifi.Mcp, by its assembly name. The tool package carries the Core it was built with, so
+         the two never differ in version. -->
+    <InternalsVisibleTo Include="daqifi-mcp" />
   </ItemGroup>
 
   <!-- USB descriptor lookup uses WMI on Windows. The package itself is

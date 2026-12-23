@@ -953,13 +953,15 @@ public sealed class DaqifiAgent
     // ------------------------------------------------------------ SD card retrieval
 
     /// <summary>
-    /// Lists the files on the device's SD card. Available even under <c>--read-only</c>, although Core
-    /// stops whatever stream or recording the board runs before it reads the card.
+    /// Lists the files on the device's SD card. Available under <c>--read-only</c> on a board that is
+    /// neither streaming nor recording: see <see cref="RequireNoSessionToEndAsync"/>.
     /// </summary>
     public async Task<SdFileListing> ListSdFilesAsync(string deviceId, CancellationToken cancellationToken)
     {
         var device = Require(deviceId);
         ISdCardOperations sd = device;
+
+        await RequireNoSessionToEndAsync(device, deviceId, cancellationToken).ConfigureAwait(false);
 
         IReadOnlyList<SdCardFileInfo> files;
         try
@@ -977,12 +979,14 @@ public sealed class DaqifiAgent
 
     /// <summary>
     /// Reports free/used/total space on the device's SD card. Available even under
-    /// <c>--read-only</c>, with the same side effect as <see cref="ListSdFilesAsync"/>.
+    /// <c>--read-only</c>, under the same condition as <see cref="ListSdFilesAsync"/>.
     /// </summary>
     public async Task<SdStorageReport> GetSdStorageAsync(string deviceId, CancellationToken cancellationToken)
     {
         var device = Require(deviceId);
         ISdCardOperations sd = device;
+
+        await RequireNoSessionToEndAsync(device, deviceId, cancellationToken).ConfigureAwait(false);
 
         try
         {
@@ -1000,8 +1004,8 @@ public sealed class DaqifiAgent
     /// parses it and writes a CSV alongside it.
     /// </summary>
     /// <remarks>
-    /// Not gated by <c>--read-only</c>: it reads device data and changes nothing on the card, with the
-    /// same side effect as <see cref="ListSdFilesAsync"/>. It does write two files into this machine's temp directory, which is the only way the agent
+    /// Available under <c>--read-only</c>, under the same condition as <see cref="ListSdFilesAsync"/>:
+    /// it reads device data and changes nothing on the card. It does write two files into this machine's temp directory, which is the only way the agent
     /// can be handed the data at all.
     /// </remarks>
     public async Task<SdDownloadReport> DownloadSdFileAsync(
@@ -1019,10 +1023,16 @@ public sealed class DaqifiAgent
         // and every reconstructed timestamp comes out ~19% fast.
         var liveConfig = exportCsv ? SdCardDeviceConfiguration.FromDevice(device) : null;
 
+        // Ahead of the listing and again ahead of the transfer: each stops the board, and a listing
+        // can take long enough for another program to start something in between.
+        await RequireNoSessionToEndAsync(device, deviceId, cancellationToken).ConfigureAwait(false);
+
         // listingIsAuthoritative: false — a download that cannot be satisfied fails loudly on its
         // own, so an unreadable listing must never be the reason a retrievable file is refused.
         name = await ResolveFileNameAsync(sd, name, listingIsAuthoritative: false, cancellationToken)
             .ConfigureAwait(false);
+
+        await RequireNoSessionToEndAsync(device, deviceId, cancellationToken).ConfigureAwait(false);
 
         SdCardDownloadResult download;
         try
@@ -1121,6 +1131,48 @@ public sealed class DaqifiAgent
         }
 
         return new SdDeleteResult(deviceId, name);
+    }
+
+    /// <summary>How long a board has to say whether it is streaming. It reads a flag held in RAM.</summary>
+    private static readonly TimeSpan StreamingStateResponseTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Under <c>--read-only</c>, refuses to read the card of a board that is streaming or recording,
+    /// or that does not say. Core stops the board before it reads the card, and that would end a
+    /// session another program started (issue #1237). Sends nothing without <c>--read-only</c>.
+    /// </summary>
+    /// <remarks>
+    /// The board has to be asked, because Core only knows of a session it started itself. A session
+    /// that starts between the answer and Core's stop is still ended.
+    /// </remarks>
+    private async Task RequireNoSessionToEndAsync(
+        DaqifiStreamingDevice device, string deviceId, CancellationToken cancellationToken)
+    {
+        if (!_options.ReadOnly)
+        {
+            return;
+        }
+
+        var (isStreaming, reply) = await device
+            .QueryStreamingStateAsync(StreamingStateResponseTimeout, cancellationToken)
+            .ConfigureAwait(false);
+        if (isStreaming == false)
+        {
+            return;
+        }
+
+        // -221 is how firmware 3.10.0 refuses a command because of a running session.
+        var isBusy = isStreaming == true || reply?.Contains("-221", StringComparison.Ordinal) == true;
+        throw new InvalidOperationException(
+            (isBusy
+                ? $"Device '{deviceId}' is streaming or recording"
+                : $"Device '{deviceId}' did not say whether it is streaming or recording"
+                  + (reply is null ? string.Empty : $" (it answered {reply.Trim()})"))
+            + ", and reading its SD card would end that. This server runs with --read-only, so the card "
+            + "was not read. "
+            + (isBusy
+                ? "Let the stream or recording end, or stop it in the program that started it, then try again."
+                : "Try again."));
     }
 
     /// <summary>

@@ -211,7 +211,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.StopLoggingAsync(deviceId, cancellationToken));
 
     [McpServerTool(Name = "list_sd_files", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("List the log files on the device's SD card. An empty list means an empty card; a device that fails to answer raises instead.")]
+    [Description("List the log files on the device's SD card. An empty list means an empty card; a device that fails to answer raises instead. In --read-only, refused while the board is streaming or recording.")]
     public static Task<SdFileListing> ListSdFiles(
         DaqifiAgent agent,
         [Description("The deviceId to list files on.")] string deviceId,
@@ -219,7 +219,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.ListSdFilesAsync(deviceId, cancellationToken));
 
     [McpServerTool(Name = "get_sd_storage", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Report free, used, and total space on the device's SD card. Refused while logging — call stop_sd_logging first.")]
+    [Description("Report free, used, and total space on the device's SD card. Refused while logging — call stop_sd_logging first. In --read-only, refused while the board is streaming or recording.")]
     public static Task<SdStorageReport> GetSdStorage(
         DaqifiAgent agent,
         [Description("The deviceId to inspect.")] string deviceId,
@@ -227,7 +227,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.GetSdStorageAsync(deviceId, cancellationToken));
 
     [McpServerTool(Name = "download_sd_file", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Download an SD-card log file and by default parse it to CSV. Unless the device reports firmware 3.7.3 or later, retrieve before any live stream on the same connection — on older firmware streaming collapses the SD buffer (firmware #703) and later downloads come back empty.")]
+    [Description("Download an SD-card log file and by default parse it to CSV. Unless the device reports firmware 3.7.3 or later, retrieve before any live stream on the same connection — on older firmware streaming collapses the SD buffer (firmware #703) and later downloads come back empty. In --read-only, refused while the board is streaming or recording.")]
     public static Task<SdDownloadReport> DownloadSdFile(
         DaqifiAgent agent,
         [Description("The deviceId to download from.")] string deviceId,

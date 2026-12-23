@@ -169,8 +169,9 @@ call, in what order, to answer "is this signal noisy?". That is what these carry
 A **`--read-only` server lists only `summarize_sd_log`**. Every other job opens by enabling
 channels or setting a rate, which read-only refuses on the first tool call, so offering them
 would advertise four dead ends. Retrieving a log survives because `list_sd_files` and
-`download_sd_file` are both allowed; only the opening `stop_sd_logging` is refused. Reading the card
-would end a recording that is still running, so that prompt tells the agent to say so and ask first. The board resources are all still served — reading a specification changes nothing.
+`download_sd_file` are both allowed on a board that is neither streaming nor recording. While a log is
+still running, `stop_sd_logging` and the card are both refused, and that prompt tells the agent to say
+so and stop there. The board resources are all still served — reading a specification changes nothing.
 
 ## Run it
 
@@ -225,12 +226,12 @@ that says what to do, and is left alone. Firmware 3.10.0 does this while it stre
 the stream is a change, and a stream that another program started cannot be read from here. For the
 same reason `get_device_status` does not report another program's stream or recording.
 
-**Reading the SD card works, but not beside a running session.** `list_sd_files`, `get_sd_storage` and
-`download_sd_file` change no file, but each stops whatever the board is streaming or recording before
-it reads the card, and does not start it again if another program started it. Over USB each also
-switches the board's WiFi off while it reads and on again afterwards. Do not call them on a board
-that is recording for someone else. The download writes its two files into this machine's temp
-directory.
+**Reading the SD card works while the board is idle.** `list_sd_files`, `get_sd_storage` and
+`download_sd_file` change no file, but the card can only be read by stopping whatever the board is
+streaming or recording. So with the flag each first asks the board (`SYSTem:StreamData?`), and is
+refused if it is busy or gives no readable answer. A stream or recording that another program starts
+in the moment after the answer is still ended. Over USB each also switches the board's WiFi off while
+it reads and on again afterwards. The download writes its two files into this machine's temp directory.
 
 `list_analog_outputs` and `get_analog_output` work and change nothing.
 

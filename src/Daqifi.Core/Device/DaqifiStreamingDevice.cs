@@ -1056,7 +1056,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// The device's answer and the line it was in; <c>null</c> and the last SCPI error the device
     /// reported, if any, when it gave none.
     /// </returns>
-    private async Task<(bool? IsStreaming, string? Reply)> QueryStreamingStateAsync(
+    internal async Task<(bool? IsStreaming, string? Reply)> QueryStreamingStateAsync(
         TimeSpan responseTimeout,
         CancellationToken cancellationToken)
     {
