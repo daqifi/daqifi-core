@@ -299,6 +299,26 @@ public class Pic32BootloaderEmptyImageTests
     }
 
     [Theory]
+    [InlineData(":0100000100FE")] // one data byte
+    [InlineData(":00000101FE")] // an address
+    [InlineData(":0100000100FE", ":00000001FF")] // and the real record after it
+    public void PrepareHexImage_WithAnEndOfFileRecordThatIsNotTheClosingOne_RefusesTheImage(params string[] lastLines)
+    {
+        var error = Assert.Throws<InvalidDataException>(
+            () => CreateSession().PrepareHexImage([.. CompleteImage[..^1], .. lastLines]));
+
+        Assert.Contains(NotComplete, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PrepareHexImage_WithALowerCaseEndOfFileRecord_AcceptsIt()
+    {
+        var (hexRecords, _, _) = CreateSession().PrepareHexImage([.. CompleteImage[..^1], ":00000001ff"]);
+
+        Assert.Equal(CompleteImage.Length, hexRecords.Count);
+    }
+
+    [Theory]
     [InlineData]
     [InlineData("", "   ", "")]
     public void PrepareHexImage_WithACompleteImage_AcceptsIt(params string[] blankLinesAfter)

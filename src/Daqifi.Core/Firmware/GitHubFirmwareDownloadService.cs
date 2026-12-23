@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
+using Daqifi.Core.Firmware.Internal;
 
 namespace Daqifi.Core.Firmware;
 
@@ -16,8 +17,6 @@ public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
 {
     private static readonly string DEFAULT_USER_AGENT = BuildDefaultUserAgent();
     private const int DOWNLOAD_BUFFER_SIZE = 8192;
-    private const int DIRECTORY_MOVE_ATTEMPTS = 5;
-    private static readonly TimeSpan DIRECTORY_MOVE_RETRY_DELAY = TimeSpan.FromMilliseconds(200);
 
     private static string BuildDefaultUserAgent()
     {
@@ -187,7 +186,7 @@ public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
         }
         finally
         {
-            TryDeleteFile(zipFilePath);
+            StagedPath.TryDeleteFile(zipFilePath);
         }
 
         progress?.Report(100);
@@ -458,11 +457,12 @@ public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
             url, filePath, expectedSize, progress, progressAtEnd: 100, cancellationToken).ConfigureAwait(false);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporaryPath, filePath, overwrite: true);
         }
         catch
         {
-            TryDeleteFile(temporaryPath);
+            StagedPath.TryDeleteFile(temporaryPath);
             throw;
         }
 
@@ -489,7 +489,7 @@ public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
         var contentLength = response.Content.Headers.ContentLength;
         var totalBytes = contentLength ?? expectedSize ?? -1;
 
-        var temporaryPath = TemporaryPathFor(finalPath);
+        var temporaryPath = StagedPath.For(finalPath);
         try
         {
             long bytesRead = 0;
@@ -524,7 +524,7 @@ public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
         }
         catch
         {
-            TryDeleteFile(temporaryPath);
+            StagedPath.TryDeleteFile(temporaryPath);
             throw;
         }
     }
@@ -536,9 +536,10 @@ public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
     private static async Task ExtractPackageAsync(
         string zipFilePath, string extractPath, CancellationToken cancellationToken)
     {
-        var temporaryPath = TemporaryPathFor(extractPath);
+        var temporaryPath = StagedPath.For(extractPath);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ZipFile.ExtractToDirectory(zipFilePath, temporaryPath);
 
             // Validate extracted entries don't escape the target directory (Zip Slip protection)
@@ -552,99 +553,12 @@ public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
                 }
             }
 
-            await ReplaceDirectoryAsync(temporaryPath, extractPath, cancellationToken).ConfigureAwait(false);
+            await StagedPath.ReplaceDirectoryAsync(temporaryPath, extractPath, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
-            TryDeleteDirectory(temporaryPath);
+            StagedPath.TryDeleteDirectory(temporaryPath);
             throw;
-        }
-    }
-
-    /// <summary>
-    /// Moves <paramref name="sourcePath"/> to <paramref name="destinationPath"/>. A directory cannot
-    /// be moved over another one, so an earlier one is moved aside first and put back on failure.
-    /// </summary>
-    private static async Task ReplaceDirectoryAsync(
-        string sourcePath, string destinationPath, CancellationToken cancellationToken)
-    {
-        string? earlierPath = null;
-        if (Directory.Exists(destinationPath))
-        {
-            earlierPath = TemporaryPathFor(destinationPath);
-            Directory.Move(destinationPath, earlierPath);
-        }
-
-        try
-        {
-            await MoveDirectoryAsync(sourcePath, destinationPath, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            if (earlierPath != null)
-            {
-                TryMoveDirectory(earlierPath, destinationPath);
-            }
-
-            throw;
-        }
-
-        if (earlierPath != null)
-        {
-            TryDeleteDirectory(earlierPath);
-        }
-    }
-
-    private static async Task MoveDirectoryAsync(
-        string sourcePath, string destinationPath, CancellationToken cancellationToken)
-    {
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                Directory.Move(sourcePath, destinationPath);
-                return;
-            }
-            catch (Exception ex) when (attempt < DIRECTORY_MOVE_ATTEMPTS
-                                       && ex is (IOException or UnauthorizedAccessException))
-            {
-                // Windows refuses to move a directory while any file in it is open, and a virus
-                // scanner opens files that were just written, for a moment.
-                await Task.Delay(DIRECTORY_MOVE_RETRY_DELAY, cancellationToken).ConfigureAwait(false);
-            }
-        }
-    }
-
-    /// <summary>
-    /// A new name in the same directory, so the move to the final name stays on one volume. It does
-    /// not end like the final name, so nobody takes the file for a finished one.
-    /// </summary>
-    private static string TemporaryPathFor(string finalPath) => $"{finalPath}.{Path.GetRandomFileName()}.tmp";
-
-    // The clean-ups below run while an exception is on its way to the caller, or after the download
-    // has succeeded. Neither outcome may be replaced by a file that would not go away.
-
-    private static void TryDeleteFile(string path) => IgnoreFileErrors(() => File.Delete(path));
-
-    private static void TryDeleteDirectory(string path) => IgnoreFileErrors(() =>
-    {
-        if (Directory.Exists(path))
-        {
-            Directory.Delete(path, true);
-        }
-    });
-
-    private static void TryMoveDirectory(string sourcePath, string destinationPath) =>
-        IgnoreFileErrors(() => Directory.Move(sourcePath, destinationPath));
-
-    private static void IgnoreFileErrors(Action action)
-    {
-        try
-        {
-            action();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
         }
     }
 }

@@ -723,6 +723,65 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task DownloadLatestFirmwareAsync_WhenCancelledAfterTheLastByte_LeavesOnlyWhatWasThereBefore(
+        bool hasEarlierFile)
+    {
+        var filePath = Path.Combine(_tempDir, "firmware.hex");
+        if (hasEarlierFile)
+        {
+            await File.WriteAllTextAsync(filePath, "earlier");
+        }
+
+        _handler.SetResponse(FirmwareReleasesUrl, HttpStatusCode.OK, BuildReleasesJson(
+            MakeRelease("v3.2.0", draft: false, prerelease: false, hexAsset: "firmware.hex", assetSize: 3)));
+        using var cancellation = new CancellationTokenSource();
+
+        // The body is complete and its last read does not report the cancellation.
+        _handler.SetContent(FirmwareAssetUrl, () => new StreamContent(
+            new InterruptedStream("new"u8.ToArray(), cancellation.Cancel)));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => CreateService().DownloadLatestFirmwareAsync(_tempDir, cancellationToken: cancellation.Token));
+
+        if (hasEarlierFile)
+        {
+            Assert.Equal(filePath, Assert.Single(Directory.GetFileSystemEntries(_tempDir)));
+            Assert.Equal("earlier", await File.ReadAllTextAsync(filePath));
+        }
+        else
+        {
+            Assert.Empty(Directory.GetFileSystemEntries(_tempDir));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadWifiFirmwareAsync_WhenCancelledBeforeExtraction_LeavesOnlyWhatWasThereBefore(
+        bool hasEarlierPackage)
+    {
+        var earlierFile = CreateEarlierWifiPackage(hasEarlierPackage);
+        SetWifiRelease();
+        _handler.SetContent(WifiZipballUrl, () => new ByteArrayContent(ZipPackage(("tool/firmware.bin", "new"))));
+        using var cancellation = new CancellationTokenSource();
+        var progress = new CallbackProgress(percent =>
+        {
+            if (percent == 85)
+            {
+                cancellation.Cancel();
+            }
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => CreateService().DownloadWifiFirmwareAsync(_tempDir, progress, cancellation.Token));
+
+        Assert.True(cancellation.IsCancellationRequested);
+        AssertOnlyTheEarlierWifiPackageIsLeft(earlierFile);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task DownloadWifiFirmwareAsync_WhenExtractionFailsPartWay_LeavesOnlyWhatWasThereBefore(
         bool hasEarlierPackage)
     {
@@ -846,6 +905,12 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
         }
 
         return buffer.ToArray();
+    }
+
+    /// <summary>Reports on the calling thread, which <see cref="Progress{T}"/> does not.</summary>
+    private sealed class CallbackProgress(Action<int> report) : IProgress<int>
+    {
+        public void Report(int value) => report(value);
     }
 
     /// <summary>

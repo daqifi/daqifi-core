@@ -26,11 +26,8 @@ internal static class Pic32BootloaderImageContent
     /// <summary>Intel HEX record type for a data record.</summary>
     private const byte IntelHexDataRecordType = 0x00;
 
-    /// <summary>
-    /// The two characters that name an end-of-file record's type, which stand after the colon, the
-    /// byte count and the address in its line.
-    /// </summary>
-    private const string EndOfFileRecordType = "01";
+    /// <summary>The one line that closes an Intel HEX file: no data, address zero, type 01.</summary>
+    private const string EndOfFileLine = ":00000001FF";
 
     /// <summary>Intel HEX record bytes that are not data: byte count, 2 address bytes, record type, checksum.</summary>
     private const int IntelHexRecordOverhead = 5;
@@ -136,8 +133,9 @@ internal static class Pic32BootloaderImageContent
     /// </remarks>
     /// <param name="hexLines">The lines of the HEX file, which have already parsed.</param>
     /// <exception cref="InvalidDataException">
-    /// Thrown when the image has no end-of-file record, or has a record after it. The caller runs
-    /// this before any device I/O, so the board still holds its application when this throws.
+    /// Thrown when the image has no end-of-file record, has one with data or an address in it, or
+    /// has a record after it. The caller runs this before any device I/O, so the board still holds
+    /// its application when this throws.
     /// </exception>
     internal static void EnsureImageIsComplete(string[] hexLines)
     {
@@ -147,9 +145,17 @@ internal static class Pic32BootloaderImageContent
         if (endOfFile < 0)
         {
             throw new InvalidDataException(
-                "Firmware HEX file is incomplete. It has no end-of-file record (:00000001FF), which " +
+                $"Firmware HEX file is incomplete. It has no end-of-file record ({EndOfFileLine}), which " +
                 "closes every complete HEX file, so its end is missing. Download or copy the file " +
                 "again. The image is refused and the device flash is untouched.");
+        }
+
+        if (!records[endOfFile].Equals(EndOfFileLine, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException(
+                $"Firmware HEX file is incomplete. Its end-of-file record is {records[endOfFile]}, and the " +
+                $"record that closes a complete HEX file is always {EndOfFileLine}. Download or copy the " +
+                "file again. The image is refused and the device flash is untouched.");
         }
 
         if (endOfFile < records.Count - 1)
@@ -161,6 +167,7 @@ internal static class Pic32BootloaderImageContent
         }
     }
 
+    /// <summary>Whether the line's record type, after the colon, byte count and address, is 01.</summary>
     private static bool IsEndOfFileRecord(string line)
-        => line.Length >= 9 && line.AsSpan(7, 2).SequenceEqual(EndOfFileRecordType);
+        => line.Length >= 9 && line.AsSpan(7, 2).SequenceEqual("01");
 }
