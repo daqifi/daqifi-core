@@ -425,7 +425,8 @@ await continuous.DisposeAsync(); // also disposes the wrapped finder unless Leav
 
 Prefer `DisposeAsync` on a UI thread: `Dispose` blocks the caller for up to `PassTimeout` while the
 in-flight pass ends. To pause without disposing, use `StopAsync`; its cancellation token abandons the
-wait, not the stop. `DeviceInfo` is an immutable record, so the instances handed out by the events and
+wait, not the stop. You can connect as soon as either returns: a serial connect waits (at most 3 s)
+for a probe of the stopped scan that is still closing the port. `DeviceInfo` is an immutable record, so the instances handed out by the events and
 by `Devices` cannot be used to change the finder's own set.
 
 One instance wraps one finder, so it represents a single transport's cadence and live set.
