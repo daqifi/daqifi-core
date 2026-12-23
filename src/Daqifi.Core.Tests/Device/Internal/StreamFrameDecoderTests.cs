@@ -524,6 +524,75 @@ public class StreamFrameDecoderTests
     }
 
     [Fact]
+    public void MaskedShortFrame_PutsEachValueOnItsOwnChannel()
+    {
+        // Firmware 3.10.0 says which enabled channels a short frame holds (#1255). Bit j is the
+        // j-th enabled channel, so 0b110 of AI0, AI5 and AI7 is AI5 and AI7.
+        var (host, channels) = MaskedAnalogHost([0, 5, 7]);
+        host.HasStreamFrameDecodedSubscribers = true;
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 100);
+        decoder.ProcessFrame(RawCountFrame(1000, 100, 200, 300));
+        host.Calls.Clear();
+
+        var frame = RawCountFrame(1010, 201, 301);
+        frame.AnalogInDataMask = 0b110;
+        decoder.ProcessFrame(frame);
+
+        Assert.Equal(new[] { "raw", "decoded" }, host.Calls);
+        Assert.Equal(100, channels[0].ActiveSample!.RawValue);
+        Assert.Equal(201, channels[5].ActiveSample!.RawValue);
+        Assert.Equal(301, channels[7].ActiveSample!.RawValue);
+        Assert.Equal(2, host.Decoded[^1].Samples.Count);
+    }
+
+    [Theory]
+    [InlineData(0b111u)]  // three channels named, two values held
+    [InlineData(0b010u)]  // one channel named, two values held
+    [InlineData(0b1010u)] // names a fourth enabled channel; there are three
+    public void MaskThatDisagreesWithTheFrame_AssignsNoAnalog_AndKeepsTheDigitalPort(uint mask)
+    {
+        var (host, channels) = MaskedAnalogHost([0, 5, 7]);
+        var di1 = host.AddDigital(1, enabled: true);
+        StreamFrameDiscardedEventArgs? discarded = null;
+        host.OnDiscard = e => discarded = e;
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 100);
+        decoder.ProcessFrame(RawCountFrame(1000, 100, 200, 300));
+
+        var frame = RawCountFrame(1010, 201, 301);
+        frame.AnalogInDataMask = mask;
+        frame.DigitalData = ByteString.CopyFrom(0x02, 0x00);
+        decoder.ProcessFrame(frame);
+
+        Assert.Equal(StreamFrameDiscardReason.InvalidAnalogData, discarded!.Reason);
+        Assert.Equal(2, discarded.AnalogValueCount);
+        Assert.Equal(3, discarded.EnabledAnalogChannelCount);
+        Assert.Equal(100, channels[0].ActiveSample!.RawValue);
+        Assert.Equal(200, channels[5].ActiveSample!.RawValue);
+        Assert.Equal(300, channels[7].ActiveSample!.RawValue);
+        Assert.Equal(1.0, di1.ActiveSample!.Value);
+        Assert.Equal(2, frame.AnalogInData.Count); // the caller's frame is not edited
+    }
+
+    [Fact]
+    public void MaskedShortFrame_AtTheStartOfASession_IsStillWithheld()
+    {
+        // The mask makes the values safe to assign, but a consumer that takes its layout from the
+        // first frame would still lose the channel that is missing from it (#425).
+        var (host, channels) = MaskedAnalogHost([0, 5, 7]);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 100);
+
+        var frame = RawCountFrame(1000, 201, 301);
+        frame.AnalogInDataMask = 0b110;
+        decoder.ProcessFrame(frame);
+
+        Assert.Equal(new[] { "discard" }, host.Calls);
+        Assert.All(channels, channel => Assert.Null(channel.ActiveSample));
+    }
+
+    [Fact]
     public void CorruptAnalog_ZeroTimestampFragmentFromTheSameCaptureIsNotAStreamFrame()
     {
         using var bytes = new MemoryStream(Convert.FromHexString("08B08F98C50D121000"));

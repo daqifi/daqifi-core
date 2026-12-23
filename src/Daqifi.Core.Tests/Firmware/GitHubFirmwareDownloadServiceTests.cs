@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -594,6 +595,347 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
 
     #endregion
 
+    #region Interrupted downloads (#1254)
+
+    private const string FirmwareReleasesUrl =
+        "https://api.github.com/repos/daqifi/daqifi-nyquist-firmware/releases";
+
+    private const string FirmwareAssetUrl =
+        "https://github.com/daqifi/daqifi-nyquist-firmware/releases/download/v3.2.0/firmware.hex";
+
+    private const string WifiReleasesUrl =
+        "https://api.github.com/repos/daqifi/winc1500-Manual-UART-Firmware-Update/releases";
+
+    private const string WifiZipballUrl =
+        "https://api.github.com/repos/daqifi/daqifi-nyquist-firmware/zipball/v19.7.7";
+
+    public enum Interruption
+    {
+        ConnectionReset,
+        Cancelled,
+        ShorterThanTheReleaseSays,
+        ShorterThanTheServerSays
+    }
+
+    /// <summary>Each interruption, with and without a good earlier download already in place.</summary>
+    public static TheoryData<Interruption, bool> Interruptions
+    {
+        get
+        {
+            var data = new TheoryData<Interruption, bool>();
+            foreach (var interruption in Enum.GetValues<Interruption>())
+            {
+                data.Add(interruption, false);
+                data.Add(interruption, true);
+            }
+
+            return data;
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Interruptions))]
+    public async Task DownloadLatestFirmwareAsync_WhenInterrupted_LeavesOnlyWhatWasThereBefore(
+        Interruption interruption, bool hasEarlierFile)
+    {
+        var filePath = Path.Combine(_tempDir, "firmware.hex");
+        if (hasEarlierFile)
+        {
+            await File.WriteAllTextAsync(filePath, "earlier");
+        }
+
+        // Without a size in the release, only the server's Content-Length can show a short body.
+        var release = MakeRelease("v3.2.0", draft: false, prerelease: false, hexAsset: "firmware.hex", assetSize: 40_000);
+        if (interruption == Interruption.ShorterThanTheServerSays)
+        {
+            release = release.Replace(",\"size\":40000", string.Empty, StringComparison.Ordinal);
+            Assert.DoesNotContain("size", release, StringComparison.Ordinal);
+        }
+
+        _handler.SetResponse(FirmwareReleasesUrl, HttpStatusCode.OK, BuildReleasesJson(release));
+        using var cancellation = new CancellationTokenSource();
+        SetInterruptedBody(FirmwareAssetUrl, new byte[20_000], 40_000, interruption, cancellation);
+
+        var error = await Record.ExceptionAsync(
+            () => CreateService().DownloadLatestFirmwareAsync(_tempDir, cancellationToken: cancellation.Token));
+
+        AssertIsTheInterruption(error, interruption);
+        if (hasEarlierFile)
+        {
+            Assert.Equal(filePath, Assert.Single(Directory.GetFileSystemEntries(_tempDir)));
+            Assert.Equal("earlier", await File.ReadAllTextAsync(filePath));
+        }
+        else
+        {
+            Assert.Empty(Directory.GetFileSystemEntries(_tempDir));
+        }
+    }
+
+    [Fact]
+    public async Task DownloadLatestFirmwareAsync_WithAnEarlierFile_ReplacesItAndLeavesNothingElse()
+    {
+        var filePath = Path.Combine(_tempDir, "firmware.hex");
+        await File.WriteAllTextAsync(filePath, "an earlier and longer file");
+        _handler.SetResponse(FirmwareReleasesUrl, HttpStatusCode.OK, BuildReleasesJson(
+            MakeRelease("v3.2.0", draft: false, prerelease: false, hexAsset: "firmware.hex", assetSize: 3)));
+        _handler.SetResponse(FirmwareAssetUrl, HttpStatusCode.OK, "new");
+
+        Assert.Equal(filePath, await CreateService().DownloadLatestFirmwareAsync(_tempDir));
+
+        Assert.Equal(filePath, Assert.Single(Directory.GetFileSystemEntries(_tempDir)));
+        Assert.Equal("new", await File.ReadAllTextAsync(filePath));
+    }
+
+    [Theory]
+    [MemberData(nameof(Interruptions))]
+    public async Task DownloadWifiFirmwareAsync_WhenInterrupted_LeavesOnlyWhatWasThereBefore(
+        Interruption interruption, bool hasEarlierPackage)
+    {
+        var earlierFile = CreateEarlierWifiPackage(hasEarlierPackage);
+        SetWifiRelease();
+        var package = ZipPackage(("tool/firmware.bin", new string('x', 20)));
+        using var cancellation = new CancellationTokenSource();
+
+        // A WiFi release never states a size. With no Content-Length either, the archive itself
+        // is what shows that its end is missing.
+        SetInterruptedBody(
+            WifiZipballUrl,
+            package[..(package.Length / 2)],
+            interruption == Interruption.ShorterThanTheReleaseSays ? null : package.Length,
+            interruption,
+            cancellation);
+
+        var error = await Record.ExceptionAsync(
+            () => CreateService().DownloadWifiFirmwareAsync(_tempDir, cancellationToken: cancellation.Token));
+
+        if (interruption == Interruption.ShorterThanTheReleaseSays)
+        {
+            Assert.IsType<InvalidDataException>(error);
+        }
+        else
+        {
+            AssertIsTheInterruption(error, interruption);
+        }
+
+        AssertOnlyTheEarlierWifiPackageIsLeft(earlierFile);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadLatestFirmwareAsync_WhenCancelledAfterTheLastByte_LeavesOnlyWhatWasThereBefore(
+        bool hasEarlierFile)
+    {
+        var filePath = Path.Combine(_tempDir, "firmware.hex");
+        if (hasEarlierFile)
+        {
+            await File.WriteAllTextAsync(filePath, "earlier");
+        }
+
+        _handler.SetResponse(FirmwareReleasesUrl, HttpStatusCode.OK, BuildReleasesJson(
+            MakeRelease("v3.2.0", draft: false, prerelease: false, hexAsset: "firmware.hex", assetSize: 3)));
+        using var cancellation = new CancellationTokenSource();
+
+        // The body is complete and its last read does not report the cancellation.
+        _handler.SetContent(FirmwareAssetUrl, () => new StreamContent(
+            new InterruptedStream("new"u8.ToArray(), cancellation.Cancel)));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => CreateService().DownloadLatestFirmwareAsync(_tempDir, cancellationToken: cancellation.Token));
+
+        if (hasEarlierFile)
+        {
+            Assert.Equal(filePath, Assert.Single(Directory.GetFileSystemEntries(_tempDir)));
+            Assert.Equal("earlier", await File.ReadAllTextAsync(filePath));
+        }
+        else
+        {
+            Assert.Empty(Directory.GetFileSystemEntries(_tempDir));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadWifiFirmwareAsync_WhenCancelledBeforeExtraction_LeavesOnlyWhatWasThereBefore(
+        bool hasEarlierPackage)
+    {
+        var earlierFile = CreateEarlierWifiPackage(hasEarlierPackage);
+        SetWifiRelease();
+        _handler.SetContent(WifiZipballUrl, () => new ByteArrayContent(ZipPackage(("tool/firmware.bin", "new"))));
+        using var cancellation = new CancellationTokenSource();
+        var progress = new CallbackProgress(percent =>
+        {
+            if (percent == 85)
+            {
+                cancellation.Cancel();
+            }
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => CreateService().DownloadWifiFirmwareAsync(_tempDir, progress, cancellation.Token));
+
+        Assert.True(cancellation.IsCancellationRequested);
+        AssertOnlyTheEarlierWifiPackageIsLeft(earlierFile);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadWifiFirmwareAsync_WhenExtractionFailsPartWay_LeavesOnlyWhatWasThereBefore(
+        bool hasEarlierPackage)
+    {
+        var earlierFile = CreateEarlierWifiPackage(hasEarlierPackage);
+        SetWifiRelease();
+
+        // The first entry extracts; the second one names a path outside the package.
+        _handler.SetContent(WifiZipballUrl, () => new ByteArrayContent(
+            ZipPackage(("tool/firmware.bin", "new"), ("../../escaped.bin", "bad"))));
+
+        await Assert.ThrowsAsync<IOException>(() => CreateService().DownloadWifiFirmwareAsync(_tempDir));
+
+        AssertOnlyTheEarlierWifiPackageIsLeft(earlierFile);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DownloadWifiFirmwareAsync_WithACompletePackage_LeavesOnlyThatPackage(bool hasEarlierPackage)
+    {
+        CreateEarlierWifiPackage(hasEarlierPackage);
+        SetWifiRelease();
+        _handler.SetContent(WifiZipballUrl, () => new ByteArrayContent(ZipPackage(("tool/firmware.bin", "new"))));
+
+        var result = await CreateService().DownloadWifiFirmwareAsync(_tempDir);
+
+        Assert.NotNull(result);
+        Assert.Equal("v19.7.7", result.Version);
+        Assert.Equal(Path.Combine(_tempDir, "wifi-firmware-v19.7.7"), result.ExtractedPath);
+        Assert.Equal(result.ExtractedPath, Assert.Single(Directory.GetFileSystemEntries(_tempDir)));
+        var file = Assert.Single(Directory.GetFiles(result.ExtractedPath, "*", SearchOption.AllDirectories));
+        Assert.Equal(Path.Combine(result.ExtractedPath, "tool", "firmware.bin"), file);
+        Assert.Equal("new", await File.ReadAllTextAsync(file));
+    }
+
+    private void SetWifiRelease() =>
+        _handler.SetResponse(WifiReleasesUrl, HttpStatusCode.OK, BuildReleasesJson(
+            MakeRelease("v19.7.7", draft: false, prerelease: false, hexAsset: null)));
+
+    /// <summary>Puts a package of the same version in place, and returns the one file in it.</summary>
+    private string? CreateEarlierWifiPackage(bool create)
+    {
+        if (!create)
+        {
+            return null;
+        }
+
+        var directory = Path.Combine(_tempDir, "wifi-firmware-v19.7.7");
+        Directory.CreateDirectory(directory);
+        var file = Path.Combine(directory, "earlier.bin");
+        File.WriteAllText(file, "earlier");
+        return file;
+    }
+
+    private void AssertOnlyTheEarlierWifiPackageIsLeft(string? earlierFile)
+    {
+        if (earlierFile == null)
+        {
+            Assert.Empty(Directory.GetFileSystemEntries(_tempDir));
+            return;
+        }
+
+        Assert.Equal(Path.GetDirectoryName(earlierFile), Assert.Single(Directory.GetFileSystemEntries(_tempDir)));
+        Assert.Equal(earlierFile, Assert.Single(
+            Directory.GetFileSystemEntries(Path.GetDirectoryName(earlierFile)!, "*", SearchOption.AllDirectories)));
+        Assert.Equal("earlier", File.ReadAllText(earlierFile));
+    }
+
+    private void SetInterruptedBody(
+        string url, byte[] received, long? contentLength, Interruption interruption, CancellationTokenSource cancellation)
+    {
+        _handler.SetContent(url, () =>
+        {
+            var content = new StreamContent(new InterruptedStream(received, () =>
+            {
+                if (interruption == Interruption.ConnectionReset)
+                {
+                    throw new IOException("Connection reset by the test.");
+                }
+
+                if (interruption == Interruption.Cancelled)
+                {
+                    cancellation.Cancel();
+                    cancellation.Token.ThrowIfCancellationRequested();
+                }
+            }));
+            content.Headers.ContentLength = contentLength;
+            return content;
+        });
+    }
+
+    private static void AssertIsTheInterruption(Exception? error, Interruption interruption)
+    {
+        switch (interruption)
+        {
+            case Interruption.ConnectionReset:
+                Assert.Equal("Connection reset by the test.", Assert.IsType<IOException>(error).Message);
+                break;
+            case Interruption.Cancelled:
+                Assert.IsAssignableFrom<OperationCanceledException>(error);
+                break;
+            default:
+                Assert.Contains(
+                    "does not match expected size",
+                    Assert.IsType<InvalidOperationException>(error).Message,
+                    StringComparison.Ordinal);
+                break;
+        }
+    }
+
+    private static byte[] ZipPackage(params (string Name, string Content)[] entries)
+    {
+        using var buffer = new MemoryStream();
+        using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (var (name, content) in entries)
+            {
+                using var writer = new StreamWriter(archive.CreateEntry(name).Open());
+                writer.Write(content);
+            }
+        }
+
+        return buffer.ToArray();
+    }
+
+    /// <summary>Reports on the calling thread, which <see cref="Progress{T}"/> does not.</summary>
+    private sealed class CallbackProgress(Action<int> report) : IProgress<int>
+    {
+        public void Report(int value) => report(value);
+    }
+
+    /// <summary>
+    /// A response body that hands over <paramref name="received"/> and then runs
+    /// <paramref name="atTheEnd"/>, which can throw; if it does not, the body just ends.
+    /// </summary>
+    private sealed class InterruptedStream(byte[] received, Action atTheEnd) : MemoryStream(received)
+    {
+        // Not seekable, like a network stream, so the content cannot work out its own length.
+        public override bool CanSeek => false;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = Read(buffer.Span);
+            if (read == 0)
+            {
+                atTheEnd();
+            }
+
+            return ValueTask.FromResult(read);
+        }
+    }
+
+    #endregion
+
     #region Error Handling
 
     [Fact]
@@ -710,6 +1052,7 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
 internal class MockHttpMessageHandler : HttpMessageHandler
 {
     private readonly Dictionary<string, (HttpStatusCode StatusCode, string Content, Dictionary<string, string>? Headers)> _responses = new();
+    private readonly Dictionary<string, Func<HttpContent>> _contents = new();
     private int _requestCount;
 
     public int RequestCount => _requestCount;
@@ -725,6 +1068,12 @@ internal class MockHttpMessageHandler : HttpMessageHandler
     public void SetResponse(string url, HttpStatusCode statusCode, string content)
     {
         _responses[url] = (statusCode, content, null);
+    }
+
+    /// <summary>Answers a URL with a body the test builds, for one that breaks part-way.</summary>
+    public void SetContent(string url, Func<HttpContent> createContent)
+    {
+        _contents[url] = createContent;
     }
 
     public void SetRateLimitResponse(string url)
@@ -748,6 +1097,11 @@ internal class MockHttpMessageHandler : HttpMessageHandler
         if (BeforeRespond != null)
         {
             await BeforeRespond(url);
+        }
+
+        if (_contents.TryGetValue(url, out var createContent))
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = createContent() };
         }
 
         if (_responses.TryGetValue(url, out var entry))

@@ -1,12 +1,18 @@
 using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
+using Daqifi.Core.Firmware.Internal;
 
 namespace Daqifi.Core.Firmware;
 
 /// <summary>
 /// Downloads firmware releases from GitHub Releases API.
 /// </summary>
+/// <remarks>
+/// A download is written under a temporary name in the destination directory and gets its final name
+/// only once it is complete, so one that fails or is cancelled leaves no partial file there and does
+/// not touch an earlier download of the same name.
+/// </remarks>
 public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
 {
     private static readonly string DEFAULT_USER_AGENT = BuildDefaultUserAgent();
@@ -167,60 +173,22 @@ public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
         progress?.Report(0);
 
         Directory.CreateDirectory(destinationDirectory);
-        var zipFileName = $"wifi-firmware-{release.TagName}.zip";
-        var zipFilePath = Path.Combine(destinationDirectory, zipFileName);
-
-        // Download the zipball
-        using var response = await _httpClient.GetAsync(zipballUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-
-        var totalBytes = response.Content.Headers.ContentLength ?? -1;
-        var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        await using (contentStream.ConfigureAwait(false))
-        {
-            var fileStream = new FileStream(zipFilePath, FileMode.Create, FileAccess.Write, FileShare.None);
-            await using (fileStream.ConfigureAwait(false))
-            {
-                var buffer = new byte[DOWNLOAD_BUFFER_SIZE];
-                long bytesRead = 0;
-                int read;
-                while ((read = await contentStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
-                {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                    bytesRead += read;
-                    if (totalBytes > 0)
-                    {
-                        progress?.Report((int)((double)bytesRead / totalBytes * 80));
-                    }
-                }
-            }
-        }
-
-        progress?.Report(85);
-
-        // Extract
         var extractPath = Path.Combine(destinationDirectory, $"wifi-firmware-{release.TagName}");
-        if (Directory.Exists(extractPath))
+
+        // GitHub builds the zipball on request, so the release states no size for it.
+        var zipFilePath = await DownloadToTemporaryFileAsync(
+            zipballUrl, $"{extractPath}.zip", expectedSize: null, progress, progressAtEnd: 80,
+            cancellationToken).ConfigureAwait(false);
+        try
         {
-            Directory.Delete(extractPath, true);
+            progress?.Report(85);
+            await ExtractPackageAsync(zipFilePath, extractPath, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            StagedPath.TryDeleteFile(zipFilePath);
         }
 
-        ZipFile.ExtractToDirectory(zipFilePath, extractPath);
-
-        // Validate extracted entries don't escape the target directory (Zip Slip protection)
-        var fullExtractPath = Path.GetFullPath(extractPath);
-        foreach (var entry in Directory.GetFileSystemEntries(extractPath, "*", SearchOption.AllDirectories))
-        {
-            if (!Path.GetFullPath(entry).StartsWith(fullExtractPath, StringComparison.Ordinal))
-            {
-                Directory.Delete(extractPath, true);
-                throw new InvalidOperationException(
-                    $"Zip archive contains path traversal entry: {entry}");
-            }
-        }
-
-        // Clean up the downloaded zip file
-        File.Delete(zipFilePath);
         progress?.Report(100);
 
         return new WifiFirmwareDownloadResult { ExtractedPath = extractPath, Version = release.TagName };
@@ -485,40 +453,112 @@ public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
         Directory.CreateDirectory(destinationDirectory);
         var filePath = Path.Combine(destinationDirectory, safeName);
 
-        using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-
-        var totalBytes = response.Content.Headers.ContentLength ?? expectedSize ?? -1;
-
-        var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        long bytesRead = 0;
-        await using (contentStream.ConfigureAwait(false))
+        var temporaryPath = await DownloadToTemporaryFileAsync(
+            url, filePath, expectedSize, progress, progressAtEnd: 100, cancellationToken).ConfigureAwait(false);
+        try
         {
-            var fileStream = new FileStream(filePath, FileMode.Create, FileAccess.Write, FileShare.None);
-            await using (fileStream.ConfigureAwait(false))
-            {
-                var buffer = new byte[DOWNLOAD_BUFFER_SIZE];
-                int read;
-                while ((read = await contentStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
-                {
-                    await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                    bytesRead += read;
-                    if (totalBytes > 0)
-                    {
-                        progress?.Report((int)((double)bytesRead / totalBytes * 100));
-                    }
-                }
-            }
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporaryPath, filePath, overwrite: true);
         }
-
-        // Verify file size if expected size was known
-        if (expectedSize.HasValue && bytesRead != expectedSize.Value)
+        catch
         {
-            throw new InvalidOperationException(
-                $"Downloaded file size ({bytesRead} bytes) does not match expected size ({expectedSize.Value} bytes).");
+            StagedPath.TryDeleteFile(temporaryPath);
+            throw;
         }
 
         progress?.Report(100);
         return filePath;
+    }
+
+    /// <summary>
+    /// Downloads <paramref name="url"/> to a new file with a temporary name next to
+    /// <paramref name="finalPath"/>, checks its size, and returns its path. The file is deleted when
+    /// this throws; after that it belongs to the caller.
+    /// </summary>
+    private async Task<string> DownloadToTemporaryFileAsync(
+        string url,
+        string finalPath,
+        long? expectedSize,
+        IProgress<int>? progress,
+        int progressAtEnd,
+        CancellationToken cancellationToken)
+    {
+        using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+
+        var contentLength = response.Content.Headers.ContentLength;
+        var totalBytes = contentLength ?? expectedSize ?? -1;
+
+        var temporaryPath = StagedPath.For(finalPath);
+        try
+        {
+            long bytesRead = 0;
+            var contentStream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            await using (contentStream.ConfigureAwait(false))
+            {
+                var fileStream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                await using (fileStream.ConfigureAwait(false))
+                {
+                    var buffer = new byte[DOWNLOAD_BUFFER_SIZE];
+                    int read;
+                    while ((read = await contentStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+                    {
+                        await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                        bytesRead += read;
+                        if (totalBytes > 0)
+                        {
+                            progress?.Report((int)((double)bytesRead / totalBytes * progressAtEnd));
+                        }
+                    }
+                }
+            }
+
+            // The release's own size is the better witness; the server's is what is left without it.
+            if ((expectedSize ?? contentLength) is { } requiredSize && bytesRead != requiredSize)
+            {
+                throw new InvalidOperationException(
+                    $"Downloaded file size ({bytesRead} bytes) does not match expected size ({requiredSize} bytes).");
+            }
+
+            return temporaryPath;
+        }
+        catch
+        {
+            StagedPath.TryDeleteFile(temporaryPath);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Extracts a package to a temporary directory next to <paramref name="extractPath"/> and then
+    /// puts it in place of any earlier one, which stays as it was when this fails.
+    /// </summary>
+    private static async Task ExtractPackageAsync(
+        string zipFilePath, string extractPath, CancellationToken cancellationToken)
+    {
+        var temporaryPath = StagedPath.For(extractPath);
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ZipFile.ExtractToDirectory(zipFilePath, temporaryPath);
+
+            // Validate extracted entries don't escape the target directory (Zip Slip protection)
+            var fullExtractPath = Path.GetFullPath(temporaryPath);
+            foreach (var entry in Directory.GetFileSystemEntries(temporaryPath, "*", SearchOption.AllDirectories))
+            {
+                if (!Path.GetFullPath(entry).StartsWith(fullExtractPath, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"Zip archive contains path traversal entry: {entry}");
+                }
+            }
+
+            await StagedPath.ReplaceDirectoryAsync(temporaryPath, extractPath, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            StagedPath.TryDeleteDirectory(temporaryPath);
+            throw;
+        }
     }
 }

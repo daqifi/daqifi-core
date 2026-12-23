@@ -454,9 +454,8 @@ public partial class SdCardOperationsTests
 
         var sw = Stopwatch.StartNew();
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
-            () => device.DownloadSdCardFileAsync(
-                "data.bin", destination, null, new SdCardDownloadOptions { IdleTimeout = window }, CancellationToken.None)
-                .WaitAsync(TimeSpan.FromSeconds(30)));
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync(
+                "data.bin", destination, null, new SdCardDownloadOptions { IdleTimeout = window }, CancellationToken.None)));
         sw.Stop();
 
         Assert.Equal(SdCardTransferStallReason.NoDataReceived, ex.Reason);
@@ -476,9 +475,8 @@ public partial class SdCardOperationsTests
         var window = TimeSpan.FromMilliseconds(300);
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
-            () => device.DownloadSdCardFileAsync(
-                "data.bin", null, new SdCardDownloadOptions { IdleTimeout = window }, CancellationToken.None)
-                .WaitAsync(TimeSpan.FromSeconds(30)));
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync(
+                "data.bin", null, new SdCardDownloadOptions { IdleTimeout = window }, CancellationToken.None)));
 
         Assert.Equal(SdCardTransferStallReason.NoDataReceived, ex.Reason);
         Assert.Equal(window, ex.Timeout);
@@ -493,8 +491,8 @@ public partial class SdCardOperationsTests
         using var destination = new MemoryStream();
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
-            () => device.DownloadSdCardFileAsync("data.bin", destination, null, new SdCardDownloadOptions(), CancellationToken.None)
-                .WaitAsync(TimeSpan.FromSeconds(30)));
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync(
+                "data.bin", destination, null, new SdCardDownloadOptions(), CancellationToken.None)));
 
         Assert.Equal(TimeSpan.FromMilliseconds(200), ex.Timeout);
     }

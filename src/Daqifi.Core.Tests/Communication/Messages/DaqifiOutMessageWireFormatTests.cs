@@ -81,6 +81,11 @@ public class DaqifiOutMessageWireFormatTests
         { 67, "device_hw_rev", FieldType.String, false },
         { 68, "device_fw_rev", FieldType.String, false },
         { 69, "device_sn", FieldType.UInt64, false },
+        { 70, "stream_timer_freq", FieldType.UInt32, false },
+        { 71, "timestamp_ticks_per_sample", FieldType.UInt32, false },
+        { 72, "actual_rate_millihz", FieldType.UInt32, false },
+        { 76, "analog_in_data_mask", FieldType.UInt32, false },
+        { 77, "digital_port_logged", FieldType.Bool, false },
     };
 
     [Theory]
@@ -103,6 +108,17 @@ public class DaqifiOutMessageWireFormatTests
         var value = typeof(DaqifiOutMessage).GetProperty(PropertyNameOf(name))!.GetValue(message);
         var actual = repeated ? ((IEnumerable)value!).Cast<object>().ToArray() : [value!];
         Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void DigitalPortLogged_DistinguishesFalseFromAbsent()
+    {
+        // The field is `optional`: false is sent, and absent means firmware that does not know it.
+        var stated = DaqifiOutMessage.Parser.ParseFrom(Encode(77, FieldType.Bool, false, [false]));
+
+        Assert.True(stated.HasDigitalPortLogged);
+        Assert.False(stated.DigitalPortLogged);
+        Assert.False(new DaqifiOutMessage().HasDigitalPortLogged);
     }
 
     [Fact]
@@ -129,7 +145,7 @@ public class DaqifiOutMessageWireFormatTests
             Path.Combine(RepositoryRoot.FullPath, "src", "Daqifi.Core", "Protos", "DaqifiOutMessage.proto"));
 
         var declared = Regex
-            .Matches(proto, @"^\s*(repeated\s+)?(\w+)\s+(\w+)\s*=\s*(\d+)\s*;", RegexOptions.Multiline)
+            .Matches(proto, @"^\s*(?:optional\s+|(repeated\s+))?(\w+)\s+(\w+)\s*=\s*(\d+)\s*;", RegexOptions.Multiline)
             .Select(m => $"{m.Groups[4].Value} {m.Groups[3].Value} {m.Groups[2].Value} {m.Groups[1].Success}")
             .ToList();
 
@@ -151,6 +167,7 @@ public class DaqifiOutMessageWireFormatTests
         FieldType.Float => -1.5f * seed,
         FieldType.Bytes => ByteString.CopyFrom(0xFF, 0x00, (byte)seed),
         FieldType.String => $"DAQiFi-{seed}",
+        FieldType.Bool => true,
         _ => throw new ArgumentOutOfRangeException(nameof(type), type, "No sample for this type."),
     };
 
@@ -205,6 +222,7 @@ public class DaqifiOutMessageWireFormatTests
             case FieldType.Float: output.WriteFloat((float)value); break;
             case FieldType.Bytes: output.WriteBytes((ByteString)value); break;
             case FieldType.String: output.WriteString((string)value); break;
+            case FieldType.Bool: output.WriteBool((bool)value); break;
             default: throw new ArgumentOutOfRangeException(nameof(type), type, "No writer for this type.");
         }
     }
