@@ -294,6 +294,36 @@ public partial class SdCardOperationsTests
     }
 
     [Fact]
+    public async Task GetSdCardFilesAsync_UnansweredQueueReadAndAnUnattributedHardwareMissing_ReturnsAnEmptyCard()
+    {
+        // The read ahead of the listing got no answer, so the queue was never proven empty and the
+        // -241 may be an entry an earlier command left: it is not read as "no card".
+        var device = new RetryableSdCardStreamingDevice("TestDevice") { UnansweredErrorQueueReads = 1 };
+        device.ResponseSequence.Enqueue(new List<string> { QueueHardwareMissing });
+        device.Connect();
+
+        var files = await device.GetSdCardFilesAsync();
+
+        Assert.Empty(files);
+        Assert.Equal(1, device.ExecuteTextCommandCallCount);
+    }
+
+    [Fact]
+    public async Task GetSdCardFilesAsync_QueueRefusalNextToAnEmptyCompletedWalk_ReturnsAnEmptyCard()
+    {
+        // The end marker says the walk finished, which proves it ran, so the refusal in the queue
+        // is not the listing's own even though the queue was read empty before it.
+        var device = MarkerCapableDevice();
+        device.ResponseSequence.Enqueue(new List<string> { "__END_OF_LIST__ OK", QueueExecutionError });
+        device.Connect();
+
+        var files = await device.GetSdCardFilesAsync();
+
+        Assert.Empty(files);
+        Assert.Equal(1, device.ExecuteTextCommandCallCount);
+    }
+
+    [Fact]
     public async Task GetSdCardStorageAsync_StaleHardwareMissingQueued_ReturnsTheStorageWithoutARecheck()
     {
         // Review on #1164: a valid 1024/4096 reply next to an old -241 went into the no-card recheck.
@@ -425,6 +455,22 @@ public partial class SdCardOperationsTests
 
         Assert.Equal(AbsentCardExchanges, device.ExecuteTextCommandCallCount);
         Assert.Equal(QueueHardwareMissing, ex.LastScpiError);
+    }
+
+    [Theory]
+    [InlineData("DAQIFI>")]
+    [InlineData("  ")]
+    public async Task GetSdCardFilesAsync_BarePromptOrBlankLineAndQueueOnlyHardwareMissing_ThrowsNotPresent(
+        string line)
+    {
+        // Neither line is a listing entry, so neither hides the refusal in the queue.
+        var device = MarkerCapableDevice();
+        EnqueueAbsentCard(device, new List<string> { line, QueueHardwareMissing });
+        device.Connect();
+
+        await Assert.ThrowsAsync<SdCardNotPresentException>(() => device.GetSdCardFilesAsync());
+
+        Assert.Equal(AbsentCardExchanges, device.ExecuteTextCommandCallCount);
     }
 
     [Fact]

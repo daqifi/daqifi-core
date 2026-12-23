@@ -11,6 +11,7 @@ using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.Discovery;
 using Daqifi.Core.Tests.TestSupport;
 using Google.Protobuf;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Daqifi.Core.Tests.Device.Discovery;
 
@@ -180,7 +181,10 @@ public class WifiDeviceFinderTests
         {
             InterfaceProvider = () => interfaces,
             UnicastPort = responder.EndPoint.Port,
-            UnicastTargets = [IPAddress.Loopback]
+            UnicastTargets = [IPAddress.Loopback],
+
+            // Stands still, so these tests see the first query only.
+            TimeProvider = new FakeTimeProvider()
         };
 
     [Fact]
@@ -509,6 +513,119 @@ public class WifiDeviceFinderTests
         Assert.Equal([IPAddress.Parse("192.168.1.30")], finder.UnicastTargets);
     }
 
+    // ---------------------------------------------------------------------
+    // Repeated queries (issue #1264): UDP loses packets
+    // ---------------------------------------------------------------------
+
+    private static WifiDeviceFinder RepeatingFinder(DiscoveryResponder responder, bool unicast, TimeProvider clock)
+        => new(0)
+        {
+            InterfaceProvider = () => unicast ? [] : [BroadcastTo(responder)],
+            UnicastPort = responder.EndPoint.Port,
+            UnicastTargets = unicast ? [IPAddress.Loopback] : [],
+            TimeProvider = clock
+        };
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    [InlineData(true, 2)]
+    public async Task DiscoverAsync_FirstQueriesAreLost_ARepeatFindsTheDevice(bool unicast, int lost)
+    {
+        var clock = new FakeTimeProvider();
+        using var responder = new DiscoveryResponder(BuildDiscoveryReply(9760, "DAQiFi-95AC"), lost);
+        using var finder = RepeatingFinder(responder, unicast, clock);
+        using var cts = new CancellationTokenSource();
+        var found = new TaskCompletionSource<IDeviceInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        finder.DeviceDiscovered += (_, e) => found.TrySetResult(e.DeviceInfo);
+
+        var browse = finder.DiscoverAsync(Timeout.InfiniteTimeSpan, cts.Token);
+        await FakeClockPump.UntilAsync(
+            clock, found.Task, TimeSpan.FromMilliseconds(250), "the board was never found after a lost query");
+
+        Assert.Equal("1", (await found.Task).SerialNumber);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => browse.WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscoverAsync_LongPass_AsksThreeTimesAndReportsTheDeviceOnce(bool unicast)
+    {
+        var clock = new FakeTimeProvider();
+        using var responder = new DiscoveryResponder(BuildDiscoveryReply(9760, "DAQiFi-95AC"));
+        using var finder = RepeatingFinder(responder, unicast, clock);
+        using var cts = new CancellationTokenSource();
+        var raised = 0;
+        finder.DeviceDiscovered += (_, _) => Interlocked.Increment(ref raised);
+
+        var browse = finder.DiscoverAsync(Timeout.InfiniteTimeSpan, cts.Token);
+        await FakeClockPump.ForAsync(clock, TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(500));
+        await WaitUntil.ThatAsync(() => responder.Queries >= 3, () => $"{responder.Queries} queries arrived, not 3");
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => browse.WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.Equal(3, await responder.QueriesSoFarAsync());
+        Assert.Equal(1, Volatile.Read(ref raised));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task DiscoverAsync_PassEndsBeforeTheRepeat_SendsNoMoreQueries(bool unicast, bool cancel)
+    {
+        var clock = new FakeTimeProvider();
+        using var responder = new DiscoveryResponder(BuildDiscoveryReply(9760, "DAQiFi-95AC"));
+        using var finder = RepeatingFinder(responder, unicast, clock);
+        using var cts = new CancellationTokenSource();
+
+        var browse = finder.DiscoverAsync(cancel ? Timeout.InfiniteTimeSpan : TimeSpan.FromMilliseconds(500), cts.Token);
+        await WaitUntil.ThatAsync(() => responder.Queries == 1, "the first query never arrived");
+        if (cancel)
+        {
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => browse.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        else
+        {
+            await browse.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        clock.Advance(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(1, await responder.QueriesSoFarAsync());
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_RepeatsFail_TheSocketStillListens()
+    {
+        var clock = new FakeTimeProvider();
+        using var board = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var destination = new IPEndPoint(IPAddress.Loopback, ((IPEndPoint)board.Client.LocalEndPoint!).Port);
+        using var finder = new WifiDeviceFinder(0)
+        {
+            InterfaceProvider = () => [new() { LocalAddress = IPAddress.Loopback, BroadcastEndpoint = destination }],
+            TimeProvider = clock
+        };
+
+        var browse = finder.DiscoverAsync(UnicastPass);
+        var query = await board.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(10));
+
+        // The finder's IPv4 socket cannot send to an IPv6 address, so each repeat throws.
+        destination.Address = IPAddress.IPv6Loopback;
+        await FakeClockPump.ForAsync(clock, TimeSpan.FromSeconds(5), TimeSpan.FromMilliseconds(500));
+
+        // The board's answer to the first query is only now on its way.
+        await board.SendAsync(BuildDiscoveryReply(9760, "DAQiFi-95AC"), query.RemoteEndPoint);
+
+        Assert.Single(await browse.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.False(((IPartialResultReporter)finder).TakeResultsWerePartialFromLastPass());
+    }
+
     private static int ClosedLoopbackPort()
     {
         using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
@@ -516,24 +633,25 @@ public class WifiDeviceFinderTests
     }
 
     /// <summary>
-    /// A board on loopback that answers every discovery query with <c>reply</c>, from its own
-    /// thread so a busy thread pool cannot hold its answer back.
+    /// A board on loopback that answers every discovery query with <c>reply</c>, except the first
+    /// <c>lost</c> ones, from its own thread so a busy thread pool cannot hold its answer back.
     /// </summary>
     private sealed class DiscoveryResponder : IDisposable
     {
         private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
         private readonly Thread _thread;
+        private readonly TaskCompletionSource<int> _marker = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _queries;
         private volatile bool _stopping;
 
-        public DiscoveryResponder(byte[] reply)
+        public DiscoveryResponder(byte[] reply, int lost = 0)
         {
             _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
 
             // Disposing a socket that a thread is blocked receiving on can wait for that receive
             // forever on macOS, so the thread wakes up regularly to see whether it should stop.
             _socket.ReceiveTimeout = 100;
-            _thread = new Thread(() => Answer(reply)) { IsBackground = true };
+            _thread = new Thread(() => Answer(reply, lost)) { IsBackground = true };
             _thread.Start();
         }
 
@@ -541,7 +659,18 @@ public class WifiDeviceFinderTests
 
         public int Queries => Volatile.Read(ref _queries);
 
-        private void Answer(byte[] reply)
+        /// <summary>
+        /// The number of queries that were sent before this call: an empty datagram queues behind
+        /// them, so nothing has to wait for a query that may never come.
+        /// </summary>
+        public async Task<int> QueriesSoFarAsync()
+        {
+            using var sender = new UdpClient(AddressFamily.InterNetwork);
+            await sender.SendAsync(Array.Empty<byte>(), EndPoint);
+            return await _marker.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        private void Answer(byte[] reply, int lost)
         {
             var buffer = new byte[1024];
             while (!_stopping)
@@ -549,9 +678,16 @@ public class WifiDeviceFinderTests
                 try
                 {
                     EndPoint sender = new IPEndPoint(IPAddress.Any, 0);
-                    _socket.ReceiveFrom(buffer, ref sender);
-                    Interlocked.Increment(ref _queries);
-                    _socket.SendTo(reply, sender);
+                    if (_socket.ReceiveFrom(buffer, ref sender) == 0)
+                    {
+                        _marker.TrySetResult(_queries);
+                        continue;
+                    }
+
+                    if (Interlocked.Increment(ref _queries) > lost)
+                    {
+                        _socket.SendTo(reply, sender);
+                    }
                 }
                 catch (SocketException)
                 {

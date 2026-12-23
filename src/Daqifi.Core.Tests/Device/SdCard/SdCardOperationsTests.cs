@@ -1471,6 +1471,24 @@ public partial class SdCardOperationsTests
         Assert.Empty(files);
     }
 
+    [Theory]
+    [InlineData("FAILED")]
+    [InlineData("INCOMPLETE")]
+    public async Task GetSdCardFilesAsync_TheMarkerSaysTheWalkDidNotFinish_ThrowsInsteadOfReportingAnEmptyCard(
+        string status)
+    {
+        // The marker alone, with no line that says why: no entries, but not an empty card. The
+        // device has answered, so the listing is not read again.
+        var device = MarkerCapableDevice();
+        device.ResponseSequence.Enqueue(new List<string> { $"__END_OF_LIST__ {status}" });
+        device.Connect();
+
+        await Assert.ThrowsAsync<SdCardListIncompleteException>(
+            () => device.GetSdCardFilesAsync());
+
+        Assert.Equal(1, device.ExecuteTextCommandCallCount);
+    }
+
     private static int CountDeletesSent(RetryableSdCardStreamingDevice device) =>
         device.SentMessages.Count(
             m => m.Data.StartsWith("SYSTem:STORage:SD:DELete", StringComparison.Ordinal));
@@ -2511,6 +2529,24 @@ public partial class SdCardOperationsTests
         await device.CheckSdCardSpaceAsync();
 
         Assert.Same(device, sender);
+    }
+
+    [Fact]
+    public async Task CheckSdCardSpaceAsync_WhenAWarningHandlerThrows_StillReturnsTheResultAndWarnsTheOthers()
+    {
+        // The warning is advisory: a broken handler must not make the space check fail (#1247).
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.CannedTextResponse = new List<string> { "52428800,4294967296" };
+        device.Connect();
+
+        var laterHandlerRuns = 0;
+        device.LowSdSpaceWarning += (_, _) => throw new InvalidOperationException("broken handler");
+        device.LowSdSpaceWarning += (_, _) => laterHandlerRuns++;
+
+        var result = await device.CheckSdCardSpaceAsync();
+
+        Assert.True(result.ShouldWarn);
+        Assert.Equal(1, laterHandlerRuns);
     }
 
     [Fact]
@@ -3590,6 +3626,12 @@ public partial class SdCardOperationsTests
         Assert.Null(lastRefusal);
     }
 
+    /// <summary>
+    /// Just under the 10 s a teardown waits for the operation lock. A disconnect that waits it out
+    /// cannot finish sooner than that, so this is not a claim about how fast the machine is.
+    /// </summary>
+    private static readonly TimeSpan UnderTheTeardownWait = TimeSpan.FromSeconds(9);
+
     [Fact]
     public async Task Disconnect_AfterACancelledDownloadWhoseWorkerIsStillParked_ClosesTheTransportAtOnce()
     {
@@ -3622,7 +3664,7 @@ public partial class SdCardOperationsTests
 
             Assert.Same(disconnect, winner);
             await disconnect;
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
+            Assert.True(sw.Elapsed < UnderTheTeardownWait,
                 $"Disconnect took {sw.ElapsedMilliseconds} ms behind an abandoned download.");
             Assert.Equal(DeviceState.Disconnected, device.State);
             Assert.False(transport.IsConnected);
@@ -3658,7 +3700,7 @@ public partial class SdCardOperationsTests
 
             Assert.Same(disconnect, winner);
             await disconnect;
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
+            Assert.True(sw.Elapsed < UnderTheTeardownWait,
                 $"DisconnectAsync took {sw.ElapsedMilliseconds} ms behind an abandoned download.");
             Assert.Equal(DeviceState.Disconnected, device.State);
         }
