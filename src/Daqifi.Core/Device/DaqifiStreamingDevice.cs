@@ -14,6 +14,7 @@ using Daqifi.Core.Firmware;
 using Daqifi.Core.Internal;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -895,16 +896,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         var command = ScpiMessageProducer.StartStreaming(SampleRateHz).Data.Trim();
 
-        if (startSent && await ReadStartRefusalAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
-        {
-            // The device is not streaming, whatever the flag says, so put the session back before
-            // the exception leaves: a device reported as streaming while it sits idle also makes
-            // the next StartStreaming() a silent no-op.
-            MarkStartRefusedOrThrowIfSessionEnded(session);
+        var (refusal, isOfTheStart) = startSent
+            ? await ReadStartRefusalAsync(cancellationToken).ConfigureAwait(false)
+            : (null, false);
 
-            throw ScpiResponseClassifier.TryParseSystemErrorReplyCode(refusal, out var code) && code != 0
-                ? new DeviceCommandFailedException(command, code, refusal)
-                : new DeviceCommandFailedException(command, refusal);
+        if (refusal != null && isOfTheStart)
+        {
+            ThrowRefused(refusal);
         }
 
         var (isStreaming, reply) = await QueryStreamingStateAsync(
@@ -917,6 +915,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         if (isStreaming == true)
         {
             return;
+        }
+
+        if (refusal != null)
+        {
+            ThrowRefused(refusal);
         }
 
         if (isStreaming == null)
@@ -933,6 +936,19 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         throw DeviceCommandFailedException.Contradicted(
             command, "reports that it is not streaming", reply!);
+
+        [DoesNotReturn]
+        void ThrowRefused(string error)
+        {
+            // The device is not streaming, whatever the flag says, so put the session back before
+            // the exception leaves: a device reported as streaming while it sits idle also makes
+            // the next StartStreaming() a silent no-op.
+            MarkStartRefusedOrThrowIfSessionEnded(session);
+
+            throw ScpiResponseClassifier.TryParseSystemErrorReplyCode(error, out var code) && code != 0
+                ? new DeviceCommandFailedException(command, code, error)
+                : new DeviceCommandFailedException(command, error);
+        }
     }
 
     /// <summary>
@@ -971,30 +987,28 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <summary>
     /// Reads the device's error queue for a refusal of the start that has just been sent.
     /// </summary>
-    /// <returns>The refusal, or <c>null</c> when the queue holds none or could not be read.</returns>
-    private async Task<string?> ReadStartRefusalAsync(CancellationToken cancellationToken)
+    /// <remarks>
+    /// Over WiFi, SD logging is switched off ahead of the start without waiting for the answer. A
+    /// card that is busy for a moment refuses that with the same code a start can be refused with,
+    /// and the start can still be taken. When both are refused there are two errors; when there is
+    /// one, only the device can say whether it was the start's.
+    /// </remarks>
+    /// <returns>
+    /// The refusal, or <c>null</c> when the queue holds none or could not be read; and whether it is
+    /// certain to be the start's.
+    /// </returns>
+    private async Task<(string? Refusal, bool IsOfTheStart)> ReadStartRefusalAsync(CancellationToken cancellationToken)
     {
         try
         {
             var errors = await DrainErrorQueueAsync(StartConfirmationErrorQueueReads, cancellationToken)
                 .ConfigureAwait(false);
-            var refusal = LastScpiErrorReply(errors);
-
-            // Over WiFi, SD logging is switched off ahead of the start without waiting for the
-            // answer. A card that is busy for a moment refuses that with the same code a start can
-            // be refused with, and the start can still be taken. When both are refused there are
-            // two errors; when there is one, only the device knows which command it was for.
-            if (!IsUsbConnection
+            var canBeTheSwitchOffs = !IsUsbConnection
                 && errors.Count == 1
                 && ScpiResponseClassifier.TryParseSystemErrorReplyCode(errors[0], out var code)
-                && code == ExecutionErrorCode
-                && (await QueryStreamingStateAsync(StartedStateResponseTimeout, cancellationToken)
-                    .ConfigureAwait(false)).IsStreaming == true)
-            {
-                return null;
-            }
+                && code == ExecutionErrorCode;
 
-            return refusal;
+            return (LastScpiErrorReply(errors), !canBeTheSwitchOffs);
         }
         catch (OperationCanceledException)
         {
@@ -1007,7 +1021,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             SafeTrace(() =>
                 $"[{nameof(StartStreamingAsync)}] The device sent no stream frame and its error "
                 + $"queue could not be read: {ex.Message}");
-            return null;
+            return (null, false);
         }
     }
 

@@ -320,10 +320,13 @@ public class SdRecordingProtectionTests
             IsUsbConnection = false, Firmware = firmware, EndsFileAfterRefusal = true, SdEnabled = sdEnabled,
         };
         using var device = await board.ConnectInitializedDeviceAsync();
+        board.StreamingStateAnswers = 1;
         board.BeginFile();
 
         await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
 
+        // One answer is enough: each further question costs samples.
+        Assert.Single(board.Commands, "SYSTem:StreamData?");
         Assert.Equal(1, board.Refusals);
         Assert.True(device.IsStreaming);
         Assert.True(board.IsStreaming);
