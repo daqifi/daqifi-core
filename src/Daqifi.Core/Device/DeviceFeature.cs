@@ -43,8 +43,9 @@ public enum DeviceFeature
     /// mutex (the Harmony SPI driver arbitrates transactions) and route the SD reply to the
     /// requesting interface (first released in v3.7.0). On every release up to and including
     /// v3.9.1, though, a WiFi listing can be cut short and leave the board refusing TCP
-    /// connections until its power state is cycled (firmware <c>#1380</c>/<c>#881</c>), so
-    /// Core requires firmware <b>newer than v3.9.1</b>; requires SD and WiFi hardware. Over USB
+    /// connections until its power state is cycled (firmware <c>#1380</c>/<c>#881</c>), and
+    /// v3.10.0 is not confirmed to be free of it, so Core requires firmware <b>newer than v3.10.0</b>; requires SD
+    /// and WiFi hardware. Over USB
     /// these operations are available on all SD-capable firmware and are not gated — a UI can
     /// call <see cref="IDevice.Supports"/> with this feature to tell the user to connect by USB
     /// before it tries.

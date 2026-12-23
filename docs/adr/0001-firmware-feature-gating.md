@@ -85,6 +85,14 @@ v3.7.3 and includes its fixes). SD file transfer over WiFi
 > gate's minimum is therefore v3.9.2 — not a known-good release, just the first one after the
 > known-bad one. Set `SdOverWifiMinFirmware` to the first release that carries the fix once it
 > ships.
+>
+> **Raised to "newer than v3.10.0"** ([#1236](https://github.com/daqifi/daqifi-core/issues/1236)).
+> v3.10.0 would have passed the gate. It fixes one cause of a WiFi side that goes silent
+> (firmware [#1259](https://github.com/daqifi/daqifi-nyquist-firmware/pull/1259)), but no soak has
+> confirmed that, and nothing in it is known to fix the cut listing. Firmware #1380, #881 and
+> [#1234](https://github.com/daqifi/daqifi-nyquist-firmware/issues/1234) are still open. The
+> minimum is now v3.10.1. It has the same meaning as before: not a known-good release. If another
+> release ships before one is confirmed, the minimum has to move past that one too.
 
 **Breaking changes (behavior), by released version:**
 
@@ -218,7 +226,7 @@ public enum DeviceFeature
     // supported firmware:
     SdStorageQuery,      // SYSTem:STORage:SD:SPACe?   (fw v3.4.6b1)
     CapabilityDocument,  // CONFigure:CAPabilities:JSON? (fw v3.5.0)
-    SdFileTransferOverWifi, // SYSTem:STORage:SD:LIST? / :GET / :DELete / :SPACe? over TCP (fw > v3.9.1)
+    SdFileTransferOverWifi, // SYSTem:STORage:SD:LIST? / :GET / :DELete / :SPACe? over TCP (fw > v3.10.0)
     // Further post-v3.5.0 commands are added here as we consume them.
 }
 
