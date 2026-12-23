@@ -184,7 +184,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.GetAnalogOutputAsync(deviceId, channel, cancellationToken));
 
     [McpServerTool(Name = "set_sample_rate", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Set the device sample rate in Hz for streaming and SD logging. Requests above the enabled-channel ceiling (or --max-sample-rate-hz) are rejected, not silently lowered.")]
+    [Description("Set the device sample rate in Hz for streaming and SD logging. Requests above the enabled-channel ceiling (or --max-sample-rate-hz) are rejected, not silently lowered. Refused while streaming or logging — call stop_sd_logging first.")]
     public static Task<SampleRateResult> SetSampleRate(
         DaqifiAgent agent,
         [Description("The deviceId to configure.")] string deviceId,
@@ -255,14 +255,15 @@ public static class DaqifiTools
         => GuardAsync(() => agent.ReadChannelValuesAsync(deviceId, timeoutMs, cancellationToken));
 
     [McpServerTool(Name = "capture_samples", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Capture live data as rows (one per sample tick, columns named AI0/DIO0). Configure channels and the sample rate first. Ends at duration or maxRows, whichever first. Starts the stream if idle (refused in --read-only); holds the device exclusively. measuredRateHz is this machine's clock, deviceClockRateHz the device's own timestamps — compare both with sampleRateHz to see what actually arrived.")]
+    [Description("Capture live data: statistics per channel over every sample, then rows (one per sample tick, columns AI0/DIO0). Judge level and noise from statistics, not the rows. Configure channels and rate first. Ends at durationMs or maxRows, whichever first; for a long capture use exportCsv. Starts the stream if idle (refused in --read-only); holds the device exclusively. Compare measuredRateHz (host clock) and deviceClockRateHz with sampleRateHz.")]
     public static Task<CaptureResult> CaptureSamples(
         DaqifiAgent agent,
         [Description("The deviceId to capture from.")] string deviceId,
         [Description("How long to capture, in milliseconds (default 1000; clamped to 250..60000).")] int durationMs = 1000,
-        [Description("Most rows to return (default 500; clamped to 1..10000). A row is one sample tick across all enabled channels.")] int maxRows = 500,
+        [Description("Most rows to return (default 500; clamped to 1..10000). A row is one sample tick across all enabled channels. Ignored with exportCsv.")] int maxRows = 500,
+        [Description("Write the rows to a CSV file on this machine (csvPath) instead of returning them, and capture for all of durationMs (default false).")] bool exportCsv = false,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.CaptureSamplesAsync(deviceId, durationMs, maxRows, cancellationToken));
+        => GuardAsync(() => agent.CaptureSamplesAsync(deviceId, durationMs, maxRows, exportCsv, cancellationToken));
 
     [McpServerTool(Name = "drive_and_capture", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
     [Description("capture_samples with a digital edge inside it, to record what an output does to an input. Sets the pin to the opposite level, starts capturing, drives it to `high` after delayMs, and with pulseWidthMs returns it. Needs an analog channel enabled. Also enable the driven channel: its DIO column is where the edge is; edgeIssuedAtMs is only when this host issued the command. Refused while PWM runs on the pin.")]

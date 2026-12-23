@@ -12,7 +12,7 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 /// Pins what the CSV parser does with a non-finite reading and with a row it cannot read at all
 /// (issue #884).
 /// <para>
-/// Firmware writes a non-finite reading with <c>printf("%f")</c>, which produces C's <c>nan</c>,
+/// Firmware 3.8.0 and older write a non-finite reading with <c>printf("%f")</c>, which produces C's <c>nan</c>,
 /// <c>inf</c> and <c>-inf</c>. <c>double.TryParse</c> takes <c>nan</c> and .NET's
 /// <c>Infinity</c>, but not C's <c>inf</c> — so a row holding one used to fail the parse and be
 /// dropped whole, with no exception, no progress warning and no count. Both halves are pinned

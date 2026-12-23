@@ -4,6 +4,7 @@ using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Firmware;
+using Daqifi.Core.Tests.TestSupport;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -2835,10 +2836,25 @@ public partial class SdCardOperationsTests
         using var destination = new MemoryStream();
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
-            () => device.DownloadSdCardFileAsync("wifi.bin", destination));
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync("wifi.bin", destination)));
 
         Assert.Equal(SdCardTransferStallReason.NoDataReceived, ex.Reason);
         Assert.Equal(TimeSpan.FromMilliseconds(200), ex.Timeout);
+    }
+
+    /// <summary>
+    /// Runs a download that fails on this side. Core reports such a failure at the latest 5 s of
+    /// the device's clock after it, and reads the rest of the file meanwhile; these devices send no
+    /// rest, so each test waited those 5 s. The idle timeout stays in real time.
+    /// </summary>
+    private static async Task WithoutTheFailureGraceAsync(DaqifiStreamingDevice device, Func<Task> download)
+    {
+        var clock = new FakeTimeProvider();
+        device.SetTimeProviderForTesting(clock);
+        var running = download();
+        await FakeClockPump.UntilAsync(
+            clock, running, TimeSpan.FromMilliseconds(100), "the download did not end.", TimeSpan.FromSeconds(30));
+        await running;
     }
 
     #endregion
@@ -3170,7 +3186,7 @@ public partial class SdCardOperationsTests
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<SdCardTruncatedTransferException>(
-            () => device.DownloadSdCardFileAsync("data.bin", destinationStream));
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync("data.bin", destinationStream)));
         Assert.Equal("data.bin", ex.FileName);
         Assert.Equal(6159, ex.ListedSizeInBytes);
         Assert.Equal(errorLine.Length, ex.BytesReceived);
@@ -3203,7 +3219,7 @@ public partial class SdCardOperationsTests
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<SdCardTransferErrorException>(
-            () => device.DownloadSdCardFileAsync("data.bin", destinationStream));
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync("data.bin", destinationStream)));
         Assert.Equal("data.bin", ex.FileName);
         Assert.Equal(partial.Length, ex.BytesReceived);
 

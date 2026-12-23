@@ -467,20 +467,57 @@ public sealed record ChannelReadings(
 /// One value per column, in <see cref="CaptureResult.Columns"/> order. An entry is <c>null</c> when
 /// that channel had no value on this tick, which in practice happens only at the two ends: the
 /// device's first frame after a stream starts can carry the digital port without the analog
-/// readings, and a capture that runs out of time mid-tick keeps the part of the tick it got.
+/// readings, and a capture that runs out of time mid-tick keeps the part of the tick it got. A value
+/// that is not a finite number is <c>null</c> too; <see cref="ChannelStatistics.NonFiniteSampleCount"/>
+/// counts those.
 /// </param>
 public sealed record CaptureRow(DateTime Timestamp, uint? DeviceTimestampTicks, IReadOnlyList<double?> Values);
 
 /// <summary>
+/// What one channel did over a whole capture, so a question about its level or noise is answered
+/// without reading the rows.
+/// </summary>
+/// <param name="Column">The channel's label, as in <see cref="CaptureResult.Columns"/>.</param>
+/// <param name="Unit">The unit of the values: <c>V</c> for an analog channel, null for a digital one, which is 0 or 1.</param>
+/// <param name="SampleCount">
+/// Every sample the capture received on this channel. When the row limit ended the capture, one
+/// channel has one more here than in the rows: the sample that found the limit reached.
+/// </param>
+/// <param name="NonFiniteSampleCount">
+/// How many of those were not a finite number (NaN or infinity). They are left out of the figures
+/// below.
+/// </param>
+/// <param name="Minimum">The lowest value, or null when there was none.</param>
+/// <param name="Maximum">The highest value, or null when there was none. Peak-to-peak is this minus <paramref name="Minimum"/>.</param>
+/// <param name="Mean">The mean, or null when there was no value. For a digital channel, the fraction of samples that were high.</param>
+/// <param name="StandardDeviation">
+/// The sample standard deviation (n - 1), which for a steady signal is its RMS noise. Null with
+/// fewer than two values, and for a digital channel.
+/// </param>
+public sealed record ChannelStatistics(
+    string Column,
+    string? Unit,
+    long SampleCount,
+    long NonFiniteSampleCount,
+    double? Minimum,
+    double? Maximum,
+    double? Mean,
+    double? StandardDeviation);
+
+/// <summary>
 /// A bounded block of live data.
 /// </summary>
+/// <remarks>
+/// The rows are last because they are what makes a result too long: a client that cuts it short
+/// still shows the figures ahead of them.
+/// </remarks>
 /// <param name="SampleRateHz">The rate the device was asked to stream at.</param>
 /// <param name="StartedStream">
 /// Whether this call started the device's stream (and stopped it again afterwards). <c>false</c>
 /// means it attached to a stream that was already running and left it running.
 /// </param>
 /// <param name="DurationMs">How long the capture actually ran.</param>
-/// <param name="RowCount">Rows returned.</param>
+/// <param name="RowCount">Rows captured: the ones returned, or the ones for the CSV file when that was asked for.</param>
 /// <param name="SampleCount">Individual channel samples those rows hold.</param>
 /// <param name="DroppedSampleCount">
 /// Samples the device produced faster than this server consumed them, so they never reached a row.
@@ -508,6 +545,10 @@ public sealed record CaptureRow(DateTime Timestamp, uint? DeviceTimestampTicks, 
 /// Whether the capture stopped because it filled its row budget rather than because its time ran
 /// out — so there was more data available.
 /// </param>
+/// <param name="Statistics">One entry per column, over every sample received.</param>
+/// <param name="CsvPath">Where the rows were written locally, or null when that was not asked for or failed.</param>
+/// <param name="CsvError">Why a requested CSV was not written. The statistics are still good.</param>
+/// <param name="Rows">The rows, or an empty list when they were asked for as a CSV file.</param>
 public sealed record CaptureResult(
     string DeviceId,
     int SampleRateHz,
@@ -520,6 +561,9 @@ public sealed record CaptureResult(
     double MeasuredRateHz,
     double DeviceClockRateHz,
     bool RowLimitReached,
+    IReadOnlyList<ChannelStatistics> Statistics,
+    string? CsvPath,
+    string? CsvError,
     IReadOnlyList<string> Columns,
     IReadOnlyList<CaptureRow> Rows);
 

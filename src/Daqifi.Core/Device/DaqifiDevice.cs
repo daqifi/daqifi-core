@@ -591,9 +591,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     internal ulong? ExpectedSerialNumber { get; init; }
 
     /// <summary>
-    /// Where this device is in its life. Written only by <see cref="TryCommitTransition"/> and
-    /// <see cref="TryBeginInitialization"/>, under <see cref="_lifecycleTransitionLock"/>, each time
-    /// with a place in <see cref="_stateChanges"/>.
+    /// Where this device is in its life. Written only by <see cref="TryCommitTransition"/>,
+    /// <see cref="TryBeginInitialization"/> and <see cref="HandleConnectionLost"/>, under
+    /// <see cref="_lifecycleTransitionLock"/>, each time with a place in <see cref="_stateChanges"/>.
     /// </summary>
     private volatile DeviceState _state = DeviceState.Disconnected;
 
@@ -635,6 +635,33 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private readonly ILogger _logger;
 
     private IMessageProducer<string>? _messageProducer;
+
+    /// <summary>
+    /// The transport stream the pumps were built over, so a connect can tell that the transport has
+    /// opened another one since. <c>null</c> when this device built no pumps.
+    /// </summary>
+    private Stream? _pumpStream;
+
+    /// <summary>
+    /// Which of the transport's connections the session is on, as
+    /// <see cref="TransportStatusEventArgs.Connection"/> names it, or <c>null</c> when the transport
+    /// does not say. Set before the session goes live.
+    /// </summary>
+    private object? _connection;
+
+    /// <summary>
+    /// The newest session epoch whose call is no longer waiting, which a drop of the live session is
+    /// handled on. Behind the supervisor's own while a caller waits to disconnect or connect. Under
+    /// <see cref="_lifecycleTransitionLock"/>.
+    /// </summary>
+    private int _settledEpoch;
+
+    /// <summary>
+    /// Set once the transport was found closed with its loss not handled yet, which shows that its
+    /// <see cref="IStreamTransport.IsConnected"/> does not wait for the report. Until then a report
+    /// is believed whatever that property says.
+    /// </summary>
+    private volatile bool _transportClosesBeforeReporting;
 
     /// <summary>
     /// The device's one reader: frames protobuf, and — while a text exchange holds it — reply
@@ -1663,27 +1690,49 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     public void Connect()
     {
         _callerWantsDisconnected = false;
-        _reconnect.Supersede();
-        ConnectCore();
+        ConnectCore(_reconnect.Supersede());
     }
 
     /// <summary>
     /// The body of <see cref="Connect"/>, without the reconnect-supersede step — the reconnect
     /// loop calls this so it does not cancel itself.
     /// </summary>
-    private void ConnectCore()
+    /// <param name="sessionEpoch">
+    /// The epoch the session is built for. A drop found during the connect belongs to it, and not to
+    /// a caller who has superseded this connect and is waiting for it to finish.
+    /// </param>
+    private void ConnectCore(int sessionEpoch)
     {
-        _lifecycleGate.Run(ConnectCoreUnsynchronized, LifecycleContention.Fail);
+        try
+        {
+            _lifecycleGate.Run(() => ConnectCoreUnsynchronized(sessionEpoch), LifecycleContention.Fail);
+        }
+        catch
+        {
+            // It may never have had its turn, and a session it left alone is still to be recovered.
+            SettleEpoch(sessionEpoch);
+            throw;
+        }
+
         HonourTeardownRaisedDuringConnect();
     }
 
     /// <inheritdoc cref="ConnectCore"/>
-    private async Task ConnectCoreAsync(CancellationToken cancellationToken)
+    private async Task ConnectCoreAsync(int sessionEpoch, CancellationToken cancellationToken)
     {
-        await _lifecycleGate.RunAsync(
-            () => ConnectCoreUnsynchronizedAsync(cancellationToken),
-            LifecycleContention.Fail,
-            cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _lifecycleGate.RunAsync(
+                () => ConnectCoreUnsynchronizedAsync(sessionEpoch, cancellationToken),
+                LifecycleContention.Fail,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // See ConnectCore.
+            SettleEpoch(sessionEpoch);
+            throw;
+        }
 
         HonourTeardownRaisedDuringConnect();
     }
@@ -1726,7 +1775,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         DisconnectCore(DeviceState.Disconnected);
     }
 
-    private void ConnectCoreUnsynchronized()
+    private void ConnectCoreUnsynchronized(int sessionEpoch)
     {
         // A lost connection leaves the pumps bound to the dead stream (see DeviceState.Lost).
         // Tear that session down the way the reconnect loop does, so this connect builds new pumps
@@ -1738,16 +1787,29 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
         BeginConnect();
 
+        var transportConnected = false;
         try
         {
             // Connect transport if available
             BlockOnTransport(static transport => transport.ConnectAsync());
+            transportConnected = true;
 
-            CompleteConnect();
+            CompleteConnect(sessionEpoch);
         }
         catch
         {
             FailConnect();
+
+            // See ConnectCoreUnsynchronizedAsync.
+            if (_transport != null)
+            {
+                StopMessagePumps();
+                if (transportConnected)
+                {
+                    BlockOnTransport(_ => SafeDisconnectTransportAsync());
+                }
+            }
+
             throw;
         }
     }
@@ -1806,11 +1868,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     public async Task ConnectAsync(CancellationToken cancellationToken = default)
     {
         _callerWantsDisconnected = false;
-        _reconnect.Supersede();
-        await ConnectCoreAsync(cancellationToken).ConfigureAwait(false);
+        await ConnectCoreAsync(_reconnect.Supersede(), cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task ConnectCoreUnsynchronizedAsync(CancellationToken cancellationToken)
+    private async Task ConnectCoreUnsynchronizedAsync(int sessionEpoch, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -1833,26 +1894,31 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            CompleteConnect();
-        }
-        catch (OperationCanceledException)
-        {
-            FailConnect();
-
-            // The transport opened and then the caller gave up — close it rather than leave a
-            // live connection owned by a device that reports itself disconnected. Matters most
-            // for a reconnect loop (issue #379), where the leaked handle would still be holding
-            // the serial port when the next attempt tries to open it.
-            if (transportConnected)
-            {
-                await SafeDisconnectTransportAsync().ConfigureAwait(false);
-            }
-
-            throw;
+            CompleteConnect(sessionEpoch);
         }
         catch
         {
             FailConnect();
+
+            // The next connect keeps any pump it finds, so one left here would go on writing to a
+            // dead stream while the device reads Connected (issue #1248). Not without a transport:
+            // those pumps are over the caller's stream and nothing could build them again.
+            if (_transport != null)
+            {
+                // Off the caller's thread for the same reason as in DisconnectCoreUnsynchronizedAsync.
+                await Task.Run(StopMessagePumps, CancellationToken.None).ConfigureAwait(false);
+
+                // The transport opened and then the connect failed or the caller gave up — close it
+                // rather than leave a live connection owned by a device that reports itself
+                // disconnected. Matters most for a reconnect loop (issue #379), where the leaked
+                // handle would still be holding the serial port when the next attempt tries to
+                // open it.
+                if (transportConnected)
+                {
+                    await SafeDisconnectTransportAsync().ConfigureAwait(false);
+                }
+            }
+
             throw;
         }
     }
@@ -1887,18 +1953,32 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// marks the device connected. Shared by <see cref="Connect"/> and
     /// <see cref="ConnectAsync"/> so the sync and async paths cannot drift apart.
     /// </summary>
-    private void CompleteConnect()
+    /// <param name="sessionEpoch">See <see cref="ConnectCore"/>.</param>
+    private void CompleteConnect(int sessionEpoch)
     {
         // Create message producer and consumer from transport if needed
         if (_transport != null)
         {
+            // Read once, so both pumps are over the same connection.
+            var stream = _transport.Stream;
+
+            // A connect on a live device keeps its pumps, unless the link dropped during it and the
+            // transport dialled again: then they are over the connection that is gone.
+            if (_pumpStream != null && !ReferenceEquals(_pumpStream, stream))
+            {
+                StopMessagePumps();
+            }
+
+            _connection = (_transport as IStreamSessionSource)?.GetReaderSession(stream)?.Handle;
+
             // The reader/writer loops are the first thing to notice a device that has
             // gone away; a transport that can act on that gets told (issue #382).
             var healthSink = _transport as ITransportHealthSink;
 
             if (_messageProducer == null)
             {
-                _messageProducer = new MessageProducer<string>(_transport.Stream, healthSink: healthSink);
+                _messageProducer = new MessageProducer<string>(stream, healthSink: healthSink);
+                _pumpStream = stream;
                 _messageProducer.SendFailed += OnMessageSendFailed;
             }
 
@@ -1909,9 +1989,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 // putting a second reader on the stream (issue #900).
                 _wireParser = new DeviceWireParser();
                 _messageConsumer = new StreamMessageConsumer<WireMessage>(
-                    _transport.Stream,
+                    stream,
                     _wireParser,
                     healthSink: healthSink);
+                _pumpStream = stream;
             }
 
             // Read/parse/dispatch failures used to be raised into an event with no
@@ -1934,9 +2015,23 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         _messageProducer?.Start();
         _messageConsumer?.Start();
 
+        SettleEpoch(sessionEpoch);
+
         if (!TryTransition(DeviceState.Connected))
         {
             CloseDisownedConnect();
+            return;
+        }
+
+        // The transport reports a loss once, and one that landed before the line above was ignored
+        // because the device was not live yet. The transport reads closed before it reports, so
+        // either its event finds the device live or this finds the transport closed. No subscriber
+        // has run since: their events wait until this connect lets go of the lifecycle gate, so the
+        // session looked at here is still the one just built.
+        if (_transport is { IsConnected: false })
+        {
+            _transportClosesBeforeReporting = true;
+            HandleConnectionLost(_connection);
         }
     }
 
@@ -1975,8 +2070,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     }
 
     /// <summary>
-    /// Best-effort transport close used on the cancellation path, where an exception must not
-    /// replace the <see cref="OperationCanceledException"/> the caller is waiting for.
+    /// Best-effort transport close after a failed or cancelled connect, where an exception must not
+    /// replace the one that says why the connect failed.
     /// </summary>
     private async Task SafeDisconnectTransportAsync()
     {
@@ -1993,7 +2088,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         {
             SafeLog(() => _logger.LogDebug(
                 ex,
-                "Failed to close the transport after a cancelled connect attempt."));
+                "Failed to close the transport after a failed connect attempt."));
         }
     }
 
@@ -2299,6 +2394,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         DisposeMessagePump(ref _messageConsumer);
         _wireParser = null;
         DisposeMessagePump(ref _messageProducer);
+        _pumpStream = null;
+        _connection = null;
 
         // The next connect subscribes its reader at once (CompleteConnect), because text replies
         // ride that subscription. Without this, frames arriving between that connect and its
@@ -3658,24 +3755,104 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             return;
         }
 
-        // Transport disconnected — only report Lost for unexpected drops,
-        // not during an intentional Disconnect() call
-        if (!DeviceLifecycleTable.IsLive(_state))
+        HandleConnectionLost(e.Connection);
+    }
+
+    /// <summary>
+    /// Makes checking for a live session, snapshotting it and moving it to
+    /// <see cref="DeviceState.Lost"/> one step, so a drop seen by both the transport's event and the
+    /// check at the end of a connect is handled by one of them. Never held across a subscriber.
+    /// </summary>
+    private readonly Lock _connectionLostLock = new();
+
+    /// <summary>
+    /// Moves the live session to <see cref="DeviceState.Lost"/> and starts a reconnect if the policy
+    /// allows one. Does nothing when no session is live, or when the loss is not this session's.
+    /// </summary>
+    /// <param name="connection">The connection that was lost, or <c>null</c> when the transport did not say.</param>
+    private void HandleConnectionLost(object? connection)
+    {
+        int epochAtDrop;
+        StateChangeQueue.Change change;
+        lock (_connectionLostLock)
         {
-            return;
+            while (true)
+            {
+                long version;
+                object? current;
+                lock (_lifecycleTransitionLock)
+                {
+                    // Only report Lost for unexpected drops, not during an intentional Disconnect() call
+                    if (!DeviceLifecycleTable.IsLive(_state))
+                    {
+                        return;
+                    }
+
+                    version = _lifecycleVersion;
+                    current = _connection;
+                }
+
+                // A report can be held up on its way here until a reconnect has replaced the
+                // connection it is about, and must not take the new one down.
+                if (IsAboutAnotherConnection(connection, current))
+                {
+                    return;
+                }
+
+                // Snapshots the session BEFORE anything observes the drop: raising Lost runs consumer
+                // handlers synchronously on this thread, and a handler is free to tear the device down
+                // from inside it. ReconnectSupervisor.PrepareForDrop carries the full reasoning.
+                _reconnect.PrepareForDrop();
+
+                lock (_lifecycleTransitionLock)
+                {
+                    // The device moved on while this looked at it. Look again: an initialization that
+                    // started has still lost its connection, and a teardown or a connect has not.
+                    if (_lifecycleVersion != version)
+                    {
+                        continue;
+                    }
+
+                    // The session's own epoch, not the supervisor's current one: that may already be
+                    // the epoch of a caller waiting to disconnect or connect, whose call decides what
+                    // happens next.
+                    epochAtDrop = _settledEpoch;
+                    change = CommitChange(DeviceState.Lost);
+                    break;
+                }
+            }
         }
 
-        // Reads the session epoch and snapshots the session, both BEFORE anything observes the
-        // drop: raising Lost runs consumer handlers synchronously on this thread, and a handler
-        // is free to tear the device down from inside it. ReconnectSupervisor.PrepareForDrop
-        // carries the full reasoning.
-        var epochAtDrop = _reconnect.PrepareForDrop();
+        Announce(change);
 
-        // Refused when a teardown started in the moment since the check above: then this is not
-        // an unexpected drop after all.
-        if (TryTransition(DeviceState.Lost))
+        // Behind the announcement, which waits for a connect in progress on this flow to end.
+        _lifecycleGate.RunOnceReleased(() => _reconnect.BeginIfEnabled(epochAtDrop));
+    }
+
+    /// <summary>Whether a reported loss is about a connection the live session is not on.</summary>
+    /// <param name="lost">The connection the report names, or <c>null</c>.</param>
+    /// <param name="current">The connection the live session is on, or <c>null</c> when it is not known.</param>
+    private bool IsAboutAnotherConnection(object? lost, object? current)
+    {
+        if (lost != null && current != null)
         {
-            _reconnect.BeginIfEnabled(epochAtDrop);
+            return !ReferenceEquals(lost, current);
+        }
+
+        // A transport from outside this library cannot say which connection it lost. While it reads
+        // open the live one is not it, provided the transport reads closed before it reports.
+        return (lost != null || _transportClosesBeforeReporting) && _transport is { IsConnected: true };
+    }
+
+    /// <summary>
+    /// Records that nobody is waiting on <paramref name="epoch"/> any more: the call that took it
+    /// has built its session, or has failed and left whatever session there was.
+    /// </summary>
+    private void SettleEpoch(int epoch)
+    {
+        lock (_lifecycleTransitionLock)
+        {
+            _settledEpoch = Math.Max(_settledEpoch, epoch);
         }
     }
 
@@ -4016,7 +4193,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         _transport is SerialStreamTransport serial ? serial.TryObserveReturningPort() : null;
 
     /// <inheritdoc />
-    void IReconnectHost.ConnectCore() => ConnectCore();
+    void IReconnectHost.ConnectCore(int sessionEpoch) => ConnectCore(sessionEpoch);
 
     /// <inheritdoc />
     void IReconnectHost.DisconnectCore(DeviceState finalState) => DisconnectCore(finalState);
@@ -5971,7 +6148,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </summary>
     /// <remarks>
     /// Calls the typed <see cref="ProtobufProtocolHandler.Handle"/> entry point so streaming
-    /// frames are not wrapped in a <c>GenericInboundMessage&lt;object&gt;</c> (issue #490).
+    /// frames are not wrapped a second time (issue #490).
     /// A line goes to the capture it carries rather than to whichever exchange is current, so a
     /// line framed for one exchange can never be counted as another's (issue #900).
     /// </remarks>

@@ -2,7 +2,7 @@
 //
 //   https://github.com/daqifi/daqifi-nyquist-firmware
 //   firmware/src/services/DaqifiPB/DaqifiOutMessage.proto
-//   at commit c4a19596a0e56480d5fa0168490d3a9fdb4b5051 (shipped in firmware v3.5.0)
+//   at commit a51da4869b6df55987fb9506dea55739b735e4d1 (firmware v3.10.0)
 //
 // This copy differs from that commit only by this header, the four options below, and the
 // spelling of one comment. Regenerate ../Communication/Messages/DaqifiOutMessage.cs after any
@@ -53,8 +53,8 @@ message DaqifiOutMessage
 	repeated float analog_in_port_av_range_priv = 24;		//	Private analog in port voltage range (volts span:RSE 0 to range, NON-RSE -(range/2) to (range/2))
 	repeated float analog_in_port_range = 25;				//	Analog in port voltage range (volts span:RSE 0 to range, NON-RSE -(range/2) to (range/2))
 	repeated float analog_in_port_range_priv = 26;			//	Private analog in port voltage range (volts span:RSE 0 to range, NON-RSE -(range/2) to (range/2))
-	uint32 analog_in_res = 27;						//  Public analog in (ADC) resolution (bits used to convert from integer value to volts)
-	uint32 analog_in_res_priv = 28;				//  Private analog in (ADC) resolution (bits used to convert from integer value to volts)
+	uint32 analog_in_res = 27;						//  Public analog in (ADC) resolution as a CODE COUNT, not a bit width (12-bit -> 4096, 18-bit -> 262144). Scale: raw / analog_in_res * analog_in_port_range
+	uint32 analog_in_res_priv = 28;				//  Private analog in (ADC) resolution as a CODE COUNT, not a bit width (see analog_in_res)
 	repeated float analog_in_int_scale_m = 29;				//  Analog in port internal scale m value (should be applied to integer value before converting to volts)
 	repeated float analog_in_int_scale_m_priv = 30;			//  Private analog in port internal scale m value (should be applied to integer value before converting to volts)
 	repeated float analog_in_cal_m = 31;					//  Analog in port calibration m value (should be applied to integer value before converting to volts)
@@ -110,4 +110,23 @@ message DaqifiOutMessage
 	string device_hw_rev = 67;						//  Device hardware revision
 	string device_fw_rev = 68;						//  Device firmware revision
     uint64 device_sn = 69;                         //  Device serial number
+
+	// Streaming timebase (#730). timestamp_freq (16) is the timestamp counter;
+	// these three complete the picture so a client never has to assume a clock
+	// or a prescale ratio, and can see the rate the hardware ACTUALLY runs.
+	uint32 stream_timer_freq = 70;                 //  Streaming trigger timer frequency, Hz
+	uint32 timestamp_ticks_per_sample = 71;        //  Exact timestamp ticks per streaming period (0 = unconfigured)
+	uint32 actual_rate_millihz = 72;               //  Quantized streaming rate actually applied, millihertz (0 = unconfigured)
+	// #62: streaming-only. Bit j set = the j-th ENABLED channel is present in analog_in_data.
+	// In a message that carries a non-empty analog_in_data, field ABSENT (proto3 omits zero)
+	// = every enabled channel is present; the encoder emits it only when analog_in_data is
+	// short. A message with no analog_in_data (standalone digital message) carries neither.
+	// Tags 73-75 are skipped on purpose: a client copy of this proto once used them for other fields.
+	uint32 analog_in_data_mask = 76;
+	// #1377: SD file header only. true = this session logs the digital port (its
+	// messages carry digital_data); false = it does not. Taken from the session's
+	// channel mapping, frozen at stream start, like the header's analog_in_port_enabled.
+	// `optional` so that false is ENCODED: absent means firmware older than #1377,
+	// not "no digital port".
+	optional bool digital_port_logged = 77;
 }

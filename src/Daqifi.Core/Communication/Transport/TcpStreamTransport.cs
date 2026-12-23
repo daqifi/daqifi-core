@@ -372,7 +372,7 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink,
                 Release(failed);
                 published = null;
             },
-            onStatusChanged: OnStatusChanged,
+            onStatusChanged: (isConnected, error) => OnStatusChanged(isConnected, error),
             cancellationToken,
             teardownToken,
             CreateTornDownException).ConfigureAwait(false);
@@ -497,13 +497,13 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink,
         }
         catch (Exception ex)
         {
-            OnStatusChanged(false, ex);
+            OnStatusChanged(false, ex, held.Stream);
             throw;
         }
         finally
         {
             Release(held);
-            OnStatusChanged(false, null);
+            OnStatusChanged(false, null, held.Stream);
         }
     }
 
@@ -587,7 +587,7 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink,
 
         try
         {
-            OnStatusChanged(false, error);
+            OnStatusChanged(false, error, session);
         }
         catch (Exception ex)
         {
@@ -619,9 +619,12 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink,
     /// </summary>
     /// <param name="isConnected">The current connection status.</param>
     /// <param name="error">Any error that occurred, if applicable.</param>
-    private void OnStatusChanged(bool isConnected, Exception? error)
+    /// <param name="connection">The connection that ended, when one did.</param>
+    private void OnStatusChanged(bool isConnected, Exception? error, object? connection = null)
     {
-        StatusChanged?.Invoke(this, new TransportStatusEventArgs(isConnected, ConnectionInfo, error));
+        StatusChanged?.Invoke(
+            this,
+            new TransportStatusEventArgs(isConnected, ConnectionInfo, error) { Connection = connection });
     }
 
     /// <summary>

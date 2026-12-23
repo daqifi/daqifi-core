@@ -65,7 +65,8 @@ public enum StreamFrameDiscardReason
     StaleLeftoverFrame,
 
     /// <summary>
-    /// A raw ADC count was outside the board's code space. The packed analog payload cannot
+    /// A raw ADC count was outside the board's code space, or the frame's
+    /// <c>analog_in_data_mask</c> does not fit the values it describes. The packed analog payload cannot
     /// be assigned to channels reliably, so none of it is published. If a separate digital
     /// payload exists, the raw and decoded events still carry the digital data alone.
     /// </summary>
