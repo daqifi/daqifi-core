@@ -186,7 +186,7 @@ public sealed class DaqifiAgent
         var devices = new List<DiscoveredDevice>(infos.Count);
         for (var i = 0; i < infos.Count; i++)
         {
-            _discovered[ids[i]] = infos[i];
+            AddDiscovered(ids[i], infos[i]);
             devices.Add(DiscoveredDevice.From(ids[i], infos[i]));
         }
 
@@ -266,6 +266,8 @@ public sealed class DaqifiAgent
     /// is already connected) is not an error: the registry's default duplicate policy hands back
     /// the existing connection, whose id is the one returned — so always use the returned
     /// <c>deviceId</c> for follow-up calls rather than assuming it is the one passed in.
+    /// Under <c>--read-only</c> the board is only observed, and a board that does not describe itself
+    /// without being taken control of is refused.
     /// </summary>
     public async Task<ConnectedDeviceInfo> ConnectAsync(string deviceId, CancellationToken cancellationToken)
     {
@@ -280,9 +282,21 @@ public sealed class DaqifiAgent
 
             // The registry prunes stale handles (device dropped since it was registered) before
             // the duplicate check, so a dropped device reconnects instead of returning a dead one.
-            var result = await _registry
-                .ConnectAsync(info, deviceId, options: null, cancellationToken)
-                .ConfigureAwait(false);
+            DeviceRegistrationResult result;
+            try
+            {
+                // Connecting normally takes control of the board: it stops a stream or an SD
+                // recording, powers the board on and sets the stream format (issue #1237).
+                result = await _registry
+                    .ConnectAsync(
+                        info, deviceId, _options.ReadOnly ? DeviceConnectionOptions.Observing : null, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (_options.ReadOnly
+                && ex is (ScpiInitializationErrorException or ChannelPopulationTimeoutException))
+            {
+                throw ReadOnlyConnectRefused(ex);
+            }
 
             var registration = AcceptConnection(_registry, deviceId, info, result);
             return ConnectedDeviceInfo.From(registration.Key, registration.Device);
@@ -292,6 +306,22 @@ public sealed class DaqifiAgent
             _gate.Release();
         }
     }
+
+    /// <summary>
+    /// The error for a board that a <c>--read-only</c> connect got no description from. Internal for
+    /// testing.
+    /// </summary>
+    /// <remarks>
+    /// Firmware 3.10.0 does not describe itself while it streams or records (#1233). Taking control
+    /// of the board would get the description, and end the session, so the connect is refused.
+    /// </remarks>
+    internal static InvalidOperationException ReadOnlyConnectRefused(Exception failure) =>
+        new(
+            $"{failure.Message} This server runs with --read-only, so it did not stop, power on or "
+            + "configure the board to get an answer. If the board is streaming or recording, let that end, "
+            + "or stop it in the program that started it, then connect again. A server without --read-only "
+            + "can connect now, but it ends the stream or recording.",
+            failure);
 
     /// <summary>
     /// Turns the registry's answer into the connection to report, refusing one that turned out to
@@ -923,8 +953,8 @@ public sealed class DaqifiAgent
     // ------------------------------------------------------------ SD card retrieval
 
     /// <summary>
-    /// Lists the files on the device's SD card. Read-only: available even under
-    /// <c>--read-only</c>.
+    /// Lists the files on the device's SD card. Available even under <c>--read-only</c>, although Core
+    /// stops whatever stream or recording the board runs before it reads the card.
     /// </summary>
     public async Task<SdFileListing> ListSdFilesAsync(string deviceId, CancellationToken cancellationToken)
     {
@@ -946,8 +976,8 @@ public sealed class DaqifiAgent
     }
 
     /// <summary>
-    /// Reports free/used/total space on the device's SD card. Read-only: available even under
-    /// <c>--read-only</c>.
+    /// Reports free/used/total space on the device's SD card. Available even under
+    /// <c>--read-only</c>, with the same side effect as <see cref="ListSdFilesAsync"/>.
     /// </summary>
     public async Task<SdStorageReport> GetSdStorageAsync(string deviceId, CancellationToken cancellationToken)
     {
@@ -970,8 +1000,8 @@ public sealed class DaqifiAgent
     /// parses it and writes a CSV alongside it.
     /// </summary>
     /// <remarks>
-    /// Not gated by <c>--read-only</c>: it reads device data and changes nothing on the card. It
-    /// does write two files into this machine's temp directory, which is the only way the agent
+    /// Not gated by <c>--read-only</c>: it reads device data and changes nothing on the card, with the
+    /// same side effect as <see cref="ListSdFilesAsync"/>. It does write two files into this machine's temp directory, which is the only way the agent
     /// can be handed the data at all.
     /// </remarks>
     public async Task<SdDownloadReport> DownloadSdFileAsync(
@@ -1837,9 +1867,12 @@ public sealed class DaqifiAgent
 
     /// <summary>
     /// The whole of the live tools' <c>--read-only</c> rule, kept apart from the device so it can be
-    /// tested without one: reading a stream that is already running changes nothing on the device
-    /// and stays available; starting one does not.
+    /// tested without one: starting a stream is a change, reading one is not.
     /// </summary>
+    /// <remarks>
+    /// <paramref name="isStreaming"/> knows only a stream this server started, and Core decodes no
+    /// other one. A read-only server starts none, so in practice it refuses every live read.
+    /// </remarks>
     /// <returns><c>true</c> when the caller must start the stream (and stop it again afterwards).</returns>
     internal static bool DecideStreamOwnership(bool isStreaming, bool readOnly)
     {
@@ -1851,9 +1884,9 @@ public sealed class DaqifiAgent
         if (readOnly)
         {
             throw new InvalidOperationException(
-                "Server is running in --read-only mode and this device is not streaming, so there "
-                + "is nothing to read: starting its stream is a change this mode does not allow. "
-                + "Reading from a stream that is already running is still available.");
+                "Server is running in --read-only mode, so it does not start this device's stream, and "
+                + "there is nothing to read. If another program is streaming from the device, that "
+                + "stream was left running, but it cannot be read here.");
         }
 
         return true;
@@ -1895,7 +1928,7 @@ public sealed class DaqifiAgent
 
     /// <summary>
     /// Best-effort teardown of every connected device. Called on process shutdown so serial ports
-    /// are released (and an in-progress SD capture is stopped) instead of being left held.
+    /// are released (and an SD capture this server started is stopped) instead of being left held.
     /// </summary>
     public async Task ShutdownAsync()
     {
@@ -1940,6 +1973,12 @@ public sealed class DaqifiAgent
     /// </remarks>
     internal void RegisterConnectedDevice(string deviceId, DaqifiStreamingDevice device) =>
         _registry.Register(device, deviceInfo: null, key: deviceId);
+
+    /// <summary>
+    /// Remembers where <paramref name="deviceId"/> was found, for <see cref="ConnectAsync"/>.
+    /// Internal so a test can connect to a board it stands up itself.
+    /// </summary>
+    internal void AddDiscovered(string deviceId, IDeviceInfo info) => _discovered[deviceId] = info;
 
     /// <summary>
     /// Holds the connection-registry gate until <paramref name="release"/> completes, and

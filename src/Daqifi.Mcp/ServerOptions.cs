@@ -6,7 +6,8 @@ namespace Daqifi.Mcp;
 public sealed class ServerOptions
 {
     /// <summary>
-    /// When true, mutating tools (configure, set sample rate, start/stop logging) are refused.
+    /// When true, mutating tools (configure, set sample rate, start/stop logging) are refused, and
+    /// connecting only observes the board (<c>DeviceConnectionOptions.Observing</c>).
     /// Discovery, connection, and read-only introspection remain available.
     /// </summary>
     public bool ReadOnly { get; init; }
@@ -109,7 +110,7 @@ public sealed class ServerOptions
         """;
 
     private const string ReadOnlyRule =
-        "- This server is running with `--read-only`: anything that changes the device or the card is refused. Reading data back is still allowed, but `read_channel_values` and `capture_samples` are refused while the device is idle, because they would have to start its stream.";
+        "- This server is running with `--read-only`: tools that configure the device, drive an output, start or stop logging, or delete a file are refused. `connect_device` leaves the board as it is, and is refused for a board that does not describe itself while it streams or records. `read_channel_values` and `capture_samples` are refused, because they would have to start the stream. `list_sd_files`, `get_sd_storage` and `download_sd_file` work, but each ends a stream or SD recording that another program is running on the board: ask the user before you call one on a board that may be busy.";
 
     public const string HelpText =
         """
@@ -122,7 +123,7 @@ public sealed class ServerOptions
         Claude Code, Cursor, Codex, ...) at the `daqifi-mcp` command.
 
         Options:
-          --read-only               Expose discovery/introspection only; block configuration and logging.
+          --read-only               Block configuration, outputs and logging; connect without changing the board.
           --max-sample-rate-hz <n>  Reject set_sample_rate requests above <n> Hz.
           --no-version-check        Do not ask nuget.org at startup whether a newer release exists.
           -h, --help                Show this help and exit.

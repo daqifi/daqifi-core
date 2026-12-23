@@ -9,11 +9,10 @@ namespace Daqifi.Mcp.Prompts;
 /// </summary>
 /// <remarks>
 /// Retrieving a log is the one job that survives read-only: <c>list_sd_files</c> and
-/// <c>download_sd_file</c> are both allowed, and neither is refused while a log is running. Only
-/// the opening stop is — a log can already be running because something else started it (the
-/// desktop app, another client, or a session before this server launched), and read-only refuses
-/// <c>stop_sd_logging</c>, so the prompt says what to do when that happens instead of assuming it
-/// cannot. Everything in <see cref="DaqifiPrompts"/> opens by enabling channels or setting a
+/// <c>download_sd_file</c> are both allowed. Only the opening stop is not — a log can already be
+/// running because something else started it (the desktop app, another client, or a session before
+/// this server launched), and read-only refuses <c>stop_sd_logging</c>. Reading the card would end
+/// that log just the same, so the prompt has the agent ask first. Everything in <see cref="DaqifiPrompts"/> opens by enabling channels or setting a
 /// rate, which read-only refuses outright, so a read-only server that listed them would be
 /// advertising four jobs it will not do. That is the same reasoning
 /// <see cref="ServerOptions.Instructions"/> applies to the read-only rule itself.
@@ -36,8 +35,8 @@ public static class ReadOnlyPrompts
 
         return $"""
             If the device is still logging, stop it first so the file is complete. A read-only server
-            refuses to stop it: in that case say so and carry on with the file as it stands, noting
-            that it was still being written.
+            refuses to stop it: in that case say so and ask me before you go on, because reading the
+            card ends the recording too.
 
             Then {which} and tell me the average on {what}.
 

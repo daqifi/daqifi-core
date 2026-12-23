@@ -56,7 +56,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.DiscoverAsync(timeoutMs, wifi, serial, cancellationToken));
 
     [McpServerTool(Name = "connect_device", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Connect to a previously-discovered device by deviceId. If that physical device is already connected, the existing connection is returned — use the deviceId from the result. After a replug or a network change the deviceId is the same but its address may not be: call discover_devices again first.")]
+    [Description("Connect to a previously-discovered device by deviceId. If that physical device is already connected, the existing connection is returned — use the deviceId from the result. Connecting stops a stream or SD recording the board is running, powers it on and sets its stream format; in --read-only it does none of that. After a replug or a network change call discover_devices again first: the deviceId is the same, its address may not be.")]
     public static Task<ConnectedDeviceInfo> ConnectDevice(
         DaqifiAgent agent,
         [Description("The deviceId from discover_devices.")] string deviceId,
@@ -77,7 +77,7 @@ public static class DaqifiTools
         => Guard(agent.ListConnected);
 
     [McpServerTool(Name = "get_device_status", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Get a live status snapshot for a connected device: connection state, streaming/logging flags, sample rate, and enabled analog and digital channels.")]
+    [Description("Get a live status snapshot for a connected device: connection state, streaming/logging flags (only what this server started), sample rate, and enabled analog and digital channels.")]
     public static DeviceStatus GetDeviceStatus(
         DaqifiAgent agent,
         [Description("The deviceId to inspect.")] string deviceId)
@@ -246,7 +246,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.DeleteSdFileAsync(deviceId, fileName, cancellationToken));
 
     [McpServerTool(Name = "read_channel_values", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Read the latest value on every enabled channel (volts or 0/1) with its sample timestamp. Enable channels first — none enabled is refused. Starts the stream if idle (refused in --read-only); a running stream is left running. Silent channels come back null, not zero.")]
+    [Description("Read the latest value on every enabled channel (volts or 0/1) with its sample timestamp. Enable channels first — none enabled is refused. Starts the stream if idle; a running stream is left running. Refused in --read-only. Silent channels come back null, not zero.")]
     public static Task<ChannelReadings> ReadChannelValues(
         DaqifiAgent agent,
         [Description("The deviceId to read.")] string deviceId,
@@ -255,7 +255,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.ReadChannelValuesAsync(deviceId, timeoutMs, cancellationToken));
 
     [McpServerTool(Name = "capture_samples", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Capture live data: statistics per channel over every sample, then rows (one per sample tick, columns AI0/DIO0). Judge level and noise from statistics, not the rows. Configure channels and rate first. Ends at durationMs or maxRows, whichever first; for a long capture use exportCsv. Starts the stream if idle (refused in --read-only); holds the device exclusively. Compare measuredRateHz (host clock) and deviceClockRateHz with sampleRateHz.")]
+    [Description("Capture live data: statistics per channel over every sample, then rows (one per sample tick, columns AI0/DIO0). Judge level and noise from statistics, not the rows. Configure channels and rate first. Ends at durationMs or maxRows, whichever first; for a long capture use exportCsv. Starts the stream if idle; holds the device exclusively. Refused in --read-only. Compare measuredRateHz (host clock) and deviceClockRateHz with sampleRateHz.")]
     public static Task<CaptureResult> CaptureSamples(
         DaqifiAgent agent,
         [Description("The deviceId to capture from.")] string deviceId,
