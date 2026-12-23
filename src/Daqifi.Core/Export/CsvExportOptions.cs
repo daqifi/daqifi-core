@@ -37,6 +37,10 @@ public sealed class CsvExportOptions
     /// with no sample in a window gets an empty cell in that row.
     /// </para>
     /// <para>
+    /// A sample that is NaN is left out of the mean. A channel with only NaN samples in a window
+    /// gets an empty cell. Without averaging, a NaN sample is written as <c>NaN</c>.
+    /// </para>
+    /// <para>
     /// In 2.1.0 and earlier, <em>N</em> counted the samples of all channels together, so a source with
     /// more than one channel got rows of raw values with an empty cell in each.
     /// </para>
