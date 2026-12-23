@@ -201,8 +201,7 @@ public sealed class AllTransportsDeviceFinder : IDeviceFinder, IBusyPortReporter
             found.Writer.Complete();
             var announced = await announcing.ConfigureAwait(false);
 
-            cancellationToken.ThrowIfCancellationRequested();
-            return MergeAndPublish(results, announced);
+            return MergeAndPublish(results, announced, cancellationToken);
         }
         finally
         {
@@ -244,15 +243,19 @@ public sealed class AllTransportsDeviceFinder : IDeviceFinder, IBusyPortReporter
 
     /// <summary>
     /// Deduplicates the per-finder results (finder-ordered, first-wins) and announces the devices
-    /// that no finder raised an event for.
+    /// that no finder raised an event for. A handler can cancel the pass, so the token is checked
+    /// before each device and after the last one.
     /// </summary>
     private IReadOnlyList<IDeviceInfo> MergeAndPublish(
-        IEnumerable<IEnumerable<IDeviceInfo>> results, HashSet<string> announced)
+        IEnumerable<IEnumerable<IDeviceInfo>> results,
+        HashSet<string> announced,
+        CancellationToken cancellationToken)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var unique = new List<IDeviceInfo>();
         foreach (var device in results.SelectMany(r => r))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (device == null)
             {
                 continue;
@@ -266,6 +269,7 @@ public sealed class AllTransportsDeviceFinder : IDeviceFinder, IBusyPortReporter
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return unique;
     }
 

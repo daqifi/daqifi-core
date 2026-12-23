@@ -567,6 +567,36 @@ public class AllTransportsDeviceFinderTests
         Assert.Equal(["A"], announced);
     }
 
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    [InlineData(true, 2)]
+    public async Task DiscoverAsync_HandlerCancels_TheFinderHasAlreadyFoundEverything_ThrowsAfterOneEvent(
+        bool live, int deviceCount)
+    {
+        using var cts = new CancellationTokenSource();
+        var devices = Enumerable.Range(0, deviceCount)
+            .Select(i => (IDeviceInfo)Info($"D{i}", ConnectionType.Serial)).ToArray();
+        IDeviceFinder inner = live ? LiveDeviceFinder.Finding(devices) : new ListDeviceFinder(devices);
+        var finder = new AllTransportsDeviceFinder([inner]);
+        var announced = new List<string>();
+        var completed = 0;
+        finder.DeviceDiscovered += (_, e) =>
+        {
+            announced.Add(e.DeviceInfo.SerialNumber);
+            cts.Cancel();
+        };
+        finder.DiscoveryCompleted += (_, _) => completed++;
+
+        var canceled = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => finder.DiscoverAsync(cancellationToken: cts.Token));
+
+        Assert.Equal(cts.Token, canceled.CancellationToken);
+        Assert.Equal(["D0"], announced);
+        Assert.Equal(1, completed);
+    }
+
     [Fact]
     public async Task DiscoverAsync_LeavesNoHandlerOnTheFinders()
     {
