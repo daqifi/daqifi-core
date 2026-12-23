@@ -63,6 +63,10 @@ public interface IStreamTransport : IDisposable
     /// marshal to its own dispatcher before touching controls, and should post rather than block
     /// on it, because the UI thread may itself be blocked in
     /// <see cref="Daqifi.Core.Device.DaqifiDevice.Connect"/>.
+    /// <para>
+    /// An implementation that loses its connection must read <see cref="IsConnected"/> as
+    /// <c>false</c> before it raises this event.
+    /// </para>
     /// </remarks>
     event EventHandler<TransportStatusEventArgs>? StatusChanged;
 

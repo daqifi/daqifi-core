@@ -477,7 +477,7 @@ public class ReconnectSupervisorReplugTests
             return Presence(probe);
         }
 
-        public void ConnectCore()
+        public void ConnectCore(int sessionEpoch)
         {
             var attempt = Interlocked.Increment(ref _connectCount);
             Interlocked.CompareExchange(ref _probeCountAtFirstConnect, ProbeCount, -1);
