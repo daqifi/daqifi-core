@@ -293,7 +293,7 @@ public class DigitalChannel : IDigitalChannel, IChannelEnablementNotifier
     internal Exception? SetActiveSample(IDataSample sample)
     {
         Internal.ActiveSampleAssignment.StoreUnderLock(_lock, sample, ref _activeSample);
-        return Internal.SampleReceivedEvent.Raise(SampleReceived, this, sample);
+        return SampleReceived is { } handler ? Internal.SampleReceivedEvent.Raise(handler, this, sample) : null;
     }
 
     /// <summary>
