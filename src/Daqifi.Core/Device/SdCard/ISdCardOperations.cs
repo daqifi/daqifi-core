@@ -249,8 +249,8 @@ public interface ISdCardOperations
     /// The device does not answer the commands that start a log, so Core empties the device's
     /// error queue before the first command, and reads it again ahead of the start and once the start
     /// has gone out. When the device refused the file name or a setting, no start is sent: the
-    /// device would still hold the name of the last log and write over it. When
-    /// the device refused any of it, the start throws <see cref="SdCardLogStartRefusedException"/>,
+    /// device would still hold the name of the last log, which firmware before 3.10.0 writes over.
+    /// When the device refused any of it, the start throws <see cref="SdCardLogStartRefusedException"/>,
     /// puts the device back as it was, and leaves
     /// <see cref="DaqifiStreamingDevice.IsLoggingToSdCard"/> <c>false</c>. A start the queue cannot
     /// confirm (the reply to the first read after it goes missing or stops short, and a second read

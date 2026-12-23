@@ -47,6 +47,12 @@ public sealed class DeviceRegistration
     public ConnectionType ConnectionType => DiscoveryInfo?.ConnectionType ?? ConnectionType.Unknown;
 
     /// <summary>
+    /// Whether the device sits on <see cref="DeviceState.Lost"/> because its automatic reconnect was
+    /// cancelled, so nothing is bringing it back. Guarded by the registry's lock.
+    /// </summary>
+    internal bool ReconnectCancelled { get; set; }
+
+    /// <summary>
     /// Returns a diagnostic string naming the key, transport, and identity.
     /// </summary>
     public override string ToString() => $"{Key} [{ConnectionType}] {Identity}";

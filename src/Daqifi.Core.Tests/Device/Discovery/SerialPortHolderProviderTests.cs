@@ -16,6 +16,10 @@ public class SerialPortHolderProviderTests
     private const string NeedsSymlinks =
         "The fake /proc tree is built from symbolic links, which Windows creates only with extra privileges.";
 
+    // A hang detector, not a speed check: the product's own 1 s limit is too short for a busy CI
+    // runner, and GetHolders then correctly returns null (issue #1244).
+    private static readonly TimeSpan RealLsofBound = TimeSpan.FromSeconds(60);
+
     #region macOS: lsof output
 
     [Fact]
@@ -103,13 +107,13 @@ public class SerialPortHolderProviderTests
         {
             using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
-                var holders = new MacOsSerialPortHolderProvider().GetHolders(path);
+                var holders = new MacOsSerialPortHolderProvider(RealLsofBound).GetHolders(path);
 
                 Assert.NotNull(holders);
                 Assert.Contains(holders, h => h.ProcessId == Environment.ProcessId);
             }
 
-            Assert.Empty(new MacOsSerialPortHolderProvider().GetHolders(path)!);
+            Assert.Empty(new MacOsSerialPortHolderProvider(RealLsofBound).GetHolders(path)!);
         }
         finally
         {
@@ -122,7 +126,7 @@ public class SerialPortHolderProviderTests
     {
         // lsof writes an error and exits 1 for a missing file. That is "no holder", not "unknown":
         // the probe then goes on and its own open reports the missing port.
-        var holders = new MacOsSerialPortHolderProvider().GetHolders($"/dev/cu.daqifi-absent-{Guid.NewGuid():N}");
+        var holders = new MacOsSerialPortHolderProvider(RealLsofBound).GetHolders($"/dev/cu.daqifi-absent-{Guid.NewGuid():N}");
 
         Assert.NotNull(holders);
         Assert.Empty(holders);

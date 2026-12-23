@@ -115,7 +115,7 @@ public class StreamDecodeBenchmarks
         return device;
     }
 
-    private static DaqifiOutMessage StatusMessage(int digitalPortCount)
+    internal static DaqifiOutMessage StatusMessage(int digitalPortCount)
     {
         var status = new DaqifiOutMessage
         {
@@ -214,7 +214,7 @@ public class StreamDecodeBenchmarks
     /// double the live-stream tests use. <c>Send</c> is overridden because there is nothing to
     /// send to.
     /// </summary>
-    private sealed class BenchmarkStreamingDevice() : DaqifiStreamingDevice("BenchmarkDevice")
+    internal sealed class BenchmarkStreamingDevice() : DaqifiStreamingDevice("BenchmarkDevice")
     {
         public void InjectStreamFrame(DaqifiOutMessage message) => OnStreamMessageReceived(message);
 
