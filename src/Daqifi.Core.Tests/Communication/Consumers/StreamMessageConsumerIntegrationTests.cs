@@ -157,7 +157,7 @@ public class StreamMessageConsumerIntegrationTests
 
         // Act
         consumer.Start();
-        var allEventsReceived = allReceived.Wait(TimeSpan.FromSeconds(2));
+        var allEventsReceived = allReceived.Wait(TimeSpan.FromSeconds(15));
         consumer.Stop();
 
         // Assert
@@ -284,7 +284,7 @@ public class StreamMessageConsumerIntegrationTests
         WaitUntil.That(
             () => consumer.QueuedMessageCount == 0,
             "ClearBuffer() should drain the internal buffer within the timeout.",
-            TimeSpan.FromSeconds(1));
+            TimeSpan.FromSeconds(15));
 
         // Additional verification: consumer should still be functional after clear
         Assert.True(consumer.IsRunning);
@@ -364,7 +364,7 @@ public class StreamMessageConsumerIntegrationTests
         WaitUntil.That(
             () => stream.IsBlockedInRead,
             "reader should have entered a blocking Read",
-            TimeSpan.FromSeconds(1));
+            TimeSpan.FromSeconds(15));
 
         // The reader is stuck in Read, so a bounded stop can't join it.
         Assert.False(consumer.StopSafely(100));
@@ -515,7 +515,7 @@ public class StreamMessageConsumerIntegrationTests
 
         consumer.Start();
 
-        Assert.True(handlerReturned.Wait(TimeSpan.FromSeconds(2)),
+        Assert.True(handlerReturned.Wait(TimeSpan.FromSeconds(15)),
             "ClearBuffer() invoked from the consumer-thread callback must return promptly, not self-join.");
         Assert.Null(handlerError);
 

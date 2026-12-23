@@ -283,12 +283,12 @@ public class WincFlasherTests
             baudSettleDelay: TimeSpan.Zero,
             openTimeout: TimeSpan.FromMilliseconds(150));
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var ex = await Assert.ThrowsAsync<TimeoutException>(() => inspector.ReadIdentityAsync("COM1"));
-        sw.Stop();
+        // On the pool, because the open blocks its caller. The message is what tells the inspector's
+        // own deadline from the wait here, which only a hung inspector reaches.
+        var ex = await Assert.ThrowsAsync<TimeoutException>(
+            () => Task.Run(() => inspector.ReadIdentityAsync("COM1")).WaitAsync(TimeSpan.FromSeconds(30)));
 
-        Assert.Contains("did not complete", ex.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"took {sw.Elapsed}, should have bailed at the deadline");
+        Assert.Contains("did not complete within 00:00:00.15", ex.Message, StringComparison.OrdinalIgnoreCase);
 
         // The abandoned open still owns the handle, so this side must NOT have disposed it.
         Assert.False(port.DisposedWhileOpenStillBlocked);

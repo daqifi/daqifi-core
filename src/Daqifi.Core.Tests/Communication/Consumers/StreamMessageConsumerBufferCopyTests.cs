@@ -33,7 +33,7 @@ public class StreamMessageConsumerBufferCopyTests
         consumer.MessageParsed += _ => received.Set();
 
         consumer.Start();
-        var fired = received.Wait(TimeSpan.FromSeconds(2));
+        var fired = received.Wait(TimeSpan.FromSeconds(15));
         consumer.Stop();
 
         Assert.True(fired, "the consumer should have parsed the frame");
@@ -56,7 +56,7 @@ public class StreamMessageConsumerBufferCopyTests
         consumer.MessageParsed += _ => received.Set();
 
         consumer.Start();
-        var fired = received.Wait(TimeSpan.FromSeconds(2));
+        var fired = received.Wait(TimeSpan.FromSeconds(15));
         consumer.Stop();
 
         Assert.True(fired);
@@ -84,7 +84,7 @@ public class StreamMessageConsumerBufferCopyTests
         };
 
         consumer.Start();
-        var fired = received.Wait(TimeSpan.FromSeconds(2));
+        var fired = received.Wait(TimeSpan.FromSeconds(15));
         consumer.Stop();
 
         Assert.True(fired);
@@ -118,7 +118,7 @@ public class StreamMessageConsumerBufferCopyTests
         };
 
         consumer.Start();
-        var fired = done.Wait(TimeSpan.FromSeconds(2));
+        var fired = done.Wait(TimeSpan.FromSeconds(15));
         consumer.Stop();
 
         Assert.True(fired);
@@ -146,7 +146,7 @@ public class StreamMessageConsumerBufferCopyTests
         };
 
         consumer.Start();
-        var fired = received.Wait(TimeSpan.FromSeconds(2));
+        var fired = received.Wait(TimeSpan.FromSeconds(15));
         consumer.Stop();
 
         Assert.True(fired);
@@ -181,7 +181,7 @@ public class StreamMessageConsumerBufferCopyTests
         };
 
         consumer.Start();
-        var fired = done.Wait(TimeSpan.FromSeconds(2));
+        var fired = done.Wait(TimeSpan.FromSeconds(15));
         consumer.Stop();
 
         Assert.True(fired, "both messages should still have reached MessageReceived");

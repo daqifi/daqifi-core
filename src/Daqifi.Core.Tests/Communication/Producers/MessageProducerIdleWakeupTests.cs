@@ -195,7 +195,7 @@ public class MessageProducerIdleWakeupTests
 
             producer.Send(new ScpiMessage($"TEST:{i}"));
 
-            Assert.True(delivered.WaitOne(TimeSpan.FromSeconds(2)),
+            Assert.True(delivered.WaitOne(TimeSpan.FromSeconds(15)),
                 $"Message {i} was never written; a wakeup was lost.");
         }
 

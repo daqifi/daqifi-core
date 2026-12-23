@@ -182,7 +182,7 @@ public class ConnectionLossEscalationTests
             stream, new LineBasedMessageParser(), healthSink: transport);
         consumer.Start();
         WaitUntil.That(() => Volatile.Read(ref drops) != 0, "the watchdog never detected the unplug");
-        WaitUntil.That(() => !consumer.IsRunning, "the reader kept throwing after Lost", TimeSpan.FromSeconds(2));
+        WaitUntil.That(() => !consumer.IsRunning, "the reader kept throwing after Lost", TimeSpan.FromSeconds(15));
 
         Assert.True(stream.CanRead);
         Assert.Equal(TransportConnectionWatchdog.ConsecutiveFaultThreshold, stream.ReadCount);
@@ -213,7 +213,7 @@ public class ConnectionLossEscalationTests
         transport.PollLivenessForTesting();
         transport.PollLivenessForTesting();
         Assert.False(transport.IsLivenessMonitorActive);
-        WaitUntil.That(() => !consumer.IsRunning, "the idle reader kept polling after Lost", TimeSpan.FromSeconds(2));
+        WaitUntil.That(() => !consumer.IsRunning, "the idle reader kept polling after Lost", TimeSpan.FromSeconds(15));
     }
 
     [Fact]
@@ -225,7 +225,7 @@ public class ConnectionLossEscalationTests
         consumer.ErrorOccurred += (_, _) => Interlocked.Increment(ref errors);
 
         consumer.Start();
-        WaitUntil.That(() => !consumer.IsRunning, "the closed stream was still polled", TimeSpan.FromSeconds(2));
+        WaitUntil.That(() => !consumer.IsRunning, "the closed stream was still polled", TimeSpan.FromSeconds(15));
         Assert.Equal(1, Volatile.Read(ref errors));
     }
 

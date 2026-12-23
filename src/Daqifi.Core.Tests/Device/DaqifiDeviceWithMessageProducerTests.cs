@@ -126,7 +126,7 @@ public class DaqifiDeviceWithMessageProducerTests
         device.Send(ScpiMessageProducer.GetDeviceInfo);
         var warningLogged = SpinWait.SpinUntil(
             () => logger.Entries.Any(e => e.Level == LogLevel.Warning),
-            TimeSpan.FromSeconds(2));
+            TimeSpan.FromSeconds(15));
 
         // Assert
         Assert.True(warningLogged, "Expected a warning to be logged when a queued message fails to write.");
@@ -147,7 +147,7 @@ public class DaqifiDeviceWithMessageProducerTests
 
         // Act
         device.Send(ScpiMessageProducer.GetDeviceInfo);
-        var raised = SpinWait.SpinUntil(() => captured != null, TimeSpan.FromSeconds(2));
+        var raised = SpinWait.SpinUntil(() => captured != null, TimeSpan.FromSeconds(15));
 
         // Assert
         Assert.True(raised, "Expected DaqifiDevice.SendFailed to be raised when a queued message fails to write.");

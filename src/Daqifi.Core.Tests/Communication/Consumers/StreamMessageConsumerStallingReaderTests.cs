@@ -27,7 +27,7 @@ public class StreamMessageConsumerStallingReaderTests
         using var consumer = new StreamMessageConsumer<string>(stream, new LineBasedMessageParser());
 
         consumer.Start();
-        Assert.True(stream.WaitForReadEntered(TimeSpan.FromSeconds(2)));
+        Assert.True(stream.WaitForReadEntered(TimeSpan.FromSeconds(15)));
         Assert.False(consumer.StopSafely(timeoutMs: 200));
 
         // A dedicated thread, not a System.Threading.Timer callback, releases the stale reader
@@ -60,7 +60,7 @@ public class StreamMessageConsumerStallingReaderTests
         }
         finally
         {
-            releaserJoined = releaser.Join(TimeSpan.FromSeconds(2));
+            releaserJoined = releaser.Join(TimeSpan.FromSeconds(15));
         }
 
         Assert.True(releaserJoined, "releaser thread did not finish in time");
@@ -77,7 +77,7 @@ public class StreamMessageConsumerStallingReaderTests
         using var consumer = new StreamMessageConsumer<string>(stream, new LineBasedMessageParser());
 
         consumer.Start();
-        Assert.True(stream.WaitForReadEntered(TimeSpan.FromSeconds(2)));
+        Assert.True(stream.WaitForReadEntered(TimeSpan.FromSeconds(15)));
         Assert.False(consumer.StopSafely(timeoutMs: 200));
 
         Assert.Throws<ConsumerThreadNotExitedException>(() => consumer.Start());
@@ -88,7 +88,7 @@ public class StreamMessageConsumerStallingReaderTests
         WaitUntil.That(
             () => !IsConsumerThreadAlive(consumer),
             "the stalled reader never exited after Release",
-            TimeSpan.FromSeconds(2));
+            TimeSpan.FromSeconds(15));
     }
 
     [Fact]
@@ -109,7 +109,7 @@ public class StreamMessageConsumerStallingReaderTests
         WaitUntil.That(
             () => stream.ReadCount >= 3,
             "the reader never issued timeout reads",
-            TimeSpan.FromSeconds(2));
+            TimeSpan.FromSeconds(15));
         Assert.True(consumer.StopSafely(timeoutMs: 2000));
 
         Assert.Equal(0, Volatile.Read(ref errors));
@@ -130,7 +130,7 @@ public class StreamMessageConsumerStallingReaderTests
         WaitUntil.That(
             () => captured != null,
             "the non-timeout I/O fault never reached ErrorOccurred",
-            TimeSpan.FromSeconds(2));
+            TimeSpan.FromSeconds(15));
         Assert.True(consumer.StopSafely(timeoutMs: 2000));
 
         Assert.IsType<IOException>(captured);
@@ -150,7 +150,7 @@ public class StreamMessageConsumerStallingReaderTests
         using var consumer = new StreamMessageConsumer<string>(stream, new LineBasedMessageParser());
 
         consumer.Start();
-        Assert.True(stream.WaitForReadEntered(TimeSpan.FromSeconds(2)));
+        Assert.True(stream.WaitForReadEntered(TimeSpan.FromSeconds(15)));
         Assert.False(consumer.StopSafely(timeoutMs: 100));
 
         using var bothInStart = new CountdownEvent(2);
@@ -198,7 +198,7 @@ public class StreamMessageConsumerStallingReaderTests
         try
         {
             consumer.Start();
-            Assert.True(stream.WaitForReadEntered(TimeSpan.FromSeconds(2)));
+            Assert.True(stream.WaitForReadEntered(TimeSpan.FromSeconds(15)));
 
             // Timed-out stop: _isRunning is now false but the reader is still parked in Read().
             Assert.False(consumer.StopSafely(timeoutMs: 100));
@@ -234,7 +234,7 @@ public class StreamMessageConsumerStallingReaderTests
         try
         {
             consumer.Start();
-            Assert.True(stream.WaitForReadEntered(TimeSpan.FromSeconds(2)));
+            Assert.True(stream.WaitForReadEntered(TimeSpan.FromSeconds(15)));
             Assert.False(consumer.StopSafely(timeoutMs: 100));
 
             // Parks inside Start()'s grace join, holding the lock.

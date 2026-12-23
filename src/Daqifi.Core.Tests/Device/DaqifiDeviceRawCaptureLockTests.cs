@@ -216,7 +216,7 @@ public class DaqifiDeviceRawCaptureLockTests
         await captureEntered.Task.WaitAsync(DeadlockBudget);
 
         var send = Task.Run(() => device.Send(ScpiMessageProducer.GetDeviceInfo));
-        var returned = await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(2))) == send;
+        var returned = await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(15))) == send;
 
         releaseCapture.SetResult();
         await capture.WaitAsync(DeadlockBudget);

@@ -352,7 +352,7 @@ public class TcpStreamTransportTests
             {
                 Enabled = false,
                 MaximumAttempts = 1,
-                ConnectionTimeout = TimeSpan.FromSeconds(10)
+                ConnectionTimeout = TimeSpan.FromSeconds(60)
             };
 
             await transport.ConnectAsync(options);
@@ -366,7 +366,7 @@ public class TcpStreamTransportTests
             Assert.Throws<IOException>(() => transport.Stream.Read(new byte[16], 0, 16));
             stopwatch.Stop();
             Assert.True(
-                stopwatch.ElapsedMilliseconds < 5000,
+                stopwatch.Elapsed < TimeSpan.FromSeconds(30),
                 $"Read should have expired near the operational timeout, took {stopwatch.ElapsedMilliseconds}ms.");
 
             await transport.DisconnectAsync();

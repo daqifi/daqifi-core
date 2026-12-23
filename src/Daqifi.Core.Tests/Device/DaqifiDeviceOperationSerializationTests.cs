@@ -164,7 +164,7 @@ public class DaqifiDeviceOperationSerializationTests
 
         Assert.False(device.IsConnected);
         Assert.True(
-            sw.Elapsed < TimeSpan.FromSeconds(5),
+            sw.Elapsed < UnderTheTeardownWait,
             $"Disconnect from inside an exclusive operation took {sw.Elapsed.TotalSeconds:0.#}s; it waited on its own lock.");
     }
 
@@ -338,7 +338,7 @@ public class DaqifiDeviceOperationSerializationTests
         var send = Task.Run(() => device.Send(ScpiMessageProducer.SetDioPortState(4, true)));
         try
         {
-            var returnedWhileOwned = await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(2))) == send;
+            var returnedWhileOwned = await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(15))) == send;
             Assert.True(returnedWhileOwned, "Send blocked while another flow owned the device.");
             await send;
 

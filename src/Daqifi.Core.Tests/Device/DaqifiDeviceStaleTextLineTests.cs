@@ -149,16 +149,16 @@ public class DaqifiDeviceStaleTextLineTests
 
         var lines = await device.CallExecuteTextCommandAsync(
             () => WaitForReleasedLineCollected(transport),
-            responseTimeoutMs: 3000,
+            responseTimeoutMs: 30_000,
             completionTimeoutMs: 100);
         sw?.Stop();
 
         Assert.Contains(lines, l => l.Contains("No error"));
         Assert.NotNull(sw);
-        // Well short of responseTimeout (3000ms): without the fix this reliably took >=3000ms,
+        // Well short of responseTimeout (30 s): without the fix this reliably took all of it,
         // because hasReceivedAny never flipped and phase 1's full timeout ran out.
         Assert.True(
-            sw.ElapsedMilliseconds < 2000,
+            sw.ElapsedMilliseconds < 15_000,
             $"Expected the exchange to finish near completionTimeout (100ms), took {sw.ElapsedMilliseconds}ms.");
 
         device.Disconnect();

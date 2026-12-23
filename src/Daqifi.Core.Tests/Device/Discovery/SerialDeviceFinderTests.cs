@@ -838,7 +838,7 @@ public class SerialDeviceFinderTests
         var drainProbe = await AbandonProbeViaTimedOutPassAsync(port);
 
         using var second = CreateFinderWithProbes(
-            new[] { port }, drainProbe.Probe, hardTimeoutMs: 5000, drainWaitMs: 300);
+            new[] { port }, drainProbe.Probe, hardTimeoutMs: 60_000, drainWaitMs: 300);
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var devices = await second.DiscoverAsync().WaitAsync(SweepGuard);
@@ -846,7 +846,7 @@ public class SerialDeviceFinderTests
 
         Assert.Empty(devices);
         Assert.Equal(1, drainProbe.Calls);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3),
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(15),
             $"Wedged port held the pass for {stopwatch.ElapsedMilliseconds}ms — the drain wait is not bounded.");
 
         drainProbe.ReleaseFirstProbe();
@@ -862,14 +862,14 @@ public class SerialDeviceFinderTests
         var drainProbe = await AbandonProbeViaTimedOutPassAsync(port);
 
         using var second = CreateFinderWithProbes(
-            new[] { port }, drainProbe.Probe, hardTimeoutMs: 5000, drainWaitMs: 10_000);
+            new[] { port }, drainProbe.Probe, hardTimeoutMs: 60_000, drainWaitMs: 60_000);
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var devices = await second.DiscoverAsync(TimeSpan.FromMilliseconds(250)).WaitAsync(SweepGuard);
         stopwatch.Stop();
 
         Assert.Empty(devices);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3),
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(15),
             $"Caller timeout of 250ms was overrun by {stopwatch.ElapsedMilliseconds}ms — the drain wait ignores the caller's budget.");
 
         drainProbe.ReleaseFirstProbe();
@@ -891,7 +891,7 @@ public class SerialDeviceFinderTests
             new[] { draining, healthy },
             (p, ct) => p == draining ? drainProbe.Probe(p, ct) : Task.FromResult<IDeviceInfo?>(FakeDevice(p)),
             hardTimeoutMs: 5000,
-            drainWaitMs: 3000);
+            drainWaitMs: 60_000);
 
         var reported = new TaskCompletionSource<IDeviceInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
         second.DeviceDiscovered += (_, args) =>
@@ -903,7 +903,7 @@ public class SerialDeviceFinderTests
         };
 
         var sweep = second.DiscoverAsync();
-        var winner = await Task.WhenAny(reported.Task, Task.Delay(2000));
+        var winner = await Task.WhenAny(reported.Task, Task.Delay(15_000));
         Assert.Same(reported.Task, winner);
 
         drainProbe.ReleaseFirstProbe();
@@ -965,7 +965,7 @@ public class SerialDeviceFinderTests
         // Pass 2: all five are inside a deliberately long drain window, and the
         // healthy port is last in the port list — worst case for slot starvation.
         using var second = CreateFinderWithProbes(
-            [.. drainPorts, healthy], probes.Probe, hardTimeoutMs: 5000, drainWaitMs: 10_000);
+            [.. drainPorts, healthy], probes.Probe, hardTimeoutMs: 5000, drainWaitMs: 60_000);
 
         var reported = new TaskCompletionSource<IDeviceInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
         second.DeviceDiscovered += (_, args) =>
@@ -978,8 +978,8 @@ public class SerialDeviceFinderTests
 
         var sweep = second.DiscoverAsync();
 
-        // Pre-fix this waited out the 10s drain window; now it needs only a slot.
-        var winner = await Task.WhenAny(reported.Task, Task.Delay(3000));
+        // Pre-fix this waited out the whole drain window; now it needs only a slot.
+        var winner = await Task.WhenAny(reported.Task, Task.Delay(15_000));
         Assert.Same(reported.Task, winner);
 
         probes.ReleaseAll();

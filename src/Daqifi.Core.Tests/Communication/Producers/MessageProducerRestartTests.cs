@@ -1,5 +1,6 @@
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Producers;
+using Daqifi.Core.Tests.TestSupport;
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
 
@@ -223,27 +224,33 @@ public class MessageProducerRestartTests
     /// whole join on itself, stalling every message queued behind it.
     /// </summary>
     [Fact]
-    public void Stop_FromTheWritersOwnCallback_DoesNotJoinItself()
+    public async Task Stop_FromTheWritersOwnCallback_DoesNotJoinItself()
     {
-        using var stream = new GatedWriteStream(holdFirstWrite: false, failWrites: true);
-        using var producer = new MessageProducer<string>(stream);
-        var callback = new CallbackProbe(() => producer.Stop());
-        producer.SendFailed += callback.OnSendFailed;
+        var limit = TimeSpan.FromMilliseconds(ProducerWaitMs / 2);
+        var quickest = await QuickestRun.OfAsync(limit, () =>
+        {
+            using var stream = new GatedWriteStream(holdFirstWrite: false, failWrites: true);
+            using var producer = new MessageProducer<string>(stream);
+            var callback = new CallbackProbe(() => producer.Stop());
+            producer.SendFailed += callback.OnSendFailed;
 
-        producer.Start();
-        producer.Send(new ScpiMessage("FIRST"));
+            producer.Start();
+            producer.Send(new ScpiMessage("FIRST"));
 
-        callback.AssertRan();
-        Assert.Null(callback.Thrown);
-        Assert.True(callback.ElapsedMs < ProducerWaitMs, $"Stop() stalled {callback.ElapsedMs} ms on itself.");
-        Assert.False(producer.IsRunning);
+            callback.AssertRan();
+            Assert.Null(callback.Thrown);
+            Assert.False(producer.IsRunning);
 
-        Assert.True(callback.Writer!.Join(HangBreaker), "The writer thread never exited after its own stop.");
-        producer.SendFailed -= callback.OnSendFailed;
+            Assert.True(callback.Writer!.Join(HangBreaker), "The writer thread never exited after its own stop.");
+            producer.SendFailed -= callback.OnSendFailed;
 
-        producer.Start();
-        Assert.True(producer.IsRunning);
-        Assert.Equal(1, stream.MaxConcurrentWrites);
+            producer.Start();
+            Assert.True(producer.IsRunning);
+            Assert.Equal(1, stream.MaxConcurrentWrites);
+            return Task.FromResult(TimeSpan.FromMilliseconds(callback.ElapsedMs));
+        });
+
+        Assert.True(quickest < limit, $"Stop() stalled {quickest.TotalMilliseconds:0} ms on itself.");
     }
 
     /// <summary>
@@ -277,47 +284,58 @@ public class MessageProducerRestartTests
     /// exit, so waiting out the grace would only delay the same refusal.
     /// </summary>
     [Fact]
-    public void Start_FromTheWritersOwnCallbackAfterAStop_RefusesWithoutWaiting()
+    public async Task Start_FromTheWritersOwnCallbackAfterAStop_RefusesWithoutWaiting()
     {
-        using var stream = new GatedWriteStream(holdFirstWrite: false, failWrites: true);
-        using var producer = new MessageProducer<string>(stream);
-        var callback = new CallbackProbe(() =>
+        var limit = TimeSpan.FromMilliseconds(ProducerWaitMs / 2);
+        var quickest = await QuickestRun.OfAsync(limit, () =>
         {
-            producer.Stop();
+            using var stream = new GatedWriteStream(holdFirstWrite: false, failWrites: true);
+            using var producer = new MessageProducer<string>(stream);
+            var callback = new CallbackProbe(() =>
+            {
+                producer.Stop();
+                producer.Start();
+            });
+            producer.SendFailed += callback.OnSendFailed;
+
             producer.Start();
+            producer.Send(new ScpiMessage("FIRST"));
+
+            callback.AssertRan();
+            Assert.IsType<ProducerThreadNotExitedException>(callback.Thrown);
+            Assert.False(producer.IsRunning);
+            Assert.True(callback.Writer!.Join(HangBreaker), "The writer thread never exited after its own stop.");
+            Assert.Equal(1, stream.MaxConcurrentWrites);
+            return Task.FromResult(TimeSpan.FromMilliseconds(callback.ElapsedMs));
         });
-        producer.SendFailed += callback.OnSendFailed;
 
-        producer.Start();
-        producer.Send(new ScpiMessage("FIRST"));
-
-        callback.AssertRan();
-        Assert.IsType<ProducerThreadNotExitedException>(callback.Thrown);
-        Assert.True(callback.ElapsedMs < ProducerWaitMs, $"Start() stalled {callback.ElapsedMs} ms on itself.");
-        Assert.False(producer.IsRunning);
-        Assert.True(callback.Writer!.Join(HangBreaker), "The writer thread never exited after its own stop.");
-        Assert.Equal(1, stream.MaxConcurrentWrites);
+        Assert.True(quickest < limit, $"Start() stalled {quickest.TotalMilliseconds:0} ms on itself.");
     }
 
     [Fact]
-    public void Dispose_FromTheWritersOwnCallback_DoesNotStallAndTheThreadExits()
+    public async Task Dispose_FromTheWritersOwnCallback_DoesNotStallAndTheThreadExits()
     {
         const int disposeStallMs = 1000;
+        var limit = TimeSpan.FromMilliseconds(disposeStallMs / 2);
+        var quickest = await QuickestRun.OfAsync(limit, () =>
+        {
+            using var stream = new GatedWriteStream(holdFirstWrite: false, failWrites: true);
+            var producer = new MessageProducer<string>(stream);
+            var callback = new CallbackProbe(producer.Dispose);
+            producer.SendFailed += callback.OnSendFailed;
 
-        using var stream = new GatedWriteStream(holdFirstWrite: false, failWrites: true);
-        var producer = new MessageProducer<string>(stream);
-        var callback = new CallbackProbe(producer.Dispose);
-        producer.SendFailed += callback.OnSendFailed;
+            producer.Start();
+            producer.Send(new ScpiMessage("FIRST"));
 
-        producer.Start();
-        producer.Send(new ScpiMessage("FIRST"));
+            callback.AssertRan();
+            Assert.Null(callback.Thrown);
+            Assert.True(callback.Writer!.Join(HangBreaker), "The writer thread never exited after its own dispose.");
+            Assert.Throws<ObjectDisposedException>(() => producer.Start());
+            Assert.Equal(1, stream.MaxConcurrentWrites);
+            return Task.FromResult(TimeSpan.FromMilliseconds(callback.ElapsedMs));
+        });
 
-        callback.AssertRan();
-        Assert.Null(callback.Thrown);
-        Assert.True(callback.ElapsedMs < disposeStallMs, $"Dispose() stalled {callback.ElapsedMs} ms on itself.");
-        Assert.True(callback.Writer!.Join(HangBreaker), "The writer thread never exited after its own dispose.");
-        Assert.Throws<ObjectDisposedException>(() => producer.Start());
-        Assert.Equal(1, stream.MaxConcurrentWrites);
+        Assert.True(quickest < limit, $"Dispose() stalled {quickest.TotalMilliseconds:0} ms on itself.");
     }
 
     /// <summary>

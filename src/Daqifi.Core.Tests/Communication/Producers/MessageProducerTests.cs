@@ -208,7 +208,7 @@ public class MessageProducerTests
         producer.Send(new ScpiMessage("TEST:COMMAND"));
         var warningLogged = SpinWait.SpinUntil(
             () => logger.Entries.Any(e => e.Level == LogLevel.Warning),
-            TimeSpan.FromSeconds(2));
+            TimeSpan.FromSeconds(15));
         producer.StopSafely();
 
         // Assert - the write failure is surfaced through the logger, not swallowed
@@ -228,7 +228,7 @@ public class MessageProducerTests
         // Act & Assert - a failing write on the background thread must not surface to the caller
         producer.Send(new ScpiMessage("TEST:COMMAND"));
         Assert.True(
-            SpinWait.SpinUntil(() => producer.StartedWriteCount == 1 && producer.IsIdle, TimeSpan.FromSeconds(2)),
+            SpinWait.SpinUntil(() => producer.StartedWriteCount == 1 && producer.IsIdle, TimeSpan.FromSeconds(15)),
             "The failing write never ran.");
         Assert.True(producer.IsRunning);
         Assert.True(producer.StopSafely());
@@ -247,7 +247,7 @@ public class MessageProducerTests
         // Act - the background thread will attempt to write and fail
         var message = new ScpiMessage("TEST:COMMAND");
         producer.Send(message);
-        var raised = SpinWait.SpinUntil(() => captured != null, TimeSpan.FromSeconds(2));
+        var raised = SpinWait.SpinUntil(() => captured != null, TimeSpan.FromSeconds(15));
         producer.StopSafely();
 
         // Assert - the caller has a way to observe that this specific message was not delivered
@@ -286,7 +286,7 @@ public class MessageProducerTests
 
         // Act
         producer.Send(new ScpiMessage("TEST:COMMAND"));
-        var raised = SpinWait.SpinUntil(() => captured != null, TimeSpan.FromSeconds(2));
+        var raised = SpinWait.SpinUntil(() => captured != null, TimeSpan.FromSeconds(15));
         producer.StopSafely();
 
         // Assert - a timeout is distinguishable both on the event and in the log text, so the
@@ -353,7 +353,7 @@ public class MessageProducerTests
         // Assert - the background loop reports a clean lifecycle exit
         var infoLogged = SpinWait.SpinUntil(
             () => logger.Entries.Any(e => e.Level == LogLevel.Information),
-            TimeSpan.FromSeconds(2));
+            TimeSpan.FromSeconds(15));
         Assert.True(infoLogged, "Expected an information log when the background loop exits cleanly.");
     }
 

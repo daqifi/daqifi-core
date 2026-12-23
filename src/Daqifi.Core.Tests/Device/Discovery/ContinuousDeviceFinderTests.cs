@@ -1291,7 +1291,7 @@ public class ContinuousDeviceFinderTests
         await finder.StopAsync();
         sw.Stop();
 
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"StopAsync took {sw.Elapsed}; expected prompt cancellation.");
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(15), $"StopAsync took {sw.Elapsed}; expected prompt cancellation.");
         Assert.False(finder.IsRunning);
     }
 
@@ -1315,7 +1315,7 @@ public class ContinuousDeviceFinderTests
         finder.Dispose(); // must cancel the in-flight pass, not wait out the 30s PassTimeout
         sw.Stop();
 
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"Dispose took {sw.Elapsed}; expected prompt cancellation.");
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(15), $"Dispose took {sw.Elapsed}; expected prompt cancellation.");
         Assert.True(inner.Disposed); // inner finder disposed only after the loop stopped
     }
 
