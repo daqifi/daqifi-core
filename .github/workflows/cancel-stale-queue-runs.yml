@@ -1,0 +1,35 @@
+name: Cancel stale queue runs
+
+# When an entry leaves the merge queue or the queue is rebuilt, GitHub deletes its branch but
+# leaves its CI run going, and the macOS leg of that run takes a runner from the entries that are
+# still in the queue (#1293). ci.yml cannot cancel it: each entry has a ref, and so a concurrency
+# group, of its own.
+#
+# A rebuild deletes the old branches first and then creates the new ones, so each new entry is the
+# moment to look. This is not part of the required `build` check: a failure here blocks nothing.
+on:
+  merge_group:
+
+# A rebuild creates several entries at once. One pass at a time, and one more after it, is enough.
+concurrency:
+  group: ${{ github.workflow }}
+
+permissions: {}
+
+jobs:
+  cancel-stale:
+    name: cancel-stale
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Cancel the runs of entries that no longer exist
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 .github/scripts/cancel-stale-queue-runs.py
