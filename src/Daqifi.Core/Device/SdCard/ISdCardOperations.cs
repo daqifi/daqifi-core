@@ -32,13 +32,22 @@ public interface ISdCardOperations
     bool IsLoggingToSdCard { get; }
 
     /// <summary>
-    /// Gets the most recently retrieved list of files on the SD card.
+    /// Gets the most recently retrieved list of files on the SD card, without the manifests of the
+    /// recordings in it (see <see cref="GetSdCardFilesAsync"/>).
     /// </summary>
     IReadOnlyList<SdCardFileInfo> SdCardFiles { get; }
 
     /// <summary>
     /// Retrieves the list of files stored on the device's SD card.
     /// </summary>
+    /// <remarks>
+    /// Firmware v3.10.0 and later writes an integrity manifest, <c>&lt;recording&gt;.mfst</c>, for
+    /// each recording. It is not a log file, so it is left out while its recording, or a part of
+    /// it (<c>exp-1.csv</c>), is listed; it can still be downloaded or deleted by name. A manifest
+    /// whose recording is gone is listed, under its own <c>.mfst</c> name: the device refuses a new
+    /// recording under that name until the manifest is deleted (issue #1235). The listing goes by
+    /// name, so any other file named like the manifest of a listed file is left out too.
+    /// </remarks>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>A task that represents the asynchronous operation, containing the list of files.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
@@ -78,6 +87,13 @@ public interface ISdCardOperations
     /// </para>
     /// </exception>
     Task<IReadOnlyList<SdCardFileInfo>> GetSdCardFilesAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// <see cref="GetSdCardFilesAsync"/> with every manifest in it, for a caller that has to resolve
+    /// a manifest's name against all that is on the card.
+    /// </summary>
+    internal Task<IReadOnlyList<SdCardFileInfo>> GetSdCardFilesWithManifestsAsync(CancellationToken cancellationToken)
+        => GetSdCardFilesAsync(cancellationToken);
 
     /// <summary>
     /// Retrieves the free and total byte counts of the device's SD card.
@@ -317,14 +333,23 @@ public interface ISdCardOperations
     Task StopSdCardLoggingAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Deletes a file from the SD card.
+    /// Deletes a file from the SD card. Deleting the last part of a recording also deletes its
+    /// manifest, <c>&lt;recording&gt;.mfst</c>, if the card has one, so the name can be recorded again.
     /// </summary>
+    /// <remarks>
+    /// The manifest is read first, and deleted only if it describes the deleted file and none that
+    /// is still on the card. If it cannot be read or deleted, or the listing cannot prove that the
+    /// recording is gone (firmware below v3.8.0), it stays and the call still succeeds, because the
+    /// recording was deleted; <see cref="SdCardFiles"/> then lists it. Naming a <c>.mfst</c> file
+    /// deletes only that file.
+    /// </remarks>
     /// <param name="fileName">The file to delete: its <see cref="SdCardFileInfo.RelativePath"/>, which is the name for a file at the top of the log directory and <c>P001/name</c> for a file in a bucket folder. A bare <see cref="SdCardFileInfo.FileName"/> (such as <see cref="SdCardRecording.FileName"/>) is resolved against the last <see cref="GetSdCardFilesAsync"/> listing on the current connection: to the entry with that path if there is one, else to the path of the one entry with that name; a name nothing listed matches is sent unchanged.</param>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>A task that represents the asynchronous operation.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="SdCardBusyException">Thrown when the device is currently logging to SD card.</exception>
     /// <exception cref="System.ArgumentException">Thrown when the filename is null, empty, or contains invalid characters, or is a bare name more than one bucket folder in the last listing holds; the message names every candidate path, and nothing is sent to the device.</exception>
+    /// <exception cref="SdCardOperationException">Thrown when the device refused the delete or it could not be confirmed.</exception>
     Task DeleteSdCardFileAsync(string fileName, CancellationToken cancellationToken = default);
 
     /// <summary>

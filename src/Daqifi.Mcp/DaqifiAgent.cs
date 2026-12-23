@@ -1121,9 +1121,14 @@ public sealed class DaqifiAgent
     internal static async Task<string> ResolveFileNameAsync(
         ISdCardOperations sd, string fileName, bool listingIsAuthoritative, CancellationToken cancellationToken)
     {
+        // Core leaves the manifest of a listed recording out of its listing (Core #1235), and in a
+        // cached one its recording may be missing only because it was recorded since. So a manifest
+        // is looked up in a fresh, full listing.
+        var isManifest = SdCardManifest.IsManifestName(fileName);
+
         // An ambiguous name in the cached listing is checked against a fresh one too: a file
         // deleted since may have made it unique.
-        var match = Match(sd.SdCardFiles, fileName, out _);
+        var match = isManifest ? null : Match(sd.SdCardFiles, fileName, out _);
         if (match is not null)
         {
             return match;
@@ -1132,7 +1137,9 @@ public sealed class DaqifiAgent
         IReadOnlyList<SdCardFileInfo> files;
         try
         {
-            files = await sd.GetSdCardFilesAsync(cancellationToken).ConfigureAwait(false);
+            files = isManifest
+                ? await sd.GetSdCardFilesWithManifestsAsync(cancellationToken).ConfigureAwait(false)
+                : await sd.GetSdCardFilesAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -1149,6 +1156,14 @@ public sealed class DaqifiAgent
         match = Match(files, fileName, out var candidates);
         if (match is not null)
         {
+            // Deleting it alone would only take the checksums from a recording that stays.
+            if (listingIsAuthoritative && SdCardManifest.FindRecordingOf(match, files)?.RelativePath is { } recording)
+            {
+                throw new InvalidOperationException(
+                    $"'{match}' has the name of the manifest of '{recording}', so it is not deleted on its own. "
+                    + $"Delete '{recording}' instead: the manifest goes with the last part of the recording.");
+            }
+
             return match;
         }
 

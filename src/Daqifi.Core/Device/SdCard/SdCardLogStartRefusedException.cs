@@ -22,7 +22,8 @@ namespace Daqifi.Core.Device.SdCard;
 /// which is usually <c>-200,"Execution error"</c>. The usual reasons are: no card, or a card that
 /// is not ready; a sample rate the card cannot take with the channels enabled; no channel
 /// enabled; and, from the firmware that added SD file manifests (daqifi-nyquist-firmware#1124),
-/// a log file name that is already on the card, which that firmware does not overwrite.
+/// a log file name that is already on the card, which that firmware does not overwrite, or one
+/// whose manifest (<c>&lt;name&gt;.mfst</c>) is still there although the recording is not.
 /// </para>
 /// <para>
 /// <see cref="DaqifiDeviceException.RawDeviceResponse"/> holds every entry read from the queue
@@ -59,7 +60,7 @@ public class SdCardLogStartRefusedException : SdCardOperationException
         CultureInfo.InvariantCulture,
         "The device refused to start the SD card log '{0}' ({1}), so nothing is being recorded. " +
         "The device's system log (SYSTem:LOG?) says why: for example no card, a sample rate the " +
-        "card cannot take, or a file name that is already on the card.",
+        "card cannot take, or a file name that is already on the card, itself or as a leftover '.mfst' manifest.",
         FileName,
         LastScpiError ?? "no error code");
 }

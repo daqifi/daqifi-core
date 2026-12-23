@@ -484,10 +484,119 @@ public class SdCardFileNameResolutionTests
         Assert.Contains("P001/log_b.bin", ex.Message);
     }
 
+    /// <summary>A card as Core shows it: paired manifests are only in the full listing.</summary>
+    private static FakeSdCard CardWith(string[] listed, params string[] hidden)
+    {
+        SdCardFileInfo[] files = [.. listed.Select(File)];
+        return new FakeSdCard { Fresh = files, FreshWithManifests = [.. files, .. hidden.Select(File)] };
+
+        static SdCardFileInfo File(string path) => new(path[(path.LastIndexOf('/') + 1)..]) { RelativePath = path };
+    }
+
+    [Theory]
+    [InlineData("exp.csv", "exp.csv.mfst")]
+    [InlineData("P001/exp.csv", "exp.csv.mfst")]
+    [InlineData("exp-1.csv", "exp.csv.mfst")]
+    public async Task ManifestOfAListedRecording_CanBeDownloadedButNotDeletedAlone(string recording, string manifest)
+    {
+        var sd = CardWith([recording], manifest);
+
+        Assert.Equal(manifest, await DaqifiAgent.ResolveFileNameAsync(
+            sd, "EXP.csv.mfst", listingIsAuthoritative: false, CancellationToken.None));
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DaqifiAgent.ResolveFileNameAsync(
+                sd, manifest, listingIsAuthoritative: true, CancellationToken.None));
+        Assert.Contains($"Delete '{recording}'", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ManifestRequest_NeverResolvesToASameNamedFileInAnotherFolder()
+    {
+        // The root manifest is left out of Core's listing; the unrelated orphan in "sub" is in it.
+        var sd = CardWith(["exp.csv", "sub/exp.csv.mfst"], "exp.csv.mfst");
+
+        Assert.Equal("exp.csv.mfst", await DaqifiAgent.ResolveFileNameAsync(
+            sd, "exp.csv.mfst", listingIsAuthoritative: false, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DaqifiAgent.ResolveFileNameAsync(
+                sd, "exp.csv.mfst", listingIsAuthoritative: true, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManifestNameInTwoFolders_IsRefusedWithBothPaths(bool listingIsAuthoritative)
+    {
+        var sd = CardWith(["a/exp.csv", "b/exp.csv.mfst"], "a/exp.csv.mfst");
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DaqifiAgent.ResolveFileNameAsync(
+                sd, "exp.csv.mfst", listingIsAuthoritative, CancellationToken.None));
+
+        Assert.Contains("b/exp.csv.mfst, a/exp.csv.mfst", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ManifestThatWasAnOrphanInTheCachedListing_IsNotDeletedOnceItsRecordingIsBack()
+    {
+        var sd = CardWith(["exp.csv"], "exp.csv.mfst");
+        sd.Cached = [new SdCardFileInfo("exp.csv.mfst")];
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DaqifiAgent.ResolveFileNameAsync(
+                sd, "exp.csv.mfst", listingIsAuthoritative: true, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(false, "Lab/exp.csv.mfst", "Lab/run1/exp.csv.mfst", "Lab/exp.csv")]
+    [InlineData(false, "Lab/run1/exp.csv.mfst", "Lab/exp.csv.mfst", "Lab/exp.csv")]
+    [InlineData(true, "Lab/exp.csv.mfst", "Lab/run1/exp.csv")]
+    public async Task ManifestInAnotherLogDirectory_IsPairedByItsFullPath(bool deletable, params string[] listed)
+    {
+        // Outside DAQiFi the relative path is the file name alone, so two files can share it.
+        SdCardFileInfo[] files = [.. listed.Select(p => new SdCardFileInfo(p[(p.LastIndexOf('/') + 1)..]) { ListedPath = p })];
+        var resolve = DaqifiAgent.ResolveFileNameAsync(
+            new FakeSdCard { Fresh = files }, "exp.csv.mfst", listingIsAuthoritative: true, CancellationToken.None);
+
+        if (deletable)
+        {
+            Assert.Equal("exp.csv.mfst", await resolve);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => resolve);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManifestWhoseRecordingIsGone_ResolvesLikeAnyListedFile(bool listingIsAuthoritative)
+    {
+        var sd = CardWith(["exp.csv.mfst"]);
+
+        Assert.Equal("exp.csv.mfst", await DaqifiAgent.ResolveFileNameAsync(
+            sd, "EXP.csv.mfst", listingIsAuthoritative, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ManifestNameWithNoSuchRecording_IsRefused()
+    {
+        var sd = new FakeSdCard { Fresh = [new SdCardFileInfo("log_a.bin")] };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DaqifiAgent.ResolveFileNameAsync(
+                sd, "typo.bin.mfst", listingIsAuthoritative: false, CancellationToken.None));
+
+        Assert.Contains("There is no file named 'typo.bin.mfst'", ex.Message, StringComparison.Ordinal);
+    }
+
     private sealed class FakeSdCard : ISdCardOperations
     {
-        public IReadOnlyList<SdCardFileInfo> Cached { get; init; } = [];
+        public IReadOnlyList<SdCardFileInfo> Cached { get; set; } = [];
         public IReadOnlyList<SdCardFileInfo> Fresh { get; init; } = [];
+        public IReadOnlyList<SdCardFileInfo>? FreshWithManifests { get; init; }
         public Exception? ListThrows { get; init; }
         public int ListCalls { get; private set; }
 
@@ -497,6 +606,12 @@ public class SdCardFileNameResolutionTests
         {
             ListCalls++;
             return ListThrows is not null ? Task.FromException<IReadOnlyList<SdCardFileInfo>>(ListThrows) : Task.FromResult(Fresh);
+        }
+
+        public async Task<IReadOnlyList<SdCardFileInfo>> GetSdCardFilesWithManifestsAsync(CancellationToken cancellationToken = default)
+        {
+            var files = await GetSdCardFilesAsync(cancellationToken);
+            return FreshWithManifests ?? files;
         }
 
 #pragma warning disable CS0067 // the interface requires it; nothing here raises it

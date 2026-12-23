@@ -266,6 +266,9 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
             ? Task.FromException<IReadOnlyList<SdCardFileInfo>>(failure)
             : Task.FromResult<IReadOnlyList<SdCardFileInfo>>(SdFiles.ToList());
 
+    Task<IReadOnlyList<SdCardFileInfo>> ISdCardOperations.GetSdCardFilesWithManifestsAsync(CancellationToken cancellationToken) =>
+        ((ISdCardOperations)this).GetSdCardFilesAsync(cancellationToken);
+
     Task<SdCardStorageInfo> ISdCardOperations.GetSdCardStorageAsync(CancellationToken cancellationToken) =>
         SdFailure is { } failure
             ? Task.FromException<SdCardStorageInfo>(failure)

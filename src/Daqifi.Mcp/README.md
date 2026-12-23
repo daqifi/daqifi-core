@@ -42,10 +42,10 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
 | `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). |
 | `stop_sd_logging` | Stop SD logging. |
-| `list_sd_files` | List the log files on the SD card, with size, creation date and path. A file in a bucket folder (`P001/`) has a path that is not its name; pass the path to download or delete it. |
+| `list_sd_files` | List the log files on the SD card, with size, creation date and path. A file in a bucket folder (`P001/`) has a path that is not its name; pass the path to download or delete it. The firmware's `.mfst` manifests are left out, except one whose recording is gone: it blocks logging under that name until it is deleted. |
 | `get_sd_storage` | Free/used/total space on the SD card. |
 | `download_sd_file` | Fetch a log file to this machine and (by default) parse it into a CSV. |
-| `delete_sd_file` | Delete a file from the SD card. A name the card does not list is refused, not reported as deleted. Destructive; blocked by `--read-only`. |
+| `delete_sd_file` | Delete a file from the SD card, and its `.mfst` manifest with the last part of a recording. A manifest is not deleted on its own while its recording is there. A name the card does not list is refused, not reported as deleted. Destructive; blocked by `--read-only`. |
 
 > **Two ways to get data, for two different jobs.** `read_channel_values` and `capture_samples`
 > stream live to the agent — good for spot checks and short captures, bounded by a duration and a
