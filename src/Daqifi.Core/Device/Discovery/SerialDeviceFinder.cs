@@ -41,7 +41,20 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     #region Constants
 
     private const int DefaultBaudRate = 9600;
-    private const int ProbeTimeoutMs = 1000;
+    private const int ProbeWriteTimeoutMs = 1000;
+
+    /// <summary>
+    /// How long one read of the probe port waits for data, in milliseconds.
+    /// </summary>
+    /// <remarks>
+    /// A probe that got no answer ends only after a read has found the port empty and the reader
+    /// has come back from the next one, so a silent port costs two to three of these on top of
+    /// <see cref="ResponseTimeoutMs"/> (issue #1287). At a full second a silent port could take
+    /// twice as long as its answers were waited for. Not shorter, because every read that finds
+    /// nothing ends in a thrown <see cref="TimeoutException"/>: twenty of them a second were
+    /// bench-measured at ~180ms of CPU per 2s of probing.
+    /// </remarks>
+    private const int ProbeReadTimeoutMs = 100;
 
     /// <summary>
     /// Read timeout applied to the probe stream the moment the device has identified itself, in
@@ -53,18 +66,13 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     /// spends the probe parked in a blocking <see cref="Stream.Read(byte[], int, int)"/> and can
     /// only notice a stop request when that read returns, so the teardown join at the end of
     /// <see cref="RequestDeviceStatusAsync"/> is bounded by whatever timeout the in-flight read was
-    /// issued with — at <see cref="ProbeTimeoutMs"/> that was up to a second of waiting after the
-    /// device had already answered (#486).
+    /// issued with (#486).
     /// </para>
     /// <para>
     /// Applied from inside the status dispatch, which runs on the reader thread between two reads:
     /// the next read — the one teardown has to wait out — picks it up, and no read is in flight to
-    /// be disturbed. Deliberately <em>not</em> applied for the whole probe. A port that never
-    /// answers would then wake twenty times a second instead of once, and each of those wake-ups
-    /// ends in a thrown <see cref="TimeoutException"/>; bench-measured on this hardware at ~180ms of
-    /// CPU per 2s of probing against ~5-13ms at the one-second timeout. A silent port therefore
-    /// still idles exactly as it did before this change, and only a probe that has something to show
-    /// for itself pays the faster teardown.
+    /// be disturbed. Deliberately <em>not</em> applied for the whole probe, for the reason
+    /// <see cref="ProbeReadTimeoutMs"/> gives.
     /// </para>
     /// </remarks>
     private const int PostIdentifyReadTimeoutMs = 50;
@@ -97,9 +105,15 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     //   - 2 status attempts instead of 3 — combined with VID/PID prefilter we no
     //     longer need to be defensive against probing other vendors' ports
     private const int DeviceWakeUpDelayMs = 200;
-    private const int ResponseTimeoutMs = 1000;
-    private const int RetryIntervalMs = 300;
+    internal const int ResponseTimeoutMs = 1000;
+    internal const int RetryIntervalMs = 300;
     private const int PollIntervalMs = 50;
+
+    /// <summary>
+    /// The longest a probe that got no answer goes on looking for one that has already arrived, in
+    /// milliseconds. Only a computer that is late, or a board that keeps sending, takes all of it.
+    /// </summary>
+    private const int LastLookMs = 500;
 
     /// <summary>
     /// What a probe asks, one request per <see cref="RetryIntervalMs"/> until the board answers.
@@ -786,8 +800,8 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
         {
             port = new SerialPort(portName, _baudRate)
             {
-                ReadTimeout = ProbeTimeoutMs,
-                WriteTimeout = ProbeTimeoutMs
+                ReadTimeout = ProbeReadTimeoutMs,
+                WriteTimeout = ProbeWriteTimeoutMs
             };
 
             port.Open();
@@ -911,14 +925,16 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     /// is left open.
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
+    /// <param name="timeProvider">What the time limits are measured by; the system clock when omitted.</param>
     /// <remarks>
     /// Split out of <see cref="TryGetDeviceInfoAsync"/> — which owns the port lifecycle — so the
     /// request/reply exchange and its teardown can be exercised against a scripted stream with no
     /// serial hardware attached (#486).
     /// </remarks>
     internal static async Task<DaqifiOutMessage?> RequestDeviceStatusAsync(
-        Stream stream, CancellationToken cancellationToken)
+        Stream stream, CancellationToken cancellationToken, TimeProvider? timeProvider = null)
     {
+        var clock = timeProvider ?? TimeProvider.System;
         MessageProducer<string>? producer = null;
         StreamMessageConsumer<DaqifiOutMessage>? consumer = null;
         // Noted before anything touches the stream so the shortened teardown timeout can be put back
@@ -978,32 +994,43 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             // "DAQIFI>" prompt, but ProtobufMessageParser now resyncs past that non-protobuf noise to
             // the embedded frame (issue #268), so the probe stays query-only (closes #157)
             // instead of toggling device echo.
-            var timeout = DateTime.UtcNow.AddMilliseconds(ResponseTimeoutMs);
-            var lastRequestTime = DateTime.MinValue;
-            var requestsSent = 0;
-
-            while (!statusReceived.Task.IsCompleted && DateTime.UtcNow < timeout
-                                                    && !cancellationToken.IsCancellationRequested)
+            //
+            // Each request is given its own time, counted from when it is sent, and none is skipped:
+            // against one deadline for all, a computer that stalled for a moment gave up without
+            // having asked a busy board the question it answers (issue #1287).
+            for (var i = 0; i < ProbeRequests.Length && !Done(); i++)
             {
-                if ((DateTime.UtcNow - lastRequestTime).TotalMilliseconds >= RetryIntervalMs
-                    && requestsSent < ProbeRequests.Length)
+                producer.Send(ProbeRequests[i]);
+                await WaitForStatusAsync(i < ProbeRequests.Length - 1
+                    ? RetryIntervalMs
+                    : ResponseTimeoutMs - i * RetryIntervalMs).ConfigureAwait(false);
+            }
+
+            // A last look at the port. The time can run out while a reply is already there and only
+            // this computer is late to read it. Over as soon as a read finds the port empty.
+            var readsStarted = consumer.ReadsStarted;
+            for (var waited = 0; waited < LastLookMs && !Done(); waited += PollIntervalMs)
+            {
+                if (!producer.IsIdle)
                 {
-                    producer.Send(ProbeRequests[requestsSent]);
-                    lastRequestTime = DateTime.UtcNow;
-                    requestsSent++;
+                    // The last request is not even written yet, so an empty port says nothing.
+                    readsStarted = consumer.ReadsStarted;
+                }
+                else if (consumer.HasFinishedEmptyReadStartedAfter(readsStarted))
+                {
+                    break;
                 }
 
-                // Wait a bit for response
-                var remainingTime = Math.Min(PollIntervalMs, (int)(timeout - DateTime.UtcNow).TotalMilliseconds);
-                if (remainingTime > 0)
-                {
-                    await Task.WhenAny(
-                        statusReceived.Task,
-                        Task.Delay(remainingTime, cancellationToken)).ConfigureAwait(false);
-                }
+                await WaitForStatusAsync(PollIntervalMs).ConfigureAwait(false);
             }
 
             return statusReceived.Task.IsCompletedSuccessfully ? statusReceived.Task.Result : null;
+
+            bool Done() => statusReceived.Task.IsCompleted || cancellationToken.IsCancellationRequested;
+
+            Task WaitForStatusAsync(int milliseconds) => Task.WhenAny(
+                statusReceived.Task,
+                Task.Delay(TimeSpan.FromMilliseconds(milliseconds), clock, cancellationToken));
         }
         finally
         {
