@@ -108,6 +108,19 @@ public class ReconnectIdentityEndToEndTests
     }
 
     [Fact]
+    public async Task InitialConnection_ToASilentBoardAsksBothQueriesAndThenTimesOut()
+    {
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial) { RawStatus = [] });
+        using var device = new BoardDevice(transport) { ExpectedSerialNumber = LostBoardSerial };
+        await device.ConnectAsync();
+
+        await Assert.ThrowsAsync<TimeoutException>(() => device.InitializeAsync(TimeSpan.FromSeconds(2)));
+
+        Assert.Contains("*IDN?", transport.Commands);
+        AssertOnlyIdentityQueries(transport.Commands);
+    }
+
+    [Fact]
     public async Task CancelledInitialProbe_LeavesTheConnectionUninitializedAndTheBoardUntouched()
     {
         using var transport = new SwappableBoardTransport(new Board(LostBoardSerial) { RawStatus = [] });
@@ -288,6 +301,113 @@ public class ReconnectIdentityEndToEndTests
         Assert.Null(mismatch.ExpectedIdentity.MacAddress);
     }
 
+    // Firmware 3.10.0 refuses the status request while the board streams or records (issue #1233).
+    // The serial 0x1234567890123456 has only the digits 0-9 in hex, so it also shows that the serial
+    // in the *IDN? reply is read as hex.
+    [Theory]
+    [InlineData(LostBoardSerial, true)]
+    [InlineData(LostBoardSerial, false)]
+    [InlineData(0x1234567890123456UL, true)]
+    public async Task InitialConnection_ToABoardThatRefusesStatusWhileBusy_IsConfirmedByIdnThenStopped(
+        ulong serial, bool sessionOnThisConnection)
+    {
+        using var transport = new SwappableBoardTransport(Board.Busy(serial, sessionOnThisConnection));
+        using var device = new BoardDevice(transport) { ExpectedSerialNumber = serial };
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+
+        var commands = transport.Commands;
+        var trace = string.Join(" | ", commands);
+        var stop = commands.IndexOf("SYSTem:StopStreamData");
+        Assert.True(stop > 0, trace);
+        Assert.Contains("*IDN?", commands.Take(stop));
+        AssertOnlyIdentityQueries(commands.Take(stop));
+
+        // The rest of the description comes once the session is stopped.
+        Assert.Equal(DeviceState.Ready, device.State);
+        Assert.Equal(serial.ToString(), device.Metadata.SerialNumber);
+        Assert.Equal("3.9.1", device.Metadata.FirmwareVersion);
+        Assert.Equal(4, device.Channels.Count);
+    }
+
+    [Theory]
+    [InlineData(OtherBoardSerial, true)]
+    [InlineData(OtherBoardSerial, false)]
+    [InlineData(0UL, false)]
+    public async Task InitialConnection_ToAnotherBusyBoard_IsRefusedAndItsSessionIsLeftAlone(
+        ulong actual, bool sessionOnThisConnection)
+    {
+        using var transport = new SwappableBoardTransport(Board.Busy(actual, sessionOnThisConnection));
+        using var device = new BoardDevice(transport) { ExpectedSerialNumber = LostBoardSerial };
+        await device.ConnectAsync();
+
+        var mismatch = await Assert.ThrowsAsync<DeviceIdentityMismatchException>(() => device.InitializeAsync());
+
+        Assert.Equal(actual == 0 ? null : actual.ToString(), mismatch.ActualIdentity.SerialNumber);
+        AssertOnlyIdentityQueries(transport.Commands);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheSameBoardComingBackBusy_IsConfirmedByIdn_AndReconnected(bool sessionOnThisConnection)
+    {
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial));
+        using var device = new BoardDevice(transport) { ReconnectOptions = Policy(maxAttempts: 1) };
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+
+        var reconnected = WaitFor<ReconnectedEventArgs>(h => device.Reconnected += h);
+        transport.BoardOnPort = Board.Busy(LostBoardSerial, sessionOnThisConnection);
+        transport.SimulateDrop();
+        await reconnected;
+
+        var commands = transport.CommandsSinceDrop;
+        var stop = commands.IndexOf("SYSTem:StopStreamData");
+        Assert.Contains("*IDN?", commands.Take(stop));
+        AssertOnlyIdentityQueries(commands.Take(stop));
+        Assert.Equal(DeviceState.Ready, device.State);
+    }
+
+    [Fact]
+    public async Task AnotherBusyBoardOnThePort_IsRefusedByTheReconnect_AndItsSessionIsLeftAlone()
+    {
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial));
+        using var device = new BoardDevice(transport) { ReconnectOptions = Policy(maxAttempts: 1) };
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+
+        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
+        transport.BoardOnPort = Board.Busy(OtherBoardSerial, sessionOnThisConnection: false);
+        transport.SimulateDrop();
+        var result = await failed;
+
+        var mismatch = Assert.IsType<DeviceIdentityMismatchException>(result.LastError);
+        Assert.Equal(OtherBoardSerial.ToString(), mismatch.ActualIdentity.SerialNumber);
+        AssertOnlyIdentityQueries(transport.CommandsSinceDrop);
+    }
+
+    [Fact]
+    public async Task ObservingABoardThatRefusesToDescribeItself_FailsAtOnceWithTheReason()
+    {
+        using var transport = new SwappableBoardTransport(
+            Board.Busy(LostBoardSerial, sessionOnThisConnection: false));
+        using var device = new BoardDevice(transport) { PreserveActiveStream = true };
+        await device.ConnectAsync();
+
+        var failure = await Assert.ThrowsAsync<ScpiInitializationErrorException>(() => device.InitializeAsync());
+
+        Assert.Contains("streaming or recording", failure.Message);
+        Assert.Equal("SYSTem:ECHO -1", Assert.Single(transport.Commands));
+    }
+
+    private static void AssertOnlyIdentityQueries(IEnumerable<string> commands)
+    {
+        var sent = commands.ToList();
+        Assert.NotEmpty(sent);
+        Assert.All(sent, command => Assert.Contains(command, new[] { "SYSTem:SYSInfoPB?", "*IDN?" }));
+    }
+
     private static async Task<TArgs> WaitFor<TArgs>(Action<EventHandler<TArgs>> subscribe)
         where TArgs : EventArgs
     {
@@ -304,6 +424,16 @@ public class ReconnectIdentityEndToEndTests
     private sealed record Board(ulong SerialNumber, byte[]? MacAddress = null, bool StreamingOnOpen = false)
     {
         public byte[]? RawStatus { get; init; }
+
+        /// <summary>
+        /// A session is live until <c>StopStreamData</c>, and until then the board refuses its
+        /// status and the echo setting with -221, as firmware 3.10.0 does. The refusal is written
+        /// to this connection only when the stream is not on it.
+        /// </summary>
+        public bool RefusesWhileBusy { get; init; }
+
+        public static Board Busy(ulong serial, bool sessionOnThisConnection) =>
+            new(serial, StreamingOnOpen: sessionOnThisConnection) { RefusesWhileBusy = true };
 
         public static byte[] StreamFrame()
         {
@@ -476,6 +606,7 @@ public class ReconnectIdentityEndToEndTests
     {
         private readonly BlockingCollection<byte[]> _toHost = new();
         private volatile bool _streaming = board.StreamingOnOpen;
+        private volatile bool _refusing = board.RefusesWhileBusy;
         private readonly StringBuilder _fromHost = new();
         private byte[]? _partial;
         private int _partialOffset;
@@ -530,11 +661,19 @@ public class ReconnectIdentityEndToEndTests
 
         private byte[]? Answer(string command)
         {
+            if (_refusing && command is ("SYSTem:SYSInfoPB?" or "SYSTem:ECHO -1"))
+            {
+                return _streaming ? null : "**ERROR: -221, \"Settings conflict\"\r\n"u8.ToArray();
+            }
+
             switch (command)
             {
                 case "SYSTem:StopStreamData":
                     _streaming = false;
+                    _refusing = false;
                     return null;
+                case "*IDN?" when board.RefusesWhileBusy:
+                    return Encoding.ASCII.GetBytes($"DAQiFi,Nq1,{board.SerialNumber:X16},01-02\r\n");
                 case "SYSTem:ERRor?":
                     return Encoding.ASCII.GetBytes("0,\"No error\"\r\n");
                 case "SYSTem:SYSInfoPB?":

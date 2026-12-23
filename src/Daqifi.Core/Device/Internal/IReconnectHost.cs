@@ -77,11 +77,12 @@ internal interface IReconnectHost
     /// <summary>
     /// Asks the board on a freshly opened transport which unit it is, without changing anything on
     /// it: no stream stop, no power or format command, no channel or metadata update. Only the
-    /// status request goes out, and the reply is read from that message's own fields, so nothing
-    /// is inherited from an earlier connection. <see cref="DeviceIdentity.Empty"/> when the board
-    /// answered but reported no identity.
+    /// status request goes out, and <c>*IDN?</c> when that is not answered, because firmware 3.10.0
+    /// refuses the status request while the board streams or records (issue #1233). The reply is
+    /// read from its own fields, so nothing is inherited from an earlier connection.
+    /// <see cref="DeviceIdentity.Empty"/> when the board answered but reported no identity.
     /// </summary>
-    /// <exception cref="TimeoutException">The board sent no status in time.</exception>
+    /// <exception cref="TimeoutException">The board answered neither query in time.</exception>
     /// <exception cref="OperationCanceledException">The loop was cancelled.</exception>
     Task<DeviceIdentity> ReadIdentityAsync(CancellationToken cancellationToken);
 

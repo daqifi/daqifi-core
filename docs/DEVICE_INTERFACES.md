@@ -213,8 +213,10 @@ var options = new DeviceConnectionOptions { ExpectedSerialNumber = 9090539562006
 await using var device = await DaqifiDeviceFactory.ConnectFromDeviceInfoAsync(info, options);
 ```
 
-Initialization first reads `SYSTem:SYSInfoPB?` on the very same transport. A missing or
-different serial in a status raises `DeviceIdentityMismatchException`. No valid status
+Initialization first reads `SYSTem:SYSInfoPB?` on the very same transport. If no status
+comes, it asks `*IDN?`, because firmware 3.10.0 refuses the status request while the
+board streams or records. A missing or different serial in the answer raises
+`DeviceIdentityMismatchException`. No answer to either query
 within the channel population timeout raises `TimeoutException`. The normal wait for
 channels has its own timeout after the check. Until a match, initialization leaves any
 running stream, power state and stream format alone. A match still allows normal takeover.
@@ -548,6 +550,11 @@ The observing session is fully usable for status, metadata, and channel inspecti
 the format and destination interface are left as the other session set them, and frames keep going
 wherever they were already going. A session that later wants to stream itself has to take control,
 which necessarily stops the other one — reconnect with the default options for that.
+
+**Firmware 3.10.0.** During a session this firmware can refuse `SYSTem:ECHO -1` and
+`SYSTem:SYSInfoPB?` with `-221`. No query it does answer reports the channel layout, so an observing
+connection then fails: with `ScpiInitializationErrorException`, or with `TimeoutException` on the
+connection that carries the stream, where the firmware does not report the refusal.
 
 **Limits.** This is a courtesy, not arbitration. It stops *this* library from clobbering a stream;
 it cannot stop anything else from doing so, and the firmware does not currently reject or announce

@@ -2946,7 +2946,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <inheritdoc />
     /// <remarks>
     /// <para>
-    /// One query terminates an exchange: <c>SYSTem:ERRor?</c>. Three call sites send it last for
+    /// <c>*IDN?</c> terminates the identity check of <see cref="ReadIdentificationAsync"/>: that is
+    /// all the exchange asks, and a late reply to an earlier one says the same thing.
+    /// </para>
+    /// <para>
+    /// Every other exchange has one query that ends it: <c>SYSTem:ERRor?</c>. Three call sites send it last for
     /// exactly this purpose — the connect-time init (#667 item 2), the SD directory listing
     /// (#396) and the confirming administration commands — but only the init exchange opts into
     /// finishing early on it, via <see cref="EnableTerminatorShortCircuit"/>. The other two are
@@ -2963,11 +2967,18 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </remarks>
     bool ITextExchangeHost.IsExchangeTerminatorReply(string line)
     {
-        return _terminatorShortCircuitEnabled.Value
-               && string.Equals(
-                   _lastExchangeTextCommand,
-                   ScpiMessageProducer.GetSystemError.Data,
-                   StringComparison.Ordinal)
+        if (!_terminatorShortCircuitEnabled.Value)
+        {
+            return false;
+        }
+
+        var lastCommand = _lastExchangeTextCommand;
+        if (string.Equals(lastCommand, ScpiMessageProducer.GetDeviceIdentity.Data, StringComparison.Ordinal))
+        {
+            return IdentificationReply.TryRead(line) != null;
+        }
+
+        return string.Equals(lastCommand, ScpiMessageProducer.GetSystemError.Data, StringComparison.Ordinal)
                && ScpiResponseClassifier.IsSystemErrorReplyLine(line);
     }
 
@@ -3782,7 +3793,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // Issues #1110 and #1196. The board has to identify itself before setup because
         // initialization stops a running stream, sets the power state and the stream format, and
         // rewrites the metadata and channels — none of which belongs on a board that turns out to
-        // be a different one. SYSInfoPB? only reads, in any power state.
+        // be a different one. SYSInfoPB? and *IDN? only read, in any power state.
         //
         // The handler sees status frames only and touches nothing but this wait.
         // InitializeAsync builds its own handler. Cleared only if still ours, so a handler
@@ -3801,6 +3812,15 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             _protocolHandler = probe;
         }
 
+        void ThrowIfOvertaken()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (initializationTicket is { } ticket && !OwnsInitialization(ticket))
+            {
+                throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
+            }
+        }
+
         try
         {
             var clock = _timeProvider;
@@ -3808,11 +3828,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
             while (true)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (initializationTicket is { } ticket && !OwnsInitialization(ticket))
-                {
-                    throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
-                }
+                ThrowIfOvertaken();
 
                 var remaining = timeout - clock.GetElapsedTime(startedAt);
                 if (remaining <= TimeSpan.Zero)
@@ -3830,7 +3846,17 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                     return await reported.Task.ConfigureAwait(false);
                 }
 
-                cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfOvertaken();
+
+                // Firmware 3.10.0 refuses SYSInfoPB? while the board streams or records, and on the
+                // connection that carries the stream it does so in silence. It answers *IDN? in
+                // every state (issue #1233). Asked only now, so an idle board, which has answered
+                // by here, is sent nothing more than before, and only with time left for the reply.
+                if (timeout - clock.GetElapsedTime(startedAt) >= IdentificationResponseTimeout
+                    && await ReadIdentificationAsync(cancellationToken).ConfigureAwait(false) is { } identity)
+                {
+                    return identity;
+                }
             }
 
             if (reported.Task.IsCompleted)
@@ -3839,13 +3865,43 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             }
 
             throw new TimeoutException(
-                $"Device '{Name}' sent no status within {timeout.TotalSeconds:0.###} s, "
+                $"Device '{Name}' did not say which board it is within {timeout.TotalSeconds:0.###} s, "
                 + "so it could not be identified.");
         }
         finally
         {
             Interlocked.CompareExchange(ref _protocolHandler, null, probe);
         }
+    }
+
+    /// <summary>
+    /// The longest <see cref="ReadIdentificationAsync"/> waits for a first line. The reply takes
+    /// milliseconds. A board that streams on this connection keeps lines coming, and one exchange
+    /// then ends after five times this at the latest.
+    /// </summary>
+    private static readonly TimeSpan IdentificationResponseTimeout = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Asks the board <c>*IDN?</c> once. The identity has a serial number and no MAC address.
+    /// </summary>
+    /// <returns>The identity, or <c>null</c> when no readable reply came.</returns>
+    private async Task<DeviceIdentity?> ReadIdentificationAsync(CancellationToken cancellationToken)
+    {
+        IReadOnlyList<string> lines;
+
+        // Ends on the reply. Without this, a board that streams on this connection would hold the
+        // exchange open to its limit, because its frames read as lines that never stop.
+        using (EnableTerminatorShortCircuit())
+        {
+            lines = await ExecuteTextCommandAsync(
+                () => Send(ScpiMessageProducer.GetDeviceIdentity),
+                responseTimeout: IdentificationResponseTimeout,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+
+        return lines.Select(IdentificationReply.TryRead).FirstOrDefault(reply => reply != null) is { } identity
+            ? DeviceIdentity.FromStatus(identity)
+            : null;
     }
 
     /// <inheritdoc />
@@ -4410,8 +4466,19 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             if (refusalLine != null)
             {
                 var trimmedErrorLine = refusalLine.Trim();
+                var message = $"Device returned a SCPI error during initialization: {trimmedErrorLine}";
+
+                // Firmware 3.10.0 refuses SYSTem:ECHO and SYSInfoPB? alike while a session is live
+                // (issue #1233). Nothing it does answer then says which channels the board has, so
+                // there is no point in going on: the wait for the channels would only time out.
+                if (preserveActiveStream && trimmedErrorLine.Contains("-221", StringComparison.Ordinal))
+                {
+                    message += ". The device is streaming or recording, and its firmware does not describe the "
+                        + "device to another connection until that ends, so it cannot be observed.";
+                }
+
                 throw new ScpiInitializationErrorException(
-                    $"Device returned a SCPI error during initialization: {trimmedErrorLine}",
+                    message,
                     initLines,
                     trimmedErrorLine);
             }

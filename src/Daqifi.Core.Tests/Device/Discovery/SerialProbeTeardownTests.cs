@@ -117,9 +117,9 @@ public class SerialProbeTeardownTests
         // thread-pool starvation between polls) can push the loop's next wake-up past the window
         // before the second send's retry mark is reached, so only the first attempt goes out.
         // Observed on CI: expected 2, actual 1. What is always true is that the probe sends at
-        // least once and never exceeds MaxRetries — a port that answers nothing must not be probed
-        // forever.
-        Assert.InRange(stream.WrittenCommands.Count, 1, 2);
+        // least once and never more than its fixed list of three requests — a port that answers
+        // nothing must not be probed forever.
+        Assert.InRange(stream.WrittenCommands.Count, 1, 3);
         Assert.False(stream.FirstReaderThread!.IsAlive);
     }
 
@@ -145,8 +145,8 @@ public class SerialProbeTeardownTests
         // Deliberately a bound, not an exact count. Requests go out on a RetryIntervalMs cadence and
         // the cancellation lands wherever the scheduler puts it, so asserting that the retry did not
         // happen is a race against a 300ms timer — it failed on CI doing exactly that. What is
-        // always true is that the probe never exceeds MaxRetries.
-        Assert.InRange(stream.WrittenCommands.Count, 1, 2);
+        // always true is that the probe never exceeds its fixed list of three requests.
+        Assert.InRange(stream.WrittenCommands.Count, 1, 3);
     }
 
     [Fact]
