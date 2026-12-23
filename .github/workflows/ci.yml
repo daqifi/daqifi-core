@@ -63,14 +63,8 @@ jobs:
 
   # One leg per supported OS. The library branches on the host OS (macOS IOKit HID,
   # Windows PnP/WMI discovery). fail-fast is off so one platform's failure still
-  # leaves the other legs' results readable.
-  #
-  # macOS runs on merge_group and push only, not on pull_request. GitHub caps the org at
-  # 5 concurrent macOS jobs on every plan short of Enterprise, shared with daqifi-app's
-  # macOS jobs. In Nov-Dec 2026 the macOS leg ran in ~3.5 min but waited up to 33 min for
-  # a runner while ubuntu and windows never waited. Every PR still gets the macOS leg
-  # before it lands - the merge_group run is the gate - so dropping it from PR pushes
-  # halves this repo's macOS demand without letting anything untested onto main.
+  # leaves the other legs' results readable. macOS has its own jobs below, because it
+  # needs a second runner pool to fall back to.
   # The `build` job below is the required check and covers whichever legs ran.
   test:
     name: test
@@ -83,10 +77,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
 
-    steps:
+    # The one copy of the steps: the two macOS jobs below reuse this list by its anchor.
+    # Pick a platform with runner.os, not matrix.os, which those jobs do not have.
+    steps: &test-steps
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Setup .NET
@@ -127,7 +123,7 @@ jobs:
     # so it must not become the baseline. Filtering also keeps the baseline a plain
     # three-part version, which PublicApiTrackingTests asserts.
     - name: Check the package validation baseline is the latest published version
-      if: matrix.os == 'ubuntu-latest'
+      if: runner.os == 'Linux'
       shell: bash
       run: |
         baseline=$(dotnet msbuild src/Daqifi.Core/Daqifi.Core.csproj \
@@ -159,7 +155,7 @@ jobs:
     # runs the build targets (and ApiCompat) but skips recompiling Daqifi.Core.
     # The package is thrown away; only the validation result matters.
     - name: Validate packaged API against the last published release
-      if: matrix.os == 'ubuntu-latest'
+      if: runner.os == 'Linux'
       run: dotnet pack src/Daqifi.Core/Daqifi.Core.csproj --no-restore --output "${{ runner.temp }}/api-validation"
 
     # Reports already exist from the test step. Reporting only — no coverage
@@ -205,27 +201,70 @@ jobs:
         path: src/coverage/*.cobertura.xml
         if-no-files-found: warn
 
-  # The matrix legs report as "test (ubuntu-latest)" and friends, so branch
-  # protection and the merge queue would lose the check they require. This job keeps
-  # the old "build" name and passes only when every leg passed, so the required
-  # check keeps reporting and automatically covers any OS added to the matrix later.
+  # macOS runs on merge_group and push only, not on pull_request. GitHub caps the org at
+  # 5 concurrent macOS jobs on every plan short of Enterprise, shared with daqifi-app's
+  # macOS jobs. In Nov-Dec 2026 the macOS leg ran in ~3.5 min but waited up to 33 min for
+  # a runner while ubuntu and windows never waited. Every PR still gets the macOS leg
+  # before it lands - the merge_group run is the gate - so dropping it from PR pushes
+  # halves this repo's macOS demand without letting anything untested onto main.
+  test-macos:
+    name: test (macos-latest)
+    needs: queue-verified
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.queue-verified.outputs.verified != 'true' }}
+    timeout-minutes: 20
+    runs-on: macos-latest
+    steps: *test-steps
+
+  # When GitHub has no arm64 macOS runner free it gives up on the job above after about
+  # 15 minutes ("The job was not acquired by Runner of type hosted"). That ended about a
+  # third of the merge-queue runs in Dec 2026 (#1261). The Intel images are a separate
+  # pool, so run the same steps there, and only then.
+  #
+  # `abandoned` is what needs.<job>.result says for a job that never got a runner. GitHub
+  # does not document the value (the REST API and the UI show the job as cancelled), but
+  # all 48 starved runs of Dec 2026 have it, and a leg that ran and failed, timed out or
+  # was cancelled by hand reads `failure` or `cancelled`. If GitHub ever changes it, this
+  # job is skipped and `build` fails, as it did before the fallback existed.
+  #
+  # always() because the default success() would skip this job whenever it is needed.
+  test-macos-intel:
+    name: test (macos-26-intel)
+    needs: test-macos
+    if: ${{ always() && needs.test-macos.result == 'abandoned' }}
+    timeout-minutes: 20
+    runs-on: macos-26-intel
+    steps: *test-steps
+
+  # The legs report as "test (ubuntu-latest)" and friends, so branch protection and the
+  # merge queue would lose the check they require. This job keeps the old "build" name
+  # and passes only when every leg this event calls for passed, so the required check
+  # keeps reporting and automatically covers any OS added to the matrix later.
   build:
     name: build
-    needs: [queue-verified, test]
+    needs: [queue-verified, test, test-macos, test-macos-intel]
     if: always()
     timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:
-    - name: Check matrix result
+    - name: Check test results
       env:
-        RESULT: ${{ needs.test.result }}
+        EVENT: ${{ github.event_name }}
         VERIFIED: ${{ needs.queue-verified.outputs.verified }}
+        TEST: ${{ needs.test.result }}
+        MACOS: ${{ needs.test-macos.result }}
+        INTEL: ${{ needs.test-macos-intel.result }}
       run: |
-        echo "Matrix result: $RESULT (queue-verified: ${VERIFIED:-n/a})"
-        # The one sanctioned skip: a push whose exact commit the merge queue already
-        # passed. Anything else other than success — a failed leg, a cancelled leg, or a
-        # leg skipped by a bad `if` — must not report green.
-        if [ "$RESULT" = "skipped" ] && [ "$VERIFIED" = "true" ]; then
-          exit 0
-        fi
-        [ "$RESULT" = "success" ]
+        echo "$EVENT: matrix=$TEST macos=$MACOS macos-intel=$INTEL (queue-verified: ${VERIFIED:-n/a})"
+        # The combinations that may report green. Anything else - a failed leg, a cancelled
+        # leg, a leg skipped by a bad `if`, a result this list does not know - must not.
+        case "$EVENT/$VERIFIED/$TEST/$MACOS/$INTEL" in
+          # A push whose exact commit the merge queue already passed: nothing ran.
+          push/true/skipped/skipped/skipped) exit 0 ;;
+          # A pull request has no macOS leg.
+          pull_request//success/skipped/skipped) exit 0 ;;
+          # Every leg passed.
+          merge_group//success/success/skipped | push/false/success/success/skipped | push//success/success/skipped) exit 0 ;;
+          # No arm64 macOS runner was free; the Intel leg ran instead and passed.
+          merge_group//success/abandoned/success | push/false/success/abandoned/success | push//success/abandoned/success) exit 0 ;;
+        esac
+        exit 1
