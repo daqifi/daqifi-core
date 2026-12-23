@@ -33,7 +33,7 @@ public class LiveDataAgentGuardTests
     public async Task CaptureSamples_UnknownDevice_PointsAtConnectDevice()
     {
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().CaptureSamplesAsync("serial:NOPE", 1000, 500, CancellationToken.None));
+            () => NewAgent().CaptureSamplesAsync("serial:NOPE", 1000, 500, exportCsv: false, CancellationToken.None));
         Assert.Contains("connect_device", ex.Message);
     }
 
@@ -50,7 +50,7 @@ public class LiveDataAgentGuardTests
 
         Task Call() => operation == "read"
             ? agent.ReadChannelValuesAsync("serial:NOPE", 2000, CancellationToken.None)
-            : agent.CaptureSamplesAsync("serial:NOPE", 1000, 500, CancellationToken.None);
+            : agent.CaptureSamplesAsync("serial:NOPE", 1000, 500, exportCsv: false, CancellationToken.None);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(Call);
         Assert.DoesNotContain("read-only", ex.Message);

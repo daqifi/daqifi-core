@@ -2000,8 +2000,8 @@ internal sealed class SdCardOperations
     /// </summary>
     /// <remarks>
     /// A device that refuses the file name keeps the name of the last log, and the start then
-    /// empties that file. Seen on firmware 3.9.1, which had reported "No SD card detected". As after
-    /// the start, only the first read can confirm.
+    /// empties that file on firmware before 3.10.0. Seen on 3.9.1, which had reported "No SD card
+    /// detected". As after the start, only the first read can confirm.
     /// </remarks>
     /// <exception cref="SdCardLogStartRefusedException">The device queued an error.</exception>
     /// <exception cref="DeviceCommandFailedException">The first read did not reach "No error", and a second read found no error.</exception>

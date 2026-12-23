@@ -14,6 +14,10 @@
         "maxRows": {
           "type": "integer",
           "default": 500
+        },
+        "exportCsv": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -55,6 +59,75 @@
         },
         "rowLimitReached": {
           "type": "boolean"
+        },
+        "statistics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sampleCount": {
+                "type": "integer"
+              },
+              "nonFiniteSampleCount": {
+                "type": "integer"
+              },
+              "minimum": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "maximum": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "mean": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "standardDeviation": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "column",
+              "unit",
+              "sampleCount",
+              "nonFiniteSampleCount",
+              "minimum",
+              "maximum",
+              "mean",
+              "standardDeviation"
+            ]
+          }
+        },
+        "csvPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "csvError": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "columns": {
           "type": "array",
@@ -107,6 +180,9 @@
         "measuredRateHz",
         "deviceClockRateHz",
         "rowLimitReached",
+        "statistics",
+        "csvPath",
+        "csvError",
         "columns",
         "rows"
       ]
@@ -638,6 +714,75 @@
             "rowLimitReached": {
               "type": "boolean"
             },
+            "statistics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "column": {
+                    "type": "string"
+                  },
+                  "unit": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "sampleCount": {
+                    "type": "integer"
+                  },
+                  "nonFiniteSampleCount": {
+                    "type": "integer"
+                  },
+                  "minimum": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "maximum": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "mean": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "standardDeviation": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "column",
+                  "unit",
+                  "sampleCount",
+                  "nonFiniteSampleCount",
+                  "minimum",
+                  "maximum",
+                  "mean",
+                  "standardDeviation"
+                ]
+              }
+            },
+            "csvPath": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "csvError": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "columns": {
               "type": "array",
               "items": {
@@ -689,6 +834,9 @@
             "measuredRateHz",
             "deviceClockRateHz",
             "rowLimitReached",
+            "statistics",
+            "csvPath",
+            "csvError",
             "columns",
             "rows"
           ]

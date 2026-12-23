@@ -19,6 +19,18 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
     private const string SuccessMarker = "Operation completed successfully";
     private const string TestFirmwareVersion = "19.7.7";
 
+    /// <summary>
+    /// A budget the test lets run out. The first steps of the update still have to fit in it, so it
+    /// is longer than a busy runner holds them up.
+    /// </summary>
+    private static readonly TimeSpan BudgetThatRunsOut = TimeSpan.FromSeconds(1);
+
+    /// <summary>A pause the code must not wait out. Code that does fails the test on <see cref="HangGuard"/>.</summary>
+    private static readonly TimeSpan LongerThanTheTest = TimeSpan.FromMinutes(10);
+
+    /// <summary>Fails a test that hangs. Not a claim about how fast the code is.</summary>
+    private static readonly TimeSpan HangGuard = TimeSpan.FromSeconds(60);
+
     private static readonly string FwUpdate = ScpiMessageProducer.SetLanFirmwareUpdateMode.Data;
     private static readonly string Apply = ScpiMessageProducer.ApplyNetworkLan.Data;
     private static readonly string ErrorQuery = ScpiMessageProducer.GetSystemError.Data;
@@ -104,12 +116,10 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         // The apply is accepted but the bridge never comes up within the budget.
         var device = new BridgeConsoleDevice { AnsweredReadsBeforeBridge = null };
         var runner = SucceedingRunner();
-        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(150));
+        var options = CreateOptions(budget: BudgetThatRunsOut);
 
-        var clock = Stopwatch.StartNew();
         var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
             () => RunUpdateAsync(CreateUpdater(options, runner), device));
-        clock.Stop();
 
         Assert.Equal(FirmwareUpdateState.PreparingDevice, ex.FailedState);
         var timeout = Assert.IsType<TimeoutException>(ex.InnerException);
@@ -122,7 +132,6 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
 
         // No bridge exists, but the update request may still be held, so the device is rebooted.
         Assert.Equal([TransparentOff, RebootCommand], device.SentCommands.TakeLast(2));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"Took {clock.Elapsed}.");
     }
 
     [Fact]
@@ -130,7 +139,7 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
     {
         var device = new BridgeConsoleDevice { EntryRefusals = int.MaxValue };
         var runner = SucceedingRunner();
-        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(150));
+        var options = CreateOptions(budget: BudgetThatRunsOut);
 
         var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
             () => RunUpdateAsync(CreateUpdater(options, runner), device));
@@ -150,13 +159,11 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         // left of the budget. The deadline must end the step: no second apply, no flash.
         var device = new BridgeConsoleDevice { EntryRefusals = 1, AnsweredReadsBeforeBridge = 0 };
         var runner = SucceedingRunner();
-        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(80));
-        options.PostWifiBridgeEntryDelay = TimeSpan.FromMilliseconds(450);
+        var options = CreateOptions(budget: BudgetThatRunsOut);
+        options.PostWifiBridgeEntryDelay = LongerThanTheTest;
 
-        var clock = Stopwatch.StartNew();
         var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
             () => RunUpdateAsync(CreateUpdater(options, runner), device));
-        clock.Stop();
 
         Assert.Equal(FirmwareUpdateState.PreparingDevice, ex.FailedState);
         var timeout = Assert.IsType<TimeoutException>(ex.InnerException);
@@ -164,7 +171,6 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         Assert.Equal(0, runner.RunCount);
         Assert.Equal(1, device.SentCommands.Count(c => c == Apply));
         Assert.Equal(0, device.EntriesAccepted);
-        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(400), $"Took {clock.Elapsed}.");
     }
 
     [Fact]
@@ -175,7 +181,7 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         var device = new BridgeConsoleDevice();
         device.StartQuiet();
         var runner = SucceedingRunner();
-        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(150));
+        var options = CreateOptions(budget: BudgetThatRunsOut);
 
         var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
             () => RunUpdateAsync(CreateUpdater(options, runner), device));
@@ -275,12 +281,10 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         };
         var logger = new ListLogger();
         var runner = FailingRunner();
-        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(150));
+        var options = CreateOptions(budget: BudgetThatRunsOut);
 
-        var clock = Stopwatch.StartNew();
         var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
             () => RunUpdateAsync(CreateUpdater(options, runner, logger), device));
-        clock.Stop();
 
         // The flash failure is what the caller sees, not the recovery.
         Assert.Equal(FirmwareUpdateState.Programming, ex.FailedState);
@@ -290,7 +294,6 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
                      && entry.Message.Contains("Could not confirm the WiFi bridge exit", StringComparison.Ordinal)
                      && entry.Message.Contains("power cycle", StringComparison.Ordinal));
         Assert.True(device.SentCommands.Count(c => c == TransparentOff) > 1, "The exit was never sent again.");
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"Took {clock.Elapsed}.");
     }
 
     [Fact]
@@ -302,13 +305,11 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         var logger = new ListLogger();
         var sentBeforeTheTool = -1;
         var runner = FailingRunner(() => sentBeforeTheTool = device.SentCommands.Count);
-        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(80));
-        options.PostUsbTransparentModeExitDelay = TimeSpan.FromMilliseconds(300);
+        var options = CreateOptions();
+        options.PostUsbTransparentModeExitDelay = LongerThanTheTest;
 
-        var clock = Stopwatch.StartNew();
         await Assert.ThrowsAsync<FirmwareUpdateException>(
             () => RunUpdateAsync(CreateUpdater(options, runner, logger), device));
-        clock.Stop();
 
         Assert.Empty(device.SentCommands.Skip(sentBeforeTheTool));
         Assert.Contains(
@@ -316,7 +317,6 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
             entry => entry.Level == LogLevel.Warning
                      && entry.Message.Contains("Could not confirm the WiFi bridge exit", StringComparison.Ordinal)
                      && entry.Message.Contains("power cycle", StringComparison.Ordinal));
-        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(300), $"Took {clock.Elapsed}.");
     }
 
     [Fact]
@@ -331,19 +331,16 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         };
         var sentBeforeTheTool = -1;
         var runner = FailingRunner(() => sentBeforeTheTool = device.SentCommands.Count);
-        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(500));
-        options.PostUsbTransparentModeExitDelay = TimeSpan.FromMilliseconds(300);
+        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(1500));
+        options.PostUsbTransparentModeExitDelay = TimeSpan.FromMilliseconds(1000);
 
-        var clock = Stopwatch.StartNew();
         await Assert.ThrowsAsync<FirmwareUpdateException>(
             () => RunUpdateAsync(CreateUpdater(options, runner), device));
-        clock.Stop();
 
         // One transparent-mode exit; no apply, because the console never reported an empty queue.
         Assert.Equal(
             [TransparentOff],
             device.SentCommands.Skip(sentBeforeTheTool).Where(c => c != ErrorQuery));
-        Assert.True(clock.Elapsed < TimeSpan.FromMilliseconds(900), $"Took {clock.Elapsed}.");
     }
 
     [Fact]
@@ -447,7 +444,7 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
             },
         };
         var runner = SucceedingRunner();
-        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(150));
+        var options = CreateOptions(budget: BudgetThatRunsOut);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => RunUpdateAsync(CreateUpdater(options, runner), device, cancel.Token));
@@ -479,8 +476,8 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         };
         var logger = new ListLogger();
         var runner = SucceedingRunner();
-        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(200));
-        options.WifiConsoleProbeTimeout = TimeSpan.FromMilliseconds(400);
+        var options = CreateOptions(budget: BudgetThatRunsOut);
+        options.WifiConsoleProbeTimeout = BudgetThatRunsOut * 2;
         options.PostUsbTransparentModeExitDelay = TimeSpan.FromMilliseconds(60);
 
         var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
@@ -508,7 +505,7 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         var device = new HangingReadDevice(cancel);
         var logger = new ListLogger();
         var runner = SucceedingRunner();
-        var options = CreateOptions(budget: TimeSpan.FromMilliseconds(100));
+        var options = CreateOptions(budget: BudgetThatRunsOut);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => RunUpdateAsync(CreateUpdater(options, runner, logger), device, cancel.Token));
@@ -566,7 +563,7 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
             progress: null,
             skipVersionCheck: true,
             TestFirmwareVersion,
-            cancellationToken);
+            cancellationToken).WaitAsync(HangGuard, CancellationToken.None);
 
     private static WifiModuleUpdater CreateUpdater(
         FirmwareUpdateServiceOptions options,

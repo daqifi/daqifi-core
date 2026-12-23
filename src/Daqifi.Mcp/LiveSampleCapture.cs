@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Daqifi.Core.Channel;
+using Daqifi.Core.Export;
 
 namespace Daqifi.Mcp;
 
@@ -231,6 +232,54 @@ internal sealed class LatestValueSink : ILiveSampleSink
 }
 
 /// <summary>
+/// One channel's statistics over a capture, updated sample by sample (Welford's method, which stays
+/// accurate where a running sum of squares would cancel out a small noise on a large offset).
+/// </summary>
+internal sealed class RunningStatistics
+{
+    private long _sampleCount;
+    private long _finiteCount;
+    private double _minimum = double.PositiveInfinity;
+    private double _maximum = double.NegativeInfinity;
+    private double _mean;
+    private double _squaredDeviations;
+
+    internal void Add(double value)
+    {
+        _sampleCount++;
+
+        // One NaN would make every figure NaN, which JSON cannot carry either: counted, not used.
+        if (!double.IsFinite(value))
+        {
+            return;
+        }
+
+        _finiteCount++;
+        _minimum = Math.Min(_minimum, value);
+        _maximum = Math.Max(_maximum, value);
+        var delta = value - _mean;
+        _mean += delta / _finiteCount;
+        _squaredDeviations += delta * (value - _mean);
+    }
+
+    internal ChannelStatistics ToResult(ChannelKey channel)
+    {
+        var analog = channel.Type != ChannelType.Digital;
+        var hasValues = _finiteCount > 0;
+
+        return new ChannelStatistics(
+            channel.Label,
+            analog ? SampleValueUnits.Volts : null,
+            _sampleCount,
+            _sampleCount - _finiteCount,
+            hasValues ? _minimum : null,
+            hasValues ? _maximum : null,
+            hasValues ? _mean : null,
+            analog && _finiteCount > 1 ? Math.Sqrt(_squaredDeviations / (_finiteCount - 1)) : null);
+    }
+}
+
+/// <summary>
 /// Groups samples into timestamp-aligned rows — what <c>capture_samples</c> returns. One row is one
 /// device sample tick with a column per channel, the same shape as the SD-card CSV export.
 /// </summary>
@@ -246,6 +295,7 @@ internal sealed class SampleRowSink : ILiveSampleSink
     private readonly Dictionary<ChannelKey, int> _columnIndex;
     private readonly int _maxRows;
     private readonly List<CaptureRow> _rows;
+    private readonly RunningStatistics[] _statistics;
 
     private double?[]? _open;
     private DateTime _openTimestamp;
@@ -262,6 +312,7 @@ internal sealed class SampleRowSink : ILiveSampleSink
 
         _maxRows = maxRows;
         _rows = new List<CaptureRow>(Math.Min(maxRows, 1024));
+        _statistics = columns.Select(_ => new RunningStatistics()).ToArray();
     }
 
     public long UnexpectedSampleCount { get; private set; }
@@ -284,6 +335,13 @@ internal sealed class SampleRowSink : ILiveSampleSink
     /// <summary>Samples that landed in a row. Lower than the capture's sample count when channels were unexpected.</summary>
     internal long SampleCount { get; private set; }
 
+    /// <summary>
+    /// Statistics per column over every sample this sink was given, including the one that found
+    /// the row budget full and so is in no row.
+    /// </summary>
+    internal IReadOnlyList<ChannelStatistics> Statistics() =>
+        _columns.Select((column, i) => _statistics[i].ToResult(column)).ToList();
+
     public bool Add(LiveSample sample)
     {
         if (IsComplete)
@@ -297,6 +355,9 @@ internal sealed class SampleRowSink : ILiveSampleSink
             UnexpectedSampleCount++;
             return true;
         }
+
+        var value = sample.Sample.Value;
+        _statistics[index].Add(value);
 
         var timestamp = sample.Sample.Timestamp;
         if (_open is null)
@@ -314,7 +375,7 @@ internal sealed class SampleRowSink : ILiveSampleSink
             OpenRow(timestamp, sample.Sample.DeviceTimestamp);
         }
 
-        _open![index] = sample.Sample.Value;
+        _open![index] = value;
         SampleCount++;
         return true;
     }
@@ -346,7 +407,17 @@ internal sealed class SampleRowSink : ILiveSampleSink
     /// </param>
     private void CloseRow(bool duringCapture)
     {
-        _rows.Add(new CaptureRow(_openTimestamp, _openDeviceTimestamp, _open!));
+        // JSON has no NaN or infinity: one left here would fail the whole result. Cleared only now,
+        // because until the row closes a value is also what says the channel has reported.
+        for (var i = 0; i < _open!.Length; i++)
+        {
+            if (_open[i] is { } value && !double.IsFinite(value))
+            {
+                _open[i] = null;
+            }
+        }
+
+        _rows.Add(new CaptureRow(_openTimestamp, _openDeviceTimestamp, _open));
         _open = null;
 
         if (duringCapture && IsComplete)

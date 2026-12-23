@@ -75,8 +75,7 @@ public class ConsoleKeepAliveTests
         keepAlive.Start(Interval);
         await host.LoopHasLooked;
 
-        await FakeClockPump.ForAsync(host.Clock, Interval * 10, TimeSpan.FromSeconds(5));
-        await WaitUntil.ThatAsync(() => host.AllowedChecks >= 5, "the loop to look at least once per interval");
+        await AdvanceUntilAsync(host, () => host.AllowedChecks >= 5, "the loop to look once per interval");
 
         Assert.Empty(host.Queries);
         Assert.Equal(0, host.ExclusiveRequests);
@@ -95,14 +94,11 @@ public class ConsoleKeepAliveTests
         keepAlive.Start(Interval);
         await host.LoopHasLooked;
 
-        for (var step = 0; step < 40; step++)
-        {
-            host.Clock.Advance(TimeSpan.FromSeconds(15));
-            host.Frames++;
-            await Task.Delay(1);
-        }
-
-        await WaitUntil.ThatAsync(() => host.FrameChecks >= 5, "the loop to look at the frames at least once per interval");
+        await AdvanceUntilAsync(
+            host,
+            () => host.FrameChecks >= 5,
+            "the loop to look at the frames once per interval",
+            afterEachStep: () => host.Frames++);
 
         Assert.Empty(host.Queries);
 
@@ -118,8 +114,7 @@ public class ConsoleKeepAliveTests
 
         keepAlive.Start(Interval);
         await host.LoopHasLooked;
-        await FakeClockPump.ForAsync(host.Clock, Interval + Slice, Slice);
-        await WaitUntil.ThatAsync(() => host.ExclusiveRequests == 1, "the keep-alive to ask for the lock");
+        await AdvanceUntilAsync(host, () => host.ExclusiveRequests == 1, "the keep-alive to ask for the lock");
 
         Assert.Empty(host.Queries);
 
@@ -139,8 +134,7 @@ public class ConsoleKeepAliveTests
 
         keepAlive.Start(Interval);
         await host.LoopHasLooked;
-        await FakeClockPump.ForAsync(host.Clock, Interval + Slice, Slice);
-        await WaitUntil.ThatAsync(() => host.ExclusiveRequests == 1, "the keep-alive to ask for the lock");
+        await AdvanceUntilAsync(host, () => host.ExclusiveRequests == 1, "the keep-alive to ask for the lock");
 
         host.Allowed = false;
         host.Lock.Release();
@@ -160,8 +154,7 @@ public class ConsoleKeepAliveTests
 
         keepAlive.Start(Interval);
         await host.LoopHasLooked;
-        await FakeClockPump.ForAsync(host.Clock, Interval + Slice, Slice);
-        await WaitUntil.ThatAsync(() => host.ExclusiveRequests == 1, "the keep-alive to ask for the lock");
+        await AdvanceUntilAsync(host, () => host.ExclusiveRequests == 1, "the keep-alive to ask for the lock");
 
         host.Clock.Advance(Slice);
         host.NoteSend();
@@ -219,8 +212,7 @@ public class ConsoleKeepAliveTests
 
         keepAlive.Start(Interval);
         await host.LoopHasLooked;
-        await FakeClockPump.ForAsync(host.Clock, Interval + Slice, Slice);
-        await WaitUntil.ThatAsync(() => host.ExclusiveRequests == 1, "the keep-alive to ask for the lock");
+        await AdvanceUntilAsync(host, () => host.ExclusiveRequests == 1, "the keep-alive to ask for the lock");
 
         keepAlive.Stop();
         await keepAlive.Loop.WaitAsync(FakeClockPump.DefaultRealTimeBound);
@@ -460,8 +452,7 @@ public class ConsoleKeepAliveTests
 
         keepAlive.Start(Interval);
         await host.LoopHasLooked;
-        await FakeClockPump.ForAsync(host.Clock, Interval + Slice, Slice);
-        await WaitUntil.ThatAsync(() => host.ExclusiveRequests == 1, "the keep-alive to ask for the lock");
+        await AdvanceUntilAsync(host, () => host.ExclusiveRequests == 1, "the keep-alive to ask for the lock");
 
         Interlocked.Increment(ref host.Frames);
         host.Lock.Release();
@@ -536,6 +527,25 @@ public class ConsoleKeepAliveTests
 
         await running.WaitAsync(FakeClockPump.DefaultRealTimeBound);
         Assert.False(keepAlive.IsRunning);
+    }
+
+    /// <summary>
+    /// Steps the clock until the loop has done what <paramref name="condition"/> looks for. The loop
+    /// runs on the thread pool and sets each timer from the time it reads then, so one that fell
+    /// behind waits for a time that a clock advanced by a fixed amount never reaches.
+    /// </summary>
+    private static async Task AdvanceUntilAsync(
+        FakeHost host, Func<bool> condition, string because, Action? afterEachStep = null)
+    {
+        var reached = WaitUntil.ThatAsync(condition, because);
+        while (!reached.IsCompleted)
+        {
+            host.Clock.Advance(Slice);
+            afterEachStep?.Invoke();
+            await Task.Delay(1);
+        }
+
+        await reached;
     }
 
     private static void AssertSpacedByAtLeast(TimeSpan interval, TimeSpan[] times)
