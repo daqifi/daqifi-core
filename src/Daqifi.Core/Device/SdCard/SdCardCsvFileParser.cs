@@ -14,29 +14,32 @@ namespace Daqifi.Core.Device.SdCard;
 /// <para>
 /// The firmware CSV format consists of:
 /// <list type="bullet">
-///   <item><description>Up to three <c>#</c>-prefixed comment lines containing device metadata
-///   (device name, serial number, and timestamp tick rate).</description></item>
+///   <item><description><c>#</c>-prefixed comment lines containing device metadata: device name,
+///   serial number, timestamp tick rate and, from firmware 3.10.0, the unit of the analog values
+///   (<c># Units: V</c>, <c>mV</c> or <c>raw</c>).</description></item>
 ///   <item><description>A column header row: <c>ain0_ts,ain0_val,ain1_ts,ain1_val,...,dio_ts,dio_val</c></description></item>
 ///   <item><description>Data rows with interleaved per-channel timestamp/value pairs.</description></item>
 /// </list>
 /// </para>
 /// <para>
-/// An analog value is not always a raw ADC count. Firmware writes volts with a decimal point,
-/// and writes raw ADC counts and millivolts as whole numbers. The parser therefore reads the
-/// volts case from the file itself and leaves those values alone, and takes
+/// An analog value is not always a raw ADC count. The <c># Units:</c> line says which unit the
+/// values are in, and it decides (issue #1251). A log from older firmware has no such line. There,
+/// firmware writes volts with a decimal point, and writes raw ADC counts and millivolts as whole
+/// numbers, so the parser reads the volts case from the form of the numbers and takes
 /// <see cref="SdCardParseOptions.IntegerValueUnits"/> for the whole-number case. Every sample
 /// reports the unit that was applied in
 /// <see cref="SdCardLogEntry.SourceAnalogValueUnit"/>. See
 /// <see cref="SdCardAnalogValueUnitRule"/> for the rule and why it is read from the file.
 /// </para>
 /// <para>
-/// A row that mixes the two forms states no single unit, so enumerating
+/// A unit name this version does not know fails the parse. In a log that states no unit, a row
+/// that mixes the two forms states no single unit either, so enumerating
 /// <see cref="SdCardLogSession.Samples"/> throws
 /// <see cref="System.IO.InvalidDataException"/> at that row instead of guessing.
 /// </para>
 /// <para>
-/// A non-finite reading — firmware's <c>printf("%f")</c> writes <c>nan</c>, <c>inf</c> or
-/// <c>-inf</c> for one — is reported as the NaN or infinity it is, rather than dropped or
+/// A non-finite reading — firmware 3.8.0 and older write <c>nan</c>, <c>inf</c> or
+/// <c>-inf</c> for one with <c>printf("%f")</c> — is reported as the NaN or infinity it is, rather than dropped or
 /// turned into a zero, and it states no unit, so it neither decides a row's unit nor refuses
 /// the row. A data row the parser cannot read at all is skipped so the rest of the file still
 /// imports, and counted in <see cref="SdCardParseProgress.RowsSkipped"/> so that the loss is
@@ -76,7 +79,7 @@ internal sealed class SdCardCsvFileParser
     /// </exception>
     /// <exception cref="InvalidDataException">
     /// An analog column header states no channel number, so the column cannot be matched to a
-    /// channel's calibration.
+    /// channel's calibration, or the <c># Units:</c> line names an unknown unit.
     /// </exception>
     /// <remarks>
     /// The session reads <paramref name="fileStream"/> lazily: keep the stream open and do not
@@ -116,7 +119,7 @@ internal sealed class SdCardCsvFileParser
     /// </exception>
     /// <exception cref="InvalidDataException">
     /// An analog column header states no channel number, so the column cannot be matched to a
-    /// channel's calibration.
+    /// channel's calibration, or the <c># Units:</c> line names an unknown unit.
     /// </exception>
     /// <remarks>
     /// The returned session opens its own read of the file each time
@@ -213,6 +216,7 @@ internal sealed class SdCardCsvFileParser
             // be enumerated more than once must not shift its timestamps between reads when the
             // file name carries no date.
             fileCreatedDate ?? DateTime.UtcNow,
+            header.StatedUnit,
             options.IntegerValueUnits,
             options.Progress,
             ct);
@@ -222,7 +226,8 @@ internal sealed class SdCardCsvFileParser
             TimestampFrequencyHz = timestampFrequency,
             TimestampFrequencySource = timestampSource,
             AnalogChannelNumbers = channelNumbers,
-            RawAdcCodesScaled = rawAdcCodesScaled
+            RawAdcCodesScaled = rawAdcCodesScaled,
+            FirstAnalogValueUnit = header.StatedUnit
         };
     }
 
@@ -249,11 +254,13 @@ internal sealed class SdCardCsvFileParser
     /// <param name="DataStartIndex">Index of the first data row among the non-blank lines, or -1 when the file has no data rows.</param>
     /// <param name="Config">Device metadata stated by the file itself.</param>
     /// <param name="Layout">The column layout stated by the column-header row.</param>
+    /// <param name="StatedUnit">The unit the <c># Units:</c> line states, or <c>null</c> when there is no such line or no data row.</param>
     private sealed record CsvHeader(
         bool SawAnyLine,
         int DataStartIndex,
         SdCardDeviceConfiguration Config,
-        CsvColumnLayout Layout);
+        CsvColumnLayout Layout,
+        SdCardAnalogValueUnit? StatedUnit);
 
     /// <summary>
     /// Reads the header region — comment metadata and the column header — and locates the
@@ -265,6 +272,7 @@ internal sealed class SdCardCsvFileParser
     {
         string? deviceName = null;
         string? serialNumber = null;
+        string? unitName = null;
 
         // File-stated frequency only. The device override and the caller's fallback are
         // applied afterwards, in that order, so that a connected device's real clock beats a
@@ -290,6 +298,7 @@ internal sealed class SdCardCsvFileParser
                 // # Device: Nyquist 1
                 // # Serial Number: 7E2815916200E898
                 // # Timestamp Tick Rate: 50000000 Hz
+                // # Units: V
                 var content = line[1..].Trim();
                 if (content.StartsWith("Device:", StringComparison.OrdinalIgnoreCase))
                 {
@@ -314,6 +323,10 @@ internal sealed class SdCardCsvFileParser
                     {
                         timestampFreq = rate;
                     }
+                }
+                else if (content.StartsWith("Units:", StringComparison.OrdinalIgnoreCase))
+                {
+                    unitName = content["Units:".Length..].Trim();
                 }
 
                 index++;
@@ -389,11 +402,18 @@ internal sealed class SdCardCsvFileParser
             CalibrationValues = null
         };
 
+        // Read only when there is a reading to apply it to, so a log cut off inside its header stays
+        // a log with no samples rather than one with an unknown unit.
+        SdCardAnalogValueUnit? statedUnit = dataStartIndex >= 0 && unitName != null
+            ? SdCardAnalogValueUnitRule.FromStatedName(unitName)
+            : null;
+
         return new CsvHeader(
             sawAnyLine,
             dataStartIndex,
             config,
-            new CsvColumnLayout(analogChannelCount, hasDigitalPair, analogChannelIndices));
+            new CsvColumnLayout(analogChannelCount, hasDigitalPair, analogChannelIndices),
+            statedUnit);
     }
 
     /// <summary>
@@ -473,6 +493,7 @@ internal sealed class SdCardCsvFileParser
         SdCardDeviceConfiguration config,
         CsvColumnLayout columnLayout,
         DateTime baseTime,
+        SdCardAnalogValueUnit? statedUnit,
         SdCardIntegerValueUnits? integerValueUnits,
         IProgress<SdCardParseProgress>? progress,
         [EnumeratorCancellation] CancellationToken ct = default)
@@ -551,12 +572,13 @@ internal sealed class SdCardCsvFileParser
 
             var (rowTimestamp, rawAnalogValues, digitalData, hasDigitalData, perChannelTimestamps, finiteValueCount, decimalFormCount) = parsed.Value;
 
-            // Read the row's unit from the file, then convert for that unit. A value the device
+            // Read the row's unit from the file, then convert for that unit. The unit the header
+            // states wins; without one, the form the numbers are written in decides. A value the device
             // already calibrated — volts or millivolts — must not go through the ADC-code
             // conversion as well (closes #848). Only the values that state a unit are counted:
             // a non-finite reading states none, so it cannot make a volts row look mixed
             // (closes #883).
-            var valueUnit = SdCardAnalogValueUnitRule.ResolveRowUnit(
+            var valueUnit = statedUnit ?? SdCardAnalogValueUnitRule.ResolveRowUnit(
                 finiteValueCount,
                 decimalFormCount,
                 integerValueUnits,
@@ -650,7 +672,7 @@ internal sealed class SdCardCsvFileParser
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Firmware writes a non-finite reading with <c>printf("%f")</c>, which produces C's
+    /// Firmware 3.8.0 and older write a non-finite reading with <c>printf("%f")</c>, which produces C's
     /// <c>nan</c>, <c>inf</c> and <c>-inf</c>. <see cref="double.TryParse(string?, NumberStyles, IFormatProvider?, out double)"/>
     /// takes <c>nan</c> and <c>Infinity</c> but not <c>inf</c>, so a row holding one used to
     /// fail the parse and be dropped whole — the reading, the other channels' readings on that

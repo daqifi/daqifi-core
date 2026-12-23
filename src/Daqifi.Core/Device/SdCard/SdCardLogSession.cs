@@ -137,7 +137,8 @@ public sealed class SdCardLogSession
 
     /// <summary>
     /// Gets the unit the file holds its first analog reading in, or <c>null</c> when the parse
-    /// does not know it before the samples are read. Only the JSON parser sets it.
+    /// does not know it before the samples are read. The JSON parser sets it, and the CSV parser does when
+    /// the log's header states the unit.
     /// </summary>
     internal SdCardAnalogValueUnit? FirstAnalogValueUnit { get; init; }
 
