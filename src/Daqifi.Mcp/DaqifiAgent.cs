@@ -1157,7 +1157,7 @@ public sealed class DaqifiAgent
         if (match is not null)
         {
             // Deleting it alone would only take the checksums from a recording that stays.
-            if (listingIsAuthoritative && SdCardManifest.PairByName(files).TryGetValue(match, out var recording))
+            if (listingIsAuthoritative && SdCardManifest.FindRecordingOf(match, files)?.RelativePath is { } recording)
             {
                 throw new InvalidOperationException(
                     $"'{match}' has the name of the manifest of '{recording}', so it is not deleted on its own. "

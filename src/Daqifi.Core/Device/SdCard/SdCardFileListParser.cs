@@ -74,6 +74,9 @@ internal static class SdCardFileListParser
                 path = path.Substring(0, tokenEnd);
             }
 
+            // A log directory set with a trailing slash is listed as "Lab//exp.csv".
+            var listedPath = string.Join('/', path.Split('/', StringSplitOptions.RemoveEmptyEntries));
+
             // The firmware lists every file as "<log directory>/<path in it>". The device opens
             // a file as "<log directory>/<operand>", so the operand that reaches a file is the
             // part after the log directory: "P001/rel21a.bin" for a file in a bucket folder
@@ -103,7 +106,11 @@ internal static class SdCardFileListParser
             }
 
             var createdDate = TryParseDateFromLogFileName(fileName);
-            files.Add(new SdCardFileInfo(fileName, createdDate, sizeInBytes) { RelativePath = relativePath });
+            files.Add(new SdCardFileInfo(fileName, createdDate, sizeInBytes) 
+            {
+                RelativePath = relativePath,
+                ListedPath = listedPath,
+            });
         }
 
         return files;

@@ -549,6 +549,27 @@ public class SdCardFileNameResolutionTests
     }
 
     [Theory]
+    [InlineData(false, "Lab/exp.csv.mfst", "Lab/run1/exp.csv.mfst", "Lab/exp.csv")]
+    [InlineData(false, "Lab/run1/exp.csv.mfst", "Lab/exp.csv.mfst", "Lab/exp.csv")]
+    [InlineData(true, "Lab/exp.csv.mfst", "Lab/run1/exp.csv")]
+    public async Task ManifestInAnotherLogDirectory_IsPairedByItsFullPath(bool deletable, params string[] listed)
+    {
+        // Outside DAQiFi the relative path is the file name alone, so two files can share it.
+        SdCardFileInfo[] files = [.. listed.Select(p => new SdCardFileInfo(p[(p.LastIndexOf('/') + 1)..]) { ListedPath = p })];
+        var resolve = DaqifiAgent.ResolveFileNameAsync(
+            new FakeSdCard { Fresh = files }, "exp.csv.mfst", listingIsAuthoritative: true, CancellationToken.None);
+
+        if (deletable)
+        {
+            Assert.Equal("exp.csv.mfst", await resolve);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => resolve);
+        }
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ManifestWhoseRecordingIsGone_ResolvesLikeAnyListedFile(bool listingIsAuthoritative)

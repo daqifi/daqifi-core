@@ -24,8 +24,9 @@ namespace Daqifi.Core.Device.SdCard;
 /// </para>
 /// <para>
 /// A name pairs a manifest only for display. What a file is about, and so whether it may be
-/// deleted, is decided by its contents (<see cref="IsSpent"/>). Names are compared without case,
-/// as the card's FAT filesystem does.
+/// deleted, is decided by its contents (<see cref="IsSpent"/>). Both go by the path from the card's
+/// root (<see cref="SdCardFileInfo.ListedPath"/>), as the records do, because the log directory need
+/// not be <c>DAQiFi</c>. Names are compared without case, as the card's FAT filesystem does.
 /// </para>
 /// </remarks>
 internal static partial class SdCardManifest
@@ -49,7 +50,20 @@ internal static partial class SdCardManifest
     internal static IReadOnlyList<SdCardFileInfo> WithoutPairedManifests(IReadOnlyList<SdCardFileInfo> files)
     {
         var pairs = PairByName(files);
-        return pairs.Count == 0 ? files : files.Where(f => !pairs.ContainsKey(f.RelativePath)).ToArray();
+        return pairs.Count == 0 ? files : files.Where(f => !pairs.ContainsKey(f.ListedPath)).ToArray();
+    }
+
+    /// <summary>
+    /// The listed file that the manifest called <paramref name="relativePath"/> pairs with by name, or
+    /// <c>null</c>. Where several manifests share that path, one that has a file is enough.
+    /// </summary>
+    internal static SdCardFileInfo? FindRecordingOf(string relativePath, IReadOnlyList<SdCardFileInfo> files)
+    {
+        var pairs = PairByName(files);
+        return files
+            .Where(f => string.Equals(f.RelativePath, relativePath, StringComparison.OrdinalIgnoreCase))
+            .Select(f => pairs.GetValueOrDefault(f.ListedPath))
+            .FirstOrDefault(f => f != null);
     }
 
     /// <summary>
@@ -58,17 +72,17 @@ internal static partial class SdCardManifest
     /// <c>exp-1.csv</c> beside its own <c>exp-1.csv.mfst</c> is a recording and no part of
     /// <c>exp.csv</c>.
     /// </summary>
-    internal static IReadOnlyDictionary<string, string> PairByName(IReadOnlyList<SdCardFileInfo> files)
+    private static Dictionary<string, SdCardFileInfo> PairByName(IReadOnlyList<SdCardFileInfo> files)
     {
-        var pairs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var manifests = files.Select(f => f.RelativePath).Where(IsManifestName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var pairs = new Dictionary<string, SdCardFileInfo>(StringComparer.OrdinalIgnoreCase);
+        var manifests = files.Select(f => f.ListedPath).Where(IsManifestName).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (manifests.Count > 0)
         {
             foreach (var file in files)
             {
-                if (PossiblePaths(file.RelativePath).FirstOrDefault(manifests.Contains) is { } manifest)
+                if (PossiblePaths(file.ListedPath).FirstOrDefault(manifests.Contains) is { } manifest)
                 {
-                    pairs.TryAdd(manifest, file.RelativePath);
+                    pairs.TryAdd(manifest, file);
                 }
             }
         }
@@ -95,10 +109,30 @@ internal static partial class SdCardManifest
     }
 
     /// <summary>
-    /// Whether <paramref name="contents"/> are a valid manifest that describes
-    /// <paramref name="deletedPath"/> and no file that is still in <paramref name="files"/>.
+    /// The one listed manifest the device opens for <paramref name="relativePath"/>, or <c>null</c>.
+    /// Two entries can share that path when the log directory is not <c>DAQiFi</c>, because it is then
+    /// the file name alone; which of them the device opens is not known.
     /// </summary>
-    internal static bool IsSpent(string contents, string deletedPath, IReadOnlyList<SdCardFileInfo> files)
+    internal static SdCardFileInfo? FindOnly(string relativePath, IReadOnlyList<SdCardFileInfo> files)
+    {
+        var named = files
+            .Where(f => string.Equals(f.RelativePath, relativePath, StringComparison.OrdinalIgnoreCase))
+            .Take(2)
+            .ToArray();
+        return named.Length == 1 ? named[0] : null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="contents"/>, read from <paramref name="manifest"/>, are a valid
+    /// manifest that describes <paramref name="deletedPath"/> and no file that is still in
+    /// <paramref name="files"/>.
+    /// </summary>
+    /// <param name="contents">What the device sent for the manifest's relative path.</param>
+    /// <param name="manifest">The manifest, from <see cref="FindOnly"/>.</param>
+    /// <param name="deletedPath">The path the delete named, relative to the log directory.</param>
+    /// <param name="files">The listing read after the delete.</param>
+    internal static bool IsSpent(
+        string contents, SdCardFileInfo manifest, string deletedPath, IReadOnlyList<SdCardFileInfo> files)
     {
         // The firmware ends every line, so text after the last line end is not its own.
         var lines = contents.Split('\n');
@@ -119,7 +153,11 @@ internal static partial class SdCardManifest
             parts.Add(record.Groups[1].Value);
         }
 
-        return parts.Contains(deletedPath) && !files.Any(f => parts.Contains(f.RelativePath));
+        // The device opened the manifest by its relative path, so what the listing has ahead of that
+        // is the log directory, and the delete named a path in the same one.
+        var logDirectory = manifest.ListedPath[..^manifest.RelativePath.Length];
+
+        return parts.Contains(logDirectory + deletedPath) && !files.Any(f => parts.Contains(f.ListedPath));
     }
 
     private static string WithoutBucketFolder(string path) => BucketFolderRegex().Replace(path, "$1$2");
@@ -132,6 +170,6 @@ internal static partial class SdCardManifest
     private static partial Regex PartNumberRegex();
 
     /// <summary>A manifest line. The path starts with the log directory, as in a listing.</summary>
-    [GeneratedRegex(@"\ADAQiFi/([^,]+),[0-9]+,0x[0-9A-F]{8}(,PARTIAL)?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A([^,]+),[0-9]+,0x[0-9A-F]{8}(,PARTIAL)?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RecordRegex();
 }

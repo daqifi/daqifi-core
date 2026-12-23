@@ -163,6 +163,91 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.Equal("exp.csv.mfst", Assert.Single(card.Ops.SdCardFiles).RelativePath);
     }
 
+    [Theory]
+    [InlineData("Lab", "Lab")]
+    [InlineData("Lab", "LAB")]
+    [InlineData("Lab/", "Lab")]
+    [InlineData("Lab/run1", "Lab/run1")]
+    [InlineData("P001", "P001")]
+    [InlineData("DAQiFi", "daqifi")]
+    public async Task DeleteSdCardFileAsync_AnyLogDirectory_DeletesTheManifestThatNamesTheRecordingInIt(string directory, string recorded)
+    {
+        var card = new FakeCard("exp.csv", "exp.csv.mfst") { Directory = directory };
+        card.Contents["exp.csv.mfst"] = Record("exp.csv", recorded);
+        Assert.Equal("exp.csv", Assert.Single(await card.Ops.GetSdCardFilesAsync()).RelativePath);
+
+        await card.Ops.DeleteSdCardFileAsync("exp.csv");
+
+        Assert.Empty(card.Files);
+    }
+
+    [Theory]
+    [InlineData("Lab", "DAQiFi")]
+    [InlineData("DAQiFi", "Lab")]
+    [InlineData("Lab/run1", "Lab")]
+    [InlineData("Lab/run1", "run1")]
+    [InlineData("Lab", "Lab/run1")]
+    [InlineData("Lab", "Lab/P001")]
+    public async Task DeleteSdCardFileAsync_ManifestOfAFileInAnotherDirectory_IsKept(string directory, string recorded)
+    {
+        var card = new FakeCard("exp.csv", "exp.csv.mfst") { Directory = directory };
+        card.Contents["exp.csv.mfst"] = Record("exp.csv", recorded);
+
+        await card.Ops.DeleteSdCardFileAsync("exp.csv");
+
+        Assert.Equal(new[] { "exp.csv.mfst" }, card.Files);
+    }
+
+    [Theory]
+    [InlineData("Lab")]
+    [InlineData("Lab/run1")]
+    public async Task DeleteSdCardFileAsync_SplitRecordingInAnotherLogDirectory_KeepsTheManifestUntilTheLastPartGoes(string directory)
+    {
+        var card = new FakeCard("exp.csv", "P001/exp-1.csv", "exp.csv.mfst") { Directory = directory };
+        card.Contents["exp.csv.mfst"] = Record("exp.csv", directory) + Record("P001/exp-1.csv", directory);
+
+        await card.Ops.DeleteSdCardFileAsync("exp.csv");
+        Assert.Equal(new[] { "P001/exp-1.csv", "exp.csv.mfst" }, card.Files);
+        Assert.Equal("exp-1.csv", Assert.Single(card.Ops.SdCardFiles).FileName);
+
+        await card.Ops.DeleteSdCardFileAsync("P001/exp-1.csv");
+        Assert.Empty(card.Files);
+    }
+
+    [Fact]
+    public async Task DeleteSdCardFileAsync_LogDirectoryNamedLikeABucket_KeepsAManifestWhosePartsAreStillThere()
+    {
+        // The firmware takes its directory off the name, so this deletes P001/exp.csv and not
+        // P001/P001/exp.csv, and Core cannot tell.
+        var card = new FakeCard("exp.csv", "P001/exp.csv", "exp.csv.mfst") { Directory = "P001" };
+        card.Contents["exp.csv.mfst"] = Record("P001/exp.csv", "P001");
+
+        await card.Ops.DeleteSdCardFileAsync("P001/exp.csv");
+
+        Assert.Equal(new[] { "P001/exp.csv", "exp.csv.mfst" }, card.Files);
+    }
+
+    [Fact]
+    public async Task DeleteSdCardFileAsync_TwoManifestsWithTheNameInAnotherLogDirectory_KeepsBoth()
+    {
+        // Below a directory other than DAQiFi a listing does not say where the log directory ends.
+        var card = new FakeCard("exp.csv", "exp.csv.mfst", "run1/exp.csv.mfst") { Directory = "Lab" };
+
+        await card.Ops.DeleteSdCardFileAsync("exp.csv");
+
+        Assert.Equal(new[] { "exp.csv.mfst", "run1/exp.csv.mfst" }, card.Files);
+    }
+
+    [Fact]
+    public async Task GetSdCardFilesAsync_AnotherLogDirectory_PairsWithinOneFolderOnly()
+    {
+        var card = new FakeCard("exp.csv.mfst", "run1/exp.csv") { Directory = "Lab" };
+
+        var files = await card.Ops.GetSdCardFilesAsync();
+
+        Assert.Equal(new[] { "exp.csv.mfst", "exp.csv" }, files.Select(f => f.RelativePath));
+    }
+
     [Fact]
     public async Task DeleteSdCardFileAsync_FileFarTooLargeForAManifest_IsKeptWithoutBeingRead()
     {
@@ -318,7 +403,9 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     /// <summary>One line of a manifest, as firmware 3.10.0 writes it.</summary>
-    private static string Record(string relativePath) => $"DAQiFi/{relativePath},15001,0x2E393DE0\n";
+    private static string Record(string relativePath, string directory) => $"{directory}/{relativePath},15001,0x2E393DE0\n";
+
+    private static string Record(string relativePath) => Record(relativePath, "DAQiFi");
 
     /// <summary>
     /// A card behind a <see cref="FakeHost"/>: it lists its files, a delete removes one, and a
@@ -353,6 +440,9 @@ public partial class SdCardOperationsCollaboratorTests
         public Action? OnGet { get; set; }
 
         public bool Present { get; set; } = true;
+
+        /// <summary>The log directory (<c>SD:DIRectory</c>), which the listing puts ahead of every path.</summary>
+        public string Directory { get; init; } = "DAQiFi";
         private const int Size = 40;
         public string? EndMarker { get; init; } = "__END_OF_LIST__ OK";
 
@@ -363,14 +453,23 @@ public partial class SdCardOperationsCollaboratorTests
 
         private string? ContentsOf(string file) => Contents.TryGetValue(file, out var contents)
             ? contents
-            : file.EndsWith(".mfst", StringComparison.OrdinalIgnoreCase) ? Record(file[..^".mfst".Length]) : null;
+            : file.EndsWith(".mfst", StringComparison.OrdinalIgnoreCase) ? Record(file[..^".mfst".Length], Directory) : null;
+
+        /// <summary>The path in the log directory, which the firmware takes off if it is there (#747).</summary>
+        private string Operand(string argument)
+        {
+            var name = argument.Trim('"');
+            var prefix = Directory.TrimEnd('/') + "/";
+            return name.StartsWith(prefix, StringComparison.Ordinal) ? name[prefix.Length..] : name;
+        }
 
         private void AnswerGet(string command)
         {
             if (command.StartsWith(GetCommand, StringComparison.Ordinal))
             {
                 OnGet?.Invoke();
-                _reply.Write(Encoding.ASCII.GetBytes(ContentsOf(command[GetCommand.Length..].Trim('"')) ?? ""));
+                var name = Operand(command[GetCommand.Length..]);
+                _reply.Write(Encoding.ASCII.GetBytes(Files.Contains(name) ? ContentsOf(name) ?? "" : ""));
                 _reply.Write(EofMarker);
                 _reply.Position = 0;
             }
@@ -390,7 +489,7 @@ public partial class SdCardOperationsCollaboratorTests
             {
                 if (call.StartsWith(DeleteCommand, StringComparison.Ordinal))
                 {
-                    var name = call[DeleteCommand.Length..].Trim('"');
+                    var name = Operand(call[DeleteCommand.Length..]);
                     if (Undeletable.Contains(name)
                         || Files.RemoveAll(f => string.Equals(f, name, StringComparison.OrdinalIgnoreCase)) == 0)
                     {
@@ -400,7 +499,7 @@ public partial class SdCardOperationsCollaboratorTests
                 }
                 else if (call == "send:SYSTem:STORage:SD:LIST?")
                 {
-                    reply.AddRange(Files.Select(f => $"DAQiFi/{f} {ContentsOf(f)?.Length ?? Size}"));
+                    reply.AddRange(Files.Select(f => $"{Directory}/{f} {ContentsOf(f)?.Length ?? Size}"));
                     if (EndMarker != null)
                     {
                         reply.Add(EndMarker);

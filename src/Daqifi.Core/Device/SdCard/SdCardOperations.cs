@@ -2347,8 +2347,7 @@ internal sealed class SdCardOperations
         {
             foreach (var path in SdCardManifest.PossiblePaths(deletedPath))
             {
-                var manifest = files.FirstOrDefault(
-                    f => string.Equals(f.RelativePath, path, StringComparison.OrdinalIgnoreCase));
+                var manifest = SdCardManifest.FindOnly(path, files);
                 if (manifest is not { SizeInBytes: > 0 and <= SdCardManifest.MaxSizeInBytes })
                 {
                     continue;
@@ -2359,7 +2358,7 @@ internal sealed class SdCardOperations
                 await DownloadSdCardFileAsync(manifest.RelativePath, contents, progress: null, connection.Token)
                     .ConfigureAwait(false);
 
-                if (SdCardManifest.IsSpent(Encoding.UTF8.GetString(contents.ToArray()), deletedPath, files))
+                if (SdCardManifest.IsSpent(Encoding.UTF8.GetString(contents.ToArray()), manifest, deletedPath, files))
                 {
                     await DeleteFileAndRelistAsync(connection, manifest.RelativePath, cancellationToken)
                         .ConfigureAwait(false);
