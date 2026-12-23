@@ -160,6 +160,186 @@ public sealed class SdCardCsvBlankCellTests
         Assert.Equal(0, source.DroppedAnalogColumns);
     }
 
+    // A row with no finite value says nothing about the unit. An app that takes the unit of a log
+    // from its first entry refused every later row when such a row was always called raw codes.
+    [Theory]
+    [InlineData("1000,,1000,,1000,1")]     // 3.9.0 and newer
+    [InlineData("1000,nan,1000,inf,1000,1")] // 3.8.0 and older
+    [InlineData(",,1000,,1000,1")]
+    [InlineData(",,,,1000,1")]
+    public async Task LeadingRowsWithNoFiniteValue_HaveTheUnitOfTheFirstRowThatHasOne(string leading)
+    {
+        string[] volts = [leading, leading, "3000,1.5,3000,2.5,3000,2"];
+        string[] whole = [leading, leading, "3000,1500,3000,2500,3000,2"];
+
+        Assert.Equal(Enumerable.Repeat(SdCardAnalogValueUnit.Volts, 3), await UnitsAsync(volts));
+        Assert.Equal(Enumerable.Repeat(SdCardAnalogValueUnit.RawAdcCodes, 3), await UnitsAsync(whole));
+        Assert.Equal(
+            Enumerable.Repeat(SdCardAnalogValueUnit.Millivolts, 3),
+            await UnitsAsync(whole, new SdCardParseOptions { IntegerValueUnits = SdCardIntegerValueUnits.Millivolts }));
+    }
+
+    [Fact]
+    public async Task LeadingRowsWithNoFiniteValue_AreKeptWithTheirTimesDigitalStateAndProgress()
+    {
+        var (samples, progress) = await ParseAsync(Log(
+            TwoChannelHeader, "1000,,1000,,1000,7", "2000,,,,2000,8", "3000,1.5,3000,2.5,3000,9"));
+
+        Assert.Equal(new[] { 0.0, 1.0, 2.0 }, samples.Select(s => (s.Timestamp - Start).TotalSeconds));
+        Assert.Equal(new uint[] { 7, 8, 9 }, samples.Select(s => s.DigitalData));
+        Assert.Equal(new[] { double.NaN, double.NaN }, samples[0].AnalogValues);
+        Assert.Equal(new[] { 1 }, samples[1].AnalogChannelNumbers);
+        Assert.Equal(3, progress.MessagesRead);
+        Assert.Equal(0, progress.RowsSkipped);
+        Assert.Equal(progress.TotalBytes, progress.BytesRead);
+    }
+
+    [Fact]
+    public async Task LaterRowsWithNoFiniteValue_HaveTheUnitOfTheRowBeforeThem()
+    {
+        var units = await UnitsAsync(["1000,1.5,1000,2.5,1000,1", "2000,,2000,,2000,1", ",,,,3000,1"]);
+
+        Assert.Equal(Enumerable.Repeat(SdCardAnalogValueUnit.Volts, 3), units);
+    }
+
+    [Fact]
+    public async Task LogWithNoFiniteValueAtAll_HasTheUnitOfWholeNumbers()
+    {
+        string[] rows = ["1000,,1000,,1000,1", "2000,,2000,,2000,1"];
+
+        Assert.Equal(Enumerable.Repeat(SdCardAnalogValueUnit.RawAdcCodes, 2), await UnitsAsync(rows));
+        Assert.Equal(
+            Enumerable.Repeat(SdCardAnalogValueUnit.Millivolts, 2),
+            await UnitsAsync(rows, new SdCardParseOptions { IntegerValueUnits = SdCardIntegerValueUnits.Millivolts }));
+    }
+
+    [Theory]
+    [InlineData(3, SdCardAnalogValueUnit.RawAdcCodes)] // the row with a value is the fourth
+    [InlineData(4, SdCardAnalogValueUnit.Volts)]
+    [InlineData(0, SdCardAnalogValueUnit.Volts)]       // no limit
+    public async Task LookAheadForTheUnit_StopsAtTheScanLimit(int limit, SdCardAnalogValueUnit leadingUnit)
+    {
+        var units = await UnitsAsync(
+            ["1000,,1000,,1000,1", "2000,,2000,,2000,1", "3000,,3000,,3000,1", "4000,1.5,4000,2.5,4000,1"],
+            new SdCardParseOptions { ConfigurationScanMessageLimit = limit });
+
+        Assert.Equal([leadingUnit, leadingUnit, leadingUnit, SdCardAnalogValueUnit.Volts], units);
+    }
+
+    [Theory]
+    [InlineData("1000,1.5,1000,2.5,1000,1", 1)]
+    [InlineData("1000,,1000,,1000,1", 1 + 512)]
+    public async Task OpeningALog_ReadsRowsOnlyUntilTheUnitIsKnown(string first, int expectedRows)
+    {
+        // Far longer than one read buffer, so reading on would show.
+        const int RowCount = 40_000;
+        var text = Log(TwoChannelHeader, [first, .. Enumerable.Repeat(first, RowCount)]);
+        await using var stream = new HighWaterStream(Encoding.ASCII.GetBytes(text));
+
+        await new SdCardCsvFileParser().ParseAsync(stream, "log.csv");
+
+        const int ReadBuffer = 128 * 1024;
+        Assert.InRange(stream.HighWater, 1, (expectedRows * (first.Length + 1)) + ReadBuffer);
+        Assert.True(stream.Length > 4 * ReadBuffer);
+    }
+
+    [Fact]
+    public async Task LeadingInfinity_InAVoltsLog_IsNotRunThroughTheCalibration()
+    {
+        // A negative slope would turn it into the other infinity.
+        var options = new SdCardParseOptions
+        {
+            SessionStartTime = Start,
+            ConfigurationOverride = new SdCardDeviceConfiguration
+            {
+                AnalogPortCount = 1,
+                DigitalPortCount = 0,
+                TimestampFrequencyHz = TickRate,
+                DeviceSerialNumber = null,
+                DevicePartNumber = null,
+                FirmwareVersion = null,
+                CalibrationValues = [(-1.0, 0.0)],
+                FullScaleCount = 1000,
+                PortRange = [1.0],
+                InternalScaleM = [1.0]
+            }
+        };
+
+        var (samples, _) = await ParseAsync(Log("ain0_ts,ain0_val", "1000,inf", "2000,1.5"), options);
+
+        Assert.Equal(double.PositiveInfinity, samples[0].AnalogValues[0]);
+        Assert.Equal(1.5, samples[1].AnalogValues[0]);
+    }
+
+    [Fact]
+    public async Task RowWithTwoForms_AfterALeadingBlankRow_StillFailsWhenItIsRead()
+    {
+        await using var stream = new MemoryStream(Encoding.ASCII.GetBytes(
+            Log(TwoChannelHeader, "1000,,1000,,1000,1", "2000,1.5,2000,2,2000,1")));
+        var session = await new SdCardCsvFileParser().ParseAsync(stream, "log.csv");
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () =>
+        {
+            await foreach (var _ in session.Samples)
+            {
+            }
+        });
+    }
+
+    // An app checks its own record of a recording against this width.
+    [Theory]
+    [InlineData("1000,1.5,1000,2.5,1000,1", 2)]
+    [InlineData(",,1000,2.5,1000,1", 2)]
+    [InlineData("1000,,,,1000,1", 2)]
+    [InlineData(",,,,1000,1", 0)] // no entry holds an analog value, as in a .bin log
+    public async Task ObservedAnalogValueCount_IsTheWidthOfTheHeader_WhenAnEntryHoldsAValue(string row, int expected)
+    {
+        foreach (var numbers in new int[]?[] { null, [1, 5, 6] })
+        {
+            await using var stream = new MemoryStream(Encoding.ASCII.GetBytes(Log(TwoChannelHeader, row)));
+
+            var session = await new SdCardCsvFileParser().ParseAsync(
+                stream, "log.csv", new SdCardParseOptions { AnalogChannelNumbers = numbers });
+
+            Assert.Equal(expected, session.ObservedAnalogValueCount);
+        }
+    }
+
+    [Fact]
+    public async Task ObservedAnalogValueCount_OfALogWithNoColumnHeader_IsZero()
+    {
+        await using var stream = new MemoryStream(Encoding.ASCII.GetBytes("1000,1.5,1000,2.5\n"));
+
+        var session = await new SdCardCsvFileParser().ParseAsync(stream, "log.csv");
+
+        Assert.Equal(0, session.ObservedAnalogValueCount);
+    }
+
+    /// <summary>Records how far into it a reader got.</summary>
+    private sealed class HighWaterStream(byte[] data) : MemoryStream(data)
+    {
+        public long HighWater { get; private set; }
+
+        public override int Read(byte[] buffer, int offset, int count) => Note(base.Read(buffer, offset, count));
+
+        public override int Read(Span<byte> buffer) => Note(base.Read(buffer));
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, System.Threading.CancellationToken ct = default) =>
+            Note(await base.ReadAsync(buffer, ct));
+
+        private int Note(int read)
+        {
+            HighWater = Math.Max(HighWater, Position);
+            return read;
+        }
+    }
+
+    private static async Task<IEnumerable<SdCardAnalogValueUnit>> UnitsAsync(string[] rows, SdCardParseOptions? options = null)
+    {
+        var (samples, _) = await ParseAsync(Log(TwoChannelHeader, rows), options);
+        return samples.Select(s => s.SourceAnalogValueUnit);
+    }
+
     private static string Log(string columnHeader, params string[] rows) =>
         $"# Device: Nyquist 1\n# Serial Number: 7E2815916200E898\n# Timestamp Tick Rate: {TickRate} Hz\n"
         + $"{columnHeader}\n" + string.Concat(rows.Select(row => row + "\n"));

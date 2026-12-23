@@ -72,9 +72,10 @@ public sealed class SdCardLogSession
     /// file while reporting a successful export (issue #902).
     /// </para>
     /// <para>
-    /// Only the protobuf path has to measure this. A CSV or JSON log names its columns in its
-    /// own header, so <see cref="DeviceConfig"/> already states the width and this stays
-    /// <c>0</c>.
+    /// The protobuf path has to measure this. A CSV log names its columns in its header, so there it
+    /// is the number of analog columns, even when the first entries are missing a channel, and still
+    /// <c>0</c> when no entry carrying values was seen. It stays <c>0</c> for a CSV log with no
+    /// column header and for a JSON log, where <see cref="DeviceConfig"/> states the width.
     /// </para>
     /// <para>
     /// It is the widest entry seen while the configuration scan ran, so it is bounded by
