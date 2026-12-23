@@ -140,6 +140,37 @@ public class DeviceFinderBaseTests
     }
 
     [Fact]
+    public async Task ThrowingSubscriber_DoesNotStarveTheSubscribersAfterIt()
+    {
+        using var finder = new TestFinder(new DeviceInfo { Name = "Nq1", SerialNumber = "SN1" });
+        var senders = new List<object?>();
+        finder.DeviceDiscovered += (_, _) => throw new InvalidOperationException("boom");
+        finder.DeviceDiscovered += (sender, _) => senders.Add(sender);
+        finder.DiscoveryCompleted += (_, _) => throw new InvalidOperationException("boom");
+        finder.DiscoveryCompleted += (sender, _) => senders.Add(sender);
+
+        await finder.DiscoverAsync();
+
+        Assert.Equal([finder, finder], senders);
+    }
+
+    [Fact]
+    public async Task OnDeviceDiscovered_WithNoDevice_StillLetsThePassComplete()
+    {
+        // A finder outside this library can report null, whatever the annotation says.
+        using var finder = new TestFinder([null!]);
+        var discovered = 0;
+        var completed = 0;
+        finder.DeviceDiscovered += (_, _) => discovered++;
+        finder.DiscoveryCompleted += (_, _) => completed++;
+
+        await finder.DiscoverAsync();
+
+        Assert.Equal(0, discovered);
+        Assert.Equal(1, completed);
+    }
+
+    [Fact]
     public async Task OnDeviceDiscovered_SubscriberExceptionThatCannotRenderItself_IsIsolated()
     {
         var device = new DeviceInfo { Name = "Nq1", SerialNumber = "SN1" };
