@@ -766,6 +766,16 @@ public sealed class DaqifiAgent
         {
             ct.ThrowIfCancellationRequested();
 
+            // The rate goes out with the next start, so one stored now would be reported as the
+            // rate of a recording that goes on at the old one (#1259).
+            if (device.IsStreaming || ((ISdCardOperations)device).IsLoggingToSdCard)
+            {
+                throw new InvalidOperationException(
+                    "The sample rate cannot be changed while the device is streaming or logging to the SD card: "
+                    + "the running session keeps the rate it was started at. Call stop_sd_logging first, set the "
+                    + "rate, then start again.");
+            }
+
             var cap = ComputeSampleRateCapHz(device);
 
             // A cap of 0 is a real answer ("no channels enabled right now"), not a parsing gap —
