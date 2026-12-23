@@ -5859,7 +5859,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </summary>
     /// <remarks>
     /// Calls the typed <see cref="ProtobufProtocolHandler.Handle"/> entry point so streaming
-    /// frames are not wrapped in a <c>GenericInboundMessage&lt;object&gt;</c> (issue #490).
+    /// frames are not wrapped a second time (issue #490).
     /// A line goes to the capture it carries rather than to whichever exchange is current, so a
     /// line framed for one exchange can never be counted as another's (issue #900).
     /// </remarks>
