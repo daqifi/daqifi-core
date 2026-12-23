@@ -195,6 +195,7 @@ internal sealed class ChannelControlOperations
         () => ReadEnabled(type),
         enabled => _host.WithChannelsLock(() =>
         {
+            var changes = new List<Action>();
             foreach (var channel in _host.SnapshotChannels())
             {
                 if (channel.Type == type)
@@ -204,10 +205,13 @@ internal sealed class ChannelControlOperations
                     var after = channel.IsEnabled;
                     if (before != after)
                     {
-                        NoteChange(ChannelStateChangedEventArgs.ForEnabled(channel, after));
+                        var change = ChannelStateChangedEventArgs.ForEnabled(channel, after);
+                        changes.Add(() => _host.RaiseChannelStateChanged(change));
                     }
                 }
             }
+
+            NoteChanges(changes);
         }),
         // Judged when the command goes out, in the order commands reach the device: one held
         // back behind an operation can land after a start or a stop that operation sent. The
@@ -218,7 +222,8 @@ internal sealed class ChannelControlOperations
     /// <summary>
     /// What raises each change recorded and not yet raised, as
     /// <see cref="DaqifiStreamingDevice.ChannelStateChanged"/> or, for the voltage of an analog
-    /// output, as its <see cref="IChannel.SampleReceived"/>, in the order they were recorded. Added
+    /// output, as its <see cref="IChannel.SampleReceived"/>, in the order they were recorded. One
+    /// entry holds all that one command changed (<see cref="NoteChanges"/>). Added
     /// to under the lock of the state that changed, run by <see cref="RaiseStateChanges"/> with no
     /// lock held.
     /// </summary>
@@ -236,10 +241,18 @@ internal sealed class ChannelControlOperations
         _stateChanges.Enqueue(() => _host.RaiseChannelStateChanged(change));
     }
 
-    /// <summary>Queues the voltage of an analog output to raise.</summary>
-    private void NoteChange(AnalogOutputChannel output, SampleReceivedEventArgs change)
+    /// <summary>
+    /// Queues every change of one command as one, once the last of them has been recorded. Another
+    /// thread can already be raising, and takes what is queued at once: queued one by one, the first
+    /// change could reach a handler while the later channels still have their old state.
+    /// </summary>
+    /// <param name="raises">What raises each change, in channel order.</param>
+    private void NoteChanges(List<Action> raises)
     {
-        _stateChanges.Enqueue(() => output.RaiseSampleReceived(change));
+        if (raises.Count > 0)
+        {
+            _stateChanges.Enqueue(() => raises.ForEach(static raise => raise()));
+        }
     }
 
     /// <summary>
@@ -761,13 +774,16 @@ internal sealed class ChannelControlOperations
                 var latchedAt = DateTime.Now;
                 _host.WithChannelsLock(() =>
                 {
+                    var changes = new List<Action>();
                     foreach (var channel in _host.SnapshotChannels())
                     {
                         if (channel is AnalogOutputChannel output && output.Latch(latchedAt) is { } change)
                         {
-                            NoteChange(output, change);
+                            changes.Add(() => output.RaiseSampleReceived(change));
                         }
                     }
+
+                    NoteChanges(changes);
                 });
 
                 RaiseStateChanges();
@@ -838,7 +854,11 @@ internal sealed class ChannelControlOperations
                 && double.IsFinite(volts),
             out var readbackVolts))
         {
-            _host.WithChannelsLock(() => NoteChange(output, output.SetOutputVoltage(readbackVolts, DateTime.Now)));
+            _host.WithChannelsLock(() =>
+            {
+                var change = output.SetOutputVoltage(readbackVolts, DateTime.Now);
+                NoteChanges([() => output.RaiseSampleReceived(change)]);
+            });
             RaiseStateChanges();
             return readbackVolts;
         }
