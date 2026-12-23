@@ -128,7 +128,7 @@ public class SerialProbeBusyBoardTests
         // Issue #1287: the time for all three requests passes at once after the second.
         using var port = new ScriptedPort(command => command == "*IDN?" ? Text(Identification) : null);
 
-        var status = await ProbeAsync(port, stallAfterSecondRequest: ResponseTime);
+        var status = await new ProbeRun(port) { StallAtSecondRequest = ResponseTime }.ToEndAsync();
 
         Assert.Equal(Serial, status?.DeviceSn);
         Assert.Equal(["SYSTem:SYSInfoPB?", "SYSTem:SYSInfoPB?", "*IDN?"], port.Commands);
@@ -138,51 +138,127 @@ public class SerialProbeBusyBoardTests
     public async Task SilentPort_IsAskedThreeTimes_AndGivenUpSoonAfterTheLastReplyWasDue()
     {
         using var port = new ScriptedPort(_ => null);
-        var clock = new SteppedClock();
+        var run = new ProbeRun(port);
 
-        Assert.Null(await ProbeAsync(port, clock: clock));
+        Assert.Null(await run.ToEndAsync());
 
         Assert.Equal(["SYSTem:SYSInfoPB?", "SYSTem:SYSInfoPB?", "*IDN?"], port.Commands);
-        Assert.InRange(clock.Elapsed, ResponseTime, ResponseTime + TimeSpan.FromMilliseconds(500));
+        Assert.InRange(run.Clock.Elapsed, ResponseTime, ResponseTime + TimeSpan.FromMilliseconds(600));
     }
+
+    [Theory]
+    [InlineData(1, 290)]
+    [InlineData(2, 290)]
+    [InlineData(3, 390)]
+    public async Task RequestThatIsWrittenLate_StillGetsItsWholeReplyTime(int request, int replyAfterMs)
+    {
+        // The probe's own thread runs on time, but the one that writes to the port is held.
+        using var port = new ScriptedPort(_ => null) { HeldWrite = request };
+        var run = new ProbeRun(port);
+        await run.PassUntilAsync(() => port.IsHoldingWriter);
+        var heldAt = run.Clock.Elapsed;
+        await run.PassUntilAsync(() => run.Clock.Elapsed - heldAt >= TimeSpan.FromMilliseconds(500));
+        port.ReleaseWriter();
+        await WaitUntil.ThatAsync(() => port.AnswersRead >= request, "the request to be written", Bound);
+
+        // Only now does the time for the reply begin.
+        await run.PassUntilAsync(() => run.Clock.IsWaitedOn(RetryInterval));
+        run.Clock.Advance(TimeSpan.FromMilliseconds(replyAfterMs));
+        port.Deliver(Text(Identification));
+
+        var status = await run.Probe.WaitAsync(Bound);
+        Assert.Equal(Serial, status?.DeviceSn);
+        Assert.Equal(request, port.Commands.Length);
+    }
+
+    [Fact]
+    public async Task PortThatTakesNoData_IsGivenUpWithoutWaitingForReplies()
+    {
+        using var port = new ScriptedPort(_ => null) { HeldWrite = 1 };
+        var run = new ProbeRun(port);
+
+        Assert.Null(await run.ToEndAsync());
+
+        // The limit for the writes and the last look, and no reply time.
+        Assert.InRange(run.Clock.Elapsed, TimeSpan.FromMilliseconds(700), TimeSpan.FromMilliseconds(1300));
+        Assert.Empty(port.Commands);
+        port.ReleaseWriter();
+    }
+
+    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromMilliseconds(SerialDeviceFinder.RetryIntervalMs);
 
     private static readonly TimeSpan ResponseTime = TimeSpan.FromMilliseconds(SerialDeviceFinder.ResponseTimeoutMs);
 
-    /// <summary>
-    /// Runs the probe on a clock that moves only once the probe has read what the board said to
-    /// every request so far, so a slow runner cannot use up the probe's time.
-    /// </summary>
-    private static async Task<DaqifiOutMessage?> ProbeAsync(
-        ScriptedPort port, TimeSpan stallAfterSecondRequest = default, SteppedClock? clock = null)
-    {
-        clock ??= new SteppedClock();
-        var probe = SerialDeviceFinder.RequestDeviceStatusAsync(port, CancellationToken.None, clock);
-        for (var waits = 1; ; waits++)
-        {
-            var requests = Math.Min(3, 1 + (int)(clock.Elapsed.TotalMilliseconds / SerialDeviceFinder.RetryIntervalMs));
-            await WaitUntil.ThatAsync(
-                () => probe.IsCompleted
-                      || (clock.Waits >= waits && (port.AnswersRead >= requests || port.IsHoldingReader)),
-                $"the probe to end, or to read the answer to request {requests} and wait",
-                TimeSpan.FromSeconds(30));
+    private static Task<DaqifiOutMessage?> ProbeAsync(ScriptedPort port) => new ProbeRun(port).ToEndAsync();
 
-            if (port.IsHoldingReader && (probe.IsCompleted || clock.Elapsed >= ResponseTime))
+    /// <summary>
+    /// A probe on a clock that moves only once every request so far has been written and the
+    /// probe has read what the board said to it, so a slow runner cannot use up the time.
+    /// </summary>
+    private sealed class ProbeRun
+    {
+        private readonly ScriptedPort _port;
+        private int _requests = 1;
+
+        public ProbeRun(ScriptedPort port)
+        {
+            _port = port;
+            Probe = SerialDeviceFinder.RequestDeviceStatusAsync(port, CancellationToken.None, Clock);
+        }
+
+        public SteppedClock Clock { get; } = new();
+
+        public Task<DaqifiOutMessage?> Probe { get; }
+
+        /// <summary>How much later than they were due the waits at the second request end.</summary>
+        public TimeSpan StallAtSecondRequest { get; init; }
+
+        public async Task<DaqifiOutMessage?> ToEndAsync()
+        {
+            await PassAsync(() => false);
+            return await Probe;
+        }
+
+        public async Task PassUntilAsync(Func<bool> condition)
+        {
+            await PassAsync(condition);
+            Assert.False(Probe.IsCompleted, "The probe ended too early.");
+        }
+
+        /// <summary>
+        /// Lets the probe's waits pass one after the other until <paramref name="condition"/>
+        /// holds or the probe has ended.
+        /// </summary>
+        private async Task PassAsync(Func<bool> condition)
+        {
+            while (true)
             {
-                port.ReleaseReader();
-                waits--;
-            }
-            else if (probe.IsCompleted)
-            {
-                return await probe;
-            }
-            else if (requests == 2 && stallAfterSecondRequest > TimeSpan.Zero)
-            {
-                clock.Advance(stallAfterSecondRequest);
-                stallAfterSecondRequest = default;
-            }
-            else
-            {
-                clock.PassLastWait();
+                await WaitUntil.ThatAsync(
+                    () => Probe.IsCompleted
+                          || (Clock.IsWaitedOn(TimeSpan.Zero)
+                              && (_port.AnswersRead >= _requests || _port.IsHoldingReader || _port.IsHoldingWriter)),
+                    $"the probe to end, or to read the answer to request {_requests} and wait",
+                    Bound);
+
+                if (_port.IsHoldingReader && (Probe.IsCompleted || Clock.Elapsed >= ResponseTime))
+                {
+                    _port.ReleaseReader();
+                    continue;
+                }
+
+                if (Probe.IsCompleted || condition())
+                {
+                    return;
+                }
+
+                if (Clock.IsWaitedOn(RetryInterval))
+                {
+                    _requests = Math.Min(3, _requests + 1);
+                }
+
+                Clock.PassLastWait(_port.Commands.Length == 2 ? StallAtSecondRequest : TimeSpan.Zero);
             }
         }
     }
@@ -190,23 +266,44 @@ public class SerialProbeBusyBoardTests
     /// <summary>A clock that stands still until the test lets the wait that began last pass.</summary>
     private sealed class SteppedClock : FakeTimeProvider
     {
+        private readonly Lock _gate = new();
         private readonly DateTimeOffset _startedAt;
-        private TimeSpan _lastWait;
-        private int _waits;
+        private TimeSpan? _wait;
 
         public SteppedClock() => _startedAt = GetUtcNow();
 
         public TimeSpan Elapsed => GetUtcNow() - _startedAt;
 
-        public int Waits => Volatile.Read(ref _waits);
+        /// <summary>Whether a wait of at least <paramref name="length"/> has begun and not been let pass.</summary>
+        public bool IsWaitedOn(TimeSpan length)
+        {
+            lock (_gate)
+            {
+                return _wait >= length;
+            }
+        }
 
-        public void PassLastWait() => Advance(_lastWait);
+        /// <param name="stall">How much later than it was due the wait ends.</param>
+        public void PassLastWait(TimeSpan stall = default)
+        {
+            TimeSpan wait;
+            lock (_gate)
+            {
+                wait = _wait ?? throw new InvalidOperationException("Nothing waits.");
+                _wait = null;
+            }
+
+            Advance(wait + stall);
+        }
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             var timer = base.CreateTimer(callback, state, dueTime, period);
-            _lastWait = dueTime;
-            Interlocked.Increment(ref _waits);
+            lock (_gate)
+            {
+                _wait = dueTime;
+            }
+
             return timer;
         }
     }
@@ -238,7 +335,9 @@ public class SerialProbeBusyBoardTests
         private readonly ConcurrentQueue<string> _commands = new();
         private byte[] _current = [];
         private readonly ManualResetEventSlim _readerReleased = new();
+        private readonly ManualResetEventSlim _writerReleased = new();
         private volatile bool _isHoldingReader;
+        private volatile bool _isHoldingWriter;
         private int _answersGiven;
         private int _answersRead;
 
@@ -251,6 +350,11 @@ public class SerialProbeBusyBoardTests
 
         public bool IsHoldingReader => _isHoldingReader;
 
+        /// <summary>Which write, counted from 1, does not return until it is released.</summary>
+        public int HeldWrite { get; init; }
+
+        public bool IsHoldingWriter => _isHoldingWriter;
+
         public string[] Commands => _commands.ToArray();
 
         /// <summary>
@@ -258,6 +362,14 @@ public class SerialProbeBusyBoardTests
         /// again only after it has handled what it read before.
         /// </summary>
         public int AnswersRead => Volatile.Read(ref _answersRead);
+
+        public void Deliver(byte[] data) => _toHost.Add(data);
+
+        public void ReleaseWriter()
+        {
+            _isHoldingWriter = false;
+            _writerReleased.Set();
+        }
 
         public void ReleaseReader()
         {
@@ -301,6 +413,12 @@ public class SerialProbeBusyBoardTests
 
         public override void Write(byte[] buffer, int offset, int count)
         {
+            if (_commands.Count + 1 == HeldWrite)
+            {
+                _isHoldingWriter = true;
+                _writerReleased.Wait(Bound);
+            }
+
             var command = Encoding.ASCII.GetString(buffer, offset, count).Trim();
             _commands.Enqueue(command);
             if (answer(command) is { } reply)

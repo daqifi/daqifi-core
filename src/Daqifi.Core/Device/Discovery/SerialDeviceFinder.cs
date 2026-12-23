@@ -110,6 +110,21 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     private const int PollIntervalMs = 50;
 
     /// <summary>
+    /// The longest a probe waits, over all its requests together, for them to be written to the
+    /// port, in milliseconds.
+    /// </summary>
+    /// <remarks>
+    /// Bounds a port that takes no data. With the reply times and the last look it keeps the
+    /// exchange within 2.2s, so that a probe on a stalled computer still ends by itself before
+    /// <see cref="DefaultPortProbeHardTimeoutMs"/>.
+    /// </remarks>
+    private const int WriteWaitLimitMs = 700;
+
+    // A write normally ends at once. Just under the 15.6ms timer tick of Windows, on which 16ms
+    // would take two ticks and stretch the limit above.
+    private const int WritePollIntervalMs = 15;
+
+    /// <summary>
     /// The longest a probe that got no answer goes on looking for one that has already arrived, in
     /// milliseconds. Only a computer that is late, or a board that keeps sending, takes all of it.
     /// </summary>
@@ -995,12 +1010,25 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             // the embedded frame (issue #268), so the probe stays query-only (closes #157)
             // instead of toggling device echo.
             //
-            // Each request is given its own time, counted from when it is sent, and none is skipped:
-            // against one deadline for all, a computer that stalled for a moment gave up without
-            // having asked a busy board the question it answers (issue #1287).
+            // Each request is given its own time, counted from when it has been written, and none is
+            // skipped: against one deadline for all, a computer that stalled for a moment gave up
+            // without having asked a busy board the question it answers (issue #1287).
+            var waitedForWrites = 0;
             for (var i = 0; i < ProbeRequests.Length && !Done(); i++)
             {
+                // Send only queues it for the producer's own thread.
                 producer.Send(ProbeRequests[i]);
+                while (!producer.IsIdle && waitedForWrites < WriteWaitLimitMs && !Done())
+                {
+                    await WaitForStatusAsync(WritePollIntervalMs).ConfigureAwait(false);
+                    waitedForWrites += WritePollIntervalMs;
+                }
+
+                if (!producer.IsIdle)
+                {
+                    break; // The port does not take it, so there is nothing to wait for.
+                }
+
                 await WaitForStatusAsync(i < ProbeRequests.Length - 1
                     ? RetryIntervalMs
                     : ResponseTimeoutMs - i * RetryIntervalMs).ConfigureAwait(false);
@@ -1009,18 +1037,10 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             // A last look at the port. The time can run out while a reply is already there and only
             // this computer is late to read it. Over as soon as a read finds the port empty.
             var readsStarted = consumer.ReadsStarted;
-            for (var waited = 0; waited < LastLookMs && !Done(); waited += PollIntervalMs)
+            for (var waited = 0;
+                 waited < LastLookMs && !Done() && !consumer.HasFinishedEmptyReadStartedAfter(readsStarted);
+                 waited += PollIntervalMs)
             {
-                if (!producer.IsIdle)
-                {
-                    // The last request is not even written yet, so an empty port says nothing.
-                    readsStarted = consumer.ReadsStarted;
-                }
-                else if (consumer.HasFinishedEmptyReadStartedAfter(readsStarted))
-                {
-                    break;
-                }
-
                 await WaitForStatusAsync(PollIntervalMs).ConfigureAwait(false);
             }
 
