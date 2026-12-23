@@ -3,6 +3,8 @@ using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Tests.TestSupport;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
 using Xunit;
 using LiveStream = Daqifi.Core.Tests.Device.DaqifiDeviceLifecycleStateTests.LiveStream;
@@ -164,6 +166,211 @@ public class DaqifiDeviceDropDuringConnectTests
         await WaitUntil.ThatAsync(() => !device.IsReconnecting, "the superseded reconnect never stopped");
         Assert.Equal(DeviceState.Connected, device.State);
         Assert.Equal(2, transport.OpenCount);
+    }
+
+    #endregion
+
+    #region A drop reported late, after the transport has connected again
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
+    public async Task ALossReportedAfterReconnecting_LeavesTheNewSessionAlone(bool useAsync, int reconnects)
+    {
+        using var transport = new DroppingTransport();
+        using var device = new DaqifiDevice("Device", transport);
+        var states = RecordStates(device);
+        DropAsThePumpsStart(device, transport.Close);
+        await ConnectAsync(device, useAsync);
+        Assert.Equal(DeviceState.Lost, device.State);
+
+        for (var i = 0; i < reconnects; i++)
+        {
+            await ConnectAsync(device, useAsync);
+            if (i < reconnects - 1)
+            {
+                device.Disconnect();
+            }
+        }
+
+        transport.RaiseDropped();
+
+        Assert.Equal(DeviceState.Connected, device.State);
+        Assert.Single(states, DeviceState.Lost);
+        AssertCommandsReach(device, transport.CurrentStream);
+
+        // The new session's own drop still counts.
+        transport.Drop();
+        Assert.Equal(DeviceState.Lost, device.State);
+        Assert.Equal(2, states.Count(state => state == DeviceState.Lost));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALossReportedAfterTheNewLinkDroppedToo_IsNotReportedTwice(bool useAsync)
+    {
+        using var transport = new DroppingTransport();
+        using var device = new DaqifiDevice("Device", transport);
+        var states = RecordStates(device);
+        DropAsThePumpsStart(device, transport.Close);
+        await ConnectAsync(device, useAsync);
+        await ConnectAsync(device, useAsync);
+
+        transport.Close();
+        transport.RaiseDropped();
+        transport.RaiseDropped();
+
+        Assert.Equal(DeviceState.Lost, device.State);
+        Assert.Equal(2, states.Count(state => state == DeviceState.Lost));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALossReportedWhileTheNextConnectCompletes_LeavesItAlone(bool useAsync)
+    {
+        using var transport = new DroppingTransport();
+        using var device = new DaqifiDevice("Device", transport);
+        var states = RecordStates(device);
+        DropAsThePumpsStart(device, transport.Close);
+        await ConnectAsync(device, useAsync);
+
+        // Between the redial and the new session's Connected.
+        transport.OnStreamRead = transport.RaiseDropped;
+        await ConnectAsync(device, useAsync);
+
+        Assert.Equal(DeviceState.Connected, device.State);
+        Assert.Single(states, DeviceState.Lost);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ATcpLossHeldUpPastAReconnect_IsNotTakenForTheNewConnections(bool useAsync, bool newLinkDropsFirst)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            using var transport = new TcpStreamTransport(
+                IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+            using var held = new ManualResetEventSlim();
+            using var isHeld = new ManualResetEventSlim();
+            var holdNext = true;
+
+            // Subscribed before the device, so the device hears of the first loss only once released.
+            transport.StatusChanged += (_, e) =>
+            {
+                if (!e.IsConnected && holdNext)
+                {
+                    holdNext = false;
+                    isHeld.Set();
+                    held.Wait(WaitUntil.DefaultTimeout);
+                }
+            };
+
+            using var device = new DaqifiDevice("Device", transport);
+            var states = RecordStates(device);
+            await ConnectAsync(device, useAsync);
+            var firstStream = transport.Stream;
+            var losing = new Thread(() => transport.HandleConnectionLost(new IOException("reset"), firstStream));
+            losing.Start();
+            Assert.True(isHeld.Wait(WaitUntil.DefaultTimeout));
+
+            device.Disconnect();
+            await ConnectAsync(device, useAsync);
+            if (newLinkDropsFirst)
+            {
+                transport.HandleConnectionLost(new IOException("reset"), transport.Stream);
+                Assert.Single(states, DeviceState.Lost);
+            }
+
+            held.Set();
+            Assert.True(losing.Join(WaitUntil.DefaultTimeout));
+
+            Assert.Equal(newLinkDropsFirst ? DeviceState.Lost : DeviceState.Connected, device.State);
+            if (!newLinkDropsFirst)
+            {
+                Assert.DoesNotContain(DeviceState.Lost, states);
+                transport.HandleConnectionLost(new IOException("reset"), transport.Stream);
+            }
+
+            Assert.Equal(DeviceState.Lost, device.State);
+            Assert.Single(states, DeviceState.Lost);
+        }
+        finally
+        {
+            listener.Stop();
+        }
+    }
+
+    [Fact]
+    public void ALossReportedByATransportThatStillReadsConnected_IsBelieved()
+    {
+        using var transport = new DroppingTransport();
+        using var device = new DaqifiDevice("Device", transport);
+        device.Connect();
+
+        transport.RaiseDropped();
+
+        Assert.Equal(DeviceState.Lost, device.State);
+    }
+
+    #endregion
+
+    #region Whose session a drop belongs to
+
+    [Fact]
+    public void ADropReportedWhileACallerWaitsToDisconnect_DoesNotReconnect()
+    {
+        using var transport = new DroppingTransport();
+        using var device = new HookedDevice(transport) { ReconnectOptions = NeverReachesItsFirstAttempt };
+        using var connectIsInFlight = new ManualResetEventSlim();
+        var disconnecting = new Thread(() =>
+        {
+            connectIsInFlight.Wait();
+            device.Disconnect();
+        });
+        disconnecting.Start();
+
+        // The session is live and the connect has not let go yet, so the disconnect has to wait.
+        device.OnConnected = () =>
+        {
+            var epoch = SessionEpoch(device);
+            connectIsInFlight.Set();
+            WaitUntil.That(() => SessionEpoch(device) != epoch, "the disconnect never superseded the connect");
+            transport.Drop();
+            Assert.Equal(DeviceState.Lost, device.State);
+        };
+
+        device.Connect();
+        Assert.True(disconnecting.Join(WaitUntil.DefaultTimeout));
+
+        Assert.Null(device.HookFailure);
+        Assert.Equal(DeviceState.Disconnected, device.State);
+        Assert.False(device.IsReconnecting);
+        Assert.Equal(1, transport.OpenCount);
+    }
+
+    [Fact]
+    public async Task ADropAfterAConnectThatNeverHadItsTurn_StillReconnects()
+    {
+        using var transport = new DroppingTransport();
+        using var device = new DaqifiDevice("Device", transport) { ReconnectOptions = NeverReachesItsFirstAttempt };
+        device.Connect();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => device.ConnectAsync(new CancellationToken(canceled: true)));
+        Assert.Equal(DeviceState.Connected, device.State);
+
+        transport.Drop();
+
+        Assert.Equal(DeviceState.Lost, device.State);
+        Assert.True(device.IsReconnecting);
     }
 
     #endregion
@@ -333,6 +540,23 @@ public class DaqifiDeviceDropDuringConnectTests
     }
 
     private sealed class StreamOnlyDevice(Stream stream) : DaqifiDevice("Device", stream, null);
+
+    /// <summary>Runs something once it is Connected and still inside the connect.</summary>
+    private sealed class HookedDevice(IStreamTransport transport) : DaqifiDevice("Device", transport)
+    {
+        public Action? OnConnected { get; set; }
+
+        public Exception? HookFailure { get; private set; }
+
+        internal override void OnStateChanged(DeviceState previous, DeviceState current)
+        {
+            base.OnStateChanged(previous, current);
+            if (current == DeviceState.Connected)
+            {
+                HookFailure = Record.Exception(() => OnConnected?.Invoke());
+            }
+        }
+    }
 
     /// <summary>
     /// A transport that behaves as the serial and TCP ones do across a drop: closed before it says

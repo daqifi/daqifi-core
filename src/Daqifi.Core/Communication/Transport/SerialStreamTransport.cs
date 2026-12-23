@@ -486,7 +486,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
                 published?.Dispose();
                 published = null;
             },
-            onStatusChanged: OnStatusChanged,
+            onStatusChanged: (isConnected, error) => OnStatusChanged(isConnected, error),
             cancellationToken,
             teardownToken,
             CreateTornDownException).ConfigureAwait(false);
@@ -683,13 +683,13 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
         }
         catch (Exception ex)
         {
-            OnStatusChanged(false, ex);
+            OnStatusChanged(false, ex, port);
             throw;
         }
         finally
         {
             port.Dispose();
-            OnStatusChanged(false, null);
+            OnStatusChanged(false, null, port);
         }
     }
 
@@ -975,7 +975,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
         try
         {
-            OnStatusChanged(false, error);
+            OnStatusChanged(false, error, session);
         }
         catch (Exception ex)
         {
@@ -1015,9 +1015,12 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     /// </summary>
     /// <param name="isConnected">The current connection status.</param>
     /// <param name="error">Any error that occurred, if applicable.</param>
-    private void OnStatusChanged(bool isConnected, Exception? error)
+    /// <param name="connection">The connection that ended, when one did.</param>
+    private void OnStatusChanged(bool isConnected, Exception? error, object? connection = null)
     {
-        StatusChanged?.Invoke(this, new TransportStatusEventArgs(isConnected, ConnectionInfo, error));
+        StatusChanged?.Invoke(
+            this,
+            new TransportStatusEventArgs(isConnected, ConnectionInfo, error) { Connection = connection });
     }
 
     /// <summary>

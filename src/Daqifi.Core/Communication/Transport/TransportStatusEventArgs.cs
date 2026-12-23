@@ -32,4 +32,11 @@ public sealed class TransportStatusEventArgs : EventArgs
     /// Gets any error that occurred during the status change, if applicable.
     /// </summary>
     public Exception? Error { get; }
+
+    /// <summary>
+    /// The connection this is about, as <see cref="TransportConnectionWatchdog.Session.Handle"/>
+    /// identifies it, or <c>null</c> when the transport did not say. A report can reach a subscriber
+    /// after the transport has already connected again.
+    /// </summary>
+    internal object? Connection { get; init; }
 }
