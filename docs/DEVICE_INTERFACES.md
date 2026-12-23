@@ -344,6 +344,9 @@ keep:
   `_daqifi._tcp.local.` on 224.0.0.251:5353 instead, which consumer routers already reflect
   across APs and which also survives WSL2 NAT (broadcast is dropped) and client-isolated
   guest networks.
+- **The WiFi query is repeated.** `WifiDeviceFinder` asks when the pass starts and again about
+  1 s and 2 s later, so one lost packet does not hide a board. A pass shorter than that asks
+  fewer times; use 3 s or more on a lossy network.
 - **What the mDNS finder reads.** The device answers with PTR + SRV + TXT + A in one reply;
   the finder takes the port from SRV, the address from A, and `sn` / `pn` / `fw` /
   `friendly` from TXT, and reports the result as `ConnectionType.Wifi`.
