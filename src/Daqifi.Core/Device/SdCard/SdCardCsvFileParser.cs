@@ -417,11 +417,14 @@ internal sealed class SdCardCsvFileParser
                         // Trimmed once, so that a hand-edited file with a space after each
                         // comma classifies its columns exactly as the firmware's own does.
                         var nameCol = cols[c].Trim(); // e.g., "ain0_ts" or "dio_ts"
+
+                        // A log cut off inside its header has no rows, so a cut name does no harm.
+                        var isCutName = isCompact && !entry.IsTerminated && c >= cols.Length - 2;
                         if (nameCol.StartsWith("dio", StringComparison.OrdinalIgnoreCase))
                         {
                             if (isCompact)
                             {
-                                if (c != cols.Length - 2)
+                                if (c != cols.Length - 2 && !isCutName)
                                 {
                                     throw new InvalidDataException(
                                         $"SD card CSV column header '{line}' starts with 'timestamp' but does not end " +
@@ -440,6 +443,11 @@ internal sealed class SdCardCsvFileParser
                         if (!TryParseAnalogChannelIndex(nameCol, out var channelIndex)
                             || (isCompact && nameCol.EndsWith("_ts", StringComparison.OrdinalIgnoreCase)))
                         {
+                            if (isCutName)
+                            {
+                                break;
+                            }
+
                             throw new InvalidDataException(
                                 $"SD card CSV column header '{nameCol}' names no analog channel. " +
                                 (isCompact

@@ -226,6 +226,18 @@ public sealed class SdCardCompactCsvTests
         await Assert.ThrowsAsync<InvalidDataException>(() => ParseAsync(Log(header, "1000,1,2"), "log.csv"));
     }
 
+    [Fact]
+    public async Task LogCutInsideItsColumnHeader_HasNoSamples()
+    {
+        const string header = "timestamp,ain0_val,ain5_val,dio_ts,dio_val";
+        for (var length = "timestamp".Length; length <= header.Length; length++)
+        {
+            var (samples, _) = await ParseAsync(Header(null) + header[..length], "log.csv");
+
+            Assert.Empty(samples);
+        }
+    }
+
     private static string Describe(SdCardLogEntry entry) =>
         string.Create(
             CultureInfo.InvariantCulture,
