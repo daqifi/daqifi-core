@@ -45,18 +45,24 @@ care about and one run reports both runtimes side by side.
 | --- | --- | --- |
 | `StreamDecodeBenchmarks` | A stream frame arriving and becoming per-channel samples: channel-snapshot caching, timestamp reconstruction, gap detection, analog and digital unpacking, event dispatch. | #490 (per-frame allocation), #531 (measuring it with the wrong instrument) |
 | `ProtobufFramingBenchmarks` | Varint length prefixes, frame boundaries, and the partial frame a read almost always ends on. | #490 |
-| `StreamConsumerBenchmarks` | The consumer's read/append/drain loop over a scripted stream that never hands out a whole frame. | #490 |
+| `StreamConsumerBenchmarks` | The consumer's read/append/drain loop over a scripted stream that never hands out a whole frame. It uses the plain protobuf parser and the `MessageReceived` event, which a connected device does not. | #490 |
+| `ReceivePathBenchmarks` | The whole way from received bytes to samples, through the parser, consumer and decoder a device uses, once for each way to subscribe: nobody, `SampleReceived`, `StreamFrameDecoded`, `StreamSamplesAsync`. | #1265 |
 | `SdCardParseBenchmarks` | All three log parsers, each measured twice: full drain (throughput) and time to first sample (latency). | #489 (parsers materialized the whole file before yielding anything) |
 | `ChannelScalingBenchmarks` | The two per-sample conversions — device calibration and the user's transducer transform. | #534 |
 
-The decode, framing and consumer families report **per frame** and the scaling family **per
-sample** (`OperationsPerInvoke`), so the figures can be read straight against a sample rate rather
+The decode, framing, consumer and receive-path families report **per frame** and the scaling family
+**per sample** (`OperationsPerInvoke`), so the figures can be read straight against a sample rate rather
 than divided first. The SD family reports per file.
 
 `StreamConsumerBenchmarks` prints a `MinIterationTime` advisory. That is expected: its iterations
 have to be whole drains of a scripted stream, which is tens of milliseconds rather than the 100 ms
 BenchmarkDotNet would prefer. The measurement is stable regardless — the standard deviation is
 well under 1% of the mean.
+
+`ReceivePathBenchmarks` measures elapsed time, not CPU time. `StreamSamplesAsync` hands every sample
+to a second thread, so it costs more CPU than its time shows, and its time varies far more from run
+to run than the others'. Every invocation checks that the subscriber got all of its samples, and
+fails if it did not.
 
 **The allocation column is the one to watch.** Timings on a shared runner move with the weather;
 allocation does not. A change that reintroduces a per-frame allocation shows up as bytes-per-frame
@@ -74,7 +80,7 @@ If a gate is ever wanted, gate on allocation rather than time.
 
 ## Baseline
 
-The timing tables below are not one run. Every row except `ProtobufDrainAll` and
+The timing tables below are not one run. Apart from the receive path, every row except `ProtobufDrainAll` and
 `ProtobufTimeToFirstSample` is the `2a59fd1` run on `main` (the table that filed #697). Those two are the *after* figures
 from #699's own before/after run (default job), a separate invocation, copied here rather than
 re-measured.
@@ -95,6 +101,19 @@ Apple M3 Pro, 1 CPU, 12 logical and 12 physical cores
 | --- | ---: | ---: |
 | DecodeRawAnalogFrame | 329.8 ns | 1.38 KB |
 | DecodeAnalogFloatFrame | 257.7 ns | 1.38 KB |
+
+**Receive path, bytes to samples** — per frame, 16 analog channels:
+
+| Subscriber | Allocated |
+| --- | ---: |
+| None | 2,258 B |
+| SampleReceived | 2,770 B |
+| StreamFrameDecoded | 3,210 B |
+| StreamSamplesAsync | 3,282 B |
+
+This table is from a later, separate run (`--job short`, December 2026, on top of `f0027ce`, same
+machine). It has no times because the machine was busy with other work, which allocation does not
+depend on.
 
 **SD-card parsing** — per 10,000-row file, 8 analog channels:
 

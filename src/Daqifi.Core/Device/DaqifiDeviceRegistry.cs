@@ -35,16 +35,23 @@ namespace Daqifi.Core.Device;
 /// unplugged USB device: <see cref="Communication.Transport.SerialStreamTransport"/> polls for its
 /// port's continued presence and escalates persistently failing I/O, so an unplugged device stops
 /// reporting <c>IsConnected</c> within roughly three seconds and is pruned like any other drop
-/// (issue #382). The registry does not subscribe to device status events or reconnect on its own;
-/// automatic reconnect is issue #379.
+/// (issue #382).
+/// </para>
+/// <para>
+/// <b>Automatic reconnect.</b> The registry never reconnects a device itself, but a device that
+/// dropped and is being brought back by its <see cref="DaqifiDevice.ReconnectOptions"/> stays
+/// registered while other devices are registered, so a registered device is not always a connected
+/// one. It is pruned like any other once its reconnect gives up or is cancelled. Registering the
+/// same board, the key it is filed under, or the address it is reconnecting to replaces it, without
+/// asking the duplicate policy: there is no live connection to choose.
 /// </para>
 /// <para>
 /// <b>Concurrency.</b> All members are safe to call from any thread. Reads snapshot the live set,
 /// and the duplicate policy is always invoked without the internal lock held, so a policy that
 /// blocks on a user prompt never blocks other threads. Because the set can change while the policy
 /// is deciding, a registration handed back as a duplicate is revalidated afterwards: it is in the
-/// live set at the moment it is returned, and if it went away the check is re-resolved against the
-/// current set instead. Like any handle, it can still be removed by another thread later. Two
+/// live set and connected at the moment it is returned, and if it went away or dropped the check is
+/// re-resolved against the current set instead. Like any handle, it can still be removed by another thread later. Two
 /// concurrent <see cref="ConnectAsync"/> calls for the <em>same</em> physical device may both open
 /// a connection — the loser is detected after connecting and disposed — so a consumer that wants a
 /// single connect attempt should serialize its own calls (see issue #342).
@@ -208,7 +215,8 @@ public sealed class DaqifiDeviceRegistry : IDisposable
             lock (_lock)
             {
                 ThrowIfDisposed();
-                stale = PruneLocked();
+                stale = PruneLocked(
+                    registration => IsTakenOver(registration, key, discoveryIdentity, deviceInfo));
                 existing = FindDuplicateLocked(key, discoveryIdentity);
             }
 
@@ -249,9 +257,9 @@ public sealed class DaqifiDeviceRegistry : IDisposable
             // policy ran without the lock and is documented as free to block on a user prompt, so
             // another thread (or the policy itself) may have removed or replaced it meanwhile, and
             // returning it then would deliver a disposed handle as "the live connection". When it
-            // has gone, re-resolve against the current set instead — which either finds a
-            // different duplicate to ask about or clears the way to connect.
-            if (IsStillRegistered(existing))
+            // has gone, or has lost its connection, re-resolve against the current set instead —
+            // which either finds a different duplicate to ask about or clears the way to connect.
+            if (IsStillLive(existing))
             {
                 return new DeviceRegistrationResult(DeviceRegistrationOutcome.DuplicateRejected, existing);
             }
@@ -325,8 +333,8 @@ public sealed class DaqifiDeviceRegistry : IDisposable
     /// <param name="registration">The registration, or <c>null</c> when the key is unknown.</param>
     /// <returns><c>true</c> when a registration was found.</returns>
     /// <remarks>
-    /// A lookup never prunes, so a device that dropped since it was registered is still returned;
-    /// check <see cref="DaqifiDevice.IsConnected"/> if that matters to the caller.
+    /// A lookup never prunes, so a device that dropped since it was registered, reconnecting or
+    /// not, is still returned; check <see cref="DaqifiDevice.IsConnected"/> if that matters to the caller.
     /// </remarks>
     public bool TryGet(string key, out DeviceRegistration? registration)
     {
@@ -438,16 +446,21 @@ public sealed class DaqifiDeviceRegistry : IDisposable
     }
 
     /// <summary>
-    /// Removes every registration whose device is no longer connected, disposing each one. Called
-    /// automatically before each registration attempt; exposed for consumers that poll the live set.
+    /// Removes every registration whose device is not connected right now, disposing each one.
     /// </summary>
+    /// <remarks>
+    /// This includes a device that is reconnecting, whose reconnect then ends as cancelled. The
+    /// pruning that runs before each registration attempt leaves such a device alone; to do the
+    /// same here, check <see cref="DaqifiDevice.IsReconnecting"/> and call
+    /// <see cref="Remove(DaqifiStreamingDevice)"/> for the devices to drop.
+    /// </remarks>
     /// <returns>The number of stale registrations removed.</returns>
     public int PruneDisconnected()
     {
         List<DeviceRegistration>? stale;
         lock (_lock)
         {
-            stale = PruneLocked();
+            stale = PruneLocked(static _ => true);
         }
 
         CompleteRemoval(stale, DeviceRemovalReason.Disconnected);
@@ -551,7 +564,8 @@ public sealed class DaqifiDeviceRegistry : IDisposable
                 lock (_lock)
                 {
                     ThrowIfDisposed();
-                    stale = PruneLocked();
+                    stale = PruneLocked(
+                        registration => IsTakenOver(registration, key, identity, deviceInfo), device);
                     existing = FindDuplicateLocked(key, identity, device);
 
                     if (existing == null)
@@ -561,6 +575,8 @@ public sealed class DaqifiDeviceRegistry : IDisposable
                         // duplicate in between the two steps.
                         added = new DeviceRegistration(ResolveKeyLocked(key, identity), device, identity, deviceInfo);
                         _devices.Add(added.Key, added);
+                        device.ReconnectFailed += OnReconnectFailed;
+                        device.StateChanged += OnStateChanged;
                     }
                     else if (ReferenceEquals(existing.Device, device))
                     {
@@ -615,10 +631,10 @@ public sealed class DaqifiDeviceRegistry : IDisposable
                     default:
                         // KeepExisting. Same revalidation as the pre-connect path: the policy ran
                         // without the lock, so only hand back a registration that is still the
-                        // live one. If it has gone, loop rather than disposing the device we just
-                        // connected — re-resolving may now find no duplicate at all, in which case
+                        // live one. If it has gone or dropped, loop rather than disposing the device
+                        // we just connected — re-resolving may now find no duplicate at all, in which case
                         // this device is what the caller should end up with.
-                        if (!IsStillRegistered(existing!))
+                        if (!IsStillLive(existing!))
                         {
                             continue;
                         }
@@ -718,13 +734,28 @@ public sealed class DaqifiDeviceRegistry : IDisposable
     /// <c>null</c> when there were none. Disposal and notification happen outside the lock, in
     /// <see cref="CompleteRemoval"/>. Caller must hold <see cref="_lock"/>.
     /// </summary>
-    private List<DeviceRegistration>? PruneLocked()
+    /// <param name="includeReconnecting">
+    /// Whether to remove a registration even though automatic reconnect may still bring its device
+    /// back.
+    /// </param>
+    /// <param name="registering">
+    /// The device being registered, if any. Never pruned: that would dispose the very device the
+    /// caller is about to be handed.
+    /// </param>
+    private List<DeviceRegistration>? PruneLocked(
+        Func<DeviceRegistration, bool> includeReconnecting,
+        DaqifiStreamingDevice? registering = null)
     {
         List<DeviceRegistration>? stale = null;
 
         foreach (var registration in _devices.Values)
         {
-            if (!registration.Device.IsConnected)
+            if (registration.Device.IsConnected || ReferenceEquals(registration.Device, registering))
+            {
+                continue;
+            }
+
+            if (includeReconnecting(registration) || !MayComeBackLocked(registration))
             {
                 (stale ??= new List<DeviceRegistration>()).Add(registration);
             }
@@ -739,6 +770,92 @@ public sealed class DaqifiDeviceRegistry : IDisposable
         }
 
         return stale;
+    }
+
+    /// <summary>
+    /// Whether automatic reconnect may still bring back a device that was just seen without a
+    /// connection. Caller must hold <see cref="_lock"/>.
+    /// </summary>
+    private static bool MayComeBackLocked(DeviceRegistration registration)
+    {
+        var device = registration.Device;
+        var state = device.State;
+
+        // A loop that gave up says so while it is still winding down.
+        if (state == DeviceState.Failed)
+        {
+            return false;
+        }
+
+        // Lost is announced before the reconnect loop is claimed, so a handler that registers
+        // another device sees Lost with IsReconnecting still false.
+        if (state == DeviceState.Lost
+            && device.ReconnectOptions.Enabled
+            && !registration.ReconnectCancelled)
+        {
+            return true;
+        }
+
+        // Read in the order a device goes through them (lost, reconnecting, connected again), so
+        // one that moves on between two reads is caught by the next.
+        return device.IsReconnecting || device.IsConnected;
+    }
+
+    /// <summary>
+    /// Whether registering the described device takes the place of <paramref name="registration"/>
+    /// if that one is reconnecting: it is the same board, it is filed under the requested key, or
+    /// its reconnect would compete for the address the new connection uses.
+    /// </summary>
+    private static bool IsTakenOver(
+        DeviceRegistration registration, string? key, DeviceIdentity identity, IDeviceInfo? deviceInfo)
+    {
+        if (registration.Key == key || registration.Identity.Matches(identity))
+        {
+            return true;
+        }
+
+        // Discovery does not always know which board is on a port, so the identity alone could
+        // leave two connections fighting over it.
+        return registration.DiscoveryInfo is { } known
+            && deviceInfo is not null
+            && ((!string.IsNullOrEmpty(known.PortName)
+                    && string.Equals(known.PortName, deviceInfo.PortName, StringComparison.OrdinalIgnoreCase))
+                || (known.IpAddress is not null
+                    && known.IpAddress.Equals(deviceInfo.IpAddress)
+                    && known.Port == deviceInfo.Port));
+    }
+
+    /// <summary>
+    /// Records a cancelled reconnect, which leaves the device on <see cref="DeviceState.Lost"/>
+    /// like a drop whose reconnect is about to start.
+    /// </summary>
+    private void OnReconnectFailed(object? sender, ReconnectFailedEventArgs e) =>
+        SetReconnectCancelled(sender, cancelled: true, static device => device.State == DeviceState.Lost);
+
+    /// <summary>
+    /// Forgets a cancelled reconnect once the device is connected again: its next drop is a new one.
+    /// </summary>
+    private void OnStateChanged(object? sender, DeviceStateChangedEventArgs e) =>
+        SetReconnectCancelled(sender, cancelled: false, static device => device.IsConnected);
+
+    /// <param name="sender">The device that raised the event.</param>
+    /// <param name="cancelled">The value to record.</param>
+    /// <param name="applies">
+    /// Whether the device is, right now, in the state the event is about. An event can arrive after
+    /// the device has moved on.
+    /// </param>
+    private void SetReconnectCancelled(object? sender, bool cancelled, Func<DaqifiStreamingDevice, bool> applies)
+    {
+        lock (_lock)
+        {
+            foreach (var registration in _devices.Values)
+            {
+                if (ReferenceEquals(registration.Device, sender) && applies(registration.Device))
+                {
+                    registration.ReconnectCancelled = cancelled;
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -785,18 +902,20 @@ public sealed class DaqifiDeviceRegistry : IDisposable
     #region Helpers
 
     /// <summary>
-    /// Reports whether a registration captured earlier is still the entry filed under its key.
+    /// Reports whether a registration captured earlier is still the entry filed under its key, with
+    /// its device connected.
     /// Used to revalidate a registration across the duplicate-policy call, which runs without the
     /// lock held and may block indefinitely, so the live set can change underneath it.
     /// </summary>
     /// <param name="registration">The registration captured before the policy ran.</param>
-    /// <returns><c>true</c> when that exact instance is still in the live set.</returns>
-    private bool IsStillRegistered(DeviceRegistration registration)
+    /// <returns><c>true</c> when that exact instance is still in the live set and connected.</returns>
+    private bool IsStillLive(DeviceRegistration registration)
     {
         lock (_lock)
         {
             return _devices.TryGetValue(registration.Key, out var current)
-                && ReferenceEquals(current, registration);
+                && ReferenceEquals(current, registration)
+                && registration.Device.IsConnected;
         }
     }
 
@@ -820,8 +939,11 @@ public sealed class DaqifiDeviceRegistry : IDisposable
     /// Disconnects and disposes a device the registry owns. Disconnect failures are ignored: the
     /// transport is being torn down either way, and disposal must still run.
     /// </summary>
-    private static void DisposeDevice(DaqifiStreamingDevice device)
+    private void DisposeDevice(DaqifiStreamingDevice device)
     {
+        device.ReconnectFailed -= OnReconnectFailed;
+        device.StateChanged -= OnStateChanged;
+
         try
         {
             device.Disconnect();

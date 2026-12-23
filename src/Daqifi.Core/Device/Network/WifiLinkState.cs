@@ -29,10 +29,29 @@ public enum WifiLinkState
     Initializing = 1,
 
     /// <summary>
-    /// The WiFi module failed to initialise and will keep retrying without ever starting a
-    /// network. This does not clear on its own: treat the module as down and reset or reflash
-    /// it. Firmware mnemonic <c>INITFAULT</c>.
+    /// The WiFi module failed to initialise, so no network is running. Firmware from 3.10.0 on
+    /// resets the module and tries again, so this can clear on its own; older firmware needs a
+    /// reset. Firmware mnemonic <c>INITFAULT</c>.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Firmware from 3.10.0 on waits 2 s before the first retry and doubles the wait each time, up
+    /// to 60 s, until a start-up succeeds. The state stays <see cref="InitializationFault"/>
+    /// through the waits and reads <see cref="Initializing"/> while a retry runs, so poll again. A
+    /// fault that persists for several minutes points to a module that cannot start, for example
+    /// one with blank or mismatched WiFi firmware: reflash it.
+    /// </para>
+    /// <para>
+    /// It retries only while WiFi is enabled. When the start-up failed with WiFi disabled, applying
+    /// settings that enable WiFi does not recover it; reboot the device
+    /// (daqifi-nyquist-firmware #1609).
+    /// </para>
+    /// <para>
+    /// Do not start a WiFi module update while the state is <see cref="InitializationFault"/> or
+    /// <see cref="Initializing"/>: one that meets a retry can fail, and the device then needs a
+    /// reboot (daqifi-nyquist-firmware #1610).
+    /// </para>
+    /// </remarks>
     InitializationFault = 2,
 
     /// <summary>
