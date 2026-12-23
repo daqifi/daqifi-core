@@ -195,7 +195,8 @@ public class SerialProbeBusyBoardTests
 
     /// <summary>
     /// A probe on a clock that moves only once every request so far has been written and the
-    /// probe has read what the board said to it, so a slow runner cannot use up the time.
+    /// probe has read what the board said to it, so a slow runner cannot use up the time. That
+    /// includes the time for the writes: it does not pass while the writer is only slow.
     /// </summary>
     private sealed class ProbeRun
     {
@@ -238,7 +239,9 @@ public class SerialProbeBusyBoardTests
                 await WaitUntil.ThatAsync(
                     () => Probe.IsCompleted
                           || (Clock.IsWaitedOn(TimeSpan.Zero)
-                              && (_port.AnswersRead >= _requests || _port.IsHoldingReader || _port.IsHoldingWriter)),
+                              && (_port.IsHoldingWriter
+                                  || (_port.WriterIsDone
+                                      && (_port.AnswersRead >= _requests || _port.IsHoldingReader)))),
                     $"the probe to end, or to read the answer to request {_requests} and wait",
                     Bound);
 
@@ -338,6 +341,7 @@ public class SerialProbeBusyBoardTests
         private readonly ManualResetEventSlim _writerReleased = new();
         private volatile bool _isHoldingReader;
         private volatile bool _isHoldingWriter;
+        private volatile Thread? _writer;
         private int _answersGiven;
         private int _answersRead;
 
@@ -354,6 +358,12 @@ public class SerialProbeBusyBoardTests
         public int HeldWrite { get; init; }
 
         public bool IsHoldingWriter => _isHoldingWriter;
+
+        /// <summary>
+        /// Whether the host's writer is done with what it wrote, and not merely back from
+        /// <see cref="Write"/>: its thread then blocks until there is more to write.
+        /// </summary>
+        public bool WriterIsDone => _writer?.ThreadState.HasFlag(ThreadState.WaitSleepJoin) == true;
 
         public string[] Commands => _commands.ToArray();
 
@@ -413,6 +423,7 @@ public class SerialProbeBusyBoardTests
 
         public override void Write(byte[] buffer, int offset, int count)
         {
+            _writer = Thread.CurrentThread;
             if (_commands.Count + 1 == HeldWrite)
             {
                 _isHoldingWriter = true;
