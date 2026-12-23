@@ -367,6 +367,10 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// immediately, so it is not suitable for synchronized multi-channel updates — use
     /// <see cref="StageAnalogOutput"/> and
     /// <see cref="LatchAnalogOutputs"/> for that.
+    /// <para>
+    /// The new voltage is raised as the channel's <see cref="Daqifi.Core.Channel.IChannel.SampleReceived"/>,
+    /// as described for <see cref="LatchAnalogOutputs"/>.
+    /// </para>
     /// </remarks>
     /// <exception cref="ArgumentException">The channel does not belong to this device.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The voltage falls outside the channel's range.</exception>
@@ -401,6 +405,16 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// <remarks>
     /// Latching with nothing staged is harmless — the device re-applies what it already holds.
     /// Analog output is available on NQ3 hardware only.
+    /// <para>
+    /// Once every staged channel has been updated, each raises
+    /// <see cref="Daqifi.Core.Channel.IChannel.SampleReceived"/> with its new voltage, one at a time
+    /// and in the order of the device's channels. If one of those handlers changes an output itself,
+    /// that change is raised after the handler returns; if another thread is already raising changes
+    /// of this device's channels, it raises these too, which can be after this method has returned.
+    /// A handler that throws is written to the trace
+    /// and does not keep the other handlers from running, and its exception does not reach the caller
+    /// of this method: the voltages have been applied either way.
+    /// </para>
     /// </remarks>
     /// <exception cref="DeviceNotConnectedException">The device is not connected.</exception>
     /// <exception cref="FeatureNotSupportedException">The known board does not support analog output.</exception>
@@ -418,6 +432,9 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// to drive. That still makes this the authoritative round-trip: it reflects what the
     /// device actually accepted, including a write made before this session connected.
     /// Analog output is available on NQ3 hardware only.
+    /// The voltage is raised as the channel's
+    /// <see cref="Daqifi.Core.Channel.IChannel.SampleReceived"/>, as described for
+    /// <see cref="LatchAnalogOutputs"/>.
     /// </remarks>
     /// <exception cref="ArgumentException">The channel does not belong to this device.</exception>
     /// <exception cref="DeviceNotConnectedException">The device is not connected.</exception>
