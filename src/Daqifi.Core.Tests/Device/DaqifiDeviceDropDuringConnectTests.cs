@@ -3,6 +3,7 @@ using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Tests.TestSupport;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -491,16 +492,14 @@ public class DaqifiDeviceDropDuringConnectTests
         return Task.CompletedTask;
     }
 
-    private static List<DeviceState> RecordStates(DaqifiDevice device)
+    /// <summary>
+    /// The states the device reports. A queue that can be read while it grows, because a reconnect
+    /// in the background goes on reporting states while the test looks at them.
+    /// </summary>
+    private static ConcurrentQueue<DeviceState> RecordStates(DaqifiDevice device)
     {
-        var states = new List<DeviceState>();
-        device.StateChanged += (_, e) =>
-        {
-            lock (states)
-            {
-                states.Add(e.CurrentState);
-            }
-        };
+        var states = new ConcurrentQueue<DeviceState>();
+        device.StateChanged += (_, e) => states.Enqueue(e.CurrentState);
         return states;
     }
 
