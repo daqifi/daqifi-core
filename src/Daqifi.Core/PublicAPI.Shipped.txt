@@ -171,6 +171,10 @@ Daqifi.Core.Communication.Consumers.ConsumerThreadNotExitedException.ConsumerThr
 Daqifi.Core.Communication.Consumers.ConsumerThreadNotExitedException.ConsumerThreadNotExitedException(string! message) -> void
 Daqifi.Core.Communication.Consumers.ConsumerThreadNotExitedException.ConsumerThreadNotExitedException(string! message, System.Exception! innerException) -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage
+Daqifi.Core.Communication.Messages.DaqifiOutMessage.ActualRateMillihz.get -> uint
+Daqifi.Core.Communication.Messages.DaqifiOutMessage.ActualRateMillihz.set -> void
+Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInDataMask.get -> uint
+Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInDataMask.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInPortNum.get -> uint
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInPortNum.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInPortNumPriv.get -> uint
@@ -188,6 +192,7 @@ Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogOutRes.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.BattStatus.get -> uint
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.BattStatus.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.CalculateSize() -> int
+Daqifi.Core.Communication.Messages.DaqifiOutMessage.ClearDigitalPortLogged() -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.DaqifiOutMessage() -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.DevicePort.get -> uint
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.DevicePort.set -> void
@@ -195,18 +200,25 @@ Daqifi.Core.Communication.Messages.DaqifiOutMessage.DeviceSn.get -> ulong
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.DeviceSn.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.DeviceStatus.get -> uint
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.DeviceStatus.set -> void
+Daqifi.Core.Communication.Messages.DaqifiOutMessage.DigitalPortLogged.get -> bool
+Daqifi.Core.Communication.Messages.DaqifiOutMessage.DigitalPortLogged.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.DigitalPortNum.get -> uint
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.DigitalPortNum.set -> void
+Daqifi.Core.Communication.Messages.DaqifiOutMessage.HasDigitalPortLogged.get -> bool
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.MsgTimeStamp.get -> uint
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.MsgTimeStamp.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.PwrStatus.get -> uint
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.PwrStatus.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.SsidStrength.get -> uint
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.SsidStrength.set -> void
+Daqifi.Core.Communication.Messages.DaqifiOutMessage.StreamTimerFreq.get -> uint
+Daqifi.Core.Communication.Messages.DaqifiOutMessage.StreamTimerFreq.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.TempStatus.get -> int
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.TempStatus.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.TimestampFreq.get -> uint
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.TimestampFreq.set -> void
+Daqifi.Core.Communication.Messages.DaqifiOutMessage.TimestampTicksPerSample.get -> uint
+Daqifi.Core.Communication.Messages.DaqifiOutMessage.TimestampTicksPerSample.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.WifiInfMode.get -> uint
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.WifiInfMode.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.WifiSecurityMode.get -> uint
@@ -1122,6 +1134,11 @@ Daqifi.Core.Device.Discovery.BusySerialPort.Holders.get -> System.Collections.Ge
 Daqifi.Core.Device.Discovery.BusySerialPort.Holders.init -> void
 Daqifi.Core.Device.Discovery.BusySerialPort.PortName.get -> string!
 Daqifi.Core.Device.Discovery.BusySerialPort.PortName.init -> void
+Daqifi.Core.Device.Discovery.BusySerialPort.Reason.get -> Daqifi.Core.Device.Discovery.BusySerialPortReason
+Daqifi.Core.Device.Discovery.BusySerialPort.Reason.init -> void
+Daqifi.Core.Device.Discovery.BusySerialPortReason
+Daqifi.Core.Device.Discovery.BusySerialPortReason.AccessDenied = 1 -> Daqifi.Core.Device.Discovery.BusySerialPortReason
+Daqifi.Core.Device.Discovery.BusySerialPortReason.InUse = 0 -> Daqifi.Core.Device.Discovery.BusySerialPortReason
 Daqifi.Core.Device.Discovery.ConnectionType
 Daqifi.Core.Device.Discovery.ConnectionType.Hid = 3 -> Daqifi.Core.Device.Discovery.ConnectionType
 Daqifi.Core.Device.Discovery.ConnectionType.Serial = 2 -> Daqifi.Core.Device.Discovery.ConnectionType
@@ -2259,12 +2276,14 @@ const Daqifi.Core.Channel.AnalogOutputChannel.DefaultResolutionBits = 12 -> int
 const Daqifi.Core.Channel.AnalogOutputChannel.MaximumRangeMagnitudeVolts = 50 -> double
 const Daqifi.Core.Channel.AnalogOutputChannel.MaximumResolutionBits = 32 -> int
 const Daqifi.Core.Channel.AnalogOutputChannel.MinimumResolutionBits = 1 -> int
+const Daqifi.Core.Communication.Messages.DaqifiOutMessage.ActualRateMillihzFieldNumber = 72 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInCalBFieldNumber = 32 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInCalBPrivFieldNumber = 34 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInCalMFieldNumber = 31 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInCalMPrivFieldNumber = 33 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInDataFieldNumber = 2 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInDataFloatFieldNumber = 3 -> int
+const Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInDataMaskFieldNumber = 76 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInDataTsFieldNumber = 4 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInIntScaleMFieldNumber = 29 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInIntScaleMPrivFieldNumber = 30 -> int
@@ -2300,6 +2319,7 @@ const Daqifi.Core.Communication.Messages.DaqifiOutMessage.DeviceStatusFieldNumbe
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.DigitalDataFieldNumber = 5 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.DigitalDataTsFieldNumber = 6 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.DigitalPortDirFieldNumber = 37 -> int
+const Daqifi.Core.Communication.Messages.DaqifiOutMessage.DigitalPortLoggedFieldNumber = 77 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.DigitalPortNumFieldNumber = 35 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.DigitalPortTypeFieldNumber = 36 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.Eui64FieldNumber = 54 -> int
@@ -2319,9 +2339,11 @@ const Daqifi.Core.Communication.Messages.DaqifiOutMessage.SecondaryDnsFieldNumbe
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.SecondaryDnsV6FieldNumber = 53 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.SsidFieldNumber = 58 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.SsidStrengthFieldNumber = 59 -> int
+const Daqifi.Core.Communication.Messages.DaqifiOutMessage.StreamTimerFreqFieldNumber = 70 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.SubPreLengthV6FieldNumber = 50 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.TempStatusFieldNumber = 11 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.TimestampFreqFieldNumber = 16 -> int
+const Daqifi.Core.Communication.Messages.DaqifiOutMessage.TimestampTicksPerSampleFieldNumber = 71 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.WifiInfModeFieldNumber = 61 -> int
 const Daqifi.Core.Communication.Messages.DaqifiOutMessage.WifiSecurityModeFieldNumber = 60 -> int
 const Daqifi.Core.Communication.Producers.ScpiMessageProducer.MaximumFriendlyNameLength = 31 -> int
