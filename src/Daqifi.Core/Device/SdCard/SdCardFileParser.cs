@@ -564,8 +564,8 @@ internal sealed class SdCardFileParser
                 // Values whose channels are not known are left out: read by position, a short
                 // message's values land on the wrong channels (issue #1255). The clock above has
                 // already advanced, so the next message's timestamp is still right.
-                var hasAnalog = TryResolveChannels(msg, channelNumbers, out var entryChannels);
-                if (!hasAnalog)
+                var channelsKnown = TryResolveChannels(msg, channelNumbers, out var entryChannels);
+                if (!channelsKnown)
                 {
                     progress?.CountSkipped();
                     if (msg.DigitalData.Length == 0)
@@ -577,7 +577,7 @@ internal sealed class SdCardFileParser
                 // Extract analog values (prefer float, fall back to scaled raw int)
                 IReadOnlyList<double> analogValues;
                 var valueUnit = SdCardAnalogValueUnit.RawAdcCodes;
-                if (!hasAnalog)
+                if (!channelsKnown)
                 {
                     analogValues = Array.Empty<double>();
                 }
@@ -621,7 +621,7 @@ internal sealed class SdCardFileParser
                 }
 
                 // Per-channel timestamps
-                IReadOnlyList<uint>? analogTimestamps = hasAnalog && msg.AnalogInDataTs.Count > 0
+                IReadOnlyList<uint>? analogTimestamps = channelsKnown && msg.AnalogInDataTs.Count > 0
                     ? msg.AnalogInDataTs.ToArray()
                     : null;
 
