@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Net;
+using System.Threading.Channels;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device.Discovery;
 
@@ -205,11 +207,30 @@ public static class DaqifiDeviceFactory
     /// Discovers DAQiFi devices across all transports (WiFi + serial) concurrently and connects to
     /// the first match — the one-call "find any DAQiFi and connect" path.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The first match is the first device to answer. Discovery then stops: the other transports are
+    /// cancelled, and the connection starts when the discovery pass has ended. When several boards
+    /// match, or one board is reachable on both USB and WiFi, which one answers first can differ from
+    /// call to call. Use <paramref name="filter"/> to choose the board or the transport.
+    /// </para>
+    /// <para>
+    /// If <see cref="DeviceConnectionOptions.ExpectedSerialNumber"/> is set, a device that reports a
+    /// different serial number does not end discovery. It is used only if the pass finds no better
+    /// match, and initialization then rejects it with <see cref="DeviceIdentityMismatchException"/>.
+    /// </para>
+    /// <para>
+    /// One device is tried. If the connection fails, its exception is thrown.
+    /// </para>
+    /// </remarks>
     /// <param name="filter">
     /// Optional predicate to select among discovered devices (e.g. by serial number or transport).
-    /// When null, the first discovered device is used.
+    /// When null, the first discovered device is used. It is called while discovery runs, for one
+    /// device at a time. An exception it throws ends the call.
     /// </param>
-    /// <param name="timeout">Discovery timeout. Defaults to 5 seconds when null.</param>
+    /// <param name="timeout">
+    /// How long to wait for a match. Defaults to 5 seconds when null.
+    /// </param>
     /// <param name="options">Optional connection options passed through to the connect step.</param>
     /// <param name="finder">
     /// Optional finder to discover with (e.g. a serial-only finder, or a preconfigured
@@ -233,11 +254,14 @@ public static class DaqifiDeviceFactory
         var actualFinder = finder ?? Discovery.AllTransportsDeviceFinder.CreateDefault();
         try
         {
-            var devices = await actualFinder
-                .DiscoverAsync(timeout ?? TimeSpan.FromSeconds(5), cancellationToken)
+            var selected = await FindFirstMatchAsync(
+                    actualFinder,
+                    filter,
+                    options?.ExpectedSerialNumber,
+                    timeout ?? TimeSpan.FromSeconds(5),
+                    cancellationToken)
                 .ConfigureAwait(false);
 
-            var selected = (filter != null ? devices.Where(filter) : devices).FirstOrDefault();
             if (selected == null)
             {
                 throw new InvalidOperationException(
@@ -254,6 +278,117 @@ public static class DaqifiDeviceFactory
             }
         }
     }
+
+    /// <summary>
+    /// Runs one discovery pass and ends it at the first device that matches. The pass has ended,
+    /// whichever way, before this returns or throws, so no finder still works beside the connection.
+    /// </summary>
+    /// <returns>The match, or null when the pass found none.</returns>
+    private static async Task<IDeviceInfo?> FindFirstMatchAsync(
+        IDeviceFinder finder,
+        Func<IDeviceInfo, bool>? filter,
+        ulong? expectedSerialNumber,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        // The caller's filter runs here and not in the event handler, where a finder can hold a lock,
+        // raise events in parallel, and swallow what the filter throws. It sees each device once.
+        var verdicts = new Dictionary<IDeviceInfo, bool>(ReferenceEqualityComparer.Instance);
+        bool PassesFilter(IDeviceInfo device)
+        {
+            if (!verdicts.TryGetValue(device, out var passes))
+            {
+                passes = filter == null || filter(device);
+                verdicts[device] = passes;
+            }
+
+            return passes;
+        }
+
+        bool IsMatch(IDeviceInfo device)
+            => PassesFilter(device) && !IsKnownToBeAnotherBoard(device, expectedSerialNumber);
+
+        using var passCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var found = System.Threading.Channels.Channel.CreateUnbounded<IDeviceInfo>();
+        var pass = DiscoverIntoAsync(finder, found.Writer, timeout, passCts.Token);
+        IDeviceInfo? match = null;
+        try
+        {
+            await foreach (var device in found.Reader.ReadAllAsync(CancellationToken.None).ConfigureAwait(false))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (IsMatch(device))
+                {
+                    match = device;
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            // Does nothing to a pass that has already ended. How a pass that was stopped here ended
+            // does not matter; one that ended by itself is looked at below.
+            await passCts.CancelAsync().ConfigureAwait(false);
+            await ((Task)pass).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (match != null)
+        {
+            return match;
+        }
+
+        // The list can hold what no event announced: a finder may raise none, and a finder that merges
+        // two reports of one board announces the first and lists the other.
+        var devices = await pass.ConfigureAwait(false);
+        return devices.FirstOrDefault(IsMatch) ?? devices.FirstOrDefault(PassesFilter);
+    }
+
+    // Marks the pass that called a finder. It flows with the call, so an event that a shared finder
+    // raises for another caller, or late, for an earlier pass, is told apart from one of this pass.
+    private static readonly AsyncLocal<object?> DiscoveringPass = new();
+
+    /// <summary>
+    /// Runs one discovery pass that also writes each device to <paramref name="found"/> as the finder
+    /// announces it, and completes <paramref name="found"/> when the pass ends.
+    /// </summary>
+    private static async Task<IReadOnlyList<IDeviceInfo>> DiscoverIntoAsync(
+        IDeviceFinder finder,
+        ChannelWriter<IDeviceInfo> found,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        DiscoveringPass.Value = found;
+
+        void OnDeviceDiscovered(object? sender, DeviceDiscoveredEventArgs e)
+        {
+            if (ReferenceEquals(DiscoveringPass.Value, found))
+            {
+                found.TryWrite(e.DeviceInfo);
+            }
+        }
+
+        try
+        {
+            finder.DeviceDiscovered += OnDeviceDiscovered;
+            return await finder.DiscoverAsync(timeout, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            finder.DeviceDiscovered -= OnDeviceDiscovered;
+            found.Complete();
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="device"/> reports a serial number other than the one expected. A device
+    /// that reports none can still be the expected board, which initialization then finds out.
+    /// </summary>
+    private static bool IsKnownToBeAnotherBoard(IDeviceInfo device, ulong? expectedSerialNumber)
+        => expectedSerialNumber is { } expected
+           && ulong.TryParse(device.SerialNumber, NumberStyles.None, CultureInfo.InvariantCulture, out var reported)
+           && reported != 0
+           && reported != expected;
 
     /// <summary>
     /// Copies <paramref name="options"/> and, when the caller left
