@@ -1470,6 +1470,24 @@ public partial class SdCardOperationsTests
         Assert.Empty(files);
     }
 
+    [Theory]
+    [InlineData("FAILED")]
+    [InlineData("INCOMPLETE")]
+    public async Task GetSdCardFilesAsync_TheMarkerSaysTheWalkDidNotFinish_ThrowsInsteadOfReportingAnEmptyCard(
+        string status)
+    {
+        // The marker alone, with no line that says why: no entries, but not an empty card. The
+        // device has answered, so the listing is not read again.
+        var device = MarkerCapableDevice();
+        device.ResponseSequence.Enqueue(new List<string> { $"__END_OF_LIST__ {status}" });
+        device.Connect();
+
+        await Assert.ThrowsAsync<SdCardListIncompleteException>(
+            () => device.GetSdCardFilesAsync());
+
+        Assert.Equal(1, device.ExecuteTextCommandCallCount);
+    }
+
     private static int CountDeletesSent(RetryableSdCardStreamingDevice device) =>
         device.SentMessages.Count(
             m => m.Data.StartsWith("SYSTem:STORage:SD:DELete", StringComparison.Ordinal));

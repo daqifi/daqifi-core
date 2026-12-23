@@ -142,6 +142,26 @@ public class SdCardInfoCrcModeTests
         Assert.False(SdCardOperations.TryReadCardCrcMode(new[] { line }, out _));
     }
 
+    /// <summary>
+    /// Every quote and comma around the two names is checked: with any one of them replaced, the
+    /// fixed widths no longer line up with the line, so nothing after them can be trusted.
+    /// </summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(13)]
+    [InlineData(14)]
+    public void OneDelimiterAroundTheCardNamesReplaced_IsUnreadable(int index)
+    {
+        var line = "3,\"SD\",\"SC64G\",8.0,305419896,2021-05,1,0".ToCharArray();
+        Assert.Contains(line[index], "\",");
+        line[index] = 'x';
+
+        Assert.False(SdCardOperations.TryReadCardCrcMode(new[] { new string(line) }, out _));
+    }
+
     [Fact]
     public void LastReadableLineWins()
     {
