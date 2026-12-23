@@ -308,6 +308,22 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.DoesNotContain("send:" + SpaceQuery, host.Calls);
     }
 
+    [Theory]
+    [InlineData("-221,\"Settings conflict\"", "may be left over from an earlier command")]
+    [InlineData("", "did not answer")]
+    public async Task SetSdCardCrcProtectionAsync_OutcomeUnknown_TheMessageSaysWhetherTheDeviceAnswered(
+        string reply, string expected)
+    {
+        var host = new FakeHost();
+        host.DrainsThatStopEarly.Add(1);
+        host.EnqueueResponse(reply);
+        var ops = new SdCardOperations(host);
+
+        var ex = await Assert.ThrowsAsync<SdCardOperationException>(() => ops.SetSdCardCrcProtectionAsync(true));
+
+        Assert.Contains(expected, ex.Message);
+    }
+
     [Fact]
     public async Task SetSdCardCrcProtectionAsync_ReadBeforeTheSetStopsEarly_TheSetsOwnVolunteeredRefusalStillCounts()
     {

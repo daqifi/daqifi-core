@@ -253,8 +253,8 @@ public class CsvExporterTimeZoneAndHeaderTests
     {
         var source = new SdCardLogSampleSource(
             Stream(
-                new SdCardLogEntry { Timestamp = DateTime.SpecifyKind(Clock, DateTimeKind.Utc), AnalogValues = [1.0], DigitalData = 0, AnalogTimestamps = null },
-                new SdCardLogEntry { Timestamp = Clock.AddSeconds(1), AnalogValues = [2.0], DigitalData = 0, AnalogTimestamps = null }),
+                new SdCardLogEntry { Timestamp = DateTime.SpecifyKind(Clock, DateTimeKind.Utc), AnalogValues = [1.0], DigitalData = 0, HasDigitalData = true, AnalogTimestamps = null },
+                new SdCardLogEntry { Timestamp = Clock.AddSeconds(1), AnalogValues = [2.0], DigitalData = 0, HasDigitalData = true, AnalogTimestamps = null }),
             analogChannelCount: 1, "Nq1", "SN1");
 
         var rows = await ToListAsync(source.StreamSamplesAsync());

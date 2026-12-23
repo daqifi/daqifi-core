@@ -349,7 +349,7 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         // The device drops off the managed connection right after its entry apply was accepted,
         // and never comes back on it. The raw exit must wait out the rest of the confirmation
         // window, which is how late the entry can still land, not the fixed wait's short window.
-        var budget = TimeSpan.FromMilliseconds(400);
+        var budget = BudgetThatRunsOut;
         var clock = Stopwatch.StartNew();
         var rawExitAt = TimeSpan.MinValue;
         var rawExits = 0;

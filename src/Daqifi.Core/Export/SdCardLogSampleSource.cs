@@ -32,7 +32,9 @@ namespace Daqifi.Core.Export;
 /// them the columns are named <c>AI0</c>…<c>AI(n-1)</c> by position. The digital column is named
 /// <see cref="DigitalChannelName"/> and carries <see cref="SdCardLogEntry.DigitalData"/> as its
 /// raw port value. A log records the port, not the individual pins, so splitting it into per-pin
-/// columns here would be an invention rather than a decode.
+/// columns here would be an invention rather than a decode. The digital column is always there; its
+/// cell is empty for an entry with no digital reading (<see cref="SdCardLogEntry.HasDigitalData"/>
+/// is <see langword="false"/>), so a log recorded with the digital lines off has an empty column.
 /// </para>
 /// <para>
 /// <b>Nothing is buffered.</b> Entries are translated to <see cref="SampleRow"/> values and
@@ -268,15 +270,16 @@ public sealed class SdCardLogSampleSource : ISampleSource
     public long SampleCount { get; private set; }
 
     /// <summary>
-    /// Gets the number of distinct consecutive timestamps seen, which is the number of CSV data
-    /// lines a default export writes.
+    /// Gets the number of distinct consecutive timestamps that had a value to write, which is the
+    /// number of CSV data lines a default export writes.
     /// </summary>
     /// <remarks>
     /// A row is a timestamp, not a sample: <see cref="CsvExporter"/> collapses every consecutive
     /// <see cref="SampleRow"/> sharing a timestamp into one line, and every channel of one log
     /// entry shares that entry's timestamp exactly. Reporting <see cref="SampleCount"/> as the line
     /// count would therefore over-report by the channel count. This tracks the exporter's own flush
-    /// rule, so it holds even when consecutive entries repeat a timestamp. It does <b>not</b>
+    /// rule, so it holds even when consecutive entries repeat a timestamp. An entry with no value
+    /// for any column makes no line and is not counted here. It does <b>not</b>
     /// describe an averaged export (<see cref="CsvExportOptions.AverageWindow"/>), which writes one
     /// line per window instead.
     /// </remarks>
@@ -329,7 +332,7 @@ public sealed class SdCardLogSampleSource : ISampleSource
 
     /// <summary>
     /// Streams the log entries as export rows — one row per analog column that has a value, then
-    /// one for the digital port — updating the counters as it goes.
+    /// one for the digital port if the entry has a digital reading — updating the counters as it goes.
     /// </summary>
     /// <remarks>
     /// An entry with fewer analog values than there are columns leaves the remaining columns empty
@@ -352,6 +355,7 @@ public sealed class SdCardLogSampleSource : ISampleSource
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         long? previousTicks = null;
+        long? rowTicks = null;
         Dictionary<int, int>? occurrences = null;
 
         await foreach (var entry in _samples.WithCancellation(cancellationToken).ConfigureAwait(false))
@@ -361,13 +365,6 @@ public sealed class SdCardLogSampleSource : ISampleSource
             // Converted once per entry, so every column of the entry carries the same stamp.
             var stamp = SampleRow.At(entry.Timestamp, _digitalKey, entry.DigitalData);
             var ticks = stamp.TimestampTicks;
-
-            // Mirrors the exporter's own flush rule — a new line whenever the timestamp changes —
-            // so the count matches the file line for line.
-            if (previousTicks != ticks)
-            {
-                RowCount++;
-            }
 
             if (previousTicks is { } previous && ticks < previous)
             {
@@ -400,6 +397,7 @@ public sealed class SdCardLogSampleSource : ISampleSource
                 var mapped = Math.Min(values.Count, _analogKeys.Length);
                 for (var i = 0; i < mapped; i++)
                 {
+                    CountRow(ref rowTicks, ticks);
                     yield return stamp with { ChannelKey = _analogKeys[i], Value = values[i] };
                 }
             }
@@ -418,6 +416,7 @@ public sealed class SdCardLogSampleSource : ISampleSource
 
                     if (_keysByChannel.TryGetValue(channel, out var keys) && seen < keys.Length)
                     {
+                        CountRow(ref rowTicks, ticks);
                         yield return stamp with { ChannelKey = keys[seen], Value = values[i] };
                     }
                     else
@@ -427,7 +426,25 @@ public sealed class SdCardLogSampleSource : ISampleSource
                 }
             }
 
-            yield return stamp;
+            // DigitalData is 0 when the entry has no reading, and writing it would say "every line low".
+            if (entry.HasDigitalData)
+            {
+                CountRow(ref rowTicks, ticks);
+                yield return stamp;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Counts a CSV line when the value about to be yielded starts one. Mirrors the exporter's own
+    /// flush rule — a new line whenever the timestamp changes — so the count matches the file.
+    /// </summary>
+    private void CountRow(ref long? rowTicks, long ticks)
+    {
+        if (rowTicks != ticks)
+        {
+            RowCount++;
+            rowTicks = ticks;
         }
     }
 

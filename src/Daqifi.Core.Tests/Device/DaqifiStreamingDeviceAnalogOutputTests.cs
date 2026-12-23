@@ -34,6 +34,18 @@ public class DaqifiStreamingDeviceAnalogOutputTests
     #region Population from the capability document
 
     [Fact]
+    public void Sync_WhenAChannelsPopulatedHandlerThrows_StillReportsTheOutputs()
+    {
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        var laterHandlerRuns = 0;
+        device.ChannelsPopulated += (_, _) => throw new InvalidOperationException("broken handler");
+        device.ChannelsPopulated += (_, _) => laterHandlerRuns++;
+
+        Assert.Equal(2, device.SyncAnalogOutputChannelsFromCapabilities());
+        Assert.Equal(1, laterHandlerRuns);
+    }
+
+    [Fact]
     public void Sync_DocumentWithDacChannels_PutsThemInTheChannelSnapshot()
     {
         var device = ConnectedDeviceWith(TwoDacDocument);

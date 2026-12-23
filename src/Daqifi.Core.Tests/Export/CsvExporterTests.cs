@@ -529,6 +529,43 @@ public class CsvExporterTests
         Assert.Equal(string.Empty, parts[2]); // Ch2 has no samples in window
     }
 
+    // #1290: one NaN used to turn the whole window's average into NaN.
+    [Theory]
+    [InlineData(double.NaN, 4.0, 8.0, "6")]
+    [InlineData(4.0, double.NaN, 8.0, "6")]
+    [InlineData(4.0, 8.0, double.NaN, "6")]
+    [InlineData(double.NaN, double.NaN, 8.0, "8")]
+    [InlineData(double.NaN, double.NaN, double.NaN, "")]
+    public async Task Export_AverageWindow_LeavesNaNOutOfTheAverage(double a, double b, double c, string expected)
+    {
+        var samples = new[]
+        {
+            new SampleRow(T0, Ch1.Key, a), new SampleRow(T0, Ch2.Key, 1.0),
+            new SampleRow(T1, Ch1.Key, b), new SampleRow(T1, Ch2.Key, 2.0),
+            new SampleRow(T2, Ch1.Key, c), new SampleRow(T2, Ch2.Key, 3.0),
+        };
+        var source = new InMemorySampleSource([Ch1, Ch2], samples);
+
+        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true, AverageWindow = 3 });
+
+        Assert.Equal(2, lines.Length); // a NaN still counts as a timestamp of the window
+        var parts = lines[1].Split(',');
+        Assert.Equal(expected, parts[1]);
+        Assert.Equal("2", parts[2]);
+    }
+
+    [Fact]
+    public async Task Export_AllSamples_StillWritesNaN()
+    {
+        var source = new InMemorySampleSource(
+            [Ch1], [new SampleRow(T0, Ch1.Key, double.NaN), new SampleRow(T1, Ch1.Key, 4.0)]);
+
+        var (lines, _) = await ExportToLinesAsync(source, new CsvExportOptions { UseRelativeTime = true });
+
+        Assert.Equal("NaN", lines[1].Split(',')[1]);
+        Assert.Equal("4", lines[2].Split(',')[1]);
+    }
+
     [Fact]
     public async Task Export_AverageWindow_FlushesPartialFinalWindow()
     {

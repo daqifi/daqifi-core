@@ -1308,6 +1308,23 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.Equal("keep.bin", Assert.Single(ops.SdCardFiles).FileName);
     }
 
+    [Theory]
+    [InlineData("[Error:5]Failed to open directory /Daqifi")]
+    [InlineData("[Error:5]Failed to open directory []")]
+    public async Task DeleteSdCardFileAsync_NotFoundLineNamesNoDirectory_LeavesTheDirectoryPathNull(string line)
+    {
+        // The older phrasing has no bracketed path: the only brackets are the error prefix's, and
+        // "Error:5" is not a directory.
+        var host = new FakeHost();
+        host.EnqueueResponse(line, NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+
+        var ex = await Assert.ThrowsAsync<SdCardDirectoryNotFoundException>(
+            () => ops.DeleteSdCardFileAsync("gone.bin"));
+
+        Assert.Null(ex.DirectoryPath);
+    }
+
     [Fact]
     public async Task DeleteSdCardFileAsync_WasStreaming_RestoresEvenWhenTheDeleteFails()
     {

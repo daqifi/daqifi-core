@@ -529,6 +529,11 @@ internal sealed class SdCardFileParser
                         : null;
                     mergedKinds |= nextKinds;
 
+                    // Merge into a copy. A forward-only stream's messages are kept and read again
+                    // by the next enumeration, which has to find them as they were decoded (issue
+                    // #1274). With two kinds of payload an entry is merged, and copied, once.
+                    msg = msg.Clone();
+
                     // Take the kinds this message adds. The guard above means every assignment
                     // here lands on an empty field, so nothing can be overwritten.
                     if (next.AnalogInDataFloat.Count > 0)
