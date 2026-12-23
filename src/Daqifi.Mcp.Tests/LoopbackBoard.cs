@@ -93,8 +93,11 @@ internal sealed class LoopbackBoard : IAsyncDisposable
             {
                 client = await _listener.AcceptTcpClientAsync(_disposing.Token);
             }
-            catch (OperationCanceledException)
+            catch (Exception ex) when (ex is OperationCanceledException or SocketException
+                && _disposing.IsCancellationRequested)
             {
+                // On Windows an accept cancelled just as it starts can end as an aborted socket
+                // operation instead of a cancellation.
                 return;
             }
 
