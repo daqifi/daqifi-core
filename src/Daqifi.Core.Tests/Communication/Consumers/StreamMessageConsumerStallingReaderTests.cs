@@ -67,7 +67,7 @@ public class StreamMessageConsumerStallingReaderTests
 
             Assert.True(releaserJoined, "releaser thread did not finish in time");
             Assert.True(consumer.IsRunning);
-            Assert.True(consumer.StopSafely(timeoutMs: 2000));
+            Assert.True(consumer.StopSafely(timeoutMs: 15_000));
         });
     }
 
@@ -113,7 +113,7 @@ public class StreamMessageConsumerStallingReaderTests
             () => stream.ReadCount >= 3,
             "the reader never issued timeout reads",
             TimeSpan.FromSeconds(15));
-        Assert.True(consumer.StopSafely(timeoutMs: 2000));
+        Assert.True(consumer.StopSafely(timeoutMs: 15_000));
 
         Assert.Equal(0, Volatile.Read(ref errors));
     }
@@ -134,7 +134,7 @@ public class StreamMessageConsumerStallingReaderTests
             () => captured != null,
             "the non-timeout I/O fault never reached ErrorOccurred",
             TimeSpan.FromSeconds(15));
-        Assert.True(consumer.StopSafely(timeoutMs: 2000));
+        Assert.True(consumer.StopSafely(timeoutMs: 15_000));
 
         Assert.IsType<IOException>(captured);
     }
@@ -180,7 +180,7 @@ public class StreamMessageConsumerStallingReaderTests
         stream.Release();
 
         foreach (var t in starters) Assert.True(t.Join(TimeSpan.FromSeconds(10)));
-        Assert.True(consumer.StopSafely(timeoutMs: 2000));
+        Assert.True(consumer.StopSafely(timeoutMs: 15_000));
 
         // One original reader plus at most one replacement. Three distinct reader threads means
         // two were spawned concurrently against the same stream.

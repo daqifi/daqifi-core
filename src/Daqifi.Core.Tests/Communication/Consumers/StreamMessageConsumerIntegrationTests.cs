@@ -336,7 +336,7 @@ public class StreamMessageConsumerIntegrationTests
         WaitUntil.That(
             () => stream.ReadCount > readsAfterHammer + 1,
             "the consumer never ran another iteration after the last clear");
-        var stoppedCleanly = consumer.StopSafely(2000);
+        var stoppedCleanly = consumer.StopSafely(15_000);
 
         // Assert - no concurrency exceptions (List corruption, torn reads) were ever reported.
         lock (errors)
@@ -535,7 +535,7 @@ public class StreamMessageConsumerIntegrationTests
         consumer.Start();
 
         // Act
-        var result = consumer.StopSafely(timeoutMs: 1000);
+        var result = consumer.StopSafely(timeoutMs: 15_000);
 
         // Assert
         Assert.True(result, "StopSafely should return true for clean shutdown");

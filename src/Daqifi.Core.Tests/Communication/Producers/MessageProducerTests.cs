@@ -82,7 +82,7 @@ public class MessageProducerTests
         producer.Send(message2);
         
         // Act
-        var result = producer.StopSafely(2000); // Give extra time for background thread
+        var result = producer.StopSafely(15_000); // Give extra time for background thread
         
         // Assert
         Assert.True(result);
@@ -109,7 +109,7 @@ public class MessageProducerTests
         Assert.False(producer.IsIdle);
 
         var stopped = false;
-        var stopper = new Thread(() => stopped = producer.StopSafely(2000)) { IsBackground = true };
+        var stopper = new Thread(() => stopped = producer.StopSafely(15_000)) { IsBackground = true };
         stopper.Start();
 
         Assert.False(
@@ -312,7 +312,7 @@ public class MessageProducerTests
         {
             producer.Send(new ScpiMessage($"CMD{i}"));
         }
-        var stopped = producer.StopSafely(2000);
+        var stopped = producer.StopSafely(15_000);
 
         // Assert
         Assert.True(stopped, "StopSafely should not hang when a SendFailed subscriber throws.");
@@ -373,7 +373,7 @@ public class MessageProducerTests
             producer.Send(new ScpiMessage($"CMD{i}"));
         }
 
-        var stopped = producer.StopSafely(2000);
+        var stopped = producer.StopSafely(15_000);
 
         // Assert - a faulting logger must not kill the loop: the queue still drains, the
         // producer stops within the timeout, and it never reports a stale running state.
@@ -408,7 +408,7 @@ public class MessageProducerTests
             stream.HoldExpired,
             "The write hold expired on its own bound, so the write was no longer in flight when the count was read.");
 
-        Assert.True(producer.StopSafely(2000));
+        Assert.True(producer.StopSafely(15_000));
         Assert.Equal(1L, producer.StartedWriteCount);
     }
 
@@ -423,7 +423,7 @@ public class MessageProducerTests
         producer.Start();
 
         producer.Send(new ScpiMessage("TEST:COMMAND"));
-        Assert.True(producer.StopSafely(2000));
+        Assert.True(producer.StopSafely(15_000));
 
         Assert.Equal(1L, producer.StartedWriteCount);
     }

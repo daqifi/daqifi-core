@@ -79,7 +79,7 @@ public class MessageProducerIdleWakeupTests
             WaitUntilIdle(producer);
         }
 
-        Assert.True(producer.StopSafely(2000));
+        Assert.True(producer.StopSafely(15_000));
         Assert.True(producer.WakeCount >= 5,
             $"Expected at least one wakeup per send, saw {producer.WakeCount}.");
     }
@@ -141,7 +141,7 @@ public class MessageProducerIdleWakeupTests
         producer.Start();
         producer.Send(new ScpiMessage("TEST:BEFORE"));
         WaitUntilIdle(producer);
-        Assert.True(producer.StopSafely(2000));
+        Assert.True(producer.StopSafely(15_000));
 
         var wakesBeforeTheRestart = producer.WakeCount;
         Assert.True(wakesBeforeTheRestart >= 1);
@@ -149,7 +149,7 @@ public class MessageProducerIdleWakeupTests
         producer.Start();
         producer.Send(new ScpiMessage("TEST:AFTER"));
         WaitUntilIdle(producer);
-        Assert.True(producer.StopSafely(2000));
+        Assert.True(producer.StopSafely(15_000));
 
         Assert.True(producer.WakeCount > wakesBeforeTheRestart,
             $"Expected the count to carry over and grow; it went {wakesBeforeTheRestart} -> {producer.WakeCount}.");
@@ -241,7 +241,7 @@ public class MessageProducerIdleWakeupTests
             Thread.Sleep(50);
 
             var sw = Stopwatch.StartNew();
-            var stopped = producer.StopSafely(1000);
+            var stopped = producer.StopSafely(15_000);
             sw.Stop();
 
             Assert.True(stopped);

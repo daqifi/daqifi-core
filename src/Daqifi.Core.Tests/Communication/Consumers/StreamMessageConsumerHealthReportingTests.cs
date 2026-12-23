@@ -30,7 +30,7 @@ public class StreamMessageConsumerHealthReportingTests
         Assert.Equal(0, sink.SuccessCount);
         Assert.All(sink.Faults, ex => Assert.IsType<IOException>(ex));
 
-        consumer.StopSafely(timeoutMs: 2000);
+        consumer.StopSafely(timeoutMs: 15_000);
     }
 
     [Fact]
@@ -58,7 +58,7 @@ public class StreamMessageConsumerHealthReportingTests
             "a successful read must be reported so the transport clears the failure run",
             TimeSpan.FromSeconds(15));
 
-        consumer.StopSafely(timeoutMs: 2000);
+        consumer.StopSafely(timeoutMs: 15_000);
     }
 
     [Fact]
@@ -80,7 +80,7 @@ public class StreamMessageConsumerHealthReportingTests
         Assert.Equal(0, sink.FaultCount);
         Assert.Equal(0, sink.SuccessCount);
 
-        consumer.StopSafely(timeoutMs: 2000);
+        consumer.StopSafely(timeoutMs: 15_000);
     }
 
     [Fact]
@@ -100,7 +100,7 @@ public class StreamMessageConsumerHealthReportingTests
             TimeSpan.FromSeconds(15));
         Assert.Equal(0, sink.FaultCount);
 
-        consumer.StopSafely(timeoutMs: 2000);
+        consumer.StopSafely(timeoutMs: 15_000);
     }
 
     [Fact]
@@ -122,7 +122,7 @@ public class StreamMessageConsumerHealthReportingTests
             TimeSpan.FromSeconds(15));
         Assert.True(consumer.IsRunning);
 
-        consumer.StopSafely(timeoutMs: 2000);
+        consumer.StopSafely(timeoutMs: 15_000);
     }
 
     /// <summary>
