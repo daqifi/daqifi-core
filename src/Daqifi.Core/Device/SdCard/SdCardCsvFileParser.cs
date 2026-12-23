@@ -402,68 +402,50 @@ internal sealed class SdCardCsvFileParser
             {
                 if (!headerDone)
                 {
+                    // Only the first column header states the layout; anything after it is
+                    // no longer part of the metadata region.
+                    headerDone = true;
+
+                    if (IsCompactHeaderLine(line))
+                    {
+                        isCompact = true;
+                        (analogChannelIndices, hasDigitalPair) = ReadCompactHeader(line, entry.IsTerminated);
+                        analogChannelCount = analogChannelIndices.Count;
+                        digitalChannelCount = hasDigitalPair ? 1 : 0;
+                        index++;
+                        continue;
+                    }
+
                     // Column header: ain0_ts,ain0_val,ain1_ts,ain1_val,...,dio_ts,dio_val
                     // Count channel pairs, identify digital columns, and read the channel
                     // number out of every analog column name. The firmware names only the
                     // enabled channels, so a column's position is not its channel number.
                     var cols = line.Split(',');
+                    var totalPairs = cols.Length / 2;
 
-                    // Compact column header: timestamp,ain0_val,ain1_val,...,dio_ts,dio_val
-                    isCompact = IsCompactHeaderLine(line);
-                    var columnsPerChannel = isCompact ? 1 : 2;
-
-                    for (var c = isCompact ? 1 : 0; c + columnsPerChannel <= cols.Length; c += columnsPerChannel)
+                    for (var p = 0; p < totalPairs; p++)
                     {
                         // Trimmed once, so that a hand-edited file with a space after each
                         // comma classifies its columns exactly as the firmware's own does.
-                        var nameCol = cols[c].Trim(); // e.g., "ain0_ts" or "dio_ts"
-
-                        // A log cut off inside its header has no rows, so a cut name does no harm.
-                        var isCutName = isCompact && !entry.IsTerminated && c >= cols.Length - 2;
+                        var nameCol = cols[p * 2].Trim(); // e.g., "ain0_ts" or "dio_ts"
                         if (nameCol.StartsWith("dio", StringComparison.OrdinalIgnoreCase))
                         {
-                            if (isCompact)
-                            {
-                                if (c != cols.Length - 2 && !isCutName)
-                                {
-                                    throw new InvalidDataException(
-                                        $"SD card CSV column header '{line}' starts with 'timestamp' but does not end " +
-                                        "with one 'dio_ts,dio_val' pair, so its columns cannot be told apart.");
-                                }
-
-                                c++; // dio_val
-                            }
-
                             hasDigitalPair = true;
                             digitalChannelCount = 1;
                             continue;
                         }
 
-                        // A time column for one channel does not belong in a compact log.
-                        if (!TryParseAnalogChannelIndex(nameCol, out var channelIndex)
-                            || (isCompact && nameCol.EndsWith("_ts", StringComparison.OrdinalIgnoreCase)))
+                        if (!TryParseAnalogChannelIndex(nameCol, out var channelIndex))
                         {
-                            if (isCutName)
-                            {
-                                break;
-                            }
-
                             throw new InvalidDataException(
                                 $"SD card CSV column header '{nameCol}' names no analog channel. " +
-                                (isCompact
-                                    ? "Expected 'ain<N>_val', 'ch<N>_val', or a 'dio' pair after 'timestamp'. "
-                                    : "Expected 'ain<N>_ts', 'ch<N>_ts', or a 'dio' pair. ") +
-                                "Calibration is " +
+                                "Expected 'ain<N>_ts', 'ch<N>_ts', or a 'dio' pair. Calibration is " +
                                 "applied per channel number, so this column cannot be scaled.");
                         }
 
                         analogChannelCount++;
                         analogChannelIndices.Add(channelIndex);
                     }
-
-                    // Only the first column header states the layout; anything after it is
-                    // no longer part of the metadata region.
-                    headerDone = true;
                 }
 
                 index++;
@@ -619,6 +601,70 @@ internal sealed class SdCardCsvFileParser
         var comma = line.IndexOf(',');
         return line.AsSpan(0, comma < 0 ? line.Length : comma).Trim()
             .Equals("timestamp", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Reads the column header of a compact log: <c>timestamp</c>, one <c>ain&lt;N&gt;_val</c> or
+    /// <c>ch&lt;N&gt;_val</c> per channel, then <c>dio_ts,dio_val</c> or nothing.
+    /// </summary>
+    /// <remarks>
+    /// Any other name is refused. A compact row has no time next to each value to check a column by,
+    /// so a reordered or damaged header would give readings that look right and are not.
+    /// </remarks>
+    /// <param name="line">The header line.</param>
+    /// <param name="isTerminated">
+    /// Whether the line ends in a newline. When it does not, the log was cut off inside its header. It
+    /// has no rows to misread, so the name it was cut in is left out instead of refused.
+    /// </param>
+    /// <returns>The channel numbers, in column order, and whether the digital pair is there.</returns>
+    /// <exception cref="InvalidDataException">The columns are not those of a compact log.</exception>
+    private static (List<int> AnalogChannelIndices, bool HasDigitalPair) ReadCompactHeader(string line, bool isTerminated)
+    {
+        var names = line.Split(',', StringSplitOptions.TrimEntries).AsSpan(1);
+        var hasDigitalPair = names.Length >= 2 && IsNamed(names[^2], "dio_ts") && IsNamed(names[^1], "dio_val");
+        if (hasDigitalPair)
+        {
+            names = names[..^2];
+        }
+        else if (!isTerminated)
+        {
+            if (names.Length > 0 && !TryParseCompactValueColumn(names[^1], out _))
+            {
+                names = names[..^1];
+            }
+
+            if (names.Length > 0 && IsNamed(names[^1], "dio_ts"))
+            {
+                names = names[..^1];
+            }
+        }
+
+        var channels = new List<int>(names.Length);
+        foreach (var name in names)
+        {
+            if (!TryParseCompactValueColumn(name, out var channel) || channels.Contains(channel))
+            {
+                throw new InvalidDataException(
+                    $"SD card CSV column '{name}' does not belong in the header '{line}'. After 'timestamp', " +
+                    "expected 'ain<N>_val' or 'ch<N>_val' once per channel, then 'dio_ts,dio_val' or nothing.");
+            }
+
+            channels.Add(channel);
+        }
+
+        if (isTerminated && channels.Count == 0 && !hasDigitalPair)
+        {
+            throw new InvalidDataException($"SD card CSV column header '{line}' names no column to read.");
+        }
+
+        return (channels, hasDigitalPair);
+
+        static bool IsNamed(string name, string expected) =>
+            name.Equals(expected, StringComparison.OrdinalIgnoreCase);
+
+        static bool TryParseCompactValueColumn(string name, out int channel) =>
+            TryParseAnalogChannelIndex(name, out channel)
+            && name.AsSpan(name.IndexOf('_') + 1).Equals("val", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

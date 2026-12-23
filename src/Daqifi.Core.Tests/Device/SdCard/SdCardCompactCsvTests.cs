@@ -217,13 +217,39 @@ public sealed class SdCardCompactCsvTests
     }
 
     [Theory]
-    [InlineData("timestamp,volts")]                    // names no channel
-    [InlineData("timestamp,ain0_ts,ain0_val")]         // two layouts in one header
-    [InlineData("timestamp,ain0_val,dio_val")]
-    [InlineData("timestamp,dio_ts,dio_val,ain0_val")]
-    public async Task HeaderThatStatesNoKnownLayout_IsRefused(string header)
+    [InlineData("timestamp", "1000")]                                       // names no column to read
+    [InlineData("timestamp,volts", "1000,1.5")]                             // names no channel
+    [InlineData("timestamp,ain0_val,", "1000,1.5,")]
+    [InlineData("timestamp,ain0_ts,ain0_val", "1000,1000,1.5")]             // two layouts in one header
+    [InlineData("timestamp,ain0,ain5_val", "1000,1.5,2.5")]                 // not a value column
+    [InlineData("timestamp,ain0_value", "1000,1.5")]
+    [InlineData("timestamp,ain0_x_val", "1000,1.5")]
+    [InlineData("timestamp,ain5_val,ain5_val", "1000,1.5,2.5")]             // one channel twice
+    [InlineData("timestamp,ain5_val,AIN05_val", "1000,1.5,2.5")]
+    [InlineData("timestamp,ain0_val,dio_val,dio_ts", "1000,1.5,7,1003")]    // time read as digital data
+    [InlineData("timestamp,ain0_val,dio_ts,ain5_val", "1000,1.5,1003,777")] // AI5 read as digital data
+    [InlineData("timestamp,ain0_val,dio_ts,dio_ts", "1000,1.5,1003,1003")]
+    [InlineData("timestamp,ain0_val,dio_val,dio_val", "1000,1.5,7,7")]
+    [InlineData("timestamp,ain0_val,dio_ts,dio_value", "1000,1.5,1003,7")]
+    [InlineData("timestamp,ain0_val,dio0_ts,dio0_val", "1000,1.5,1003,7")]
+    [InlineData("timestamp,ain0_val,dio_ts,", "1000,1.5,1003,7")]
+    [InlineData("timestamp,ain0_val,dio_ts", "1000,1.5,1003")]
+    [InlineData("timestamp,ain0_val,dio_val", "1000,1.5,7")]
+    [InlineData("timestamp,dio_ts,dio_val,ain0_val", "1000,1003,7,1.5")]    // the pair is not last
+    [InlineData("timestamp,dio_ts,dio_val,dio_ts,dio_val", "1000,1003,7,1003,7")]
+    public async Task HeaderThatStatesNoKnownLayout_IsRefused(string header, string row)
     {
-        await Assert.ThrowsAsync<InvalidDataException>(() => ParseAsync(Log(header, "1000,1,2"), "log.csv"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => ParseAsync(Log(header, row), "log.csv"));
+    }
+
+    [Fact]
+    public async Task DigitalPair_IsReadWithSpacesAndAnyCase()
+    {
+        var (samples, _) = await ParseAsync(Log("timestamp, AIN5_VAL , DIO_TS , Dio_Val ", "1000,1.5,1003,7"), "log.csv");
+
+        var sample = Assert.Single(samples);
+        Assert.Equal(new[] { 5 }, sample.AnalogChannelNumbers);
+        Assert.Equal(7u, sample.DigitalData);
     }
 
     [Fact]
