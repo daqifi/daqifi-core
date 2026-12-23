@@ -119,6 +119,50 @@ public class SdCardStreamingParseTests
         Assert.Equal(1000u, session.DeviceConfig!.TimestampFrequencyHz);
     }
 
+    /// <summary>
+    /// Issue #1274. A tick can be split into an analog and a digital message, which the parser
+    /// merges. A forward-only stream is decoded once and its messages are read again on every
+    /// enumeration, so merging must leave them as they were.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task ParseAsync_SplitTicks_ReadTheSameOnEveryEnumeration(bool isForwardOnly, bool analogFirst)
+    {
+        var status = SdCardTestFileBuilder.CreateStatusMessage(timestampFreq: 1000);
+        status.AnalogInPortEnabled = Google.Protobuf.ByteString.CopyFrom(0b1010_0001); // AI0, AI5, AI7
+        var builder = new SdCardTestFileBuilder().AddMessage(status);
+        for (var tick = 1; tick <= 3; tick++)
+        {
+            var analog = SdCardTestFileBuilder.CreateStreamMessage(
+                (uint)tick * 1000, analogIntValues: [tick, tick * 10], analogTimestamps: [7, 8]);
+            analog.AnalogInDataMask = 0b110; // AI5 and AI7
+            var digital = SdCardTestFileBuilder.CreateStreamMessage((uint)tick * 1000, digitalData: [(byte)tick]);
+            builder.AddMessage(analogFirst ? analog : digital).AddMessage(analogFirst ? digital : analog);
+        }
+
+        using var inner = builder.Build();
+        await using var forwardOnly = new ForwardOnlyStream(inner);
+
+        var session = await new SdCardFileParser().ParseAsync(isForwardOnly ? forwardOnly : inner, "log.bin");
+
+        for (var pass = 0; pass < 3; pass++)
+        {
+            var samples = await ToListAsync(session.Samples);
+
+            Assert.Equal([1u, 2u, 3u], samples.Select(s => s.DigitalData));
+            for (var i = 0; i < samples.Count; i++)
+            {
+                Assert.True(samples[i].HasDigitalData);
+                Assert.Equal([i + 1.0, (i + 1) * 10.0], samples[i].AnalogValues);
+                Assert.Equal([5, 7], samples[i].AnalogChannelNumbers);
+                Assert.Equal([7u, 8u], samples[i].AnalogTimestamps);
+            }
+        }
+    }
+
     [Fact]
     public async Task ParseAsync_ConfigurationScanLimit_BoundsHowFarTheConfigScanReads()
     {
