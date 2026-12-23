@@ -169,9 +169,9 @@ call, in what order, to answer "is this signal noisy?". That is what these carry
 A **`--read-only` server lists only `summarize_sd_log`**. Every other job opens by enabling
 channels or setting a rate, which read-only refuses on the first tool call, so offering them
 would advertise four dead ends. Retrieving a log survives because `list_sd_files` and
-`download_sd_file` are both allowed, and neither is refused while a log is running; only the
-opening `stop_sd_logging` is, so that prompt tells the agent to say so and summarize the file as
-it stands. The board resources are all still served — reading a specification changes nothing.
+`download_sd_file` are both allowed on a board that is neither streaming nor recording. While a log is
+still running, `stop_sd_logging` and the card are both refused, and that prompt tells the agent to say
+so and stop there. The board resources are all still served — reading a specification changes nothing.
 
 ## Run it
 
@@ -199,7 +199,7 @@ dotnet run --project src/Daqifi.Mcp
 ### Flags
 
 ```
---read-only               Expose discovery/introspection only; block configuration and logging.
+--read-only               Block configuration, outputs and logging; connect without changing the board.
 --max-sample-rate-hz <n>  Reject set_sample_rate requests above <n> Hz.
 --no-version-check        Do not ask nuget.org at startup whether a newer release exists.
 -h, --help                Show help.
@@ -210,17 +210,30 @@ with a one-line error on stderr naming the flag, and exit code 2, rather than st
 the setting you meant. If your MCP client reports that the server failed to start, check its server
 log for that line.
 
-`--read-only` blocks anything that changes the device or the card: channel/rate configuration,
+`--read-only` refuses the tools that change the device or the card: channel/rate configuration,
 DIO/PWM output (`drive_and_capture` included), analog output (`set_analog_output`, `latch_analog_outputs`), start/stop logging, and
-`delete_sd_file`. Reading data back is still allowed — `list_sd_files`, `get_sd_storage`,
-`download_sd_file`, `list_analog_outputs` and `get_analog_output` all work, since they change
-nothing on the device (the download does write its two files into this machine's temp directory,
-which is the only way the data can reach the agent at all).
+`delete_sd_file`.
 
-The live tools sit on the line: reading a stream that is **already** running changes nothing and is
-allowed, but starting one is a change, so `read_channel_values` and `capture_samples` are refused
-under `--read-only` when the device is idle — and say so. `exportCsv` writes only to this machine's
-temp directory, like the download, so it is allowed wherever the capture is.
+**Connecting leaves the board as it is.** Without the flag, `connect_device` takes control: it stops
+a stream or an SD recording, powers the board on and sets its stream format. With the flag it does
+none of that and only asks the board to describe itself; a board in standby stays in standby. The
+one thing it switches off is the command echo of the console it is connected to (USB or WiFi), which
+it could not read the replies through. A board that does not describe itself is refused with an error
+that says what to do, and is left alone. Firmware 3.10.0 does this while it streams or records.
+`disconnect_device` and closing the server send nothing to the board.
+
+**Live values are not available.** `read_channel_values` and `capture_samples` are refused: starting
+the stream is a change, and a stream that another program started cannot be read from here. For the
+same reason `get_device_status` does not report another program's stream or recording.
+
+**Reading the SD card works while the board is idle.** `list_sd_files`, `get_sd_storage` and
+`download_sd_file` change no file, but the card can only be read by stopping whatever the board is
+streaming or recording. So with the flag each first asks the board (`SYSTem:StreamData?`), and is
+refused if it is busy or gives no readable answer. A stream or recording that another program starts
+in the moment after the answer is still ended. Over USB each also switches the board's WiFi off while
+it reads and on again afterwards. The download writes its two files into this machine's temp directory.
+
+`list_analog_outputs` and `get_analog_output` work and change nothing.
 
 ### Staying current
 

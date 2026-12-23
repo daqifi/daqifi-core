@@ -73,13 +73,14 @@ public class LiveDataAgentGuardTests
     }
 
     [Fact]
-    public void IdleDeviceInReadOnlyMode_IsRefused_AndSaysWhyItCouldStillWork()
+    public void IdleDeviceInReadOnlyMode_IsRefused_AndDoesNotSayTheBoardIsIdle()
     {
         var ex = Assert.Throws<InvalidOperationException>(
             () => DaqifiAgent.DecideStreamOwnership(isStreaming: false, readOnly: true));
 
         Assert.Contains("read-only", ex.Message);
-        Assert.Contains("already running", ex.Message);
+        // A stream another program started is not one this server can see (#1237).
+        Assert.Contains("another program", ex.Message);
     }
 
     [Theory]
