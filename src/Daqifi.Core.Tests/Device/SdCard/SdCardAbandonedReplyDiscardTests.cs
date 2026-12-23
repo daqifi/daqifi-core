@@ -29,7 +29,9 @@ public class SdCardAbandonedReplyDiscardTests
             () => receiver.ReceiveAsync(new MemoryStream(), FileName, listedFileSizeBytes: listedSize).WaitAsync(SdBoardDouble.Bound));
         board.SendFileText(marker);
 
-        Assert.Equal(ends, await receiver.DiscardRestOfReplyAsync(null, null, SdBoardDouble.Bound, () => true)
+        // One that is taken wrongly is taken at the first quiet window, so a few of them show it.
+        var limit = ends ? SdBoardDouble.Bound : SdCardFileReceiver.DiscardQuietWindow * 5;
+        Assert.Equal(ends, await receiver.DiscardRestOfReplyAsync(null, null, limit, () => true)
             .WaitAsync(SdBoardDouble.Bound));
     }
 
