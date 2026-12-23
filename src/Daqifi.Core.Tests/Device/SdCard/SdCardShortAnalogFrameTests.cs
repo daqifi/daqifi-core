@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.SdCard;
@@ -61,9 +62,12 @@ public sealed class SdCardShortAnalogFrameTests
         return frame;
     }
 
-    private static MemoryStream Log(byte? enabledMask, params DaqifiOutMessage[] frames)
+    private static MemoryStream Log(byte? enabledMask, params DaqifiOutMessage[] frames) =>
+        Log(enabledMask, 16, frames);
+
+    private static MemoryStream Log(byte? enabledMask, uint portCount, DaqifiOutMessage[] frames)
     {
-        var header = SdCardTestFileBuilder.CreateStatusMessage(analogPortNum: 16, timestampFreq: 1000);
+        var header = SdCardTestFileBuilder.CreateStatusMessage(analogPortNum: portCount, timestampFreq: 1000);
         if (enabledMask is { } mask)
         {
             header.AnalogInPortEnabled = ByteString.CopyFrom(mask);
@@ -261,15 +265,95 @@ public sealed class SdCardShortAnalogFrameTests
         Assert.Equal(0x02u, entries[1].DigitalData);
     }
 
-    [Fact]
-    public async Task MaskedFirstFrame_DoesNotNarrowTheObservedWidth()
+    public static TheoryData<uint[], bool, uint> LeadingMasks()
     {
-        using var log = Log(null, Frame(1000, [201, 301], mask: 0b110), Frame(1010, [100, 200, 300]));
+        var data = new TheoryData<uint[], bool, uint>();
+        foreach (var channelsInHeader in new[] { true, false })
+        {
+            foreach (var portCount in new[] { 0u, 16u })
+            {
+                data.Add([0b110], channelsInHeader, portCount);               // no AI0
+                data.Add([0b101], channelsInHeader, portCount);               // no AI5
+                data.Add([0b011], channelsInHeader, portCount);               // no AI7
+                data.Add([0b011, 0b001, 0b010], channelsInHeader, portCount); // none has AI7
+            }
+        }
 
-        var session = await new SdCardFileParser().ParseAsync(log, "log.bin", Options());
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(LeadingMasks))]
+    public async Task MaskedLeadingFrames_DoNotNarrowTheLog(uint[] masks, bool channelsInHeader, uint portCount)
+    {
+        // The mask's last bit only says the log is at least that wide. The header's channels, or
+        // failing that the first full frame, say how wide it is.
+        int[] codes = [100, 200, 300];
+        var frames = masks
+            .Select((mask, n) => Frame(1000 + (uint)n * 10, codes.Where((_, j) => (mask & (1u << j)) != 0).ToArray(), mask))
+            .Append(Frame(2000, codes))
+            .ToArray();
+        using var log = Log(channelsInHeader ? Ai0Ai5Ai7 : null, portCount, frames);
+
+        var session = await new SdCardFileParser().ParseAsync(log, "log.bin", new SdCardParseOptions());
+        var source = session.AsSampleSource();
+        var exported = 0;
+        await foreach (var row in source.StreamSamplesAsync())
+        {
+            exported += row.ChannelKey.EndsWith(SdCardLogSampleSource.DigitalChannelName, StringComparison.Ordinal) ? 0 : 1;
+        }
 
         Assert.Equal(3, session.ObservedAnalogValueCount);
-        Assert.Equal(2, (await ReadAllAsync(session)).Count);
+        Assert.Equal(frames.Sum(frame => frame.AnalogInData.Count), exported);
+        Assert.Equal(0, source.UnmappedAnalogValueCount);
+        Assert.Equal(0, source.DroppedAnalogColumns);
+    }
+
+    [Theory]
+    [InlineData(true, false, 3)]  // the header names three channels
+    [InlineData(false, false, 2)] // nothing does: two is all the scanned frames show
+    [InlineData(false, true, 2)]  // the caller's list is not evidence of what the file holds
+    public async Task NoFullFrameWithinTheScanLimit_TakesOnlyWhatTheFileShows(
+        bool channelsInHeader, bool channelsFromCaller, int width)
+    {
+        using var log = Log(
+            channelsInHeader ? Ai0Ai5Ai7 : null,
+            Frame(1000, [100, 200], mask: 0b011),
+            Frame(1010, [101, 201], mask: 0b011),
+            Frame(1020, [102, 202, 302]));
+
+        var session = await new SdCardFileParser().ParseAsync(log, "log.bin", new SdCardParseOptions
+        {
+            ConfigurationScanMessageLimit = 3, // the header and the two short frames
+            AnalogChannelNumbers = channelsFromCaller ? [0, 5, 7] : null
+        });
+
+        Assert.Equal(width, session.ObservedAnalogValueCount);
+    }
+
+    [Fact]
+    public async Task UnmaskedShortFirstFrame_DoesNotNarrowALogWhoseHeaderNamesTheChannels()
+    {
+        using var log = Log(Ai0Ai5Ai7, Frame(1000, [100, 200]), Frame(1010, [101, 201, 301]));
+
+        var session = await new SdCardFileParser().ParseAsync(log, "log.bin", new SdCardParseOptions());
+
+        Assert.Equal(3, session.ObservedAnalogValueCount);
+    }
+
+    [Theory]
+    [InlineData(null, 0u)]              // a full first frame settles the width by itself
+    [InlineData(Ai0Ai5Ai7, 0b011u)]     // a short one does when the header names the channels
+    public async Task WidthSettledByTheFirstFrame_ReadsNoFurther(byte? enabledMask, uint mask)
+    {
+        var first = Frame(1000, mask == 0 ? [100, 200, 300] : [100, 200], mask);
+        using var leading = Log(enabledMask, first);
+        using var log = new CountingStream(
+            Log(enabledMask, [first, .. Enumerable.Range(1, 200).Select(n => Frame(1000 + (uint)n * 10, [1, 2, 3]))]).ToArray());
+
+        await new SdCardFileParser().ParseAsync(log, "log.bin", new SdCardParseOptions { BufferSize = 1 });
+
+        Assert.Equal(leading.Length, log.BytesRead);
     }
 
     [Fact]
@@ -287,6 +371,18 @@ public sealed class SdCardShortAnalogFrameTests
             _reports.Clear();
             Assert.Single(await ReadAllAsync(session));
             Assert.Equal(read with { RowsSkipped = 1 }, Assert.Single(_reports));
+        }
+    }
+
+    private sealed class CountingStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public long BytesRead { get; private set; }
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            var read = await base.ReadAsync(buffer, offset, count, cancellationToken);
+            BytesRead += read;
+            return read;
         }
     }
 

@@ -177,7 +177,10 @@ internal sealed class SdCardFileParser
             // ObservedAnalogValueCount at 0 when it did (issue #1100): firmware 3.9.1's metadata
             // message states AnalogInPortNum, which is the board's channel count, not how many
             // values an entry holds.
-            if (statusConfig is { TimestampFrequencyHz: not 0 } && scanner.HasObservedAnalogValues)
+            //
+            // An entry whose mask says it is short does not settle the width either, unless the
+            // file names its channels: the mask says only how wide the log is at least (#1255).
+            if (statusConfig is { TimestampFrequencyHz: not 0 } && scanner.HasSettledAnalogWidth)
             {
                 break;
             }
@@ -252,7 +255,7 @@ internal sealed class SdCardFileParser
         {
             TimestampFrequencyHz = timestampFrequency,
             TimestampFrequencySource = timestampSource,
-            ObservedAnalogValueCount = scanner.MaxAnalogValueCount,
+            ObservedAnalogValueCount = scanner.AnalogWidth,
             AnalogChannelNumbers = channelNumbers,
             RawAdcCodesScaled = config is { FullScaleCount: not 0 }
         };
@@ -803,19 +806,30 @@ internal sealed class SdCardFileParser
         private IReadOnlyList<double>? _internalScaleM;
         private IReadOnlyList<int>? _analogChannelNumbers;
         private int _maxAnalogValueCount;
+        private bool _hasFullAnalogMessage;
 
         /// <summary>
         /// Gets the widest analog payload any scanned message carried, which is how many analog
-        /// columns an export of this log needs when nothing states a port count (issue #902).
+        /// columns an export of this log needs when nothing states a port count (issue #902). When
+        /// the file names its channels it is at least their number, because a message can be
+        /// missing one (issue #1255).
         /// </summary>
-        public int MaxAnalogValueCount => _maxAnalogValueCount;
+        /// <remarks>
+        /// Only the file's own list counts. A caller compares this with the list it passed in to
+        /// tell whether that list belongs to the log, so that list must not change it.
+        /// </remarks>
+        public int AnalogWidth => _maxAnalogValueCount == 0
+            ? 0
+            : Math.Max(_maxAnalogValueCount, _analogChannelNumbers?.Count ?? 0);
 
         /// <summary>
-        /// Gets a value indicating whether a message carrying analog values has been seen, so
-        /// <see cref="MaxAnalogValueCount"/> measures the data. A stated port count does not
+        /// Gets a value indicating whether <see cref="AnalogWidth"/> is known: from a message with
+        /// analog values and no mask, which is a full one, or from any message with analog values
+        /// once the file has named its channels. A stated port count does not
         /// settle this: it is the board's channel count, not how many values an entry holds.
         /// </summary>
-        public bool HasObservedAnalogValues => _maxAnalogValueCount != 0;
+        public bool HasSettledAnalogWidth =>
+            _hasFullAnalogMessage || (_maxAnalogValueCount != 0 && _analogChannelNumbers != null);
 
         /// <summary>
         /// Gets the channel numbers of the enabled analog channels, in ascending order, from the
@@ -829,7 +843,7 @@ internal sealed class SdCardFileParser
         /// can change the result.
         /// </summary>
         public bool IsComplete =>
-            HasObservedAnalogValues &&
+            HasSettledAnalogWidth &&
             _timestampFreq != 0 && _analogPortNum != 0 && _digitalPortNum != 0 &&
             _deviceSn != 0 && _devicePn != null && _fwRev != null && _calibration != null &&
             _resolution != 0 && _portRange != null && _internalScaleM != null;
@@ -845,7 +859,11 @@ internal sealed class SdCardFileParser
             // payload wins rather than the first, so a short leading message cannot narrow the
             // export below the log's real width.
             var analogValues = AnalogValueCountOf(msg);
-            if (analogValues > 0 && AnalogDataMask.Fits(msg.AnalogInDataMask, analogValues, null))
+            if (analogValues > 0 && msg.AnalogInDataMask == 0)
+            {
+                _hasFullAnalogMessage = true;
+            }
+            else if (analogValues > 0 && AnalogDataMask.Fits(msg.AnalogInDataMask, analogValues, null))
             {
                 // A message that says it is short is at least as wide as the last channel it has.
                 analogValues = AnalogDataMask.HighestPosition(msg.AnalogInDataMask) + 1;

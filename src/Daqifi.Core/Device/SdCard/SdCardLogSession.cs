@@ -83,6 +83,13 @@ public sealed class SdCardLogSession
     /// <see cref="Daqifi.Core.Export.SdCardLogSampleSource.DroppedAnalogColumns"/> is
     /// what reports it.
     /// </para>
+    /// <para>
+    /// An entry can be missing a channel. When the file names its channels, this is at least their
+    /// number; otherwise the scan reads on past entries that say they are short, to a full one. If
+    /// it finds none, this is the fewest channels those entries allow (issue #1255).
+    /// <see cref="SdCardParseOptions.AnalogChannelNumbers"/> never changes it, so it can be used to
+    /// check that a list fits the log.
+    /// </para>
     /// </remarks>
     public int ObservedAnalogValueCount { get; init; }
 
