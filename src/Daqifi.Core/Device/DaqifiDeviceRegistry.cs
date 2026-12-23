@@ -1,4 +1,5 @@
 using Daqifi.Core.Device.Discovery;
+using Daqifi.Core.Device.Internal;
 
 namespace Daqifi.Core.Device;
 
@@ -967,33 +968,25 @@ public sealed class DaqifiDeviceRegistry : IDisposable
     /// Raises <see cref="DeviceAdded"/>, swallowing subscriber exceptions so a faulty handler
     /// cannot fail a registration that has already happened.
     /// </summary>
-    private void RaiseDeviceAdded(DeviceRegistration registration)
-    {
-        try
-        {
-            DeviceAdded?.Invoke(this, new DeviceRegisteredEventArgs(registration));
-        }
-        catch
-        {
-            // Intentionally swallowed: the device is registered either way.
-        }
-    }
+    private void RaiseDeviceAdded(DeviceRegistration registration) =>
+        EventRaiser.Raise(
+            DeviceAdded,
+            this,
+            new DeviceRegisteredEventArgs(registration),
+            nameof(DeviceAdded),
+            onSubscriberThrew: null);
 
     /// <summary>
     /// Raises <see cref="DeviceRemoved"/>, swallowing subscriber exceptions so a faulty handler
     /// cannot suppress sibling notifications.
     /// </summary>
-    private void RaiseDeviceRemoved(DeviceRegistration registration, DeviceRemovalReason reason)
-    {
-        try
-        {
-            DeviceRemoved?.Invoke(this, new DeviceRemovedEventArgs(registration, reason));
-        }
-        catch
-        {
-            // Intentionally swallowed: the device is already removed and disposed.
-        }
-    }
+    private void RaiseDeviceRemoved(DeviceRegistration registration, DeviceRemovalReason reason) =>
+        EventRaiser.Raise(
+            DeviceRemoved,
+            this,
+            new DeviceRemovedEventArgs(registration, reason),
+            nameof(DeviceRemoved),
+            onSubscriberThrew: null);
 
     /// <summary>
     /// Throws <see cref="ObjectDisposedException"/> if this registry has been disposed.

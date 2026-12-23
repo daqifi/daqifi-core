@@ -67,7 +67,8 @@ public class SdCardExportValueUnitTests
             "Time,DAQiFi Device:9090539562006014104:AI0 (unscaled),DAQiFi Device:9090539562006014104:AI1 (unscaled),"
             + "DAQiFi Device:9090539562006014104:DIO",
             lines[0]);
-        Assert.EndsWith(",0,13,0", lines[1], StringComparison.Ordinal);
+        // The log has no digital pair, so the last cell is empty.
+        Assert.EndsWith(",0,13,", lines[1], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -87,7 +88,7 @@ public class SdCardExportValueUnitTests
             lines[0]);
 
         // 13 counts at 1/1024 V per count, the same scale a live recording reports.
-        Assert.EndsWith(",0,0.0126953125,0", lines[1], StringComparison.Ordinal);
+        Assert.EndsWith(",0,0.0126953125,", lines[1], StringComparison.Ordinal);
     }
 
     [Fact]

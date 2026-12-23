@@ -77,7 +77,8 @@ public sealed record SdCardParseProgress
     /// enumerating the samples, or after parsing a forward-only binary stream.
     /// </para>
     /// <para>
-    /// For CSV this means the last row did not match the header's column count.
+    /// For CSV this means the last row did not end with a newline, or did not match the header's
+    /// column count.
     /// A short row in the middle of a file is a parse problem rather than a
     /// truncated tail, and is counted in <see cref="RowsSkipped"/> with the other rows the parser
     /// could not read.

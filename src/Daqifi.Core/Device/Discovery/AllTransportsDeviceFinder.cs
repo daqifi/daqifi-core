@@ -1,3 +1,4 @@
+using Daqifi.Core.Device.Internal;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -205,7 +206,7 @@ public sealed class AllTransportsDeviceFinder : IDeviceFinder, IBusyPortReporter
         }
         finally
         {
-            RaiseIsolated(() => DiscoveryCompleted?.Invoke(this, EventArgs.Empty), nameof(DiscoveryCompleted));
+            EventRaiser.Raise(DiscoveryCompleted, this, nameof(DiscoveryCompleted), TraceSubscriberError);
         }
     }
 
@@ -237,7 +238,12 @@ public sealed class AllTransportsDeviceFinder : IDeviceFinder, IBusyPortReporter
     {
         if (announced.Add(identity))
         {
-            RaiseIsolated(() => DeviceDiscovered?.Invoke(this, new DeviceDiscoveredEventArgs(device)), nameof(DeviceDiscovered));
+            EventRaiser.Raise(
+                DeviceDiscovered,
+                this,
+                new DeviceDiscoveredEventArgs(device),
+                nameof(DeviceDiscovered),
+                TraceSubscriberError);
         }
     }
 
@@ -273,21 +279,13 @@ public sealed class AllTransportsDeviceFinder : IDeviceFinder, IBusyPortReporter
         return unique;
     }
 
-    private static void RaiseIsolated(Action raise, string eventName)
-    {
-        try
-        {
-            raise();
-        }
-        catch (Exception ex)
-        {
-            // Discovery outcome must not depend on consumer callback correctness (nor on the
-            // logging path — SafeTrace swallows a throwing TraceListener). The line is composed
-            // inside the lambda so a throwing Exception.ToString cannot escape this catch either.
-            SafeTrace(() =>
-                $"[{nameof(AllTransportsDeviceFinder)}] {eventName} subscriber threw: {ex}");
-        }
-    }
+    /// <summary>
+    /// Traces a subscriber that threw, so the discovery outcome never depends on consumer callback
+    /// correctness. The line is composed inside the guard, so a throwing <c>ToString</c> cannot
+    /// escape either.
+    /// </summary>
+    private static void TraceSubscriberError(AllTransportsDeviceFinder finder, string eventName, Exception error) =>
+        SafeTrace(() => $"[{nameof(AllTransportsDeviceFinder)}] {eventName} subscriber threw: {error}");
 
     private async Task<IReadOnlyList<IDeviceInfo>> SafeDiscoverAsync(
         IDeviceFinder finder,

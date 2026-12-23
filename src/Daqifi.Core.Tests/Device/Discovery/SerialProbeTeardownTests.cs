@@ -26,8 +26,9 @@ namespace Daqifi.Core.Tests.Device.Discovery;
 public class SerialProbeTeardownTests
 {
     /// <summary>
-    /// Stand-in for the read timeout the probe opens its port with (1s on real hardware), kept short
-    /// enough that the silent-device cases do not dominate the suite's runtime.
+    /// Stand-in for the read timeout the probe opens its port with (100ms on real hardware): long
+    /// enough to tell from the shortened one, short enough that the silent-device cases do not
+    /// dominate the suite's runtime.
     /// </summary>
     private const int ProbeStartReadTimeoutMs = 400;
 

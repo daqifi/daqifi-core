@@ -8,6 +8,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Communication.Messages;
+using Daqifi.Core.Device;
 using Daqifi.Core.Device.Discovery;
 using Daqifi.Core.Tests.TestSupport;
 using Google.Protobuf;
@@ -624,6 +625,26 @@ public class WifiDeviceFinderTests
 
         Assert.Single(await browse.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.False(((IPartialResultReporter)finder).TakeResultsWerePartialFromLastPass());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscoverAndConnectAsync_WifiFinderStoppedAtTheFirstReply_Connects(bool unicast)
+    {
+        // The stop closes sockets that are still listening, which must not read as a failed discovery.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var responder = new DiscoveryResponder(
+            BuildDiscoveryReply(((IPEndPoint)listener.LocalEndpoint).Port, "DAQiFi-95AC"));
+        using var finder = RepeatingFinder(responder, unicast, new FakeTimeProvider());
+
+        await using var device = await DaqifiDeviceFactory.DiscoverAndConnectAsync(
+            timeout: Timeout.InfiniteTimeSpan,
+            options: new DeviceConnectionOptions { InitializeDevice = false },
+            finder: finder).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal("DAQiFi-95AC", device.Name);
     }
 
     private static int ClosedLoopbackPort()

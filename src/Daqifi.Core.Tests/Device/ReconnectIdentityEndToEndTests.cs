@@ -2,7 +2,10 @@ using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
+using Daqifi.Core.Device.Internal;
+using Daqifi.Core.Tests.TestSupport;
 using Google.Protobuf;
+using Microsoft.Extensions.Time.Testing;
 using System.Collections.Concurrent;
 using System.Text;
 
@@ -95,12 +98,18 @@ public class ReconnectIdentityEndToEndTests
     [InlineData(false)]
     public async Task InitialConnection_MalformedOrAbsentStatusTimesOutWithOnlyQueries(bool malformed)
     {
+        var clock = new SteppedClock();
         var board = new Board(LostBoardSerial) { RawStatus = malformed ? [1, 0xff] : [] };
         using var transport = new SwappableBoardTransport(board);
         using var device = new BoardDevice(transport) { ExpectedSerialNumber = LostBoardSerial };
+        device.SetTimeProviderForTesting(clock);
         await device.ConnectAsync();
 
-        await Assert.ThrowsAsync<TimeoutException>(() => device.InitializeAsync(TimeSpan.FromMilliseconds(300)));
+        var timeout = TimeSpan.FromMilliseconds(300);
+        var initialization = device.InitializeAsync(timeout);
+        await transport.FirstCommand.Task.WaitAsync(EventTimeout);
+        await clock.PassAsync(timeout);
+        await AssertTimesOutAsync(initialization);
 
         Assert.Equal(DeviceState.InitializationFailed, device.State);
         Assert.NotEmpty(transport.Commands);
@@ -110,11 +119,16 @@ public class ReconnectIdentityEndToEndTests
     [Fact]
     public async Task InitialConnection_ToASilentBoardAsksBothQueriesAndThenTimesOut()
     {
+        var clock = new SteppedClock();
         using var transport = new SwappableBoardTransport(new Board(LostBoardSerial) { RawStatus = [] });
         using var device = new BoardDevice(transport) { ExpectedSerialNumber = LostBoardSerial };
+        device.SetTimeProviderForTesting(clock);
         await device.ConnectAsync();
 
-        await Assert.ThrowsAsync<TimeoutException>(() => device.InitializeAsync(TimeSpan.FromSeconds(2)));
+        var initialization = device.InitializeAsync(TimeSpan.FromSeconds(2));
+        await PassToTheIdnQueryAsync(clock, device, transport);
+        await FakeClockPump.UntilAsync(clock, initialization, TimeSpan.FromMilliseconds(50));
+        await AssertTimesOutAsync(initialization);
 
         Assert.Contains("*IDN?", transport.Commands);
         AssertOnlyIdentityQueries(transport.Commands);
@@ -395,18 +409,105 @@ public class ReconnectIdentityEndToEndTests
     public async Task InitialConnection_IdnReplyLateOrMissingDuringAStream_TimesOutOnTimeAndLeavesTheStreamAlone(
         int replyDelayMs)
     {
-        var board = Board.Busy(LostBoardSerial, sessionOnThisConnection: true) with { IdnReplyDelayMs = replyDelayMs };
+        var clock = new SteppedClock();
+        var board = Board.Busy(LostBoardSerial, sessionOnThisConnection: true) with
+        {
+            IdnReplyDelayMs = replyDelayMs, Clock = clock,
+        };
         using var transport = new SwappableBoardTransport(board);
         using var device = new BoardDevice(transport) { ExpectedSerialNumber = LostBoardSerial };
+        device.SetTimeProviderForTesting(clock);
         await device.ConnectAsync();
 
-        var startedAt = TimeProvider.System.GetTimestamp();
-        await Assert.ThrowsAsync<TimeoutException>(() => device.InitializeAsync(TimeSpan.FromSeconds(1.6)));
+        var timeout = TimeSpan.FromSeconds(1.6);
+        var initialization = device.InitializeAsync(timeout);
+        await PassToTheIdnQueryAsync(clock, device, transport);
+        Assert.False(initialization.IsCompleted, "the check ended before its time was up.");
 
-        // Without the deadline the exchange, which starts after 1 s, takes 2.5 s more.
-        Assert.InRange(TimeProvider.System.GetElapsedTime(startedAt), TimeSpan.Zero, TimeSpan.FromSeconds(3));
+        // Without the deadline the exchange, which starts after 1 s, takes 2.5 s more, and this
+        // clock goes no further than the timeout. Frames arrive between the steps, because an
+        // exchange that saw none for a while would end for that reason.
+        while (clock.Elapsed < timeout)
+        {
+            var framesRead = transport.FramesRead;
+            await WaitUntil.ThatAsync(() => transport.FramesRead >= framesRead + 3, "the board to go on streaming", EventTimeout);
+            clock.Advance(TimeSpan.FromMilliseconds(50));
+        }
+
+        await AssertTimesOutAsync(initialization);
         Assert.Contains("*IDN?", transport.Commands);
         AssertOnlyIdentityQueries(transport.Commands);
+    }
+
+    /// <summary>
+    /// Takes the clock to where the board has been asked <c>*IDN?</c>, which Core does only with
+    /// enough of the timeout left. In real time a busy runner had used that up by then.
+    /// </summary>
+    private static async Task PassToTheIdnQueryAsync(
+        SteppedClock clock, BoardDevice device, SwappableBoardTransport transport)
+    {
+        // The wait for a status. It begins once the status query is queued. The writer has to be done
+        // with that query before the wait ends: the text exchange that follows first waits for the
+        // writer, on this same clock, and nothing here would let that wait pass.
+        await clock.PassAsync(TimeSpan.FromSeconds(1), onceAlso: () => device.WriterIsIdle);
+
+        // The pause ahead of the send in each text exchange.
+        await clock.PassAsync(TimeSpan.FromMilliseconds(50));
+        await WaitUntil.ThatAsync(() => transport.Commands.Contains("*IDN?"), "the board to be asked *IDN?", EventTimeout);
+    }
+
+    private static async Task AssertTimesOutAsync(Task initialization)
+    {
+        // Not WaitAsync: its own timeout would pass for the one expected here.
+        Assert.Same(initialization, await Task.WhenAny(initialization, Task.Delay(EventTimeout)));
+        await Assert.ThrowsAsync<TimeoutException>(() => initialization);
+    }
+
+    /// <summary>A clock that moves only when the test says so, and only once a wait has begun.</summary>
+    private sealed class SteppedClock : FakeTimeProvider
+    {
+        private readonly List<TimeSpan> _waits = [];
+        private readonly long _startedAt;
+
+        public SteppedClock() => _startedAt = GetTimestamp();
+
+        public TimeSpan Elapsed => GetElapsedTime(_startedAt);
+
+        /// <summary>
+        /// Lets a wait of <paramref name="length"/> pass, once the code under test has begun it.
+        /// Time that passed before it had begun would not count for it.
+        /// </summary>
+        /// <param name="length">The length of the wait.</param>
+        /// <param name="onceAlso">What has to hold, after the wait has begun, before it passes.</param>
+        public async Task PassAsync(TimeSpan length, Func<bool>? onceAlso = null)
+        {
+            await WaitUntil.ThatAsync(() => TryTake(length), $"a wait of {length} to begin", EventTimeout);
+            if (onceAlso is not null)
+            {
+                await WaitUntil.ThatAsync(onceAlso, $"what the wait of {length} depends on", EventTimeout);
+            }
+
+            Advance(length);
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            lock (_waits)
+            {
+                _waits.Add(dueTime);
+            }
+
+            return timer;
+        }
+
+        private bool TryTake(TimeSpan length)
+        {
+            lock (_waits)
+            {
+                return _waits.Remove(length);
+            }
+        }
     }
 
     [Fact]
@@ -457,6 +558,9 @@ public class ReconnectIdentityEndToEndTests
         /// <summary>How long the reply to <c>*IDN?</c> takes; infinite for none.</summary>
         public int IdnReplyDelayMs { get; init; }
 
+        /// <summary>What <see cref="IdnReplyDelayMs"/> is measured by.</summary>
+        public TimeProvider Clock { get; init; } = TimeProvider.System;
+
         public static Board Busy(ulong serial, bool sessionOnThisConnection) =>
             new(serial, StreamingOnOpen: sessionOnThisConnection) { RefusesWhileBusy = true };
 
@@ -497,6 +601,10 @@ public class ReconnectIdentityEndToEndTests
     {
         public override Task<CapabilityDocument?> ReadCapabilityDocumentAsync(CancellationToken cancellationToken = default)
             => Task.FromResult<CapabilityDocument?>(null);
+
+        /// <summary>Whether everything sent so far has been written and the writer is done with it.</summary>
+        public bool WriterIsIdle =>
+            ((ITextExchangeHost)this).SampleOutboundWriter() is { HasWorkOutstanding: false };
     }
 
     /// <summary>
@@ -520,6 +628,12 @@ public class ReconnectIdentityEndToEndTests
         public List<string> Commands
         {
             get { lock (_gate) { return _commands.ToList(); } }
+        }
+
+        /// <summary>How many stream frames the host has read on this connection.</summary>
+        public int FramesRead
+        {
+            get { lock (_gate) { return _stream?.FramesRead ?? 0; } }
         }
 
         /// <summary>Every command the boards received after <see cref="SimulateDrop"/>.</summary>
@@ -635,6 +749,9 @@ public class ReconnectIdentityEndToEndTests
         private readonly StringBuilder _fromHost = new();
         private byte[]? _partial;
         private int _partialOffset;
+        private int _framesRead;
+
+        public int FramesRead => Volatile.Read(ref _framesRead);
 
         public override int Read(byte[] buffer, int offset, int count)
         {
@@ -648,6 +765,7 @@ public class ReconnectIdentityEndToEndTests
                     }
 
                     next = Board.StreamFrame();
+                    Interlocked.Increment(ref _framesRead);
                 }
 
                 _partial = next;
@@ -704,7 +822,7 @@ public class ReconnectIdentityEndToEndTests
                         return identification;
                     }
 
-                    _ = Task.Delay(board.IdnReplyDelayMs)
+                    _ = Task.Delay(TimeSpan.FromMilliseconds(board.IdnReplyDelayMs), board.Clock)
                         .ContinueWith(_ => _toHost.Add(identification), TaskScheduler.Default);
                     return null;
                 case "SYSTem:ERRor?":

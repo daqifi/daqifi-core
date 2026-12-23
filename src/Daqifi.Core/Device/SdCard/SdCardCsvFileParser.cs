@@ -41,16 +41,28 @@ namespace Daqifi.Core.Device.SdCard;
 /// A non-finite reading — firmware 3.8.0 and older write <c>nan</c>, <c>inf</c> or
 /// <c>-inf</c> for one with <c>printf("%f")</c> — is reported as the NaN or infinity it is, rather than dropped or
 /// turned into a zero, and it states no unit, so it neither decides a row's unit nor refuses
-/// the row. A data row the parser cannot read at all is skipped so the rest of the file still
+/// the row. A row with no finite reading at all has the unit of the last row before it that has one,
+/// and at the start of the file the unit of the first such row after it. If the file has none, it has
+/// the unit of whole numbers. A data row the parser cannot read at all is skipped so the rest of the file still
 /// imports, and counted in <see cref="SdCardParseProgress.RowsSkipped"/> so that the loss is
 /// visible to a caller watching <see cref="SdCardParseOptions.Progress"/>.
+/// </para>
+/// <para>
+/// A blank cell costs only its own reading (issue #1252). Firmware leaves the timestamp and the
+/// value of a channel blank when that channel has no sample on the row, and the channel is then
+/// absent from the entry: <see cref="SdCardLogEntry.AnalogChannelNumbers"/> names the ones that are
+/// there. It leaves the value alone blank for a non-finite reading (3.9.0 and newer), which is
+/// reported as NaN. A row that holds a digital value and no analog reading is an entry with no
+/// analog values (issue #1208).
 /// </para>
 /// <para>
 /// A data row must carry exactly as many fields as the column header does. A log that is stopped
 /// rather than closed can end part-way through a row, and such a row used to pass as a sample
 /// with fewer values — exported as a row of empty cells, which a reader that reads an empty cell
-/// as zero sees as every remaining channel dropping to zero for one sample (issue #905). The last
-/// row of a file is dropped as the truncated tail and reported in
+/// as zero sees as every remaining channel dropping to zero for one sample (issue #905). A row can
+/// also be cut inside its last number, which leaves the right number of fields and a false value, so
+/// a last row that does not end with a newline is dropped too: firmware ends every row with one. The
+/// last row of a file is dropped as the truncated tail and reported in
 /// <see cref="SdCardParseProgress.TruncatedFinalRow"/>, which is what tells a clean end from a
 /// cut one; a mismatched row anywhere else is a parse problem and is counted in
 /// <see cref="SdCardParseProgress.RowsSkipped"/> with the other rows the parser cannot read.
@@ -157,7 +169,7 @@ internal sealed class SdCardCsvFileParser
         var fileCreatedDate = options.SessionStartTime
                               ?? SdCardFileListParser.TryParseDateFromLogFileName(fileName);
 
-        var header = await ReadHeaderAsync(openLines, ct).ConfigureAwait(false);
+        var header = await ReadHeaderAsync(openLines, options.IntegerValueUnits, ct).ConfigureAwait(false);
 
         if (!header.SawAnyLine)
         {
@@ -217,6 +229,7 @@ internal sealed class SdCardCsvFileParser
             // file name carries no date.
             fileCreatedDate ?? DateTime.UtcNow,
             header.StatedUnit,
+            header.LeadingUnit,
             options.IntegerValueUnits,
             options.Progress,
             ct);
@@ -227,6 +240,7 @@ internal sealed class SdCardCsvFileParser
             TimestampFrequencySource = timestampSource,
             AnalogChannelNumbers = channelNumbers,
             RawAdcCodesScaled = rawAdcCodesScaled,
+            ObservedAnalogValueCount = header.SawAnalogValue ? header.Layout.AnalogPairCount : 0,
             FirstAnalogValueUnit = header.StatedUnit
         };
     }
@@ -244,7 +258,15 @@ internal sealed class SdCardCsvFileParser
     private sealed record CsvColumnLayout(
         int AnalogPairCount,
         bool HasDigitalPair,
-        IReadOnlyList<int> AnalogChannelIndices);
+        IReadOnlyList<int> AnalogChannelIndices)
+    {
+        /// <summary>
+        /// Gets the header's own column count, or 0 when the file states no column header and there
+        /// is nothing to match a row against. Every pair is a timestamp and a value, including the
+        /// digital pair.
+        /// </summary>
+        public int ColumnCount => (AnalogPairCount + (HasDigitalPair ? 1 : 0)) * 2;
+    }
 
     /// <summary>
     /// The result of the header scan: everything the sample pass needs to know before it
@@ -255,19 +277,33 @@ internal sealed class SdCardCsvFileParser
     /// <param name="Config">Device metadata stated by the file itself.</param>
     /// <param name="Layout">The column layout stated by the column-header row.</param>
     /// <param name="StatedUnit">The unit the <c># Units:</c> line states, or <c>null</c> when there is no such line or no data row.</param>
+    /// <param name="LeadingUnit">
+    /// The unit of the first row with a finite analog value, or <c>null</c> when there is none.
+    /// </param>
+    /// <param name="SawAnalogValue">Whether the log holds an analog value, finite or not.</param>
     private sealed record CsvHeader(
         bool SawAnyLine,
         int DataStartIndex,
         SdCardDeviceConfiguration Config,
         CsvColumnLayout Layout,
-        SdCardAnalogValueUnit? StatedUnit);
+        SdCardAnalogValueUnit? StatedUnit,
+        SdCardAnalogValueUnit? LeadingUnit,
+        bool SawAnalogValue);
 
     /// <summary>
     /// Reads the header region — comment metadata and the column header — and locates the
-    /// first data row. Stops at that row, so this never reads more than the file's preamble.
+    /// first data row. Stops at that row when it has a finite analog value, as it does in a normal
+    /// log. Otherwise it reads on, keeping no rows, to the first row that has one, because only that
+    /// row says which unit the log is in. When the header states the unit, any analog value will do.
     /// </summary>
+    /// <remarks>
+    /// There is no limit to how far it reads on. A caller can take the unit or the width of a log from
+    /// its first entry, so a wrong answer after a limit would cost it every later reading. The price is
+    /// that the rows before the first finite value are read twice.
+    /// </remarks>
     private static async Task<CsvHeader> ReadHeaderAsync(
         Func<CancellationToken, IAsyncEnumerable<SdCardLogLine>> openLines,
+        SdCardIntegerValueUnits? integerValueUnits,
         CancellationToken ct)
     {
         string? deviceName = null;
@@ -287,11 +323,24 @@ internal sealed class SdCardCsvFileParser
         var dataStartIndex = -1;
         var sawAnyLine = false;
         var headerDone = false;
+        CsvColumnLayout? layout = null;
+        SdCardAnalogValueUnit? leadingUnit = null;
+        var sawAnalogValue = false;
 
         await foreach (var entry in openLines(ct).WithCancellation(ct).ConfigureAwait(false))
         {
             var line = entry.Text;
             sawAnyLine = true;
+
+            if (layout != null)
+            {
+                if (EndsRowScan(entry, layout))
+                {
+                    break;
+                }
+
+                continue;
+            }
 
             if (!headerDone && line.StartsWith('#'))
             {
@@ -388,7 +437,11 @@ internal sealed class SdCardCsvFileParser
 
             // First data row.
             dataStartIndex = index;
-            break;
+            layout = Layout();
+            if (EndsRowScan(entry, layout))
+            {
+                break;
+            }
         }
 
         var config = new SdCardDeviceConfiguration
@@ -412,8 +465,44 @@ internal sealed class SdCardCsvFileParser
             sawAnyLine,
             dataStartIndex,
             config,
-            new CsvColumnLayout(analogChannelCount, hasDigitalPair, analogChannelIndices),
-            statedUnit);
+            layout ?? Layout(),
+            statedUnit,
+            leadingUnit,
+            sawAnalogValue);
+
+        CsvColumnLayout Layout() => new(analogChannelCount, hasDigitalPair, analogChannelIndices);
+
+        bool EndsRowScan(SdCardLogLine row, CsvColumnLayout columns)
+        {
+            // A log of the digital port alone has no analog value to look for.
+            if (!row.IsTerminated || columns is { AnalogPairCount: 0, HasDigitalPair: true })
+            {
+                return true;
+            }
+
+            if ((columns.ColumnCount == 0 || CountFields(row.Text) == columns.ColumnCount)
+                && TryParseCsvDataRow(row.Text, columns) is { } parsed)
+            {
+                sawAnalogValue |= parsed.analogValues.Count > 0;
+                if (unitName != null && sawAnalogValue)
+                {
+                    // The header states the unit, so there is nothing more to find.
+                    return true;
+                }
+
+                if (parsed.finiteValueCount > 0)
+                {
+                    // A row with both forms has no unit. Reading the samples refuses it.
+                    leadingUnit = parsed.decimalFormCount == 0 || parsed.decimalFormCount == parsed.finiteValueCount
+                        ? SdCardAnalogValueUnitRule.ResolveRowUnit(
+                            parsed.finiteValueCount, parsed.decimalFormCount, integerValueUnits, row.Text)
+                        : null;
+                    return true;
+                }
+            }
+
+            return false;
+        }
     }
 
     /// <summary>
@@ -494,6 +583,7 @@ internal sealed class SdCardCsvFileParser
         CsvColumnLayout columnLayout,
         DateTime baseTime,
         SdCardAnalogValueUnit? statedUnit,
+        SdCardAnalogValueUnit? leadingUnit,
         SdCardIntegerValueUnits? integerValueUnits,
         IProgress<SdCardParseProgress>? progress,
         [EnumeratorCancellation] CancellationToken ct = default)
@@ -508,13 +598,12 @@ internal sealed class SdCardCsvFileParser
         var rowsSkipped = 0;
         var truncatedFinalRow = false;
 
-        // The header's own column count, or 0 when the file states no column header and there is
-        // nothing to match a row against. Every pair is a timestamp and a value, including the
-        // digital pair.
-        var expectedColumnCount =
-            (columnLayout.AnalogPairCount + (columnLayout.HasDigitalPair ? 1 : 0)) * 2;
+        var expectedColumnCount = columnLayout.ColumnCount;
 
-        // Every row has the header's layout, so every entry shares one channel list.
+        // The unit of the last row with a finite value, for the rows that have none.
+        var knownUnit = leadingUnit;
+
+        // A row with a reading for every channel shares this list. A row without one has its own.
         IReadOnlyList<int>? entryChannelNumbers = columnLayout.AnalogChannelIndices.Count > 0
             ? columnLayout.AnalogChannelIndices
             : null;
@@ -523,6 +612,9 @@ internal sealed class SdCardCsvFileParser
         // held row at the end of the file is the truncated tail; a held row with another row after
         // it was short in the middle of the file, which is a parse problem instead.
         var heldMismatch = false;
+
+        // Whether the row before this one took its timestamp from the digital pair.
+        var previousRowWasDigitalOnly = false;
 
         await foreach (var entry in openLines(ct).WithCancellation(ct).ConfigureAwait(false))
         {
@@ -551,6 +643,14 @@ internal sealed class SdCardCsvFileParser
                 rowsSkipped++;
             }
 
+            // Cut off part-way. Its last number may have lost digits, so no value in it can be
+            // trusted to be the one the device wrote. Nothing can follow it.
+            if (!entry.IsTerminated)
+            {
+                truncatedFinalRow = true;
+                break;
+            }
+
             if (expectedColumnCount > 0 && CountFields(line) != expectedColumnCount)
             {
                 // Hold it rather than yield it. Nothing here can tell yet whether this is the
@@ -570,7 +670,7 @@ internal sealed class SdCardCsvFileParser
                 continue;
             }
 
-            var (rowTimestamp, rawAnalogValues, digitalData, hasDigitalData, perChannelTimestamps, finiteValueCount, decimalFormCount) = parsed.Value;
+            var (rowTimestamp, rawAnalogValues, digitalData, hasDigitalData, perChannelTimestamps, finiteValueCount, decimalFormCount, presentChannels) = parsed.Value;
 
             // Read the row's unit from the file, then convert for that unit. The unit the header
             // states wins; without one, the form the numbers are written in decides. A value the device
@@ -578,11 +678,17 @@ internal sealed class SdCardCsvFileParser
             // conversion as well (closes #848). Only the values that state a unit are counted:
             // a non-finite reading states none, so it cannot make a volts row look mixed
             // (closes #883).
-            var valueUnit = statedUnit ?? SdCardAnalogValueUnitRule.ResolveRowUnit(
-                finiteValueCount,
-                decimalFormCount,
-                integerValueUnits,
-                line);
+            var valueUnit = statedUnit
+                ?? (finiteValueCount == 0 ? knownUnit : null)
+                ?? SdCardAnalogValueUnitRule.ResolveRowUnit(
+                    finiteValueCount,
+                    decimalFormCount,
+                    integerValueUnits,
+                    line);
+            if (finiteValueCount > 0)
+            {
+                knownUnit = valueUnit;
+            }
 
             // Only a raw ADC code needs that conversion, and the conversion uses each column's
             // own channel calibration, named by the header rather than implied by the column's
@@ -591,13 +697,19 @@ internal sealed class SdCardCsvFileParser
                 rawAnalogValues,
                 valueUnit,
                 config,
-                columnLayout.AnalogChannelIndices);
+                presentChannels ?? columnLayout.AnalogChannelIndices);
 
-            // Reconstruct absolute timestamp using first channel timestamp
+            // Reconstruct absolute timestamp using first channel timestamp. Firmware 3.9.1 and older
+            // stamp a digital sample when the pins are read, not with the tick of its analog
+            // samples, and pair the two by queue position. So between an analog row and a
+            // digital-only row the count can go back a little, and reading that as a wraparound
+            // would move the rest of the log by a full turn of the counter (102 s at 42 MHz).
+            var isDigitalOnly = perChannelTimestamps.Count == 0;
             var hasDeviceTimestamp = timestampReconstructor.HasDeviceClock;
             var absoluteTime = hasDeviceTimestamp
-                ? timestampReconstructor.Advance(rowTimestamp, baseTime)
+                ? timestampReconstructor.Advance(rowTimestamp, baseTime, mayStepBack: isDigitalOnly != previousRowWasDigitalOnly)
                 : baseTime;
+            previousRowWasDigitalOnly = isDigitalOnly;
 
             yield return new SdCardLogEntry
             {
@@ -608,7 +720,7 @@ internal sealed class SdCardCsvFileParser
                 HasDeviceTimestamp = hasDeviceTimestamp,
                 SourceAnalogValueUnit = valueUnit,
                 HasDigitalData = hasDigitalData,
-                AnalogChannelNumbers = SdCardAnalogScaling.EffectiveChannelNumbers(entryChannelNumbers, analogValues.Count)
+                AnalogChannelNumbers = presentChannels ?? SdCardAnalogScaling.EffectiveChannelNumbers(entryChannelNumbers, analogValues.Count)
             };
 
             // Report progress every 100 lines for efficiency
@@ -746,8 +858,12 @@ internal sealed class SdCardCsvFileParser
     /// while meaning different units. Non-finite readings are left out of both counts, since
     /// they state no unit at all — see <see cref="SdCardAnalogValueUnitRule"/>.
     /// </para>
+    /// <para>
+    /// <c>presentChannels</c> is the channel number of each value when the row left some channel
+    /// blank, and <c>null</c> when every channel has a reading.
+    /// </para>
     /// </summary>
-    private static (uint rowTimestamp, IReadOnlyList<double> analogValues, uint digitalData, bool hasDigitalData, IReadOnlyList<uint> perChannelTimestamps, int finiteValueCount, int decimalFormCount)?
+    private static (uint rowTimestamp, IReadOnlyList<double> analogValues, uint digitalData, bool hasDigitalData, IReadOnlyList<uint> perChannelTimestamps, int finiteValueCount, int decimalFormCount, IReadOnlyList<int>? presentChannels)?
         TryParseCsvDataRow(string line, CsvColumnLayout layout)
     {
         try
@@ -768,6 +884,7 @@ internal sealed class SdCardCsvFileParser
             var perChannelTimestamps = new List<uint>(analogPairCount);
             var finiteValueCount = 0;
             var decimalFormCount = 0;
+            List<int>? presentChannels = null;
 
             // Parse analog channel pairs
             for (var ch = 0; ch < analogPairCount; ch++)
@@ -775,18 +892,30 @@ internal sealed class SdCardCsvFileParser
                 var tsCol = columns[ch * 2];
                 var valCol = columns[ch * 2 + 1];
 
+                if (tsCol.Length == 0 && valCol.Length == 0)
+                {
+                    // No sample of this channel on this row. The values after it are no longer at
+                    // their column's position, so the row has to name its channels itself.
+                    presentChannels ??= Enumerable.Range(0, ch).Select(ChannelAt).ToList();
+                    continue;
+                }
+
                 if (!uint.TryParse(tsCol, NumberStyles.None, CultureInfo.InvariantCulture, out var ts))
                 {
                     return null;
                 }
 
-                if (!TryParseAnalogValue(valCol, out var val))
+                // A sample with a blank value was taken and read non-finite, which older firmware
+                // wrote as nan.
+                var val = double.NaN;
+                if (valCol.Length > 0 && !TryParseAnalogValue(valCol, out val))
                 {
                     return null;
                 }
 
                 perChannelTimestamps.Add(ts);
                 analogValues.Add(val);
+                presentChannels?.Add(ChannelAt(ch));
 
                 // A NaN or an infinity is not written in either unit form, so it is evidence
                 // for neither and is kept out of both counts.
@@ -807,12 +936,13 @@ internal sealed class SdCardCsvFileParser
             uint digitalData = 0;
             var hasDigitalData = false;
             uint dioTimestamp = 0;
+            var hasDigitalTimestamp = false;
             if (layout.HasDigitalPair && totalPairs > analogPairCount)
             {
                 var dioIndex = analogPairCount;
                 var dioTsCol = columns[dioIndex * 2];
                 var dioValCol = columns[dioIndex * 2 + 1];
-                uint.TryParse(dioTsCol, NumberStyles.None, CultureInfo.InvariantCulture, out dioTimestamp);
+                hasDigitalTimestamp = uint.TryParse(dioTsCol, NumberStyles.None, CultureInfo.InvariantCulture, out dioTimestamp);
                 if (uint.TryParse(dioValCol, NumberStyles.None, CultureInfo.InvariantCulture, out var dioVal))
                 {
                     digitalData = dioVal;
@@ -825,17 +955,22 @@ internal sealed class SdCardCsvFileParser
                 ? perChannelTimestamps[0]
                 : dioTimestamp;
 
-            if (perChannelTimestamps.Count == 0 && dioTimestamp == 0 && !layout.HasDigitalPair)
+            // With no analog sample, only a complete digital pair makes the row a reading.
+            if (perChannelTimestamps.Count == 0 && !(hasDigitalTimestamp && hasDigitalData))
             {
                 return null;
             }
 
-            return (rowTimestamp, analogValues, digitalData, hasDigitalData, perChannelTimestamps, finiteValueCount, decimalFormCount);
+            return (rowTimestamp, analogValues, digitalData, hasDigitalData, perChannelTimestamps, finiteValueCount, decimalFormCount, presentChannels);
         }
         catch
         {
             return null;
         }
+
+        // The number the header or the caller gives the column, or else its position.
+        int ChannelAt(int column) =>
+            column < layout.AnalogChannelIndices.Count ? layout.AnalogChannelIndices[column] : column;
     }
 
 }

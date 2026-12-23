@@ -858,6 +858,23 @@ public class DaqifiDeviceRegistryTests
         Assert.Equal(0, registry.Count);
     }
 
+    [Fact]
+    public void FaultyEventSubscriber_DoesNotStarveTheSubscribersAfterIt()
+    {
+        using var registry = new DaqifiDeviceRegistry();
+        var added = 0;
+        var removed = 0;
+        registry.DeviceAdded += (_, _) => throw new InvalidOperationException("subscriber blew up");
+        registry.DeviceAdded += (_, _) => added++;
+        registry.DeviceRemoved += (_, _) => throw new InvalidOperationException("subscriber blew up");
+        registry.DeviceRemoved += (_, _) => removed++;
+
+        registry.Remove(registry.Register(ConnectedDevice("usb", "DAQ-12345")).Key!);
+
+        Assert.Equal(1, added);
+        Assert.Equal(1, removed);
+    }
+
     #endregion
 
     #region Concurrency
