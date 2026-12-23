@@ -184,7 +184,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.GetAnalogOutputAsync(deviceId, channel, cancellationToken));
 
     [McpServerTool(Name = "set_sample_rate", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Set the device sample rate in Hz for streaming and SD logging. Requests above the enabled-channel ceiling (or --max-sample-rate-hz) are rejected, not silently lowered.")]
+    [Description("Set the device sample rate in Hz for streaming and SD logging. Requests above the enabled-channel ceiling (or --max-sample-rate-hz) are rejected, not silently lowered. Refused while streaming or logging — call stop_sd_logging first.")]
     public static Task<SampleRateResult> SetSampleRate(
         DaqifiAgent agent,
         [Description("The deviceId to configure.")] string deviceId,

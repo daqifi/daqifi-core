@@ -36,7 +36,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `set_analog_output` | Drive a DAC channel to a voltage (**Nyquist 3 only**); range-checked before it is sent. |
 | `latch_analog_outputs` | Apply the voltages staged with `set_analog_output latch=false`, together. |
 | `get_analog_output` | Ask the device what a DAC channel is holding. |
-| `set_sample_rate` | Set sample rate in Hz (ceiling depends on the enabled channel count; over-cap requests are rejected). |
+| `set_sample_rate` | Set sample rate in Hz (ceiling depends on the enabled channel count; over-cap requests are rejected). Refused while the device is streaming or logging; call `stop_sd_logging` first. |
 | `read_channel_values` | Latest value on every enabled channel, with the timestamp it was sampled at. |
 | `capture_samples` | A block of live data as rows: one row per sample tick, one column per channel. |
 | `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
