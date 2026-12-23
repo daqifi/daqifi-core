@@ -651,7 +651,14 @@ internal sealed class OperationSerializer : IDisposable
     /// to keep what is recorded and what the device is doing the same.
     /// </para>
     /// </remarks>
-    internal bool TryDeferSend<T>(IOutboundMessage<T> message, ITrackedSend? tracked = null)
+    /// <param name="message">The message to park.</param>
+    /// <param name="tracked">Hears what becomes of the message.</param>
+    /// <param name="replay">
+    /// Sends the message when its turn comes, in place of
+    /// <see cref="IOperationSerializationHost.SendNow{T}"/>: for one that may go out on one
+    /// connection only, because its turn can come on a later one (issue #1246).
+    /// </param>
+    internal bool TryDeferSend<T>(IOutboundMessage<T> message, ITrackedSend? tracked = null, Action? replay = null)
     {
         if (OwnsCurrentSession)
         {
@@ -696,7 +703,7 @@ internal sealed class OperationSerializer : IDisposable
                 _deferralOverflowReported = true;
             }
 
-            backlog.Enqueue(new DeferredSend(() => _host.SendNow(message), tracked));
+            backlog.Enqueue(new DeferredSend(replay ?? (() => _host.SendNow(message)), tracked));
         }
 
         if (evicted != null)
