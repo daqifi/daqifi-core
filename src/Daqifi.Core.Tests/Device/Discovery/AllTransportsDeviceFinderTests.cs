@@ -941,6 +941,69 @@ public class AllTransportsDeviceFinderTests
             .DiscoverAndConnectAsync(options: BareConnect(), finder: finder).WaitAsync(Guard));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DiscoverAndConnectAsync_SelectorFailsOnTheSecondDevice_ThrowsWithoutConnecting(bool live)
+    {
+        // The filter holds the match back until the selector has failed, so the stop comes too late to
+        // hide the failure.
+        using var selectorFailed = new ManualResetEventSlim();
+        var connectTried = false;
+        var board = Info("1", ConnectionType.Wifi);
+        board.AddressRead = () => connectTried = true;
+        IDeviceInfo[] devices = [board, Info("2", ConnectionType.Wifi)];
+        using var finder = new AllTransportsDeviceFinder(
+            [live ? LiveDeviceFinder.Finding(devices) : new ListDeviceFinder(devices)],
+            d =>
+            {
+                if (d.SerialNumber == "1")
+                {
+                    return "1";
+                }
+
+                selectorFailed.Set();
+                throw new FormatException("selector");
+            });
+
+        await Assert.ThrowsAsync<FormatException>(() => DaqifiDeviceFactory.DiscoverAndConnectAsync(
+            _ => selectorFailed.Wait(Guard), Timeout.InfiniteTimeSpan, BareConnect(), finder).WaitAsync(Guard * 2));
+
+        Assert.False(connectTried);
+    }
+
+    [Fact]
+    public async Task DiscoverAndConnectAsync_FinderAnnouncesAMatchAndThenFails_ThrowsWithoutConnecting()
+    {
+        var connectTried = false;
+        var board = Info("1", ConnectionType.Wifi);
+        board.AddressRead = () => connectTried = true;
+        var finder = new LiveDeviceFinder((self, _) =>
+        {
+            self.Raise(board);
+            throw new IOException("ports went away");
+        });
+
+        await Assert.ThrowsAsync<IOException>(() => DaqifiDeviceFactory
+            .DiscoverAndConnectAsync(options: BareConnect(), finder: finder).WaitAsync(Guard));
+
+        Assert.False(connectTried);
+    }
+
+    [Fact]
+    public Task DiscoverAndConnectAsync_FinderBreaksOnlyBecauseItWasStopped_Connects() => WithListenerAsync(async port =>
+    {
+        // The stop can close a port or a socket under a finder. DeviceFinderBase, which every built-in
+        // transport finder uses, reports that as the cancellation it is.
+        using var finder = new BreaksWhenStoppedFinder(Board("1", port));
+
+        await using var device = await DaqifiDeviceFactory
+            .DiscoverAndConnectAsync(null, Timeout.InfiniteTimeSpan, BareConnect(), finder).WaitAsync(Guard);
+
+        Assert.True(finder.Broke);
+        Assert.Equal("board-1", device.Name);
+    });
+
     [Fact]
     public Task DiscoverAndConnectAsync_SharedFinderRaisesForAnEarlierPass_IsNotTaken() => WithListenerAsync(async port =>
     {
@@ -1062,6 +1125,20 @@ public class AllTransportsDeviceFinderTests
     }
 
     #endregion
+
+    /// <summary>Announces a device, listens until its pass is stopped, and then fails.</summary>
+    private sealed class BreaksWhenStoppedFinder(IDeviceInfo device) : DeviceFinderBase
+    {
+        public bool Broke { get; private set; }
+
+        protected override async Task<IReadOnlyList<IDeviceInfo>> RunPassAsync(CancellationToken passToken)
+        {
+            OnDeviceDiscovered(device);
+            await Task.Delay(Timeout.InfiniteTimeSpan, passToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            Broke = true;
+            throw new ObjectDisposedException("socket");
+        }
+    }
 
     /// <summary>Raises its events while its pass runs, as the real finders do.</summary>
     private sealed class LiveDeviceFinder(

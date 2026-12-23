@@ -326,14 +326,17 @@ public static class DaqifiDeviceFactory
         }
         finally
         {
-            // Does nothing to a pass that has already ended. How a pass that was stopped here ended
-            // does not matter; one that ended by itself is looked at below.
+            // Does nothing to a pass that has already ended. How the pass ended is looked at below;
+            // here it must not replace what the caller's filter threw.
             await passCts.CancelAsync().ConfigureAwait(false);
             await ((Task)pass).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        if (match != null)
+
+        // A pass that was stopped here ends as cancelled, by the contract of IDeviceFinder, whatever
+        // the stop broke under it. So a fault is a failed discovery, even if it had announced a match.
+        if (match != null && !pass.IsFaulted)
         {
             return match;
         }
