@@ -43,7 +43,12 @@ jobs:
     steps:
     - env:
         NEEDS: ${{ toJSON(needs) }}
-        CANCELLED: ${{ cancelled() }}
       run: |
-        echo "cancelled=$CANCELLED"
         echo "$NEEDS"
+  not-cancelled:
+    needs: [timedout]
+    if: ${{ !cancelled() }}
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+    - run: echo "the timed-out need did not make cancelled() true"
