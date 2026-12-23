@@ -8,6 +8,7 @@ namespace Daqifi.Core.Device.SdCard;
 public sealed class SdCardFileInfo
 {
     private readonly string _relativePath;
+    private readonly string? _listedPath;
 
     /// <summary>
     /// Gets the name of the file, without the folder it is in. Use it to show the file to a
@@ -38,6 +39,17 @@ public sealed class SdCardFileInfo
     {
         get => _relativePath;
         init => _relativePath = value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    /// <summary>
+    /// The path from the card's root, the log directory included, as the listing gave it. Unlike
+    /// <see cref="RelativePath"/> it is unambiguous for any log directory, which is what a file has to
+    /// be told apart by (issue #1235). Equal to <see cref="RelativePath"/> when not set.
+    /// </summary>
+    internal string ListedPath
+    {
+        get => _listedPath ?? RelativePath;
+        init => _listedPath = value;
     }
 
     /// <summary>

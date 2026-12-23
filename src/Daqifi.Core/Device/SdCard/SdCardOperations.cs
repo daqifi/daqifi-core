@@ -10,6 +10,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.ExceptionServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using static Daqifi.Core.Device.SdCard.SdCardListReplyClassifier;
@@ -192,14 +193,23 @@ internal sealed class SdCardOperations
     /// </summary>
     private SdCardListing _sdCardListing = new(0, Array.Empty<SdCardFileInfo>());
 
-    /// <summary>A listing and the connection generation it was read on.</summary>
-    private sealed record SdCardListing(int Generation, IReadOnlyList<SdCardFileInfo> Files);
+    /// <summary>
+    /// A listing and the connection generation it was read on. <paramref name="Files"/> is every
+    /// file on the card, which is what a name is resolved and a size is looked up in, so a caller
+    /// can still name a manifest.
+    /// </summary>
+    private sealed record SdCardListing(int Generation, IReadOnlyList<SdCardFileInfo> Files)
+    {
+        /// <summary>What callers are given: the files without the recordings' manifests (issue #1235).</summary>
+        public IReadOnlyList<SdCardFileInfo> LogFiles { get; } = SdCardManifest.WithoutPairedManifests(Files);
+    }
 
     /// <summary>
     /// Caches <paramref name="files"/> as the listing read on <paramref name="generation"/>. A
     /// result that arrives after a listing from a later connection was cached does not replace it.
     /// </summary>
-    private void CacheListing(int generation, IReadOnlyList<SdCardFileInfo> files)
+    /// <returns>The listing of <paramref name="files"/>.</returns>
+    private SdCardListing CacheListing(int generation, IReadOnlyList<SdCardFileInfo> files)
     {
         var next = new SdCardListing(generation, files);
         var current = Volatile.Read(ref _sdCardListing);
@@ -208,11 +218,13 @@ internal sealed class SdCardOperations
             var seen = Interlocked.CompareExchange(ref _sdCardListing, next, current);
             if (ReferenceEquals(seen, current))
             {
-                return;
+                break;
             }
 
             current = seen;
         }
+
+        return next;
     }
 
     /// <summary>
@@ -697,7 +709,7 @@ internal sealed class SdCardOperations
     private TimeSpan SdNoCardRecheckDelay => _host.SdNoCardRecheckDelay;
 
     /// <inheritdoc cref="ISdCardOperations.SdCardFiles" />
-    internal IReadOnlyList<SdCardFileInfo> SdCardFiles => Volatile.Read(ref _sdCardListing).Files;
+    internal IReadOnlyList<SdCardFileInfo> SdCardFiles => Volatile.Read(ref _sdCardListing).LogFiles;
 
     /// <summary>
     /// Prepares the SD-card interface for a file operation. Over USB the LAN interface is
@@ -865,6 +877,13 @@ internal sealed class SdCardOperations
     /// </para>
     /// </remarks>
     internal async Task<IReadOnlyList<SdCardFileInfo>> GetSdCardFilesAsync(CancellationToken cancellationToken = default)
+        => (await ReadListingAsync(cancellationToken).ConfigureAwait(false)).LogFiles;
+
+    /// <inheritdoc cref="ISdCardOperations.GetSdCardFilesWithManifestsAsync" />
+    internal async Task<IReadOnlyList<SdCardFileInfo>> GetSdCardFilesWithManifestsAsync(CancellationToken cancellationToken)
+        => (await ReadListingAsync(cancellationToken).ConfigureAwait(false)).Files;
+
+    private async Task<SdCardListing> ReadListingAsync(CancellationToken cancellationToken)
     {
         // Bound to the connection that is up now, before the connection check (#1151).
         using var connection = BindToConnection(cancellationToken);
@@ -987,9 +1006,7 @@ internal sealed class SdCardOperations
                 // SD card" and "no directory" is NoCard and still raises
                 // SdCardNotPresentException.
                 connection.EnsureCurrent();
-                var none = Array.Empty<SdCardFileInfo>();
-                CacheListing(connection.Generation, none);
-                return none;
+                return CacheListing(connection.Generation, Array.Empty<SdCardFileInfo>());
             }
 
             if (!verdict.IsUsable)
@@ -1003,8 +1020,7 @@ internal sealed class SdCardOperations
             // was replaced (during the restore, say) it is not the card on the board now up, so
             // it is neither cached nor returned (#1151).
             connection.EnsureCurrent();
-            CacheListing(connection.Generation, files);
-            return files;
+            return CacheListing(connection.Generation, files);
         }
         catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
         {
@@ -2281,235 +2297,18 @@ internal sealed class SdCardOperations
         connection.EnsureCurrent();
         var wasStreaming = PauseStreamingForSdOperation();
 
+        var linkIsFree = true;
+
         try
         {
-            // Same prepare/finalize treatment as GetSdCardFilesAsync, for the same reasons — the
-            // SPI switch stays serialized against competing text exchanges, its settle wait stays
-            // outside the stale-line boundary, and the restore stays under the same lock as the
-            // switch instead of running from a finally after the lock has been dropped. The
-            // consequence of a stale line is milder here (delete keys off ContainsScpiError, so it
-            // would mean a pointless delete-and-relist retry rather than a bad listing) but it is
-            // the same defect.
-            //
-            // The error queue is read empty first (issue #1145), so the terminator's reply is the
-            // DELETE's own error, ahead of the listing's (FIFO), and not one an earlier command left.
-            var exchange = await ExecuteSdExchangeAfterDrainAsync(
-                connection,
-                () =>
-                {
-                    connection.Send(ScpiMessageProducer.DeleteSdFile(fileName));
-                    connection.Send(ScpiMessageProducer.GetSdFileList);
+            var (files, goneFromCard) = await DeleteFileAndRelistAsync(connection, fileName, cancellationToken)
+                .ConfigureAwait(false);
 
-                    // Transport terminator, exactly as the read path sends it.
-                    // Without it a reply cut short by the completion window is
-                    // indistinguishable from a complete one that carried no
-                    // device marker -- and the second of those is legitimate
-                    // (pre-#796 firmware), so the status alone cannot tell them
-                    // apart. This is what makes "the exchange finished" a fact
-                    // rather than an assumption.
-                    connection.Send(ScpiMessageProducer.GetSystemError);
-                },
-                // Same completion window the read path uses for the same
-                // command. Without it this exchange takes the 250 ms default,
-                // and the firmware walks the directory tree between chunks --
-                // so a merely-slow listing is cut off BEFORE its terminator
-                // arrives. That reply is refused (NoTerminator), never cached,
-                // so too short a window would make a delete report an
-                // incomplete listing for a card that answered correctly.
-                SdListCompletionTimeout).ConfigureAwait(false);
-
-            if (GetDeleteExchangeError(exchange) != null)
+            if (goneFromCard)
             {
-                for (var retry = 0; retry < SD_LIST_MAX_RETRIES; retry++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    await Task.Delay(SdInterfaceSettleDelay, Clock, connection.Token).ConfigureAwait(false);
-
-                    exchange = await ExecuteSdExchangeAfterDrainAsync(
-                        connection,
-                        () =>
-                        {
-                            connection.Send(ScpiMessageProducer.DeleteSdFile(fileName));
-                            connection.Send(ScpiMessageProducer.GetSdFileList);
-                            connection.Send(ScpiMessageProducer.GetSystemError);
-                        },
-                        // The retry needs the window as much as the first
-                        // attempt: it is the same listing, and a retry that
-                        // truncates hands the same partial list to the same
-                        // cache.
-                        SdListCompletionTimeout).ConfigureAwait(false);
-
-                    if (GetDeleteExchangeError(exchange) == null)
-                    {
-                        break;
-                    }
-                }
+                linkIsFree = await DeleteSpentManifestsAsync(connection, fileName, files, cancellationToken)
+                    .ConfigureAwait(false);
             }
-
-            // The error from an exchange that actually SENT the delete, taken
-            // before the relist retry below can reassign `exchange`. Without this
-            // capture the check further down reads whichever reply came last,
-            // and a transient error from a LIST-only retry -- a bus still
-            // settling, the -200 this file documents elsewhere -- was reported
-            // as "the delete operation failed" for a delete that had already
-            // succeeded and was never re-sent.
-            var deleteExchangeError = GetDeleteExchangeError(exchange);
-            var deleteExchangeLines = exchange.Lines;
-
-            // The verdict on the listing that came back with the delete, from the
-            // same method the read path uses (#942).
-            var verdict = ClassifySdListReply(exchange);
-
-            // No card is the answer, whichever way the device said it: today's
-            // text, or the queue's -241 (issue #1145). Ahead of the delete's own
-            // error, which is the same refusal and says less.
-            if (verdict.Kind == SdListVerdictKind.NoCard)
-            {
-                throw verdict.Error!;
-            }
-
-            if (deleteExchangeError == null)
-            {
-                // A reply that did not finish, or a walk that did not reach its
-                // end, with no error to explain it, is a one-off stall, and the
-                // read path gives that a second attempt for the same reason.
-                // Re-LIST only: the DELETE was accepted -- nothing reported
-                // otherwise -- so re-sending it would ask the device to remove a
-                // file that is already gone and turn a transient stall into a
-                // hard error. That is also why this is a separate loop from the
-                // error retry above, which re-sends both deliberately because
-                // there the delete itself may not have landed.
-                for (var retry = 0; retry < SD_LIST_MAX_RETRIES && verdict.ShouldReadAgain; retry++)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-
-                    await Task.Delay(SdInterfaceSettleDelay, Clock, connection.Token).ConfigureAwait(false);
-
-                    exchange = await ExecuteSdExchangeAfterDrainAsync(
-                        connection,
-                        () =>
-                        {
-                            connection.Send(ScpiMessageProducer.GetSdFileList);
-                            connection.Send(ScpiMessageProducer.GetSystemError);
-                        },
-                        SdListCompletionTimeout).ConfigureAwait(false);
-
-                    verdict = ClassifySdListReply(exchange);
-                }
-            }
-
-            // The DELETE's own outcome, judged before anything about the
-            // listing. The retry loop above exits either way, so a delete the
-            // device refused on BOTH attempts arrives here with its error line
-            // intact. An otherwise complete listing can include the other files
-            // and a SCPI error from the delete. Check the target itself before
-            // reporting success or a failed list.
-            var listedFiles = SdCardFileListParser.ParseFileList(verdict.Listing);
-            var stillListed = listedFiles.Any(
-                f => string.Equals(f.RelativePath, fileName, StringComparison.OrdinalIgnoreCase));
-            var goneFromCard = verdict.Kind != SdListVerdictKind.NoTerminator
-                && SdCardFileListParser.GetListingStatus(verdict.Listing)
-                    == SdCardListingStatus.Complete
-                && !stillListed;
-
-            // A refused bare name can be a caller passing FileName for a bucket file that the
-            // listing it was resolved against did not hold yet (or there was no listing).
-            // Absence at the root does not prove that file was deleted. Report its
-            // actual path(s), but never retry a destructive operation on a different path.
-            var queueVerdict = ErrorQueueVerdict.Read(deleteExchangeLines);
-            if (goneFromCard && !fileName.Contains('/') && (deleteExchangeError != null || queueVerdict.IsRefusal))
-            {
-                var paths = listedFiles
-                    .Where(f => string.Equals(f.FileName, fileName, StringComparison.OrdinalIgnoreCase))
-                    .Select(f => f.RelativePath)
-                    .ToArray();
-                if (paths.Length > 0)
-                {
-                    var error = deleteExchangeError ?? queueVerdict.ErrorLine;
-                    throw new SdCardOperationException(
-                        $"The SD card delete operation failed: {error}. "
-                        + $"Use the listed relative path of the file you intend to delete: {string.Join(", ", paths)}.",
-                        exchange.Lines,
-                        error);
-                }
-            }
-
-            if (deleteExchangeError != null)
-            {
-                // ...unless the card itself says the file is gone. An error
-                // line carries no origin: the exchange sends DELETE, LIST and
-                // SYSTem:ERRor? together, and the LIST has failure modes of
-                // its own (busy, the 10 s large-directory timeout) that have
-                // nothing to do with the delete. The retry then re-sends the
-                // DELETE for a file the first attempt already removed, the
-                // device answers "delete operation failed" because it is not
-                // there, and that second, genuine error would be reported as
-                // the delete failing.
-                //
-                // The listing in the same exchange settles it. If it rendered
-                // completely and the file is absent, the delete happened --
-                // whatever the error line was about. Verifying the outcome
-                // beats attributing the error, which the wire format does not
-                // let us do.
-                // Absence only proves anything if the listing is WHOLE. A
-                // terminated reply says the exchange finished, not that the
-                // device's walk reached the end of the tree, and a listing
-                // can be missing the target because it stopped early --
-                // reading that as "deleted" is the same wrong answer pointed
-                // the other way. Only the device's own Complete marker rules
-                // it out, so against firmware that sends no marker the error
-                // stands, exactly as it did before this check existed.
-                //
-                // Asked of the terminator and the marker, not of the verdict:
-                // the last file on the card leaves a listing that is nothing
-                // but the error line and "__END_OF_LIST__ OK", which the
-                // verdict calls a DeviceError. The walk still finished and
-                // the file is still absent, so the delete is not to blame --
-                // the listing's own error is what is reported, below.
-                if (!goneFromCard)
-                {
-                    throw new SdCardOperationException(
-                        "The SD card delete operation failed: " + deleteExchangeError,
-                        exchange.Lines,
-                        deleteExchangeError);
-                }
-            }
-            else if (queueVerdict.IsRefusal && !goneFromCard)
-            {
-                // A refusal that could not be attributed: the queue read ahead of the exchange got
-                // no usable reply, so the terminator's error may be an earlier command's and is not
-                // counted as the delete's (issue #1145). That leaves the delete unconfirmed, and
-                // only the same positive proof of absence the attributed branch demands settles it.
-                // The file still listed means the delete did not happen. The file missing from a
-                // walk the device did not mark Complete (pre-marker firmware, or a walk cut short)
-                // proves nothing either way, so the delete stays unconfirmed and the cache is kept.
-                throw new SdCardOperationException(
-                    (stillListed
-                        ? "The SD card delete operation failed: the file is still on the card: "
-                        : "The SD card delete operation could not be confirmed: ") + queueVerdict.ErrorLine,
-                    exchange.Lines,
-                    queueVerdict.ErrorLine);
-            }
-
-            // Same rule as the read path, with one intended difference: a
-            // directory that is not on the card is an empty list there and an
-            // exception here, because it leaves "is the file I named gone?"
-            // unanswered. Anything short of a whole listing must not become the
-            // cached answer to "what is on the card?". This refresh follows a
-            // DELETE, so the cache it overwrites is exactly what a caller
-            // consults next to decide whether the file is gone -- and a partial
-            // list makes every absence look confirmed. The cache is left
-            // untouched rather than replaced with a list we know is short.
-            if (!verdict.IsUsable)
-            {
-                throw verdict.Error!;
-            }
-
-            // The relist is the card on this call's connection; a replacement's cache is not its
-            // to set (#1151).
-            connection.EnsureCurrent();
-            CacheListing(connection.Generation, listedFiles);
         }
         catch (OperationCanceledException ex) when (connection.IsLostConnection(ex))
         {
@@ -2517,9 +2316,304 @@ internal sealed class SdCardOperations
         }
         finally
         {
-            // Only on the connection the stream was paused on (#1151).
-            RestoreStreamingIfNeeded(wasStreaming, connection.EnsureCurrent);
+            // Only on the connection the stream was paused on (#1151), and not while a manifest's
+            // download that was given up on still reads the link, as after any download (#399).
+            RestoreStreamingIfNeeded(wasStreaming && linkIsFree, connection.EnsureCurrent);
         }
+    }
+
+    /// <summary>
+    /// Deletes the manifest of the recording <paramref name="deletedPath"/> was the last part of.
+    /// Left behind, it makes the firmware refuse a new recording under the name (issue #1235).
+    /// </summary>
+    /// <remarks>
+    /// A user's own file can have a manifest's name, so one is deleted only after it was read and
+    /// found to describe the deleted file and none that is still on the card. Best effort: the
+    /// recording is gone, and no failure here may read as if it were not. A file that was not
+    /// deleted for any reason, a cancelled call included, is in <see cref="SdCardFiles"/>.
+    /// </remarks>
+    /// <param name="connection">The connection the delete is bound to.</param>
+    /// <param name="deletedPath">The file that was deleted.</param>
+    /// <param name="files">The listing read after it was deleted.</param>
+    /// <param name="cancellationToken">Ends the cleanup.</param>
+    /// <returns><c>false</c> when a download that was given up on still holds the link.</returns>
+    private async Task<bool> DeleteSpentManifestsAsync(
+        SdOperationConnection connection,
+        string deletedPath,
+        IReadOnlyList<SdCardFileInfo> files,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            foreach (var path in SdCardManifest.PossiblePaths(deletedPath))
+            {
+                var manifest = SdCardManifest.FindOnly(path, files);
+                if (manifest is not { SizeInBytes: > 0 and <= SdCardManifest.MaxSizeInBytes })
+                {
+                    continue;
+                }
+
+                connection.EnsureCurrent();
+                using var contents = new MemoryStream();
+                await DownloadSdCardFileAsync(manifest.RelativePath, contents, progress: null, connection.Token)
+                    .ConfigureAwait(false);
+
+                if (SdCardManifest.IsSpent(Encoding.UTF8.GetString(contents.ToArray()), manifest, deletedPath, files))
+                {
+                    await DeleteFileAndRelistAsync(connection, manifest.RelativePath, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
+        }
+        catch
+        {
+            // See the remarks.
+            return _sdDownloadGate.CurrentCount > 0;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Deletes one file and reads the listing back, for <see cref="DeleteSdCardFileAsync"/>. Throws
+    /// when the delete was refused or could not be confirmed, or when the listing cannot be trusted;
+    /// otherwise caches the listing.
+    /// </summary>
+    /// <returns>
+    /// Every file the listing holds, and whether it is proof that the file is gone: a walk the
+    /// device marked complete, without the file in it.
+    /// </returns>
+    private async Task<(IReadOnlyList<SdCardFileInfo> Files, bool GoneFromCard)> DeleteFileAndRelistAsync(
+        SdOperationConnection connection, string fileName, CancellationToken cancellationToken)
+    {
+        // Same prepare/finalize treatment as GetSdCardFilesAsync, for the same reasons — the
+        // SPI switch stays serialized against competing text exchanges, its settle wait stays
+        // outside the stale-line boundary, and the restore stays under the same lock as the
+        // switch instead of running from a finally after the lock has been dropped. The
+        // consequence of a stale line is milder here (delete keys off ContainsScpiError, so it
+        // would mean a pointless delete-and-relist retry rather than a bad listing) but it is
+        // the same defect.
+        //
+        // The error queue is read empty first (issue #1145), so the terminator's reply is the
+        // DELETE's own error, ahead of the listing's (FIFO), and not one an earlier command left.
+        var exchange = await ExecuteSdExchangeAfterDrainAsync(
+            connection,
+            () =>
+            {
+                connection.Send(ScpiMessageProducer.DeleteSdFile(fileName));
+                connection.Send(ScpiMessageProducer.GetSdFileList);
+
+                // Transport terminator, exactly as the read path sends it.
+                // Without it a reply cut short by the completion window is
+                // indistinguishable from a complete one that carried no
+                // device marker -- and the second of those is legitimate
+                // (pre-#796 firmware), so the status alone cannot tell them
+                // apart. This is what makes "the exchange finished" a fact
+                // rather than an assumption.
+                connection.Send(ScpiMessageProducer.GetSystemError);
+            },
+            // Same completion window the read path uses for the same
+            // command. Without it this exchange takes the 250 ms default,
+            // and the firmware walks the directory tree between chunks --
+            // so a merely-slow listing is cut off BEFORE its terminator
+            // arrives. That reply is refused (NoTerminator), never cached,
+            // so too short a window would make a delete report an
+            // incomplete listing for a card that answered correctly.
+            SdListCompletionTimeout).ConfigureAwait(false);
+
+        if (GetDeleteExchangeError(exchange) != null)
+        {
+            for (var retry = 0; retry < SD_LIST_MAX_RETRIES; retry++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                await Task.Delay(SdInterfaceSettleDelay, Clock, connection.Token).ConfigureAwait(false);
+
+                exchange = await ExecuteSdExchangeAfterDrainAsync(
+                    connection,
+                    () =>
+                    {
+                        connection.Send(ScpiMessageProducer.DeleteSdFile(fileName));
+                        connection.Send(ScpiMessageProducer.GetSdFileList);
+                        connection.Send(ScpiMessageProducer.GetSystemError);
+                    },
+                    // The retry needs the window as much as the first
+                    // attempt: it is the same listing, and a retry that
+                    // truncates hands the same partial list to the same
+                    // cache.
+                    SdListCompletionTimeout).ConfigureAwait(false);
+
+                if (GetDeleteExchangeError(exchange) == null)
+                {
+                    break;
+                }
+            }
+        }
+
+        // The error from an exchange that actually SENT the delete, taken
+        // before the relist retry below can reassign `exchange`. Without this
+        // capture the check further down reads whichever reply came last,
+        // and a transient error from a LIST-only retry -- a bus still
+        // settling, the -200 this file documents elsewhere -- was reported
+        // as "the delete operation failed" for a delete that had already
+        // succeeded and was never re-sent.
+        var deleteExchangeError = GetDeleteExchangeError(exchange);
+        var deleteExchangeLines = exchange.Lines;
+
+        // The verdict on the listing that came back with the delete, from the
+        // same method the read path uses (#942).
+        var verdict = ClassifySdListReply(exchange);
+
+        // No card is the answer, whichever way the device said it: today's
+        // text, or the queue's -241 (issue #1145). Ahead of the delete's own
+        // error, which is the same refusal and says less.
+        if (verdict.Kind == SdListVerdictKind.NoCard)
+        {
+            throw verdict.Error!;
+        }
+
+        if (deleteExchangeError == null)
+        {
+            // A reply that did not finish, or a walk that did not reach its
+            // end, with no error to explain it, is a one-off stall, and the
+            // read path gives that a second attempt for the same reason.
+            // Re-LIST only: the DELETE was accepted -- nothing reported
+            // otherwise -- so re-sending it would ask the device to remove a
+            // file that is already gone and turn a transient stall into a
+            // hard error. That is also why this is a separate loop from the
+            // error retry above, which re-sends both deliberately because
+            // there the delete itself may not have landed.
+            for (var retry = 0; retry < SD_LIST_MAX_RETRIES && verdict.ShouldReadAgain; retry++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                await Task.Delay(SdInterfaceSettleDelay, Clock, connection.Token).ConfigureAwait(false);
+
+                exchange = await ExecuteSdExchangeAfterDrainAsync(
+                    connection,
+                    () =>
+                    {
+                        connection.Send(ScpiMessageProducer.GetSdFileList);
+                        connection.Send(ScpiMessageProducer.GetSystemError);
+                    },
+                    SdListCompletionTimeout).ConfigureAwait(false);
+
+                verdict = ClassifySdListReply(exchange);
+            }
+        }
+
+        // The DELETE's own outcome, judged before anything about the
+        // listing. The retry loop above exits either way, so a delete the
+        // device refused on BOTH attempts arrives here with its error line
+        // intact. An otherwise complete listing can include the other files
+        // and a SCPI error from the delete. Check the target itself before
+        // reporting success or a failed list.
+        var listedFiles = SdCardFileListParser.ParseFileList(verdict.Listing);
+        var stillListed = listedFiles.Any(
+            f => string.Equals(f.RelativePath, fileName, StringComparison.OrdinalIgnoreCase));
+        var goneFromCard = verdict.Kind != SdListVerdictKind.NoTerminator
+            && SdCardFileListParser.GetListingStatus(verdict.Listing)
+                == SdCardListingStatus.Complete
+            && !stillListed;
+
+        // A refused bare name can be a caller passing FileName for a bucket file that the
+        // listing it was resolved against did not hold yet (or there was no listing).
+        // Absence at the root does not prove that file was deleted. Report its
+        // actual path(s), but never retry a destructive operation on a different path.
+        var queueVerdict = ErrorQueueVerdict.Read(deleteExchangeLines);
+        if (goneFromCard && !fileName.Contains('/') && (deleteExchangeError != null || queueVerdict.IsRefusal))
+        {
+            var paths = listedFiles
+                .Where(f => string.Equals(f.FileName, fileName, StringComparison.OrdinalIgnoreCase))
+                .Select(f => f.RelativePath)
+                .ToArray();
+            if (paths.Length > 0)
+            {
+                var error = deleteExchangeError ?? queueVerdict.ErrorLine;
+                throw new SdCardOperationException(
+                    $"The SD card delete operation failed: {error}. "
+                    + $"Use the listed relative path of the file you intend to delete: {string.Join(", ", paths)}.",
+                    exchange.Lines,
+                    error);
+            }
+        }
+
+        if (deleteExchangeError != null)
+        {
+            // ...unless the card itself says the file is gone. An error
+            // line carries no origin: the exchange sends DELETE, LIST and
+            // SYSTem:ERRor? together, and the LIST has failure modes of
+            // its own (busy, the 10 s large-directory timeout) that have
+            // nothing to do with the delete. The retry then re-sends the
+            // DELETE for a file the first attempt already removed, the
+            // device answers "delete operation failed" because it is not
+            // there, and that second, genuine error would be reported as
+            // the delete failing.
+            //
+            // The listing in the same exchange settles it. If it rendered
+            // completely and the file is absent, the delete happened --
+            // whatever the error line was about. Verifying the outcome
+            // beats attributing the error, which the wire format does not
+            // let us do.
+            // Absence only proves anything if the listing is WHOLE. A
+            // terminated reply says the exchange finished, not that the
+            // device's walk reached the end of the tree, and a listing
+            // can be missing the target because it stopped early --
+            // reading that as "deleted" is the same wrong answer pointed
+            // the other way. Only the device's own Complete marker rules
+            // it out, so against firmware that sends no marker the error
+            // stands, exactly as it did before this check existed.
+            //
+            // Asked of the terminator and the marker, not of the verdict:
+            // the last file on the card leaves a listing that is nothing
+            // but the error line and "__END_OF_LIST__ OK", which the
+            // verdict calls a DeviceError. The walk still finished and
+            // the file is still absent, so the delete is not to blame --
+            // the listing's own error is what is reported, below.
+            if (!goneFromCard)
+            {
+                throw new SdCardOperationException(
+                    "The SD card delete operation failed: " + deleteExchangeError,
+                    exchange.Lines,
+                    deleteExchangeError);
+            }
+        }
+        else if (queueVerdict.IsRefusal && !goneFromCard)
+        {
+            // A refusal that could not be attributed: the queue read ahead of the exchange got
+            // no usable reply, so the terminator's error may be an earlier command's and is not
+            // counted as the delete's (issue #1145). That leaves the delete unconfirmed, and
+            // only the same positive proof of absence the attributed branch demands settles it.
+            // The file still listed means the delete did not happen. The file missing from a
+            // walk the device did not mark Complete (pre-marker firmware, or a walk cut short)
+            // proves nothing either way, so the delete stays unconfirmed and the cache is kept.
+            throw new SdCardOperationException(
+                (stillListed
+                    ? "The SD card delete operation failed: the file is still on the card: "
+                    : "The SD card delete operation could not be confirmed: ") + queueVerdict.ErrorLine,
+                exchange.Lines,
+                queueVerdict.ErrorLine);
+        }
+
+        // Same rule as the read path, with one intended difference: a
+        // directory that is not on the card is an empty list there and an
+        // exception here, because it leaves "is the file I named gone?"
+        // unanswered. Anything short of a whole listing must not become the
+        // cached answer to "what is on the card?". This refresh follows a
+        // DELETE, so the cache it overwrites is exactly what a caller
+        // consults next to decide whether the file is gone -- and a partial
+        // list makes every absence look confirmed. The cache is left
+        // untouched rather than replaced with a list we know is short.
+        if (!verdict.IsUsable)
+        {
+            throw verdict.Error!;
+        }
+
+        // The relist is the card on this call's connection; a replacement's cache is not its
+        // to set (#1151).
+        connection.EnsureCurrent();
+        CacheListing(connection.Generation, listedFiles);
+        return (listedFiles, goneFromCard);
     }
 
     /// <summary>

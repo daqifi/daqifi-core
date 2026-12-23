@@ -316,6 +316,13 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
     /// <remarks>
     /// A call made while an earlier stop is still waiting waits for the same loop, so every
     /// returned task completes successfully only once the loop has actually exited.
+    /// <para>
+    /// The pass it cancels gives up on a serial probe instead of waiting for it, so that probe can
+    /// still be closing its port when this returns. The same holds after a dispose. Connecting right
+    /// away is safe: <see cref="Communication.Transport.SerialStreamTransport.ConnectAsync"/>, through
+    /// which this library makes every serial device connection, waits for the probe. A program that
+    /// opens the port in another way has to allow for it.
+    /// </para>
     /// </remarks>
     /// <param name="cancellationToken">
     /// Abandons the wait, not the stop: the loop is cancelled all the same, and exits as soon as its

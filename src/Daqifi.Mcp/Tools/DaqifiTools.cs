@@ -211,7 +211,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.StopLoggingAsync(deviceId, cancellationToken));
 
     [McpServerTool(Name = "list_sd_files", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("List the log files on the device's SD card. An empty list means an empty card; a device that fails to answer raises instead. In --read-only, refused while the board is streaming or recording.")]
+    [Description("List the log files on the device's SD card. An empty list means an empty card; a device that fails to answer raises instead. A listed .mfst file is not a log: it is the manifest of a deleted recording, and blocks logging under that name until deleted. In --read-only, refused while the board is streaming or recording.")]
     public static Task<SdFileListing> ListSdFiles(
         DaqifiAgent agent,
         [Description("The deviceId to list files on.")] string deviceId,
@@ -237,7 +237,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.DownloadSdFileAsync(deviceId, fileName, exportCsv, cancellationToken));
 
     [McpServerTool(Name = "delete_sd_file", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Permanently delete a file from the device's SD card. No undo — download first if the data matters. A name the card does not list is refused, naming the files that are there, so a success means that file was found and removed. Refused in --read-only mode and while logging.")]
+    [Description("Permanently delete a file from the device's SD card, and its .mfst manifest with the last part of a recording. No undo — download first if the data matters. A name the card does not list is refused, naming the files that are there, so a success means that file was found and removed. Refused in --read-only mode and while logging.")]
     public static Task<SdDeleteResult> DeleteSdFile(
         DaqifiAgent agent,
         [Description("The deviceId to delete from.")] string deviceId,

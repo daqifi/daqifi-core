@@ -35,6 +35,11 @@ namespace Daqifi.Core.Device.Discovery;
 /// should still allow a realistic timeout: a retry given less budget than the drain
 /// needs will report nothing, exactly as it would have before.
 /// </para>
+/// <para>
+/// For the same reason a pass that was cancelled or timed out can return while a probe still has its
+/// port open. <see cref="SerialStreamTransport.ConnectAsync"/> waits for that probe. A program that
+/// opens the port without this library has to allow for it (issue #1219).
+/// </para>
 /// </remarks>
 public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
 {
@@ -201,7 +206,23 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     //
     // STATIC on purpose: a wedged COM port is machine-global state, not finder
     // state.
-    private static readonly ConcurrentDictionary<string, PortProbeClaim> PortClaims = new();
+    private static readonly ConcurrentDictionary<string, PortProbeClaim> PortClaims = new(
+        EqualityComparer<string>.Create(
+            static (a, b) => string.Equals(ClaimKey(a!), ClaimKey(b!), StringComparison.OrdinalIgnoreCase),
+            static name => StringComparer.OrdinalIgnoreCase.GetHashCode(ClaimKey(name))));
+
+    /// <summary>
+    /// One name for one port: a connect can spell it differently than the probe that holds it.
+    /// Windows COM names ignore case, and macOS lists each port as both <c>/dev/cu.X</c> and
+    /// <c>/dev/tty.X</c>.
+    /// </summary>
+    private static string ClaimKey(string portName)
+    {
+        const string dialInPrefix = "/dev/tty.";
+        return portName.StartsWith(dialInPrefix, StringComparison.Ordinal)
+            ? "/dev/cu." + portName[dialInPrefix.Length..]
+            : portName;
+    }
 
     private sealed class PortProbeClaim
     {
@@ -215,6 +236,9 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             get => Interlocked.Read(ref _abandonedAtTicks);
             set => Interlocked.Exchange(ref _abandonedAtTicks, value);
         }
+
+        /// <summary>Completes once the claim is released: no probe of it has the port open.</summary>
+        public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     private static void ReleaseClaimIfOwned(string portName, PortProbeClaim claim)
@@ -223,6 +247,47 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
         // entry with a newer claim that must survive this release.
         ((ICollection<KeyValuePair<string, PortProbeClaim>>)PortClaims)
             .Remove(new KeyValuePair<string, PortProbeClaim>(portName, claim));
+
+        // After the removal, so whoever wakes up on it does not find the same claim again.
+        claim.Released.TrySetResult();
+    }
+
+    /// <summary>
+    /// Waits until no probe in this process, of any finder, holds <paramref name="portName"/>, or
+    /// until <paramref name="limit"/> has passed. Returns at once when there is no probe.
+    /// </summary>
+    /// <remarks>
+    /// Never throws for a probe that does not end: the caller then opens the port, and the platform
+    /// decides. The time since a probe was abandoned counts towards the limit, so a wedged port
+    /// delays the connects right after the scan and not every later one (issue #294).
+    /// </remarks>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    internal static async Task WaitForProbeToEndAsync(
+        string portName, TimeSpan limit, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        var startedAt = clock.GetTimestamp();
+        var startedAtTicks = Environment.TickCount64;
+
+        // Again after each wait: another pass can have claimed the port in the meantime.
+        while (PortClaims.TryGetValue(portName, out var claim))
+        {
+            var abandonedAt = claim.AbandonedAtTicks;
+            var abandonedFor = abandonedAt >= 0 ? Math.Max(0, startedAtTicks - abandonedAt) : 0;
+            var remaining = limit - clock.GetElapsedTime(startedAt) - TimeSpan.FromMilliseconds(abandonedFor);
+            if (remaining <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            try
+            {
+                await claim.Released.Task.WaitAsync(remaining, clock, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                return;
+            }
+        }
     }
 
     // One fresh probe per wedged port per this window (monotonic ms).
