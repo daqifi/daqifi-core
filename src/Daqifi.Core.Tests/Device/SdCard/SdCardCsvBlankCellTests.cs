@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Export;
@@ -213,34 +215,63 @@ public sealed class SdCardCsvBlankCellTests
             await UnitsAsync(rows, new SdCardParseOptions { IntegerValueUnits = SdCardIntegerValueUnits.Millivolts }));
     }
 
+    // The .bin parser's scan limit is 512 messages. It does not apply here: a wrong unit or width at
+    // the start would cost an importer the rest of the log.
     [Theory]
-    [InlineData(3, SdCardAnalogValueUnit.RawAdcCodes)] // the row with a value is the fourth
-    [InlineData(4, SdCardAnalogValueUnit.Volts)]
-    [InlineData(0, SdCardAnalogValueUnit.Volts)]       // no limit
-    public async Task LookAheadForTheUnit_StopsAtTheScanLimit(int limit, SdCardAnalogValueUnit leadingUnit)
+    [InlineData(511)]
+    [InlineData(512)]
+    [InlineData(513)]
+    [InlineData(5000)]
+    public async Task ManyLeadingRowsWithNoFiniteValue_StillHaveTheUnitAndWidthOfTheLog(int count)
     {
-        var units = await UnitsAsync(
-            ["1000,,1000,,1000,1", "2000,,2000,,2000,1", "3000,,3000,,3000,1", "4000,1.5,4000,2.5,4000,1"],
-            new SdCardParseOptions { ConfigurationScanMessageLimit = limit });
+        foreach (var leading in new[] { "{0},,{0},,{0},1", ",,,,{0},1" })
+        {
+            string[] lead = [.. Enumerable.Range(1, count).Select(i => string.Format(CultureInfo.InvariantCulture, leading, i))];
 
-        Assert.Equal([leadingUnit, leadingUnit, leadingUnit, SdCardAnalogValueUnit.Volts], units);
+            // The first row with a value holds one channel only.
+            await CheckAsync([.. lead, ",,6000,2.5,,", "7000,1.5,7000,2.5,,"], SdCardAnalogValueUnit.Volts, forwardOnly: false);
+            await CheckAsync([.. lead, ",,6000,2.5,,", "7000,1.5,7000,2.5,,"], SdCardAnalogValueUnit.Volts, forwardOnly: true);
+            await CheckAsync([.. lead, ",,6000,25,,", "7000,15,7000,25,,"], SdCardAnalogValueUnit.RawAdcCodes, forwardOnly: false);
+        }
+
+        async Task CheckAsync(string[] rows, SdCardAnalogValueUnit unit, bool forwardOnly)
+        {
+            await using var stream = new HighWaterStream(Encoding.ASCII.GetBytes(Log(TwoChannelHeader, rows)), !forwardOnly);
+            var session = await new SdCardCsvFileParser().ParseAsync(stream, "log.csv");
+            var units = new List<SdCardAnalogValueUnit>();
+            await foreach (var entry in session.Samples)
+            {
+                units.Add(entry.SourceAnalogValueUnit);
+            }
+
+            Assert.Equal(Enumerable.Repeat(unit, count + 2), units);
+            Assert.Equal(2, session.ObservedAnalogValueCount);
+        }
     }
 
-    [Theory]
-    [InlineData("1000,1.5,1000,2.5,1000,1", 1)]
-    [InlineData("1000,,1000,,1000,1", 1 + 512)]
-    public async Task OpeningALog_ReadsRowsOnlyUntilTheUnitIsKnown(string first, int expectedRows)
+    [Fact]
+    public async Task OpeningANormalLog_ReadsNoFurtherThanItsFirstRow()
     {
         // Far longer than one read buffer, so reading on would show.
-        const int RowCount = 40_000;
-        var text = Log(TwoChannelHeader, [first, .. Enumerable.Repeat(first, RowCount)]);
+        var text = Log(TwoChannelHeader, [.. Enumerable.Repeat("1000,1.5,1000,2.5,1000,1", 40_000)]);
         await using var stream = new HighWaterStream(Encoding.ASCII.GetBytes(text));
 
         await new SdCardCsvFileParser().ParseAsync(stream, "log.csv");
 
-        const int ReadBuffer = 128 * 1024;
-        Assert.InRange(stream.HighWater, 1, (expectedRows * (first.Length + 1)) + ReadBuffer);
-        Assert.True(stream.Length > 4 * ReadBuffer);
+        Assert.InRange(stream.HighWater, 1, stream.Length / 4);
+    }
+
+    [Fact]
+    public async Task ReadingOnForTheUnit_CanBeCancelled()
+    {
+        using var cts = new CancellationTokenSource();
+        var text = Log(TwoChannelHeader, [.. Enumerable.Repeat("1000,,1000,,1000,1", 40_000)]);
+        await using var stream = new HighWaterStream(Encoding.ASCII.GetBytes(text)) { OnRead = cts.Cancel };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => new SdCardCsvFileParser().ParseAsync(stream, "log.csv", ct: cts.Token));
+
+        Assert.InRange(stream.HighWater, 1, stream.Length / 4);
     }
 
     [Fact]
@@ -291,7 +322,7 @@ public sealed class SdCardCsvBlankCellTests
     [InlineData("1000,1.5,1000,2.5,1000,1", 2)]
     [InlineData(",,1000,2.5,1000,1", 2)]
     [InlineData("1000,,,,1000,1", 2)]
-    [InlineData(",,,,1000,1", 0)] // no entry holds an analog value, as in a .bin log
+    [InlineData(",,,,1000,1", 0)] // no entry holds an analog value
     public async Task ObservedAnalogValueCount_IsTheWidthOfTheHeader_WhenAnEntryHoldsAValue(string row, int expected)
     {
         foreach (var numbers in new int[]?[] { null, [1, 5, 6] })
@@ -315,21 +346,26 @@ public sealed class SdCardCsvBlankCellTests
         Assert.Equal(0, session.ObservedAnalogValueCount);
     }
 
-    /// <summary>Records how far into it a reader got.</summary>
-    private sealed class HighWaterStream(byte[] data) : MemoryStream(data)
+    /// <summary>Records how far into it a reader got, and can refuse to seek.</summary>
+    private sealed class HighWaterStream(byte[] data, bool canSeek = true) : MemoryStream(data)
     {
         public long HighWater { get; private set; }
+
+        public Action? OnRead { get; init; }
+
+        public override bool CanSeek => canSeek;
 
         public override int Read(byte[] buffer, int offset, int count) => Note(base.Read(buffer, offset, count));
 
         public override int Read(Span<byte> buffer) => Note(base.Read(buffer));
 
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, System.Threading.CancellationToken ct = default) =>
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) =>
             Note(await base.ReadAsync(buffer, ct));
 
         private int Note(int read)
         {
             HighWater = Math.Max(HighWater, Position);
+            OnRead?.Invoke();
             return read;
         }
     }

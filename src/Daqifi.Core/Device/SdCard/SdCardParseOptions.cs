@@ -50,9 +50,8 @@ public sealed record SdCardParseOptions
     /// messages, so a short look-ahead finds everything a full scan would. The bound is what
     /// keeps opening a multi-gigabyte log cheap: without it, a log that never states one of
     /// the fields forces a read of the entire file before the first sample is produced.
-    /// The CSV and JSON headers are at the top of the file by construction, so there is no such
-    /// search in those logs. In a CSV log this is how many leading rows are examined for the first
-    /// finite analog value, which says what unit the rows before it are in. A JSON log ignores it.
+    /// Applies to <c>.bin</c> logs only — the CSV and JSON headers are at the top of the file
+    /// by construction.
     /// </remarks>
     public int ConfigurationScanMessageLimit { get; init; } = 512;
 

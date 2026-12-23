@@ -39,9 +39,8 @@ namespace Daqifi.Core.Device.SdCard;
 /// <c>-inf</c> for one — is reported as the NaN or infinity it is, rather than dropped or
 /// turned into a zero, and it states no unit, so it neither decides a row's unit nor refuses
 /// the row. A row with no finite reading at all has the unit of the last row before it that has one,
-/// and at the start of the file the unit of the first such row after it, looked for in the first
-/// <see cref="SdCardParseOptions.ConfigurationScanMessageLimit"/> rows. If there is none, it has the
-/// unit of whole numbers. A data row the parser cannot read at all is skipped so the rest of the file still
+/// and at the start of the file the unit of the first such row after it. If the file has none, it has
+/// the unit of whole numbers. A data row the parser cannot read at all is skipped so the rest of the file still
 /// imports, and counted in <see cref="SdCardParseProgress.RowsSkipped"/> so that the loss is
 /// visible to a caller watching <see cref="SdCardParseOptions.Progress"/>.
 /// </para>
@@ -167,7 +166,7 @@ internal sealed class SdCardCsvFileParser
         var fileCreatedDate = options.SessionStartTime
                               ?? SdCardFileListParser.TryParseDateFromLogFileName(fileName);
 
-        var header = await ReadHeaderAsync(openLines, options, ct).ConfigureAwait(false);
+        var header = await ReadHeaderAsync(openLines, options.IntegerValueUnits, ct).ConfigureAwait(false);
 
         if (!header.SawAnyLine)
         {
@@ -273,9 +272,9 @@ internal sealed class SdCardCsvFileParser
     /// <param name="Config">Device metadata stated by the file itself.</param>
     /// <param name="Layout">The column layout stated by the column-header row.</param>
     /// <param name="LeadingUnit">
-    /// The unit of the first row with a finite analog value, or <c>null</c> when the scan found none.
+    /// The unit of the first row with a finite analog value, or <c>null</c> when there is none.
     /// </param>
-    /// <param name="SawAnalogValue">Whether a scanned row holds an analog value, finite or not.</param>
+    /// <param name="SawAnalogValue">Whether the log holds an analog value, finite or not.</param>
     private sealed record CsvHeader(
         bool SawAnyLine,
         int DataStartIndex,
@@ -287,12 +286,17 @@ internal sealed class SdCardCsvFileParser
     /// <summary>
     /// Reads the header region — comment metadata and the column header — and locates the
     /// first data row. Stops at that row when it has a finite analog value, as it does in a normal
-    /// log. Otherwise it reads on for the first row that has one, because only that row says which
-    /// unit the log is in, for at most <see cref="SdCardParseOptions.ConfigurationScanMessageLimit"/> rows.
+    /// log. Otherwise it reads on, keeping no rows, to the first row that has one, because only that
+    /// row says which unit the log is in.
     /// </summary>
+    /// <remarks>
+    /// There is no limit to how far it reads on. A caller can take the unit or the width of a log from
+    /// its first entry, so a wrong answer after a limit would cost it every later reading. The price is
+    /// that the rows before the first finite value are read twice.
+    /// </remarks>
     private static async Task<CsvHeader> ReadHeaderAsync(
         Func<CancellationToken, IAsyncEnumerable<SdCardLogLine>> openLines,
-        SdCardParseOptions options,
+        SdCardIntegerValueUnits? integerValueUnits,
         CancellationToken ct)
     {
         string? deviceName = null;
@@ -312,7 +316,6 @@ internal sealed class SdCardCsvFileParser
         var sawAnyLine = false;
         var headerDone = false;
         CsvColumnLayout? layout = null;
-        var rowsScanned = 0;
         SdCardAnalogValueUnit? leadingUnit = null;
         var sawAnalogValue = false;
 
@@ -451,8 +454,6 @@ internal sealed class SdCardCsvFileParser
 
         bool EndsRowScan(SdCardLogLine row, CsvColumnLayout columns)
         {
-            rowsScanned++;
-
             // A log of the digital port alone has no analog value to look for.
             if (!row.IsTerminated || columns is { AnalogPairCount: 0, HasDigitalPair: true })
             {
@@ -468,13 +469,13 @@ internal sealed class SdCardCsvFileParser
                     // A row with both forms has no unit. Reading the samples refuses it.
                     leadingUnit = parsed.decimalFormCount == 0 || parsed.decimalFormCount == parsed.finiteValueCount
                         ? SdCardAnalogValueUnitRule.ResolveRowUnit(
-                            parsed.finiteValueCount, parsed.decimalFormCount, options.IntegerValueUnits, row.Text)
+                            parsed.finiteValueCount, parsed.decimalFormCount, integerValueUnits, row.Text)
                         : null;
                     return true;
                 }
             }
 
-            return rowsScanned == options.ConfigurationScanMessageLimit;
+            return false;
         }
     }
 
