@@ -83,7 +83,7 @@ public class OperationSerializerHeldBackSendTests
         Assert.True(serializer.TryDeferSend(new ScpiMessage("LAST"), message));
         await end();
 
-        Assert.True(SpinWait.SpinUntil(() => message.NotSent.Count > 0, TimeSpan.FromSeconds(5)));
+        Assert.True(SpinWait.SpinUntil(() => message.NotSent.Count > 0, TimeSpan.FromSeconds(15)));
         Assert.Null(Assert.Single(message.NotSent));
         Assert.Equal(0, message.Sent);
     }

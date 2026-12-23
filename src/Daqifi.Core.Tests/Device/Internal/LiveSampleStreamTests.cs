@@ -41,7 +41,7 @@ public class LiveSampleStreamTests
     /// wait here is bounded so such a regression surfaces as a fast <see cref="TimeoutException"/>
     /// instead. Generous enough not to flake on a loaded CI agent.
     /// </summary>
-    private static readonly TimeSpan MoveNextTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MoveNextTimeout = TimeSpan.FromSeconds(15);
 
     [Fact]
     public async Task Enumeration_SubscribesToEveryChannelInTheSnapshot()

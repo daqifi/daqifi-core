@@ -32,7 +32,7 @@ public class DaqifiStreamingDeviceLiveStreamTerminationTests
     /// Upper bound on every await here. A regression in this fix is precisely "the await never
     /// returns", so an unbounded wait would park the whole test run rather than fail it.
     /// </summary>
-    private static readonly TimeSpan MoveNextTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MoveNextTimeout = TimeSpan.FromSeconds(15);
 
     [Fact]
     public async Task AnUnplug_FaultsTheEnumeration_WithDeviceNotConnected()

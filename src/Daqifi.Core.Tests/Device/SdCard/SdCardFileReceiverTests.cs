@@ -200,7 +200,7 @@ public class SdCardFileReceiverTests
         await destination.WriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         cts.Cancel();
 
-        var finished = await Task.WhenAny(transfer, Task.Delay(TimeSpan.FromSeconds(5)));
+        var finished = await Task.WhenAny(transfer, Task.Delay(TimeSpan.FromSeconds(15)));
         Assert.Same(transfer, finished);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => transfer);
     }

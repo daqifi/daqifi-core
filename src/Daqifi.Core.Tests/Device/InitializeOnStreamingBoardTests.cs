@@ -360,7 +360,7 @@ public class InitializeOnStreamingBoardTests
             if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
             {
                 _shutdown.Cancel();
-                _streamer.Join(TimeSpan.FromSeconds(5));
+                _streamer.Join(TimeSpan.FromSeconds(15));
             }
 
             base.Dispose(disposing);

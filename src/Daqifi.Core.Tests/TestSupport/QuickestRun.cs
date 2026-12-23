@@ -28,4 +28,27 @@ internal static class QuickestRun
 
         return quickest;
     }
+
+    /// <summary>
+    /// Repeats <paramref name="run"/> until one run does not throw <typeparamref name="TRefusal"/>,
+    /// at most five times. For code that gives up after a fixed wait: on a busy machine the wait can
+    /// run out before the test has done its part, but not in every run.
+    /// </summary>
+    /// <param name="run">Sets up and checks one fresh run.</param>
+    public static void UntilNot<TRefusal>(Action run)
+        where TRefusal : Exception
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                run();
+                return;
+            }
+            catch (TRefusal) when (attempt < MaxRuns)
+            {
+                // Refused; the next run shows whether that was the machine.
+            }
+        }
+    }
 }

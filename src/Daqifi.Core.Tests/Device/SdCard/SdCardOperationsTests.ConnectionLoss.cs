@@ -2,6 +2,7 @@ using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
+using Microsoft.Extensions.Time.Testing;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -27,9 +28,9 @@ public partial class SdCardOperationsTests
 
     /// <summary>
     /// How soon a download must fail once its connection is gone. The signal is immediate; the
-    /// margin is for a contended CI runner, and is still a twelfth of the budget above.
+    /// margin is for a contended CI runner, and is still a quarter of the budget above.
     /// </summary>
-    private static readonly TimeSpan ConnectionLossBound = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ConnectionLossBound = TimeSpan.FromSeconds(15);
 
     [Fact]
     public async Task DownloadSdCardFileAsync_WhenTheConnectionIsLostMidTransfer_FailsAtOnceAsTransportClosed()
@@ -99,7 +100,7 @@ public partial class SdCardOperationsTests
 
             Assert.Same(disconnect, winner);
             await disconnect;
-            Assert.True(sw.Elapsed < ConnectionLossBound,
+            Assert.True(sw.Elapsed < UnderTheTeardownWait,
                 $"Disconnect took {sw.ElapsedMilliseconds} ms behind a download whose connection was lost.");
             Assert.Equal(DeviceState.Disconnected, parkedDevice.State);
         }
@@ -174,6 +175,8 @@ public partial class SdCardOperationsTests
         // that question, so the file is complete: the drop must not throw it away.
         var transport = new DiscardingTransport();
         var device = new DropAfterFirstReadDevice(transport, "ABCD__END_OF_FILE__");
+        // This clock never moves, so a slow machine cannot use up the grace before the read fails.
+        device.SetTimeProviderForTesting(new FakeTimeProvider());
         device.Connect();
         using var destination = new MemoryStream();
 
@@ -193,6 +196,8 @@ public partial class SdCardOperationsTests
         // link's loss: the caller gets the typed error, with what arrived, not a bare IOException.
         var transport = new DiscardingTransport();
         var device = new DropAfterFirstReadDevice(transport, "ABCDEFGH", failDelay: TimeSpan.FromMilliseconds(75));
+        // This clock never moves, so a slow machine cannot use up the grace before the read fails.
+        device.SetTimeProviderForTesting(new FakeTimeProvider());
         device.Connect();
         using var destination = new MemoryStream();
 

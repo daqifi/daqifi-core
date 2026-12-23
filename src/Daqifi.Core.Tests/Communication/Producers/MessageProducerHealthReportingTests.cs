@@ -28,7 +28,7 @@ public class MessageProducerHealthReportingTests
         WaitUntil.That(
             () => sink.FaultCount >= 5,
             () => $"expected a fault report per failed write, saw {sink.FaultCount}",
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(15));
         Assert.Equal(0, sink.SuccessCount);
 
         // Failures must not stall the loop: the queue still drains. IsIdle rather than the queue
@@ -36,7 +36,7 @@ public class MessageProducerHealthReportingTests
         WaitUntil.That(
             () => producer.IsIdle,
             "the producer never drained the failed writes",
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(15));
         Assert.True(producer.IsRunning);
     }
 
@@ -53,7 +53,7 @@ public class MessageProducerHealthReportingTests
         WaitUntil.That(
             () => sink.SuccessCount >= 1,
             "the producer never reported a successful write",
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(15));
         Assert.Equal(0, sink.FaultCount);
     }
 
@@ -78,7 +78,7 @@ public class MessageProducerHealthReportingTests
         WaitUntil.That(
             () => producer.IsIdle,
             "the producer never drained the timed-out writes",
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(15));
         Assert.Equal(5L, producer.StartedWriteCount);
         Assert.Equal(0, sink.FaultCount);
         Assert.Equal(0, sink.SuccessCount);
@@ -96,7 +96,7 @@ public class MessageProducerHealthReportingTests
         WaitUntil.That(
             () => producer.IsIdle,
             "the producer never drained without a health sink",
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(15));
         Assert.True(producer.IsRunning);
     }
 

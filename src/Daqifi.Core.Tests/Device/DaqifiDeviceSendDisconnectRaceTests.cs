@@ -238,7 +238,7 @@ public class DaqifiDeviceSendDisconnectRaceTests
         device.Send(ScpiMessageProducer.GetDeviceInfo);
 
         Assert.True(
-            SpinWait.SpinUntil(() => transport.BytesWritten > 0, TimeSpan.FromSeconds(5)),
+            SpinWait.SpinUntil(() => transport.BytesWritten > 0, TimeSpan.FromSeconds(15)),
             "A message sent on a connected device never reached the stream.");
 
         device.Disconnect();

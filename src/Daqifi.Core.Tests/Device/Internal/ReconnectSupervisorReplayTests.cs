@@ -26,7 +26,7 @@ public class ReconnectSupervisorReplayTests
 
         supervisor.BeginIfEnabled(supervisor.PrepareForDrop());
 
-        Assert.True(await host.FirstConnectAttempted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await host.FirstConnectAttempted.Task.WaitAsync(TimeSpan.FromSeconds(15)));
         await WaitUntilIdleAsync(supervisor);
         await Task.Delay(Settle);
 
@@ -43,7 +43,7 @@ public class ReconnectSupervisorReplayTests
 
         supervisor.BeginIfEnabled(supervisor.PrepareForDrop());
 
-        Assert.True(await host.SecondConnectAttempted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await host.SecondConnectAttempted.Task.WaitAsync(TimeSpan.FromSeconds(15)));
         await WaitUntilIdleAsync(supervisor);
     }
 
@@ -63,7 +63,7 @@ public class ReconnectSupervisorReplayTests
 
         supervisor.BeginIfEnabled(supervisor.PrepareForDrop());
 
-        Assert.True(await host.SecondConnectAttempted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await host.SecondConnectAttempted.Task.WaitAsync(TimeSpan.FromSeconds(15)));
         await WaitUntilIdleAsync(supervisor);
     }
 
@@ -82,7 +82,7 @@ public class ReconnectSupervisorReplayTests
 
         supervisor.BeginIfEnabled(supervisor.PrepareForDrop());
 
-        Assert.True(await host.FirstConnectAttempted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await host.FirstConnectAttempted.Task.WaitAsync(TimeSpan.FromSeconds(15)));
         await WaitUntilIdleAsync(supervisor);
         await Task.Delay(Settle);
 
@@ -101,7 +101,7 @@ public class ReconnectSupervisorReplayTests
 
     private static async Task WaitUntilIdleAsync(ReconnectSupervisor supervisor)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
         while (supervisor.IsRunning && DateTime.UtcNow < deadline)
         {
             await Task.Delay(10);

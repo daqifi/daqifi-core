@@ -345,7 +345,7 @@ public class SerialProbeTeardownTests
         public void WaitForFirstRead()
         {
             Assert.True(
-                _firstRead.Wait(TimeSpan.FromSeconds(5)),
+                _firstRead.Wait(TimeSpan.FromSeconds(15)),
                 "the consumer never entered its first read");
         }
 

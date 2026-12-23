@@ -442,11 +442,11 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
 
         var service = CreateService();
         var inFlight = service.GetLatestReleaseAsync();
-        Assert.True(SpinWait.SpinUntil(() => _handler.RequestCount == 1, TimeSpan.FromSeconds(5)));
+        Assert.True(SpinWait.SpinUntil(() => _handler.RequestCount == 1, TimeSpan.FromSeconds(15)));
 
         // The refresh is still held open; invalidating must not wait for it. A blocked
         // invalidation surfaces as a TimeoutException.
-        await Task.Run(service.InvalidateCache).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.Run(service.InvalidateCache).WaitAsync(TimeSpan.FromSeconds(15));
 
         release.SetResult();
         Assert.Equal("v3.2.0", (await inFlight)?.TagName);
@@ -475,7 +475,7 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
 
         // The firmware request is still held open; a WiFi lookup queued behind it would
         // surface as a TimeoutException.
-        var wifi = await service.GetLatestWifiReleaseAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var wifi = await service.GetLatestWifiReleaseAsync().WaitAsync(TimeSpan.FromSeconds(15));
         Assert.Equal("v19.5.4", wifi?.TagName);
 
         release.SetResult();

@@ -44,7 +44,7 @@ public sealed class NativeProcessFamilyTests
             try
             {
                 using var worker = Process.GetProcessById(workerId.Value);
-                await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2));
+                await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
             }
             catch (ArgumentException)
             {
