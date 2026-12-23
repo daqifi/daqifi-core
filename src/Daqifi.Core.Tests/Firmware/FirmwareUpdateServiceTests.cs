@@ -6278,7 +6278,9 @@ public class FirmwareUpdateServiceTests
     private static string CreateTempFile()
     {
         var path = Path.GetTempFileName();
-        File.WriteAllText(path, "test");
+
+        // The records come from the fake protocol; the file only has to be a complete HEX file.
+        File.WriteAllText(path, ":00000001FF");
         return path;
     }
 

@@ -266,7 +266,7 @@ public class Pic32BootloaderFrameBudgetTests
             OversizedRecordOfType(0x01)
         ]));
 
-        var error = Assert.Throws<InvalidDataException>(() => session.PrepareHexImage(["dummy"]));
+        var error = Assert.Throws<InvalidDataException>(() => session.PrepareHexImage([":00000001FF"]));
 
         Assert.Contains("the device flash is untouched", error.Message, StringComparison.Ordinal);
         Assert.Empty(transport.Writes);
