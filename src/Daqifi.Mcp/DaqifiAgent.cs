@@ -71,6 +71,12 @@ public sealed class DaqifiAgent
     /// </summary>
     private readonly ConditionalWeakTable<IStreamingDevice, object> _pwmFrequencyCommanded = new();
 
+    /// <summary>
+    /// How the stimulus behind <see cref="DriveAndCaptureAsync"/> waits; the real clock when null.
+    /// A test seam, for putting the edge coming due and the capture's end in a chosen order.
+    /// </summary>
+    internal Func<TimeSpan, CancellationToken, Task>? StimulusWait { get; set; }
+
     /// <summary>Presence-only marker value for the two "commanded" tables above.</summary>
     private static readonly object PwmCommandedMarker = new();
 
@@ -1545,7 +1551,8 @@ public sealed class DaqifiAgent
             channels => new SampleRowSink(channels, rowBudget),
             window,
             cancellationToken,
-            channels => stimulus = ArmDigitalStimulus(deviceId, device, ch, channels, high, delay, pulseWidth))
+            channels => stimulus = ArmDigitalStimulus(
+                deviceId, device, ch, channels, high, delay, pulseWidth, StimulusWait))
             .ConfigureAwait(false);
 
         return new DriveAndCaptureResult(
@@ -1591,7 +1598,8 @@ public sealed class DaqifiAgent
         IReadOnlyList<ChannelKey> captured,
         bool high,
         TimeSpan delay,
-        TimeSpan? pulseWidth)
+        TimeSpan? pulseWidth,
+        Func<TimeSpan, CancellationToken, Task>? wait)
     {
         // Inside the exclusive section for the reason SetDigitalDirectionAsync gives (#449), and
         // it covers every write the stimulus makes: nothing can enable PWM until the capture ends.
@@ -1611,7 +1619,7 @@ public sealed class DaqifiAgent
 
         DriveDigitalOutput(streaming, channel, !high);
 
-        return new DigitalStimulus(level => streaming.SetDioValue(channel, level), high, delay, pulseWidth);
+        return new DigitalStimulus(level => streaming.SetDioValue(channel, level), high, delay, pulseWidth, wait);
     }
 
     private static CaptureResult ToCaptureResult(string deviceId, LiveRun<SampleRowSink> run)
