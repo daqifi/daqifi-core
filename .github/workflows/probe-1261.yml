@@ -1,0 +1,23 @@
+name: probe-1261
+# Temporary, for issue 1261. Round 2.
+on:
+  push:
+    branches: [ chore/ci-macos-intel-fallback ]
+permissions:
+  contents: read
+jobs:
+  macos-latest:
+    timeout-minutes: 5
+    runs-on: macos-latest
+    steps:
+    - run: uname -m
+  macos-26-intel:
+    timeout-minutes: 5
+    runs-on: macos-26-intel
+    steps:
+    - run: uname -m
+  macos-15-intel:
+    timeout-minutes: 5
+    runs-on: macos-15-intel
+    steps:
+    - run: uname -m
