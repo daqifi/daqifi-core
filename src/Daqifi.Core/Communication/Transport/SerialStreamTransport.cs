@@ -166,10 +166,30 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     private const int OperationalWriteTimeoutMs = 2000;
 
     /// <summary>
+    /// How long a caller waits for the port to close. A healthy port closes in milliseconds, but the
+    /// close waits for the writes that are still queued. When the device restarted underneath the
+    /// open port, .NET never ends those writes on Unix, so the close never returned (#1322). On Windows
+    /// it waits for the driver to flush, also without a limit (#1228).
+    /// </summary>
+    internal static readonly TimeSpan CloseTimeout = TimeSpan.FromMilliseconds(OperationalWriteTimeoutMs);
+
+    /// <summary>
     /// Test seam: replaces the "is this port still enumerated?" probe so the liveness check can be
     /// exercised without unplugging real hardware. Never set in production.
     /// </summary>
     internal Func<string, bool>? PortPresenceProbe { get; set; }
+
+    /// <summary>
+    /// Test seam: replaces <see cref="IsHandleAlive"/>, so a port that was replaced under the same name
+    /// can be reproduced without restarting a real device. Never set in production.
+    /// </summary>
+    internal Func<SerialPort, bool>? PortHandleProbe { get; set; }
+
+    /// <summary>
+    /// Test seam: replaces <see cref="SerialPort.Close"/> so a close that hangs in native code can be
+    /// reproduced without a wedged port. Never set in production.
+    /// </summary>
+    internal Action<SerialPort>? PortCloser { get; set; }
 
     /// <summary>
     /// Test seam: replaces <see cref="SerialPort.Open"/> so an open that hangs in native code can be
@@ -417,7 +437,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
                     (dead, _serialPort) = (_serialPort, null);
                 }
 
-                dead?.Dispose();
+                ReleaseQuietly(dead);
 
                 await WaitForLastOpenAsync(options.ConnectionTimeout, attemptToken).ConfigureAwait(false);
 
@@ -492,7 +512,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
                     }
                 }
 
-                published?.Dispose();
+                ReleaseQuietly(published);
                 published = null;
             },
             onStatusChanged: (isConnected, error) => OnStatusChanged(isConnected, error),
@@ -688,7 +708,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
         try
         {
-            port.Close();
+            Release(port);
         }
         catch (Exception ex)
         {
@@ -697,8 +717,77 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
         }
         finally
         {
-            port.Dispose();
             OnStatusChanged(false, null, port);
+        }
+    }
+
+    /// <summary>
+    /// Closes and disposes <paramref name="port"/>, waiting at most <see cref="CloseTimeout"/>. A close
+    /// that takes longer is left to finish on its own thread.
+    /// </summary>
+    /// <remarks>
+    /// The next connect does not wait for a close that was left behind: after a restart of the device it
+    /// may never finish, and it holds a port that no longer exists. If it does still hold the port that
+    /// is being opened, the platform refuses that open, and the connect reports the port as in use.
+    /// </remarks>
+    private void Release(SerialPort port)
+    {
+        // LongRunning: a close that never returns must not take a pool thread with it.
+        var close = Task.Factory.StartNew(
+            () =>
+            {
+                try
+                {
+                    if (PortCloser is { } closer)
+                    {
+                        closer(port);
+                    }
+                    else
+                    {
+                        port.Close();
+                    }
+                }
+                finally
+                {
+                    port.Dispose();
+                }
+            },
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+        if (Task.WaitAny([close], CloseTimeout) == 0)
+        {
+            close.GetAwaiter().GetResult();
+            return;
+        }
+
+        // Observed, so a failure of the abandoned close does not surface as an unobserved exception.
+        _ = close.ContinueWith(
+            static failed => _ = failed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        SafeTrace(() =>
+            $"[{nameof(SerialStreamTransport)}] {_portName} did not close within {CloseTimeout.TotalSeconds:0.###}s; the close was left to finish in the background.");
+    }
+
+    /// <summary><see cref="Release"/> for a port whose connection is already over.</summary>
+    private void ReleaseQuietly(SerialPort? port)
+    {
+        if (port is null)
+        {
+            return;
+        }
+
+        try
+        {
+            Release(port);
+        }
+        catch (Exception)
+        {
+            // Nothing uses the port any more; failing to close its handle changes nothing.
         }
     }
 
@@ -805,15 +894,66 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
         _portPresenceConfirmed = true;
 
+        // The same baseline rule for the handle: a port whose driver has no modem status (a
+        // pseudo-terminal, for one) fails this check while healthy, so it is never asked again.
+        _handleCheckedPort = _watchdog.ArmedSession is SerialPort port && TryProbeHandle(port) == true ? port : null;
+
         if (_options.LivenessCheckInterval <= TimeSpan.Zero)
         {
             return;
         }
 
         _watchdog.StartPresencePolling(
-            IsPortPresent,
-            $"Serial port {_portName} is no longer present; the device appears to have been disconnected.",
+            () => IsPortPresent() && !IsHandleDead(),
+            $"Serial port {_portName} is no longer present, or is no longer the port that was opened; the device appears to have been disconnected or restarted.",
             _options.LivenessCheckInterval);
+    }
+
+    /// <summary>The port whose open handle answered <see cref="TryProbeHandle"/> after the connect.</summary>
+    private volatile SerialPort? _handleCheckedPort;
+
+    /// <summary>
+    /// Whether the open handle has stopped working although it did work after the connect. A device
+    /// that restarts is off USB for about a second and returns under the same name, which fits between
+    /// two presence polls. The name then looks as if nothing happened, but the handle belongs to the
+    /// old port and stays dead (#1322).
+    /// </summary>
+    private bool IsHandleDead() =>
+        _handleCheckedPort is { } port
+        && ReferenceEquals(port, _watchdog.ArmedSession)
+        && TryProbeHandle(port) == false;
+
+    /// <summary>
+    /// Asks the driver for the modem status over the open handle. <c>false</c> when the driver refuses,
+    /// <c>null</c> when the port was closed here, which says nothing about the device.
+    /// </summary>
+    private bool? TryProbeHandle(SerialPort port)
+    {
+        try
+        {
+            return (PortHandleProbe ?? IsHandleAlive)(port);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Default handle probe. The status itself does not matter, only that the driver returns one: it
+    /// moves no data, and does not wait for the device.
+    /// </summary>
+    private static bool IsHandleAlive(SerialPort port)
+    {
+        try
+        {
+            _ = port.CDHolding;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -990,14 +1130,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
         {
             // Whatever happens above, the port is released (issue #494): it is already out of its
             // field, so no later DisconnectAsync() or Dispose() would find it.
-            try
-            {
-                port?.Dispose();
-            }
-            catch (Exception)
-            {
-                // The device is already gone; failing to close its handle changes nothing.
-            }
+            ReleaseQuietly(port);
         }
     }
 
@@ -1065,7 +1198,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
             }
 
             _watchdog.Dispose();
-            _serialPort?.Dispose();
+            ReleaseQuietly(_serialPort);
         }
     }
 }
