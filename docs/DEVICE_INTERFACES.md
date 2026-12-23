@@ -1551,7 +1551,7 @@ device.ErrorOccurred += (_, e) =>
 
 | Source | What it means |
 |---|---|
-| `MessageConsumer` | A read from the transport stream failed, a frame could not be parsed, or a `MessageReceived` subscriber threw |
+| `MessageConsumer` | A read from the transport stream failed, a frame could not be parsed, or a `MessageReceived` or `ChannelsPopulated` subscriber threw. That frame is still decoded, and the other subscribers still get it |
 | `StreamDecode` | A streaming frame could not be decoded into channel samples. That frame is dropped; the stream continues |
 | `StateNotification` | A `StateChanged` subscriber threw. The state change itself still completed |
 | `Reconnect` | Automatic reconnection ran out of attempts (see [Reconnecting automatically after a drop](#reconnecting-automatically-after-a-drop)) |
