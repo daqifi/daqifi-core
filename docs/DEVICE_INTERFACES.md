@@ -1291,8 +1291,8 @@ if (device.Metadata.DeviceType != DeviceType.Unknown
     device.SetAnalogOutput(device.GetChannelsSnapshot().OfType<IAnalogOutputChannel>().First(), 2.5);
 }
 
-// SdFileTransferOverWifi (firmware newer than 3.9.1 plus SD and WiFi hardware) is the gate only
-// on a network link. Don't ask it over USB: it would say no for a 3.9.1 device whose SD card USB
+// SdFileTransferOverWifi (firmware newer than 3.10.0 plus SD and WiFi hardware) is the gate only
+// on a network link. Don't ask it over USB: it would say no for a 3.10.0 device whose SD card USB
 // reads fine. When it says no over WiFi, tell the user to connect by USB.
 if (device.IsUsbConnection || device.Supports(DeviceFeature.SdFileTransferOverWifi))
 {
