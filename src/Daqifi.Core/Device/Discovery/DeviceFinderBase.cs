@@ -1,3 +1,4 @@
+using Daqifi.Core.Device.Internal;
 using System;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
@@ -181,7 +182,19 @@ public abstract class DeviceFinderBase : IDeviceFinder, IPartialResultReporter
     /// <param name="deviceInfo">The discovered device metadata.</param>
     protected virtual void OnDeviceDiscovered(IDeviceInfo deviceInfo)
     {
-        RaiseIsolated(() => DeviceDiscovered?.Invoke(this, new DeviceDiscoveredEventArgs(deviceInfo)), nameof(DeviceDiscovered));
+        // A finder outside this library can report null. There is nothing to announce then, and the
+        // event arguments refuse it, which must not end the pass.
+        if (deviceInfo is null)
+        {
+            return;
+        }
+
+        EventRaiser.Raise(
+            DeviceDiscovered,
+            this,
+            new DeviceDiscoveredEventArgs(deviceInfo),
+            nameof(DeviceDiscovered),
+            TraceSubscriberError);
     }
 
     /// <summary>
@@ -190,29 +203,16 @@ public abstract class DeviceFinderBase : IDeviceFinder, IPartialResultReporter
     /// </summary>
     protected virtual void OnDiscoveryCompleted()
     {
-        RaiseIsolated(() => DiscoveryCompleted?.Invoke(this, EventArgs.Empty), nameof(DiscoveryCompleted));
+        EventRaiser.Raise(DiscoveryCompleted, this, nameof(DiscoveryCompleted), TraceSubscriberError);
     }
 
     /// <summary>
-    /// Invokes an event raiser, swallowing any subscriber exception so the discovery
-    /// outcome never depends on consumer callback correctness. Mirrors the isolation
-    /// guarantee <see cref="AllTransportsDeviceFinder"/> applies to the same events.
+    /// Traces a subscriber that threw, so the discovery outcome never depends on consumer callback
+    /// correctness. The line is composed inside the guard: the exception came from the subscriber,
+    /// so a throwing <c>ToString</c> must not escape either.
     /// </summary>
-    private void RaiseIsolated(Action raise, string eventName)
-    {
-        try
-        {
-            raise();
-        }
-        catch (Exception ex)
-        {
-            // Discovery outcome must not depend on consumer callback correctness (nor on the
-            // logging path — SafeTrace swallows a throwing TraceListener). The line is composed
-            // inside the guard: `ex` came from the subscriber, so a throwing ToString must not
-            // escape this catch either.
-            SafeTrace(() => $"[{GetType().Name}] {eventName} subscriber threw: {ex}");
-        }
-    }
+    private static void TraceSubscriberError(DeviceFinderBase finder, string eventName, Exception error) =>
+        SafeTrace(() => $"[{finder.GetType().Name}] {eventName} subscriber threw: {error}");
 
     /// <summary>
     /// Gets a value indicating whether this instance has been disposed.

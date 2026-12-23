@@ -1,5 +1,6 @@
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Transport;
+using Daqifi.Core.Device.Internal;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System.Collections.Concurrent;
@@ -470,9 +471,13 @@ internal class MessageProducer<T> : IMessageProducer<T>
 
                                 // The only signal a caller gets that this specific message was not
                                 // delivered (issue #408). A throwing subscriber must not take down
-                                // the background loop, so this goes through the same SafeLog guard
-                                // used for the logger above.
-                                SafeLog(() => SendFailed?.Invoke(this, new MessageSendFailedEventArgs<T>(message, ex)));
+                                // the background loop, nor keep the ones after it from hearing.
+                                EventRaiser.Raise(
+                                    SendFailed,
+                                    this,
+                                    new MessageSendFailedEventArgs<T>(message, ex),
+                                    nameof(SendFailed),
+                                    onSubscriberThrew: null);
                             }
                         }
                     }
