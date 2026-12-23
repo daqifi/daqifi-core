@@ -103,11 +103,16 @@ public sealed record SdCardParseOptions
     /// <para>
     /// Firmware writes volts with a decimal point, so the parser reads that unit from the file
     /// and reports those values unchanged. It writes raw ADC codes and millivolts as whole
-    /// numbers, and nothing in the file separates the two
-    /// (daqifi/daqifi-nyquist-firmware#1179), so this option supplies the answer. A recording
+    /// numbers, and in a CSV log, or in a JSON log from firmware 3.9.1 or older, the parser finds
+    /// nothing that separates the two, so this option supplies the answer. A recording
     /// made in raw mode (<c>CONF:ADC:USECal 2</c>) is
     /// <see cref="SdCardIntegerValueUnits.RawAdcCodes"/>; one made at
     /// <c>CONF:VOLTage:PRECision 0</c> is <see cref="SdCardIntegerValueUnits.Millivolts"/>.
+    /// </para>
+    /// <para>
+    /// A JSON log from firmware 3.10.0 or newer states its unit in the header
+    /// (daqifi/daqifi-nyquist-firmware#1179). The parser uses that unit, and this option has no
+    /// effect on such a log.
     /// </para>
     /// <para>
     /// Unset means <see cref="SdCardIntegerValueUnits.RawAdcCodes"/>, which is what every

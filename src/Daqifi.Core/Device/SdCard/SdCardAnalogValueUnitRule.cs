@@ -5,15 +5,16 @@ using System.IO;
 namespace Daqifi.Core.Device.SdCard;
 
 /// <summary>
-/// Decides what unit a text log's analog values are in, and converts them to volts. Used by the
-/// CSV path; the JSON path still scales every value as a raw ADC code and does not consult this
-/// rule.
+/// Decides what unit a text log's analog values are in. Used by the CSV and the JSON path.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The rule reads the unit from the file rather than assuming every value is a raw ADC code.
-/// Firmware writes a reading in one of three forms and the file does not name the one it used
-/// (daqifi/daqifi-nyquist-firmware#1179), but the lexical form of the value separates the volts
+/// Firmware writes a reading in one of three forms. From 3.10.0 a JSON log names the one it used
+/// in its <c>"meta"</c> header (daqifi/daqifi-nyquist-firmware#1179), and
+/// <see cref="FromStatedName"/> reads that name. The rest of this rule is for a JSON log that names
+/// none (firmware 3.9.1 and older) and for every CSV log: the CSV parser does not read the
+/// <c># Units:</c> line of firmware 3.10.0. There the lexical form of the value separates the volts
 /// case from the other two: <c>csv_encoder.c</c> and <c>JSON_Encoder.c</c> write volts with a
 /// decimal point, and write both raw ADC codes and millivolts as whole numbers.
 /// </para>
@@ -35,6 +36,30 @@ namespace Daqifi.Core.Device.SdCard;
 /// </remarks>
 internal static class SdCardAnalogValueUnitRule
 {
+    /// <summary>The longest part of a refused row that an exception message quotes.</summary>
+    private const int MaxQuotedLength = 500;
+
+    /// <summary>
+    /// Reads the unit name firmware 3.10.0 and newer state in a log's header:
+    /// <c>sample_units_name</c> in <c>SampleEmit.h</c> writes <c>V</c>, <c>mV</c> or <c>raw</c>.
+    /// </summary>
+    /// <param name="name">The name, exactly as the file states it.</param>
+    /// <returns>The unit of every analog value in the recording.</returns>
+    /// <exception cref="InvalidDataException">
+    /// The name is none of the three. A unit this version does not know cannot be converted, and
+    /// a guess could be wrong by a factor of 1000 or more.
+    /// </exception>
+    internal static SdCardAnalogValueUnit FromStatedName(string name) => name switch
+    {
+        "V" => SdCardAnalogValueUnit.Volts,
+        "mV" => SdCardAnalogValueUnit.Millivolts,
+        "raw" => SdCardAnalogValueUnit.RawAdcCodes,
+        _ => throw new InvalidDataException(
+            $"The SD card log states its analog values are in '{name}', and this version knows " +
+            "only 'V', 'mV' and 'raw'. Reading the values as one of those could report a voltage " +
+            "wrong by a factor of 1000 or more.")
+    };
+
     /// <summary>
     /// Reports whether a value token is written in the volts form: with a decimal point or an
     /// exponent. The test is on the text, not on the parsed number, because <c>245</c> and
@@ -73,7 +98,10 @@ internal static class SdCardAnalogValueUnitRule
     /// What the caller says a whole number means. <c>null</c> means the caller did not say, and
     /// the row is then read as raw ADC codes, which is what every release before this one did.
     /// </param>
-    /// <param name="line">The row, quoted in the exception message for a mixed row.</param>
+    /// <param name="line">
+    /// The row, or the JSON object that holds the sample. The exception message for a mixed row
+    /// quotes its first <see cref="MaxQuotedLength"/> characters.
+    /// </param>
     /// <returns>The unit to apply to the row.</returns>
     /// <exception cref="InvalidDataException">
     /// The row mixes the volts form and the whole-number form, so no single unit covers it.
@@ -91,8 +119,11 @@ internal static class SdCardAnalogValueUnitRule
 
         if (decimalFormCount > 0)
         {
+            // One JSON object can hold many samples, and so be thousands of characters long.
+            var quoted = line.Length > MaxQuotedLength ? line[..MaxQuotedLength] + "..." : line;
+
             throw new InvalidDataException(
-                $"SD card log row '{line}' mixes values written with a decimal point with " +
+                $"SD card log row '{quoted}' mixes values written with a decimal point with " +
                 "whole numbers, so no single unit covers the row. Firmware writes one form for " +
                 "every channel in a recording, so this file is not one it produced. Reading " +
                 "the row either way would report a voltage wrong by a factor of 1000 or more.");

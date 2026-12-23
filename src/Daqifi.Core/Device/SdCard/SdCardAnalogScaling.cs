@@ -10,6 +10,28 @@ namespace Daqifi.Core.Device.SdCard;
 internal static class SdCardAnalogScaling
 {
     /// <summary>
+    /// Converts one sample of a text log (CSV or JSON) to volts, with the conversion its unit
+    /// needs. Only a raw ADC code goes through the calibration: the device has already applied
+    /// it to volts and to millivolts, so a second pass would report a wrong voltage (issues #848
+    /// and #1234).
+    /// </summary>
+    /// <param name="values">The sample's values, as the file states them.</param>
+    /// <param name="unit">The unit the values are in.</param>
+    /// <param name="config">The configuration to convert raw ADC codes with.</param>
+    /// <param name="channelIndices">The channel number of each value, or <c>null</c>.</param>
+    /// <returns>The values in volts, or raw ADC codes unchanged when there is no resolution to convert them with.</returns>
+    internal static IReadOnlyList<double> ToVolts(
+        IReadOnlyList<double> values,
+        SdCardAnalogValueUnit unit,
+        SdCardDeviceConfiguration? config,
+        IReadOnlyList<int>? channelIndices) => unit switch
+        {
+            SdCardAnalogValueUnit.Volts => values,
+            SdCardAnalogValueUnit.Millivolts => SdCardAnalogValueUnitRule.MillivoltsToVolts(values),
+            _ => ScaleRawAnalogValues(values, config, channelIndices)
+        };
+
+    /// <summary>
     /// Scales raw ADC values to real voltage using device calibration data.
     /// Formula: <c>raw / resolution * portRange * calM * internalScaleM + calB</c>
     /// (see <see cref="AnalogScaling"/> — <c>calB</c> is an offset in volts and is

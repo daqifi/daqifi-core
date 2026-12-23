@@ -6,7 +6,7 @@ namespace Daqifi.Core.Device.SdCard;
 /// <remarks>
 /// <para>
 /// Firmware writes an analog reading in one of three forms, and the choice is a global device
-/// setting rather than something the file states (daqifi/daqifi-nyquist-firmware#1179):
+/// setting:
 /// </para>
 /// <list type="bullet">
 ///   <item><description><c>CONF:ADC:USECal 2</c> — whole-number raw ADC codes.</description></item>
@@ -19,6 +19,10 @@ namespace Daqifi.Core.Device.SdCard;
 /// the recording used with <see cref="SdCardParseOptions.IntegerValueUnits"/>. Each sample then
 /// reports the unit that was applied in
 /// <see cref="SdCardLogEntry.SourceAnalogValueUnit"/>.
+/// </para>
+/// <para>
+/// A JSON log from firmware 3.10.0 or newer states its unit in the header
+/// (daqifi/daqifi-nyquist-firmware#1179), so it does not need this.
 /// </para>
 /// </remarks>
 public enum SdCardIntegerValueUnits
