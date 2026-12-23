@@ -11,9 +11,9 @@ namespace Daqifi.Core.Device.Internal;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Why it switches rather than guesses.</b> <see cref="CompositeMessageParser"/> can also read
-/// both, by classifying each buffer on its content. That classification is a guess, and on this
-/// wire a wrong guess destroys data: the line parser swallows a binary frame as one "line", and the
+/// <b>Why it switches rather than guesses.</b> A parser could also read both, by classifying each
+/// buffer on its content. That classification is a guess, and on this wire a wrong guess destroys
+/// data: the line parser swallows a binary frame as one "line", and the
 /// protobuf parser resyncs over a text reply a byte at a time (#268 is the record of the binary
 /// <c>SYSTem:SYSInfoPB?</c> reply being misread exactly that way). The exchange never needs to
 /// guess — it knows it is about to ask for text — so it says so, and both framings stay exact.

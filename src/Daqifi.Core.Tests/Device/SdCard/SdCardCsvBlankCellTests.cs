@@ -262,6 +262,23 @@ public sealed class SdCardCsvBlankCellTests
     }
 
     [Fact]
+    public async Task LogThatStatesItsUnit_IsNotReadOnForIt()
+    {
+        var text = "# Units: V\n" + Log(TwoChannelHeader, [.. Enumerable.Repeat("1000,,,,1000,1", 40_000)]);
+        await using var stream = new HighWaterStream(Encoding.ASCII.GetBytes(text));
+
+        var session = await new SdCardCsvFileParser().ParseAsync(stream, "log.csv");
+
+        Assert.InRange(stream.HighWater, 1, stream.Length / 4);
+        Assert.Equal(2, session.ObservedAnalogValueCount);
+        await foreach (var entry in session.Samples)
+        {
+            Assert.Equal(SdCardAnalogValueUnit.Volts, entry.SourceAnalogValueUnit);
+            break;
+        }
+    }
+
+    [Fact]
     public async Task ReadingOnForTheUnit_CanBeCancelled()
     {
         using var cts = new CancellationTokenSource();

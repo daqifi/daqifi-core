@@ -21,7 +21,7 @@ namespace Daqifi.Core.Device.SdCard;
 /// <see cref="SdCardLogEntry.SourceAnalogValueUnit"/>.
 /// </para>
 /// <para>
-/// A JSON log from firmware 3.10.0 or newer states its unit in the header
+/// A CSV or JSON log from firmware 3.10.0 or newer states its unit in the header
 /// (daqifi/daqifi-nyquist-firmware#1179), so it does not need this.
 /// </para>
 /// </remarks>
