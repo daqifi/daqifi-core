@@ -49,4 +49,28 @@ internal static class EventRaiser
             }
         }
     }
+
+    /// <summary>
+    /// The same for an event that carries no arguments.
+    /// </summary>
+    /// <inheritdoc cref="Raise{TSender, TArgs}"/>
+    internal static void Raise<TSender>(
+        EventHandler? handler,
+        TSender sender,
+        string eventName,
+        Action<TSender, string, Exception>? onSubscriberThrew)
+        where TSender : class
+    {
+        foreach (var subscriber in Delegate.EnumerateInvocationList(handler))
+        {
+            try
+            {
+                subscriber(sender, EventArgs.Empty);
+            }
+            catch (Exception ex)
+            {
+                onSubscriberThrew?.Invoke(sender, eventName, ex);
+            }
+        }
+    }
 }
