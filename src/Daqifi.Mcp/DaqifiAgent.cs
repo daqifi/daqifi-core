@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Daqifi.Core.Channel;
@@ -121,8 +122,8 @@ public sealed class DaqifiAgent
     /// <summary>
     /// Ceiling on the rows one capture returns. Every row travels to the agent as JSON, so this is
     /// a limit on the answer's size rather than on the device: 10,000 rows is a 10-second capture
-    /// at 1 kHz, and past that an agent wants a file (SD logging plus <c>download_sd_file</c>)
-    /// rather than a tool result.
+    /// at 1 kHz, and past that an agent wants a file (<c>exportCsv</c>, or SD logging plus
+    /// <c>download_sd_file</c>) rather than a tool result.
     /// </summary>
     internal const int MaxCaptureRows = 10_000;
 
@@ -1399,13 +1400,14 @@ public sealed class DaqifiAgent
     /// <summary>
     /// Captures a bounded block of live data: one row per sample tick, one column per enabled
     /// channel. Ends at whichever budget runs out first — <paramref name="durationMs"/> or
-    /// <paramref name="maxRows"/>.
+    /// <paramref name="maxRows"/>. With <paramref name="exportCsv"/> the rows go to a CSV file
+    /// instead of into the result, so only the duration ends it.
     /// </summary>
     /// <inheritdoc cref="ReadChannelValuesAsync" path="/remarks"/>
     public async Task<CaptureResult> CaptureSamplesAsync(
-        string deviceId, int durationMs, int maxRows, CancellationToken cancellationToken)
+        string deviceId, int durationMs, int maxRows, bool exportCsv, CancellationToken cancellationToken)
     {
-        var rowBudget = Math.Clamp(maxRows, 1, MaxCaptureRows);
+        var rowBudget = exportCsv ? int.MaxValue : Math.Clamp(maxRows, 1, MaxCaptureRows);
 
         var run = await RunLiveCaptureAsync(
             deviceId,
@@ -1413,7 +1415,79 @@ public sealed class DaqifiAgent
             ClampLiveWindow(durationMs, MinCaptureDurationMs, MaxCaptureDurationMs),
             cancellationToken).ConfigureAwait(false);
 
-        return ToCaptureResult(deviceId, run);
+        var result = ToCaptureResult(deviceId, run);
+        return exportCsv ? await MoveRowsToCsvAsync(result, cancellationToken).ConfigureAwait(false) : result;
+    }
+
+    /// <summary>
+    /// Writes a capture's rows to a CSV file and takes them out of the result. Not gated by
+    /// <c>--read-only</c>, for the reason <see cref="DownloadSdFileAsync"/> gives, and written to
+    /// the same place under the same kind of name. Internal for testing.
+    /// </summary>
+    internal async Task<CaptureResult> MoveRowsToCsvAsync(CaptureResult capture, CancellationToken cancellationToken)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"daqifi_{Guid.NewGuid():N}.csv");
+        string? error = null;
+
+        if (capture.Rows.Count == 0)
+        {
+            error = "No samples arrived, so no CSV was written.";
+        }
+        else
+        {
+            try
+            {
+                await WriteCaptureCsvAsync(path, capture, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The capture itself is done and its statistics stand, so the call still answers.
+                error = ex.Message;
+                _logger.LogWarning(ex, "Writing the capture to {Path} failed; its statistics are unaffected.", path);
+            }
+        }
+
+        return capture with { CsvPath = error is null ? path : null, CsvError = error, Rows = [] };
+    }
+
+    /// <summary>
+    /// Writes one line per row. Not Core's <see cref="CsvExporter"/>, which merges rows that share a
+    /// timestamp and would drop samples the rows keep apart (see <see cref="SampleRowSink"/>).
+    /// A file that could not be finished is deleted. Internal for testing.
+    /// </summary>
+    internal static async Task WriteCaptureCsvAsync(
+        string path, CaptureResult capture, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var fileStream = new FileStream(
+                path, FileMode.Create, FileAccess.Write, FileShare.Read,
+                bufferSize: CsvWriteBufferBytes, useAsync: true);
+            await using (fileStream.ConfigureAwait(false))
+            {
+                var writer = new StreamWriter(fileStream);
+                await using (writer.ConfigureAwait(false))
+                {
+                    var headers = capture.Statistics.Select(s => s.Unit is null ? s.Column : $"{s.Column} ({s.Unit})");
+                    await writer.WriteLineAsync($"Time,DeviceTimestampTicks,{string.Join(',', headers)}")
+                        .ConfigureAwait(false);
+
+                    foreach (var row in capture.Rows)
+                    {
+                        var cells = row.Values.Select(v => v?.ToString(CultureInfo.InvariantCulture));
+                        var line = string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"{row.Timestamp:O},{row.DeviceTimestampTicks},{string.Join(',', cells)}");
+                        await writer.WriteLineAsync(line.AsMemory(), cancellationToken).ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            TryDelete(path);
+            throw;
+        }
     }
 
     /// <summary>
@@ -1546,6 +1620,9 @@ public sealed class DaqifiAgent
             RateHz(rows.Count, run.Outcome.DataElapsed),
             RateHz(rows.Count, rows.Count > 1 ? rows[^1].Timestamp - rows[0].Timestamp : TimeSpan.Zero),
             run.Sink.RowBudgetFilled,
+            run.Sink.Statistics(),
+            CsvPath: null,
+            CsvError: null,
             run.Channels.Select(c => c.Label).ToList(),
             rows);
     }

@@ -38,7 +38,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `get_analog_output` | Ask the device what a DAC channel is holding. |
 | `set_sample_rate` | Set sample rate in Hz (ceiling depends on the enabled channel count; over-cap requests are rejected). |
 | `read_channel_values` | Latest value on every enabled channel, with the timestamp it was sampled at. |
-| `capture_samples` | A block of live data as rows: one row per sample tick, one column per channel. |
+| `capture_samples` | A block of live data: statistics per channel, and one row per sample tick with one column per channel. `exportCsv` puts the rows in a file instead. |
 | `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
 | `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). |
 | `stop_sd_logging` | Stop SD logging. |
@@ -52,6 +52,15 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > row budget so the answer stays a tool result rather than a file. SD logging is on-device: the
 > device writes to its own card at full rate for as long as you like, and you retrieve it afterwards
 > with `download_sd_file`, which writes the raw file and a CSV into this machine's temp directory.
+>
+> **Judge a capture by its `statistics`, not its rows.** Every capture reports `sampleCount`,
+> `minimum`, `maximum`, `mean` and `standardDeviation` (n - 1) per channel, over every sample it
+> received. Analog figures are in volts (`unit` is `V`). A digital channel has no unit or standard
+> deviation, and its mean is the fraction of samples that were high. A value that is not a finite
+> number is left out of the figures and counted in `nonFiniteSampleCount`. A few hundred rows are
+> already more text than most models can read, so for a longer capture pass `exportCsv`: it runs for
+> all of `durationMs` (`maxRows` does not apply), writes the rows to a CSV in this machine's temp
+> directory and returns `csvPath` instead of the rows. No file is written unless you ask for one.
 >
 > Both live tools start the device's stream only if nothing is streaming yet, and stop it again
 > afterwards; a session that was already running is read and left alone. Neither works while the
@@ -148,7 +157,7 @@ supports MCP prompts:
 
 | Prompt | What it asks for |
 |---|---|
-| `check_for_noise` | Capture a block off some analog channels and report what looks noisy. |
+| `check_for_noise` | Capture a block off some analog channels and report what looks noisy, from its statistics. |
 | `start_sd_log` | Discover, connect over USB, configure channels and rate, start SD logging. |
 | `summarize_sd_log` | Stop the log, download it, and summarize a channel. |
 | `read_voltage_now` | What is on one analog input right now. |
@@ -210,7 +219,8 @@ which is the only way the data can reach the agent at all).
 
 The live tools sit on the line: reading a stream that is **already** running changes nothing and is
 allowed, but starting one is a change, so `read_channel_values` and `capture_samples` are refused
-under `--read-only` when the device is idle — and say so.
+under `--read-only` when the device is idle — and say so. `exportCsv` writes only to this machine's
+temp directory, like the download, so it is allowed wherever the capture is.
 
 ### Staying current
 
