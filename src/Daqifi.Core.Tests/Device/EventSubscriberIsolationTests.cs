@@ -133,10 +133,12 @@ public class EventSubscriberIsolationTests
         device.Disconnect();
         device.Connect();
         var onNewConnection = device.InitializeAsync(hang);
-        await WaitUntil.ThatAsync(() => CurrentWait() != oldWait, "the second wait never started");
+        await WaitUntil.ThatAsync(
+            () => CurrentWait() is { } current && current != oldWait, "the second wait never started");
 
+        // Cancelled here, unless its next poll has already noticed that it was overtaken (#1246).
         cts.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => onOldConnection);
+        Assert.NotNull(await Record.ExceptionAsync(() => onOldConnection));
         Assert.NotNull(CurrentWait());
 
         device.PopulateChannelsOnDeviceInfo = true;

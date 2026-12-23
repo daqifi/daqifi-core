@@ -1026,6 +1026,73 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     }
 
     /// <summary>
+    /// The initialization running on the current flow, or <c>null</c>. Everything it sends is held
+    /// to the connection it began on (issue #1246).
+    /// </summary>
+    /// <remarks>
+    /// On the flow rather than passed along, because much of what an initialization sends goes
+    /// through members a subclass can override, whose signatures have no room for it.
+    /// </remarks>
+    private readonly AsyncLocal<InitializationFlow?> _initializationFlow = new();
+
+    /// <summary>One run of <see cref="InitializeAsync"/>.</summary>
+    /// <param name="ticket">The ticket from <see cref="TryBeginInitialization"/>.</param>
+    /// <param name="producer">
+    /// The producer of the connection the ticket is for. A command queued on it reaches that
+    /// connection or none, however long after a check it is queued: a teardown disposes it, and the
+    /// next connect builds another.
+    /// </param>
+    private sealed class InitializationFlow(long ticket, IMessageProducer<string>? producer)
+    {
+        internal long Ticket { get; } = ticket;
+
+        internal IMessageProducer<string>? Producer { get; } = producer;
+
+        /// <summary>
+        /// Set just before the initialization reports its result, so that neither a handler of that
+        /// change nor work a subclass started from an initialization hook is held to it afterwards.
+        /// </summary>
+        internal volatile bool Ended;
+    }
+
+    /// <summary>The initialization the current flow is still held to, if any.</summary>
+    private InitializationFlow? RunningInitialization =>
+        _initializationFlow.Value is { Ended: false } flow ? flow : null;
+
+    /// <summary>
+    /// Throws when the current flow is an initialization whose connection has ended. Does nothing on
+    /// any other flow.
+    /// </summary>
+    private void ThrowIfInitializationOvertaken()
+    {
+        if (RunningInitialization is { } flow && !OwnsInitialization(flow.Ticket))
+        {
+            throw InitializationOvertaken();
+        }
+    }
+
+    private DeviceNotConnectedException InitializationOvertaken() => new(
+        ConnectionChangedDuringInitialization,
+        isShuttingDown: _state is DeviceState.Disposed or DeviceState.Disconnecting);
+
+    /// <summary>
+    /// Runs <paramref name="write"/> as one step with the check that the initialization on the
+    /// current flow still owns the device, so that it never replaces what a later one has set.
+    /// </summary>
+    private void WriteWhileInitializing(Action write)
+    {
+        lock (_lifecycleTransitionLock)
+        {
+            if (RunningInitialization is { } flow && flow.Ticket != _lifecycleVersion)
+            {
+                throw InitializationOvertaken();
+            }
+
+            write();
+        }
+    }
+
+    /// <summary>
     /// The second half of <see cref="TryTransition"/>: lets the library react to a change, then
     /// raises <see cref="StateChanged"/> for it in its turn. Nothing in the caller may come after
     /// this that a handler's own connect or disconnect could invalidate.
@@ -2374,6 +2441,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private protected bool SendOrHoldBack<T>(IOutboundMessage<T> message, ITrackedSend? tracked)
     {
         EnsureConnected();
+        ThrowIfInitializationOvertaken();
 
         // Checked before the message can be parked. A null used to fail loudly at the producer;
         // deferred, it would instead fail on a background flush where the exception is logged
@@ -2389,18 +2457,21 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             _lastExchangeTextCommand = textCommand.Data;
         }
 
-        if (_operations.TryDeferSend(message, tracked))
+        // An initialization's command goes to its own connection's producer whatever happens from
+        // here on, and also when it is held back and replayed later (issue #1246).
+        var producer = RunningInitialization?.Producer;
+        if (_operations.TryDeferSend(message, tracked, producer == null ? null : () => SendNow(message, producer)))
         {
             return true;
         }
 
         if (tracked == null)
         {
-            SendNow(message);
+            SendNow(message, producer);
         }
         else
         {
-            tracked.GoOut(() => SendNow(message));
+            tracked.GoOut(() => SendNow(message, producer));
         }
 
         return false;
@@ -2455,7 +2526,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// once it knows nothing else owns the device, and the body a deferred send is replayed
     /// through afterwards.
     /// </summary>
-    private void SendNow<T>(IOutboundMessage<T> message)
+    /// <param name="message">The message to send.</param>
+    /// <param name="boundProducer">
+    /// The producer a text command has to go out on; <c>null</c> for the current connection's.
+    /// </param>
+    private void SendNow<T>(IOutboundMessage<T> message, IMessageProducer<string>? boundProducer = null)
     {
         // The console keep-alive measures the link's quiet from here (issue #1105). Stamped before
         // the write, so a write that throws still counts: something was attempted on the link.
@@ -2468,7 +2543,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // the two reads throws NullReferenceException out of a public API. The window is not
         // limited to a user-initiated Disconnect() — every auto-reconnect attempt goes through
         // DisconnectCore(Retrying) and nulls the field the same way (issue #497).
-        var producer = _messageProducer;
+        var producer = boundProducer ?? _messageProducer;
 
         // Use the queued message producer when available and the message is string-based;
         // this is the common path (SCPI text commands).
@@ -2740,6 +2815,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         bool keepBlankLines,
         CancellationToken cancellationToken)
     {
+        // Before the engine waits for the operation lock, which by now may be the next session's.
+        ThrowIfInitializationOvertaken();
+
         return _textExchange.ExecuteAsync(
             prepareAsync,
             finalizeAsync,
@@ -2821,6 +2899,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     {
         var consumer = _messageConsumer as StreamMessageConsumer<WireMessage>;
         var parser = _wireParser;
+
+        // After the reads, so that what was read is this initialization's own reader and the next
+        // session's is never switched to text for it (issue #1246).
+        ThrowIfInitializationOvertaken();
+
         if (consumer == null || parser == null)
         {
             // A teardown that gave up waiting for the exchange's lock nulls both. Report that as
@@ -3412,6 +3495,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             responseTimeout: CapabilityDocumentResponseTimeout,
             completionTimeout: CapabilityDocumentCompletionTimeout,
             cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        // The reply describes the board on the connection it was read on.
+        ThrowIfInitializationOvertaken();
 
         // One parse anchors everything else: the version is looked for before this line and the
         // stored rate is the line after it.
@@ -4351,6 +4437,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             }
         }
 
+        // The producer is read before the check below that the ticket still holds, which makes it
+        // the one of this initialization's connection.
+        var flow = new InitializationFlow(ticket, _messageProducer);
+
         try
         {
             // Raised here rather than where the state was written: a handler may disconnect from
@@ -4360,6 +4450,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             {
                 throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
             }
+
+            _initializationFlow.Value = flow;
 
             // Snapshot into a local, once. The setup block and the derived-class hook further
             // down are then handed the same decision explicitly, so it cannot be
@@ -4396,15 +4488,16 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // An observing session leaves the stream alone (#385).
             if (!preserveActiveStream)
             {
-                _protocolHandler = null;
+                WriteWhileInitializing(() => _protocolHandler = null);
                 await WaitForStreamToStopAsync(cancellationToken).ConfigureAwait(false);
             }
 
             // Set up protocol handler for status messages
-            _protocolHandler = new ProtobufProtocolHandler(
+            var protocolHandler = new ProtobufProtocolHandler(
                 statusMessageHandler: CreateStatusMessageHandler(),
                 streamMessageHandler: OnStreamMessageReceived
             );
+            WriteWhileInitializing(() => _protocolHandler = protocolHandler);
 
             // The reader has routed inbound messages here since CompleteConnect, so creating
             // the handler is all it takes for frames to reach it from this point on.
@@ -4515,6 +4608,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             }
 
+            ThrowIfInitializationOvertaken();
+
             // The device's verdict on the setup commands comes from its error queue: the reply
             // to the SYSTem:ERRor? terminator above, read by its shape wherever it sits. The
             // **ERROR line the firmware volunteers today is only a fallback for when no reply
@@ -4562,6 +4657,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 effectiveChannelPopulationTimeout,
                 cancellationToken).ConfigureAwait(false);
 
+            // The next connection's status ends that wait too.
+            ThrowIfInitializationOvertaken();
+
             // Ask the device to describe itself, now that it has reported its board and
             // firmware version — Supports(CapabilityDocument) fails closed on an unknown
             // firmware version, so an earlier read would skip on every device. This is its own
@@ -4571,6 +4669,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // one. It runs before OnDeviceInitializingAsync so derived-class initialization
             // already sees the device's own capabilities.
             await TryReadCapabilityDocumentAsync(cancellationToken).ConfigureAwait(false);
+            ThrowIfInitializationOvertaken();
 
             // Run any derived-class initialization (e.g. routing the stream to USB) as part of
             // this try/catch so a failure there leaves the device in a consistent terminal state
@@ -4586,6 +4685,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // invariant is enforced here, at the one transition that matters, rather than relying
             // on every path and every override to check for itself.
             cancellationToken.ThrowIfCancellationRequested();
+
+            flow.Ended = true;
 
             // Refused when the session this initialized is gone: disconnected, lost or replaced
             // while the sequence ran. Reporting success would hand back a device that is not ready.
@@ -4605,6 +4706,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // non-error state so upstream logic that treats InitializationFailed as a hardware or
             // connection failure isn't misled into reporting a phantom failure. Refused, and
             // rightly, when the session has already gone.
+            flow.Ended = true;
             TryCommitTransition(DeviceState.Connected, out change, ticket);
             completion.TrySetCanceled(canceled.CancellationToken);
             Announce(change);
@@ -4614,6 +4716,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         {
             // Refused, and rightly, when the session has already gone: a drop or a disconnect is
             // then the truth about the device, not this failure.
+            flow.Ended = true;
             TryCommitTransition(DeviceState.InitializationFailed, out change, ticket);
             completion.TrySetException(failure);
 
@@ -4890,6 +4993,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
         while (true)
         {
+            // Nothing is worth waiting for on a connection that has ended.
+            ThrowIfInitializationOvertaken();
+
             // Asked before the frame time is read: the reader hands a read's frames on before it
             // reads again, so an empty read seen here comes after every frame time it left.
             var readerSawQuiet = readsWhenQuiet is { } reads && reader!.HasFinishedEmptyReadStartedAfter(reads);
@@ -5031,7 +5137,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // Installed before sending so a fast response cannot slip through the window between
         // Send() and the wait.
         var wait = new ChannelPopulationWait(OnStatusMessage, OnPopulated);
-        _channelPopulationWait = wait;
+        WriteWhileInitializing(() => _channelPopulationWait = wait);
         try
         {
             // On the device's clock (issue #637). This wait is bounded by the caller's
@@ -5060,6 +5166,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 var remaining = timeout - clock.GetElapsedTime(startedAt);
                 if (remaining <= TimeSpan.Zero)
                 {
+                    ThrowIfInitializationOvertaken();
+
                     // Out of time. A device that answered with a status Core could not use is a
                     // different failure from one that answered nothing, and the caller can only
                     // act on it if it is told which happened — so say so here rather than fall
@@ -5099,6 +5207,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfInitializationOvertaken();
 
                 // Re-request device info: serial/CDC devices can miss the first request
                 // while the port is still settling.
@@ -5143,6 +5252,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         var keptLines = new List<string>();
         var (identity, _) = await AskOneQuestionAsync(
             ScpiMessageProducer.GetDeviceIdentity, "*IDN?", keptLines, cancellationToken).ConfigureAwait(false);
+        ThrowIfInitializationOvertaken();
 
         var message =
             $"Device '{Name}' reported channels but never identified itself within {timeout.TotalSeconds:0.#}s. "
@@ -5197,6 +5307,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
         var (identity, identityLineCount) = await AskOneQuestionAsync(
             ScpiMessageProducer.GetDeviceIdentity, "*IDN?", keptLines, cancellationToken).ConfigureAwait(false);
+        ThrowIfInitializationOvertaken();
 
         if (identity == null && identityLineCount == 0)
         {
@@ -5210,6 +5321,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // answered: the value is the whole explanation when it is not this connection.
         var (interfaceReply, _) = await AskOneQuestionAsync(
             ScpiMessageProducer.GetStreamInterface, "STReam:INTerface", keptLines, cancellationToken).ConfigureAwait(false);
+        ThrowIfInitializationOvertaken();
 
         int? streamInterface = int.TryParse(interfaceReply, out var parsed) ? parsed : null;
 
