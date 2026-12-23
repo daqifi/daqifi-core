@@ -47,7 +47,7 @@ namespace Daqifi.Core.Device.SdCard;
 /// reports the unit in <see cref="SdCardLogEntry.SourceAnalogValueUnit"/>. A header that states
 /// a unit this version does not know, and a sample that mixes the two number forms in a log that
 /// states none, are refused with <see cref="InvalidDataException"/>: by the parse itself up to the
-/// first analog reading, and after it when <see cref="SdCardLogSession.Samples"/> is enumerated.
+/// first analog reading with a finite value, and after it when <see cref="SdCardLogSession.Samples"/> is enumerated.
 /// See <see cref="SdCardAnalogValueUnitRule"/>.
 /// </para>
 /// <para>

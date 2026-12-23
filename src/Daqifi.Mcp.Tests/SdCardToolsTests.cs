@@ -235,14 +235,17 @@ public class SdCardCsvExportTests : IDisposable
     public async Task ReadingOfAChannelWithNoColumn_IsReportedInTheWarning()
     {
         var path = Path.Combine(_directory, "daqifi_json1122.json");
+
+        // Core looks for channels in the first reading and the 512 after it.
+        var known = Enumerable.Range(1, 513).Select(i => $"{{\"ts\":{i * 1000},\"ai\":[{{\"ch\":0,\"val\":10}}]}}\n");
         File.WriteAllText(
             path,
-            "{\"ts\":1000,\"ai\":[{\"ch\":0,\"val\":10}]}\n{\"ts\":2000,\"ai\":[{\"ch\":5,\"val\":4567}]}\n");
+            string.Concat(known) + "{\"ts\":514000,\"ai\":[{\"ch\":5,\"val\":4567}]}\n");
 
         var (_, _, samples, warning) = await DaqifiAgent.ExportCsvAsync(
             path, "log_20260812_120000.json", liveConfig: null, deviceName: null, CancellationToken.None);
 
-        Assert.Equal(2, samples);
+        Assert.Equal(514, samples);
         Assert.NotNull(warning);
         Assert.Contains("1 analog value(s)", warning);
         Assert.Contains("raw file", warning);
