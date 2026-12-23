@@ -35,6 +35,9 @@ jobs:
   # admin push) has no green merge_group run for its SHA and gets the full matrix. Any
   # failure to answer the question - an API error, an unexpected response - also runs
   # the full matrix; only a positive match skips it.
+  #
+  # Green means that its `build` job passed, the check the queue itself goes by. The run as a
+  # whole does not count as successful when the Intel leg stood in for the arm64 one.
   queue-verified:
     name: queue-verified
     if: github.event_name == 'push'
@@ -51,8 +54,14 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         SHA: ${{ github.sha }}
       run: |
-        count=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?event=merge_group&status=success&head_sha=${SHA}" \
-          --jq '[.workflow_runs[] | select(.head_sha == env.SHA)] | length' || echo 0)
+        runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?event=merge_group&head_sha=${SHA}" \
+          --jq '.workflow_runs[] | select(.head_sha == env.SHA) | .id' || true)
+        count=0
+        for run in $runs; do
+          build=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name == "build") | .conclusion' || true)
+          if [ "$build" = "success" ]; then count=$((count + 1)); fi
+        done
         echo "green merge_group runs for ${SHA}: ${count}"
         if [ "${count}" -ge 1 ] 2>/dev/null; then
           echo "verified=true" >> "$GITHUB_OUTPUT"
