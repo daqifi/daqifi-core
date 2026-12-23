@@ -946,7 +946,10 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
     /// </summary>
     /// <remarks>
     /// <see cref="AllTransportsDeviceFinder"/> aggregates every transport's report, so one port can
-    /// appear more than once; the report lists it once.
+    /// appear more than once; the report lists it once. Such a port is
+    /// <see cref="BusySerialPortReason.AccessDenied"/> only when no entry for it says otherwise:
+    /// a known holder, or an entry that found the port in use, is positive evidence that the port
+    /// is held.
     /// </remarks>
     internal static IReadOnlyList<BusySerialPort> ToPublicBusyPorts(IReadOnlyCollection<BusyPort>? busyPorts)
     {
@@ -965,7 +968,11 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
                     .SelectMany(p => p.Holders ?? Array.Empty<SerialPortHolder>())
                     .GroupBy(h => h.ProcessId)
                     .Select(h => h.First())
-                    .ToArray()
+                    .ToArray(),
+                Reason = g.All(p => p.Reason == BusySerialPortReason.AccessDenied
+                        && (p.Holders == null || p.Holders.Count == 0))
+                    ? BusySerialPortReason.AccessDenied
+                    : BusySerialPortReason.InUse
             })
             .ToArray();
     }
