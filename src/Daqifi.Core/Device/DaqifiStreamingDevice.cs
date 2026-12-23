@@ -1528,26 +1528,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// still already includes the frame being reported.
     /// </remarks>
     /// <param name="e">The discard to report.</param>
-    private void RaiseStreamFrameDiscarded(StreamFrameDiscardedEventArgs e)
-    {
-        var handler = StreamFrameDiscarded;
-        if (handler == null)
-        {
-            return;
-        }
-
-        try
-        {
-            handler(this, e);
-        }
-        catch (Exception ex)
-        {
-            // Compose inside the guard. `ex` came from a subscriber, so rendering it is no safer
-            // than raising to it: an eager SafeTrace($"...{ex}") lets a throwing ToString escape
-            // this catch. Same reason as SerialStreamTransport.HandleConnectionLost.
-            SafeTrace(() => $"[{nameof(StreamFrameDiscarded)}] Subscriber threw: {ex}");
-        }
-    }
+    private void RaiseStreamFrameDiscarded(StreamFrameDiscardedEventArgs e) =>
+        EventRaiser.Raise(StreamFrameDiscarded, this, e, nameof(StreamFrameDiscarded), TraceSubscriberError);
 
     /// <summary>
     /// Raises <see cref="GapDetected"/>, isolating the decode pipeline from a subscriber
@@ -1555,66 +1537,32 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// per-frame catch in <see cref="StreamFrameDecoder.EmitStreamFrame"/> would then drop). Mirrors
     /// <c>DaqifiDevice.RaiseClassifiedEvent</c>.
     /// </summary>
-    private void RaiseGapDetected(TimestampGapEventArgs args)
-    {
-        var handler = GapDetected;
-        if (handler == null)
-        {
-            return;
-        }
-
-        try
-        {
-            handler(this, args);
-        }
-        catch (Exception ex)
-        {
-            // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
-            SafeTrace(() => $"[{nameof(GapDetected)}] Subscriber threw: {ex}");
-        }
-    }
+    private void RaiseGapDetected(TimestampGapEventArgs args) =>
+        EventRaiser.Raise(GapDetected, this, args, nameof(GapDetected), TraceSubscriberError);
 
     /// <summary>
     /// Raises <see cref="StreamFrameDecoded"/>, calling each subscriber on its own so one that
     /// throws costs neither the others nor the frames that follow (issue #560).
     /// </summary>
     /// <param name="args">The decoded frame to report.</param>
-    private void RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs args)
-    {
-        foreach (var subscriber in Delegate.EnumerateInvocationList(StreamFrameDecoded))
-        {
-            try
-            {
-                subscriber(this, args);
-            }
-            catch (Exception ex)
-            {
-                // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
-                SafeTrace(() => $"[{nameof(StreamFrameDecoded)}] Subscriber threw: {ex}");
-            }
-        }
-    }
+    private void RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs args) =>
+        EventRaiser.Raise(StreamFrameDecoded, this, args, nameof(StreamFrameDecoded), TraceSubscriberError);
 
     /// <summary>
     /// Raises <see cref="ChannelStateChanged"/>, calling each subscriber on its own so one that
     /// throws costs neither the others nor the command that caused the change.
     /// </summary>
     /// <param name="args">The change to report.</param>
-    private void RaiseChannelStateChanged(ChannelStateChangedEventArgs args)
-    {
-        foreach (var subscriber in Delegate.EnumerateInvocationList(ChannelStateChanged))
-        {
-            try
-            {
-                subscriber(this, args);
-            }
-            catch (Exception ex)
-            {
-                // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
-                SafeTrace(() => $"[{nameof(ChannelStateChanged)}] Subscriber threw: {ex}");
-            }
-        }
-    }
+    private void RaiseChannelStateChanged(ChannelStateChangedEventArgs args) =>
+        EventRaiser.Raise(ChannelStateChanged, this, args, nameof(ChannelStateChanged), TraceSubscriberError);
+
+    /// <summary>
+    /// Traces a subscriber that threw. The line is composed inside the guard: the exception came
+    /// from a subscriber, so rendering it is no safer than raising to it, and a throwing
+    /// <c>ToString</c> must not escape. Same reason as <c>SerialStreamTransport.HandleConnectionLost</c>.
+    /// </summary>
+    private static void TraceSubscriberError(DaqifiStreamingDevice device, string eventName, Exception error) =>
+        SafeTrace(() => $"[{eventName}] Subscriber threw: {error}");
 
     /// <inheritdoc />
     public void EnableChannel(IChannel channel) => _channelControl.EnableChannel(channel);
@@ -2138,10 +2086,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// is part of this device's public surface, so subscribers must keep seeing this device as
     /// the <c>sender</c>, and a subclass override must keep intercepting it.
     /// </remarks>
-    private protected virtual void OnLowSdSpaceWarning(LowSdSpaceWarningEventArgs e)
-    {
-        LowSdSpaceWarning?.Invoke(this, e);
-    }
+    private protected virtual void OnLowSdSpaceWarning(LowSdSpaceWarningEventArgs e) =>
+        EventRaiser.Raise(LowSdSpaceWarning, this, e, nameof(LowSdSpaceWarning), TraceSubscriberError);
 
     /// <summary>
     /// Overall wall-clock budget for one

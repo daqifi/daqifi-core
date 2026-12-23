@@ -718,20 +718,32 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private static readonly TimeSpan DefaultChannelPopulationTimeout = TimeSpan.FromSeconds(8);
 
     /// <summary>
-    /// Set while <see cref="WaitForChannelsPopulatedAsync"/> is in flight, so that wait can see
-    /// each status message itself and not only the channel counts the
-    /// <see cref="ChannelsPopulated"/> event carries.
+    /// Set while <see cref="WaitForChannelsPopulatedAsync"/> is in flight, so that wait sees each
+    /// status message and the channels it populated without subscribing to a public event, where
+    /// its outcome would depend on the application's handlers (issue #1247).
     /// </summary>
     /// <remarks>
-    /// Invoked before the message is applied, on the same consumer thread that applies it, so
-    /// what it records is already in place when that event is raised further down the same call.
     /// Only one such wait runs at a time on a connection -- a second concurrent
     /// <see cref="InitializeAsync"/> on the same instance waits for the first and takes its
     /// result, see <see cref="TryBeginInitialization"/> -- so a single field is enough. A wait
     /// left over from a connection that has since been replaced clears the field only if it
-    /// still holds its own watcher.
+    /// still holds its own callbacks.
     /// </remarks>
-    private Action<DaqifiOutMessage>? _initialStatusWatcher;
+    private ChannelPopulationWait? _channelPopulationWait;
+
+    /// <summary>
+    /// The callbacks of one <see cref="WaitForChannelsPopulatedAsync"/>. One object, so they are
+    /// installed and removed together.
+    /// </summary>
+    /// <param name="OnStatus">
+    /// Receives a status message before it is applied, on the consumer thread that applies it.
+    /// </param>
+    /// <param name="OnPopulated">
+    /// Receives the analog and digital channel counts of that status, later in the same call.
+    /// </param>
+    private sealed record ChannelPopulationWait(
+        Action<DaqifiOutMessage> OnStatus,
+        Action<int, int> OnPopulated);
 
     /// <summary>
     /// Interval at which <see cref="InitializeAsync"/> re-sends <c>GetDeviceInfo</c> while
@@ -760,11 +772,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// rather than through the public <see cref="StatusMessageReceived"/> event.
     /// </summary>
     /// <remarks>
-    /// <see cref="RaiseClassifiedEvent"/> wraps the WHOLE multicast delegate in one try/catch,
-    /// which isolates the device from a throwing subscriber but not subscribers from each
-    /// other: .NET stops invoking an invocation list at the first exception, so a consumer
-    /// that subscribed earlier and throws would prevent the refresh from ever seeing its own
-    /// reply -- and it would time out while the status it asked for had already been applied.
+    /// The status it asked for has been applied by then, so no consumer subscribed to that event
+    /// may delay the refresh or make it time out.
     /// Only one refresh runs at a time (<see cref="_statusRefreshGate"/>), so a single field
     /// is enough.
     /// </remarks>
@@ -1249,6 +1258,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <summary>
     /// Occurs when a message is received from the device.
     /// </summary>
+    /// <remarks>
+    /// A handler that throws costs neither the other handlers nor the decoding of the frame; the
+    /// exception is reported on <see cref="ErrorOccurred"/> as
+    /// <see cref="DeviceErrorSource.MessageConsumer"/>.
+    /// </remarks>
     public event EventHandler<MessageReceivedEventArgs>? MessageReceived;
 
     /// <summary>
@@ -1272,6 +1286,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <summary>
     /// Occurs when channels have been populated from a device status message.
     /// </summary>
+    /// <remarks>
+    /// A handler that throws costs neither the other handlers nor a connect in progress; the
+    /// exception is reported on <see cref="ErrorOccurred"/> as
+    /// <see cref="DeviceErrorSource.MessageConsumer"/>.
+    /// </remarks>
     public event EventHandler<ChannelsPopulatedEventArgs>? ChannelsPopulated;
 
     /// <summary>
@@ -3738,8 +3757,42 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <param name="message">The message received from the device.</param>
     protected virtual void OnMessageReceived(DaqifiOutMessage message)
     {
-        MessageReceived?.Invoke(this, new MessageReceivedEventArgs(message));
+        var handler = MessageReceived;
+        if (handler == null)
+        {
+            return;
+        }
+
+        EventRaiser.Raise(
+            handler, this, new MessageReceivedEventArgs(message), nameof(MessageReceived), ReportDispatchError);
     }
+
+    /// <summary>
+    /// Calls <see cref="OnMessageReceived"/>, containing what an override throws of its own.
+    /// </summary>
+    /// <remarks>
+    /// An override is reported exactly as a subscriber is and, like one, cannot cost the frame the
+    /// decoding that follows this call.
+    /// </remarks>
+    /// <param name="message">The message received from the device.</param>
+    private void DispatchMessageReceived(DaqifiOutMessage message)
+    {
+        try
+        {
+            OnMessageReceived(message);
+        }
+        catch (Exception ex)
+        {
+            ReportDispatchError(this, nameof(OnMessageReceived), ex);
+        }
+    }
+
+    /// <summary>
+    /// Reports a consumer that threw while a message was being dispatched to it, under the source
+    /// the message consumer itself reports such a failure with.
+    /// </summary>
+    private static void ReportDispatchError(DaqifiDevice device, string eventName, Exception error) =>
+        device.RaiseDeviceError(DeviceErrorSource.MessageConsumer, error);
 
     /// <summary>
     /// Handles transport status changes and updates the device state accordingly.
@@ -3954,8 +4007,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     public void CancelReconnect() => _reconnect.Cancel();
 
     /// <summary>
-    /// Raises one of the reconnect events, isolating the loop from a subscriber that throws —
-    /// the same guarantee <see cref="RaiseDeviceError"/> and <c>SendFailed</c> give.
+    /// Raises one of the reconnect events, isolating the loop and the other subscribers from one
+    /// that throws — the same guarantee <see cref="RaiseDeviceError"/> and <c>SendFailed</c> give.
     /// </summary>
     /// <remarks>
     /// Stays on the device rather than moving into <see cref="ReconnectSupervisor"/> because the
@@ -3966,22 +4019,14 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         EventHandler<TArgs>? handler,
         TArgs args,
         string eventName)
-        where TArgs : EventArgs
-    {
-        if (handler == null)
-        {
-            return;
-        }
+        where TArgs : EventArgs =>
+        EventRaiser.Raise(handler, this, args, eventName, LogSubscriberError);
 
-        try
-        {
-            handler(this, args);
-        }
-        catch (Exception ex)
-        {
-            SafeLog(() => _logger.LogWarning(ex, "[{EventName}] subscriber threw", eventName));
-        }
-    }
+    /// <summary>
+    /// Logs a subscriber that threw, for the events whose failures go no further than the log.
+    /// </summary>
+    private static void LogSubscriberError(DaqifiDevice device, string eventName, Exception error) =>
+        SafeLog(() => device._logger.LogWarning(error, "[{EventName}] subscriber threw", eventName));
 
     /// <summary>
     /// When overridden in a derived class, records the session state that a reconnect should
@@ -4245,8 +4290,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             e.IsTimeout));
 
         // A throwing subscriber must not be allowed to take down the producer's
-        // background thread, so this goes through the same SafeLog guard as the logger above.
-        SafeLog(() => SendFailed?.Invoke(this, e));
+        // background thread, nor keep the failure from the other subscribers.
+        EventRaiser.Raise(SendFailed, this, e, nameof(SendFailed), onSubscriberThrew: null);
     }
 
     /// <summary>
@@ -4302,9 +4347,14 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             return;
         }
 
-        // Same guard as the logger above: a subscriber that throws must not take down the
-        // reader loop or the decode path this was raised from.
-        SafeLog(() => handler(this, new DeviceErrorEventArgs(source, error, suppressedCount, rawData)));
+        // A subscriber that throws must not take down the reader loop or the decode path this was
+        // raised from. Ignored rather than reported: the report would come straight back here.
+        EventRaiser.Raise(
+            handler,
+            this,
+            new DeviceErrorEventArgs(source, error, suppressedCount, rawData),
+            nameof(ErrorOccurred),
+            onSubscriberThrew: null);
     }
 
     /// <summary>
@@ -5206,7 +5256,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         var populatedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         // What was rejected, for the failure message. Locals rather than fields: they belong to
-        // this one wait, and both the watcher and the event handler below run on the consumer
+        // this one wait, and both of the callbacks below run on the consumer
         // thread, in that order, within the same call that delivers a status message. They are
         // read once more, at the deadline, from the waiting thread and without a barrier of
         // their own: a stale read there can only cost the more precise failure message, which
@@ -5226,12 +5276,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             }
         }
 
-        void OnChannelsPopulated(object? sender, ChannelsPopulatedEventArgs e)
+        void OnPopulated(int analogCount, int digitalCount)
         {
             // Only complete on a status that actually reported channels. A status with zero
             // channels would otherwise satisfy the wait with an empty device — the exact
             // outcome this method exists to prevent.
-            if (e.AnalogChannelCount + e.DigitalChannelCount == 0)
+            if (analogCount + digitalCount == 0)
             {
                 return;
             }
@@ -5248,12 +5298,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             if (!identifiesDevice)
             {
                 rejectedCount++;
-                rejectedAnalogCount = e.AnalogChannelCount;
-                rejectedDigitalCount = e.DigitalChannelCount;
+                rejectedAnalogCount = analogCount;
+                rejectedDigitalCount = digitalCount;
                 SafeLog(() => _logger.LogWarning(
                     "[InitializeAsync] Ignoring a status message with {AnalogCount} analog and {DigitalCount} digital channel(s) that does not identify the device ({Missing}).",
-                    e.AnalogChannelCount,
-                    e.DigitalChannelCount,
+                    analogCount,
+                    digitalCount,
                     rejectedMissing));
                 return;
             }
@@ -5261,11 +5311,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             populatedTcs.TrySetResult(true);
         }
 
-        // Subscribe before sending so a fast response cannot fire the event in the
-        // window between Send() and subscription.
-        Action<DaqifiOutMessage> watcher = OnStatusMessage;
-        WriteWhileInitializing(() => _initialStatusWatcher = watcher);
-        ChannelsPopulated += OnChannelsPopulated;
+        // Installed before sending so a fast response cannot slip through the window between
+        // Send() and the wait.
+        var wait = new ChannelPopulationWait(OnStatusMessage, OnPopulated);
+        WriteWhileInitializing(() => _channelPopulationWait = wait);
         try
         {
             // On the device's clock (issue #637). This wait is bounded by the caller's
@@ -5278,8 +5327,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // now that the setup exchange has put the reader back on protobuf.
             Send(ScpiMessageProducer.GetDeviceInfo);
 
-            // If the response arrived synchronously (e.g. the consumer thread fired the
-            // event before we reached the wait loop), short-circuit. We gate on the
+            // If the response arrived synchronously (e.g. the consumer thread populated the
+            // channels before we reached the wait loop), short-circuit. We gate on the
             // completion source rather than _channels.Count so we only react to a status
             // received after this init began — a prior session may have left stale
             // channels behind (Disconnect does not clear them), and a fresh SYSInfoPB?
@@ -5342,7 +5391,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 Send(ScpiMessageProducer.GetDeviceInfo);
             }
 
-            // The event may have fired right at the timeout boundary.
+            // The channels may have been populated right at the timeout boundary.
             if (populatedTcs.Task.IsCompleted)
             {
                 return;
@@ -5352,11 +5401,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         }
         finally
         {
-            ChannelsPopulated -= OnChannelsPopulated;
-
-            // Only our own: a wait that outlived its connection must not take away the watcher
+            // Only our own: a wait that outlived its connection must not take away the callbacks
             // of the initialization running on the next one (issue #943).
-            Interlocked.CompareExchange(ref _initialStatusWatcher, null, watcher);
+            Interlocked.CompareExchange(ref _channelPopulationWait, null, wait);
         }
     }
 
@@ -5627,7 +5674,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // firmware version -- are not on the ChannelsPopulated event, and Metadata cannot
         // answer for them: a status update keeps what an earlier status already set, so a
         // status carrying no identity at all would inherit the identity of the one before it.
-        _initialStatusWatcher?.Invoke(message);
+        _channelPopulationWait?.OnStatus(message);
 
         if (message.DeviceSn != 0)
         {
@@ -5667,41 +5714,23 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         RaiseClassifiedEvent(StatusMessageReceived, message, nameof(StatusMessageReceived));
 
         // Raise event for external consumers
-        OnMessageReceived(message);
+        DispatchMessageReceived(message);
     }
 
     /// <summary>
     /// Invokes a classified message event, isolating each subscriber from the others' exceptions.
     /// </summary>
     /// <remarks>
-    /// <para>
     /// <see cref="OnStatusMessageReceived"/> and <see cref="OnStreamMessageReceived"/> still have
     /// work to do after raising their classified event (the undifferentiated <see cref="MessageReceived"/>
     /// event, and for <see cref="DaqifiStreamingDevice"/> the per-channel sample decode) — an exception
-    /// escaping a classified-event subscriber must not skip that remaining work for the frame.
-    /// </para>
-    /// <para>
-    /// A plain <c>try { handler(this, args); }</c> around the whole multicast delegate only isolates
-    /// the device from the subscriber list as a whole — .NET invokes a multicast delegate's
-    /// invocation list in order and stops at the first exception, so a throwing subscriber
-    /// silently starves every subscriber added after it for the life of the connection (issue #560).
-    /// Walking <see cref="Delegate.GetInvocationList"/> and wrapping each entry isolates subscribers
-    /// from each other too — strictly more robust, since it can only run more handlers, never fewer.
-    /// </para>
-    /// <para>
-    /// This is on the per-frame path, and <see cref="Delegate.GetInvocationList"/> allocates an
-    /// array per call regardless of subscriber count — at 100 Hz with several channels that is a
-    /// real allocation rate. Measured against the by-far-common case of a single subscriber (see
-    /// <c>DeviceStateChangedIsolationTests</c>-style allocation tests elsewhere in this repo, e.g.
-    /// <c>AcquisitionStatisticsTests</c>), it costs one small array per classified frame. That is
-    /// accepted here in exchange for correctness: a cached invocation list refreshed on subscribe/
-    /// unsubscribe would avoid it, but adds real complexity for a cost that has not shown up as a
-    /// problem in practice. Revisit if profiling ever says otherwise.
-    /// </para>
+    /// escaping a classified-event subscriber must not skip that remaining work for the frame, nor
+    /// starve the subscribers added after it (issue #560). On the per-frame path, so the arguments
+    /// are the only allocation, and only while the event has a subscriber.
     /// </remarks>
     /// <param name="handler">The event delegate to invoke, or <c>null</c> if unsubscribed.</param>
     /// <param name="message">The message to pass to subscribers.</param>
-    /// <param name="eventName">The event name, for the trace log if a subscriber throws.</param>
+    /// <param name="eventName">The event name, for the log if a subscriber throws.</param>
     private void RaiseClassifiedEvent(EventHandler<MessageReceivedEventArgs>? handler, DaqifiOutMessage message, string eventName)
     {
         if (handler == null)
@@ -5709,30 +5738,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             return;
         }
 
-        var args = new MessageReceivedEventArgs(message);
-        foreach (var subscriber in handler.GetInvocationList())
-        {
-            InvokeClassifiedSubscriber((EventHandler<MessageReceivedEventArgs>)subscriber, args, eventName);
-        }
-    }
-
-    /// <summary>
-    /// Invokes a single classified-event subscriber, containing any exception it throws so it
-    /// cannot stop sibling subscribers (or the device) from seeing the frame.
-    /// </summary>
-    /// <param name="subscriber">The single subscriber delegate to invoke.</param>
-    /// <param name="args">The event arguments to pass to the subscriber.</param>
-    /// <param name="eventName">The event name, for the trace log if the subscriber throws.</param>
-    private void InvokeClassifiedSubscriber(EventHandler<MessageReceivedEventArgs> subscriber, MessageReceivedEventArgs args, string eventName)
-    {
-        try
-        {
-            subscriber(this, args);
-        }
-        catch (Exception ex)
-        {
-            SafeLog(() => _logger.LogWarning(ex, "[{EventName}] classified-event subscriber threw", eventName));
-        }
+        EventRaiser.Raise(handler, this, new MessageReceivedEventArgs(message), eventName, LogSubscriberError);
     }
 
     /// <summary>
@@ -5779,9 +5785,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </summary>
     /// <param name="message">The protobuf status message containing channel configuration.</param>
     /// <remarks>
-    /// This method creates channel instances based on the channel counts and calibration
-    /// parameters in the status message. Existing channels are cleared before repopulating
-    /// to handle device reconnection scenarios.
+    /// This method populates the channels from the channel counts and calibration parameters in
+    /// the status message. A channel the device still reports keeps its instance, updated in
+    /// place, so references a caller holds and the configuration on them survive a repeated status
+    /// or a reconnect; one it no longer reports is dropped. Analog outputs, which a status never
+    /// describes, are left alone.
     ///
     /// For analog channels, calibration parameters (CalM, CalB, InternalScaleM, PortRange)
     /// are extracted from the message. If there's a mismatch between the declared channel
@@ -5790,7 +5798,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// (field 22, <c>analog_in_port_enabled</c>) when the message carries one, so it reflects
     /// the device's own view rather than only what Core previously commanded.
     ///
-    /// For digital channels, only the channel count is used to create instances.
+    /// For digital channels, the PWM capability comes from the channel number, and
+    /// <c>Direction</c> from the device-reported direction mask (field 37,
+    /// <c>digital_port_dir</c>) when the message carries one.
     /// </remarks>
     public virtual void PopulateChannelsFromStatus(DaqifiOutMessage message)
     {
@@ -5876,11 +5886,22 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // Raise the ChannelsPopulated event with a snapshot to prevent mutations affecting
         // handlers — and outside the lock so a handler that calls back into a channel method
         // (which takes the same lock) cannot deadlock.
-        ChannelsPopulated?.Invoke(this, new ChannelsPopulatedEventArgs(
-            Array.AsReadOnly(channelsSnapshot),
-            analogCount,
-            digitalCount));
+        //
+        // The initialization waiting for these channels is told last, so whatever the handlers do
+        // with them is done by the time InitializeAsync returns. Read first, because a handler may
+        // start another initialization, whose wait this status does not answer.
+        var wait = _channelPopulationWait;
+        RaiseChannelsPopulated(channelsSnapshot, analogCount, digitalCount);
+        wait?.OnPopulated(analogCount, digitalCount);
     }
+
+    private void RaiseChannelsPopulated(IChannel[] channels, int analogCount, int digitalCount) =>
+        EventRaiser.Raise(
+            ChannelsPopulated,
+            this,
+            new ChannelsPopulatedEventArgs(Array.AsReadOnly(channels), analogCount, digitalCount),
+            nameof(ChannelsPopulated),
+            ReportDispatchError);
 
     /// <summary>
     /// Appends the analog-output channels already modelled on this device to a freshly-built
@@ -6023,8 +6044,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         {
             // Outside the lock: a handler calling back into a channel method takes the same
             // lock. Mirrors PopulateChannelsFromStatus.
-            ChannelsPopulated?.Invoke(this, new ChannelsPopulatedEventArgs(
-                Array.AsReadOnly(channelsSnapshot), analogCount, digitalCount));
+            RaiseChannelsPopulated(channelsSnapshot, analogCount, digitalCount);
         }
 
         return outputCount;
@@ -6092,7 +6112,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         RaiseClassifiedEvent(StreamMessageReceived, message, nameof(StreamMessageReceived));
 
         // Raise event for external consumers
-        OnMessageReceived(message);
+        DispatchMessageReceived(message);
     }
 
     /// <summary>
