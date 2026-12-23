@@ -69,5 +69,12 @@ public interface IChannel
     /// <summary>
     /// Event raised when a new sample is received on this channel.
     /// </summary>
+    /// <remarks>
+    /// A handler that throws on a streamed sample affects nobody else: the other handlers of this
+    /// channel, the other channels, and everything else that reads the stream still get every sample
+    /// of that frame, the one it threw on included. The frame is then counted once in
+    /// <c>DaqifiStreamingDevice.DecodeFailureCount</c> and the first exception is reported through
+    /// <c>ErrorOccurred</c> with the source <c>StreamDecode</c>, throttled as described there.
+    /// </remarks>
     event EventHandler<SampleReceivedEventArgs>? SampleReceived;
 }

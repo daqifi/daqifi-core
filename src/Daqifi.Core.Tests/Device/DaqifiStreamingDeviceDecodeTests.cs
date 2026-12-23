@@ -4,6 +4,7 @@ using Daqifi.Core.Device;
 using Daqifi.Core.Device.Internal;
 using Daqifi.Core.Tests.TestSupport;
 using Google.Protobuf;
+using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -1351,6 +1352,183 @@ public class DaqifiStreamingDeviceDecodeTests
         Assert.Empty(afterStop);
     }
 
+    [Fact]
+    public async Task SampleReceived_ThrowingHandler_CostsNoOtherSubscriberAnySample()
+    {
+        using var device = CreateStreamingDevice(analogCount: 3, digitalCount: 1);
+        AnalogChannel(device, 0).SampleReceived += (_, _) => throw new InvalidOperationException("ui");
+        using var statistics = new AcquisitionStatistics(device);
+        var samples = new List<string>();
+        foreach (var channel in device.Channels)
+        {
+            channel.SetEnabled(true);
+            channel.SampleReceived += (_, e) => samples.Add($"{e.Channel.Name}@{e.Sample.DeviceTimestamp}");
+        }
+
+        var frames = new List<int>();
+        device.StreamFrameDecoded += (_, e) => frames.Add(e.Samples.Count);
+        var live = new List<string>();
+        var reading = ReadEightLiveSamplesAsync(); // subscribed once it waits for the first one
+        device.StartStreaming();
+        var names = device.Channels.Select(c => c.Name).ToList();
+
+        foreach (var timestamp in new uint[] { 1000, 2000 })
+        {
+            var frame = FullFrame(timestamp, 1.0f, 2.0f, 3.0f);
+            frame.DigitalData = ByteString.CopyFrom(1);
+            device.InvokeStreamMessage(frame);
+        }
+
+        var expected = new[] { 1000, 2000 }.SelectMany(t => names.Select(name => $"{name}@{t}")).ToList();
+        Assert.Equal(expected, samples);
+        Assert.Equal([4, 4], frames);
+        Assert.All(statistics.Snapshot().Channels, channel => Assert.Equal(2, channel.SampleCount));
+        await reading.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(expected, live);
+
+        async Task ReadEightLiveSamplesAsync()
+        {
+            await foreach (var (channel, sample) in device.StreamSamplesAsync())
+            {
+                live.Add($"{channel.Name}@{sample.DeviceTimestamp}");
+                if (live.Count == 8)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void SampleReceived_SeveralThrowingHandlers_AreCountedAndReportedOncePerFrame()
+    {
+        using var device = CreateStreamingDevice(analogCount: 2);
+        var errors = new List<DeviceErrorEventArgs>();
+        device.ErrorOccurred += (_, e) => errors.Add(e);
+        var thrown = 0;
+        foreach (var channel in device.Channels)
+        {
+            channel.SetEnabled(true);
+            channel.SampleReceived += (_, _) => throw new InvalidOperationException($"{++thrown}");
+            channel.SampleReceived += (_, _) => throw new InvalidOperationException($"{++thrown}");
+        }
+
+        device.StartStreaming();
+        device.InvokeStreamMessage(FullFrame(1000, 1.0f, 2.0f));
+
+        Assert.Equal(4, thrown);
+        Assert.Equal(1, device.DecodeFailureCount);
+        var error = Assert.Single(errors);
+        Assert.Equal(DeviceErrorSource.StreamDecode, error.Source);
+        Assert.Equal("1", error.Error.Message);
+    }
+
+    [Fact]
+    public void SampleReceived_HandlerThatStopsTheStreamAndThrows_EndsTheFrameAndIsStillReported()
+    {
+        using var device = CreateStreamingDevice(analogCount: 2);
+        var later = 0;
+        var frames = 0;
+        foreach (var channel in device.Channels)
+        {
+            channel.SetEnabled(true);
+        }
+
+        AnalogChannel(device, 0).SampleReceived += (_, _) =>
+        {
+            device.StopStreaming();
+            throw new InvalidOperationException("ui");
+        };
+        AnalogChannel(device, 1).SampleReceived += (_, _) => later++;
+        device.StreamFrameDecoded += (_, _) => frames++;
+        var errors = 0;
+        device.ErrorOccurred += (_, _) => errors++;
+        device.StartStreaming();
+
+        device.InvokeStreamMessage(FullFrame(1000, 1.0f, 2.0f));
+
+        Assert.Equal(0, later);
+        Assert.Equal(0, frames);
+        Assert.Equal(1, device.DecodeFailureCount);
+        Assert.Equal(1, errors);
+    }
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    [InlineData(false, 1)]
+    public void SampleReceived_HandlerThatThrowsBeforeARestart_LeavesTheNewSessionAlone(bool throws, int restartOnChannel)
+    {
+        using var device = CreateStreamingDevice(analogCount: 2);
+        foreach (var channel in device.Channels)
+        {
+            channel.SetEnabled(true);
+        }
+
+        AnalogChannel(device, 0).SampleReceived += (_, _) =>
+        {
+            if (throws)
+            {
+                throw new InvalidOperationException("old session");
+            }
+        };
+        var errors = new List<DeviceErrorEventArgs>();
+        var restarted = false;
+        AnalogChannel(device, restartOnChannel).SampleReceived += (_, _) =>
+        {
+            if (restarted)
+            {
+                return;
+            }
+
+            restarted = true;
+            throws = false;
+            device.StopStreaming();
+            device.StartStreaming();
+            device.ErrorOccurred += (_, e) => errors.Add(e);
+        };
+        device.StartStreaming();
+
+        device.InvokeStreamMessage(FullFrame(1000, 1.0f, 2.0f));
+
+        Assert.True(restarted);
+        Assert.Empty(errors);
+        Assert.Equal(0, device.DecodeFailureCount);
+
+        // One second of 50 MHz ticks on, so the leftover guard does not take it for the old session's.
+        device.InvokeStreamMessage(FullFrame(50_001_000, 3.0f, 4.0f));
+        Assert.Empty(errors);
+        Assert.Equal(0, device.DecodeFailureCount);
+
+        // The old failure has not used up the new session's first report either.
+        throws = true;
+        device.InvokeStreamMessage(FullFrame(100_001_000, 5.0f, 6.0f));
+        Assert.Equal(0, Assert.Single(errors).SuppressedCount);
+        Assert.Equal(1, device.DecodeFailureCount);
+    }
+
+    [Fact]
+    public void SampleReceived_ThrowReportedWhileAnotherSubscriberArrives_GoesOnlyToThoseThatWereThere()
+    {
+        // The report is logged first. A new session can begin meanwhile, on another thread say, and
+        // its subscriber must not get the old session's error.
+        var log = new CallbackLogger();
+        using var device = CreateStreamingDevice(analogCount: 1, logger: log);
+        AnalogChannel(device, 0).SetEnabled(true);
+        AnalogChannel(device, 0).SampleReceived += (_, _) => throw new InvalidOperationException("old session");
+        var before = 0;
+        var after = 0;
+        device.ErrorOccurred += (_, _) => before++;
+        device.StartStreaming();
+        log.OnWarning = () => device.ErrorOccurred += (_, _) => after++;
+
+        device.InvokeStreamMessage(FullFrame(1000, 1.0f));
+
+        Assert.Equal(1, before);
+        Assert.Equal(0, after);
+    }
+
     private static DaqifiOutMessage FullFrame(uint timestamp, params float[] values)
     {
         var frame = new DaqifiOutMessage { MsgTimeStamp = timestamp };
@@ -1369,9 +1547,10 @@ public class DaqifiStreamingDeviceDecodeTests
         int analogCount,
         int digitalCount = 0,
         float? portRange = null,
-        uint resolution = 65535)
+        uint resolution = 65535,
+        ILogger? logger = null)
     {
-        var device = new DecodableStreamingDevice("TestDevice");
+        var device = new DecodableStreamingDevice("TestDevice", logger);
         device.Connect();
 
         var status = new DaqifiOutMessage
@@ -1412,6 +1591,25 @@ public class DaqifiStreamingDeviceDecodeTests
         public override string ToString() => throw new InvalidOperationException("cannot render");
     }
 
+    /// <summary>Runs a callback for every warning that is logged.</summary>
+    private sealed class CallbackLogger : ILogger
+    {
+        public Action? OnWarning { get; set; }
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning)
+            {
+                OnWarning?.Invoke();
+            }
+        }
+    }
+
     /// <summary>
     /// A <see cref="DaqifiStreamingDevice"/> that captures sent SCPI commands (so streaming
     /// setup does not require a real transport) and exposes the protected stream handler so a
@@ -1419,7 +1617,7 @@ public class DaqifiStreamingDeviceDecodeTests
     /// </summary>
     private sealed class DecodableStreamingDevice : DaqifiStreamingDevice
     {
-        public DecodableStreamingDevice(string name) : base(name)
+        public DecodableStreamingDevice(string name, ILogger? logger = null) : base(name, logger)
         {
         }
 
