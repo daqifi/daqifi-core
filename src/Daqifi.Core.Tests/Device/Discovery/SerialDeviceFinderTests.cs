@@ -601,29 +601,29 @@ public class SerialDeviceFinderTests
 
                     return hungForever.Task;
                 },
-                hardTimeoutMs: 100);
+                hardTimeoutMs: 60_000);
 
-            await finder.DiscoverAsync();
-            await probeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5)); // first attempt definitely ran
+            // Each sweep is cancelled once its probe runs, which leaves the claim behind as the
+            // hard timeout does. A short timeout cannot stand in for that: on a busy runner it
+            // ends the sweep before the pool has started the probe, and a probe that was given up
+            // before it started is never called.
+            using var endFirstSweep = new CancellationTokenSource();
+            var firstSweep = finder.DiscoverAsync(cancellationToken: endFirstSweep.Token);
+            await probeStarted.Task.WaitAsync(SweepGuard);
+            endFirstSweep.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => firstSweep.WaitAsync(SweepGuard));
             await Task.Delay(300); // let the TTL window lapse
 
-            await finder.DiscoverAsync();
-
-            // The re-probe is dispatched with Task.Run and then races
-            // Task.Delay(PortProbeHardTimeoutMs) — the same hazard documented on
-            // CreateFinderWithProbes, and here the ceiling is only 100ms. So this sweep can
-            // return with the TTL retry correctly won and the probe task queued, but the pool
-            // not yet having run the delegate that increments the counter. Reading the counter
-            // the instant the sweep returned therefore failed on CI (run 32307072541: net9.0
-            // red, net10.0 green on the very same commit). Wait for the re-probe to actually
-            // start, bounded, so it is a real quarantine regression that fails this — not a
-            // thread-pool scheduling gap.
-            var reProbed = (await Task.WhenAny(
-                reProbeStarted.Task,
-                Task.Delay(TimeSpan.FromSeconds(5)))) == reProbeStarted.Task;
+            // A sweep that still finds the port quarantined ends by itself, without a probe.
+            using var endSecondSweep = new CancellationTokenSource();
+            var secondSweep = finder.DiscoverAsync(cancellationToken: endSecondSweep.Token);
+            var reProbed = await Task.WhenAny(reProbeStarted.Task, secondSweep).WaitAsync(SweepGuard) == reProbeStarted.Task;
 
             Assert.True(reProbed && Volatile.Read(ref hungProbeCalls) >= 2,
                 "TTL elapsed but the quarantined port was never re-probed — recovery requires app restart.");
+
+            endSecondSweep.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => secondSweep.WaitAsync(SweepGuard));
         }
         finally
         {
@@ -727,14 +727,20 @@ public class SerialDeviceFinderTests
     {
         SerialDeviceFinder.ResetPortQuarantineForTests();
         var drainProbe = new DrainProbe();
+        var guard = System.Diagnostics.Stopwatch.StartNew();
 
         using (var first = CreateFinderWithProbes(new[] { port }, drainProbe.Probe, hardTimeoutMs: 150))
         {
-            Assert.Empty(await first.DiscoverAsync().WaitAsync(SweepGuard));
+            // The claim is only interesting if the probe really started and is stuck. A pass that
+            // timed out before the pool had started its probe never calls it, so it takes another.
+            do
+            {
+                Assert.True(guard.Elapsed < SweepGuard, "No pass started its probe before it timed out.");
+                Assert.Empty(await first.DiscoverAsync().WaitAsync(SweepGuard));
+            }
+            while (!drainProbe.FirstProbeStarted.IsCompleted);
         }
 
-        // The claim is only interesting if the probe really started and is stuck.
-        await drainProbe.FirstProbeStarted.WaitAsync(TimeSpan.FromSeconds(10));
         return drainProbe;
     }
 
@@ -771,13 +777,14 @@ public class SerialDeviceFinderTests
         var drainProbe = new DrainProbe();
 
         using (var first = CreateFinderWithProbes(new[] { port }, drainProbe.Probe, hardTimeoutMs: 60_000))
-        using (var cts = new CancellationTokenSource(150))
+        using (var cts = new CancellationTokenSource())
         {
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => first.DiscoverAsync(cancellationToken: cts.Token).WaitAsync(SweepGuard));
+            // Only once the probe runs: one that was cancelled before it started leaves no claim.
+            var pass = first.DiscoverAsync(cancellationToken: cts.Token);
+            await drainProbe.FirstProbeStarted.WaitAsync(SweepGuard);
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pass.WaitAsync(SweepGuard));
         }
-
-        await drainProbe.FirstProbeStarted.WaitAsync(TimeSpan.FromSeconds(10));
 
         using var second = CreateFinderWithProbes(
             new[] { port }, drainProbe.Probe, hardTimeoutMs: 5000, drainWaitMs: 2000);
