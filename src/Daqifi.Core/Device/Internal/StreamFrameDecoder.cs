@@ -462,12 +462,13 @@ internal sealed class StreamFrameDecoder
             // #1186: a damaged packed list can contain the start of the next packet. Once
             // one count is impossible, even the apparently valid entries have no reliable
             // channel positions. Check before publishing *any* of it, including the raw event.
-            if (HasImpossibleAdcCount(message))
+            // The same goes for a mask that does not fit the values it describes (#1255).
+            if (HasImpossibleAdcCount(message) || HasUnusableAnalogMask(message))
             {
                 RaiseStreamFrameDiscarded(
                     StreamFrameDiscardReason.InvalidAnalogData,
                     message,
-                    message.AnalogInData.Count,
+                    CountAnalogValues(message),
                     GetActiveAnalogChannels().Length);
 
                 // Keep an independent digital port snapshot. Never edit the caller's protobuf
@@ -481,6 +482,7 @@ internal sealed class StreamFrameDecoder
                 message.AnalogInData.Clear();
                 message.AnalogInDataFloat.Clear();
                 message.AnalogInDataTs.Clear();
+                message.AnalogInDataMask = 0;
             }
 
             // Preserve the raw-frame MessageReceived event so existing consumers that hand-demux
@@ -562,6 +564,20 @@ internal sealed class StreamFrameDecoder
     }
 
     /// <summary>
+    /// Whether a frame says which channels its analog values belong to, but not in a way that fits
+    /// them. Its values are known to be incomplete, so taking them by position would put some on
+    /// the wrong channel.
+    /// </summary>
+    private bool HasUnusableAnalogMask(DaqifiOutMessage message)
+    {
+        var mask = message.AnalogInDataMask;
+        var valueCount = CountAnalogValues(message);
+        return mask != 0
+            && valueCount != 0
+            && !AnalogDataMask.Fits(mask, valueCount, GetActiveAnalogChannels().Length);
+    }
+
+    /// <summary>
     /// Decides whether a leading frame's analog payload is the firmware's malformed warmup frame
     /// (issue #351): fewer analog values than there are enabled analog channels. Disarms the
     /// guard on the first analog-bearing frame that is not short, or once
@@ -574,6 +590,11 @@ internal sealed class StreamFrameDecoder
     /// <see cref="StreamFrameDiscardReason.PartialAnalogFrame"/> and issue #544). Narrowing this
     /// to <c>analogValueCount == 1</c> would pass a 7-value leading frame straight through on a
     /// wide capture, reintroducing issue #351 at a width plausible enough to go unnoticed.
+    /// <para>
+    /// A frame whose <c>analog_in_data_mask</c> says which channels it holds is withheld here too.
+    /// Its values could be assigned, but a consumer that takes its layout from the first frame it
+    /// sees (issue #425) would still lose the missing channel for the whole capture.
+    /// </para>
     /// </remarks>
     /// <param name="message">The frame about to be delivered.</param>
     /// <param name="isFirstFrame">Whether this is the first frame admitted by the session gate.</param>
@@ -832,7 +853,8 @@ internal sealed class StreamFrameDecoder
     }
 
     /// <summary>
-    /// Maps a frame's analog values to the enabled analog channels, in ascending channel order.
+    /// Maps a frame's analog values to the enabled analog channels, in ascending channel order,
+    /// leaving out the ones a short frame's <c>analog_in_data_mask</c> says are missing.
     /// A frame carrying raw ADC counts is scaled per channel via
     /// <see cref="IAnalogChannel.GetScaledValue"/> — this is what every supported firmware
     /// sends, on every transport. A frame carrying pre-scaled floats is used as-is; the
@@ -863,6 +885,8 @@ internal sealed class StreamFrameDecoder
     {
         var dataCount = hasFloat ? message.AnalogInDataFloat.Count : message.AnalogInData.Count;
         var count = Math.Min(dataCount, activeAnalog.Length);
+        var mask = message.AnalogInDataMask;
+        var isMasked = mask != 0;
 
         for (var i = 0; i < count; i++)
         {
@@ -872,7 +896,14 @@ internal sealed class StreamFrameDecoder
                 return;
             }
 
-            var channel = activeAnalog[i];
+            var position = isMasked ? AnalogDataMask.TakeNextPosition(ref mask) : i;
+            if (position >= activeAnalog.Length)
+            {
+                // The channels changed after the mask was checked against them.
+                return;
+            }
+
+            var channel = activeAnalog[position];
             double scaled;
             int? raw;
 

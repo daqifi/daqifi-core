@@ -181,9 +181,11 @@ public sealed class SdCardLogChannelIdentityTests
     }
 
     [Fact]
-    public async Task Bin_LongChannelList_EntryReportsOneChannelPerValue()
+    public async Task Bin_LongChannelList_DoesNotGuessWhichChannelTheValueIs()
     {
-        using var stream = BinLog([[400]]);
+        // Two channels named, one value held, and nothing that says which channel it is: reading
+        // it as AI5 because AI5 comes first is how readings got onto the wrong channel (#1255).
+        using var stream = BinLog([[400]], withDigital: true);
 
         var session = await new SdCardFileParser().ParseAsync(stream, "log.bin", new SdCardParseOptions
         {
@@ -192,8 +194,9 @@ public sealed class SdCardLogChannelIdentityTests
         });
         var entry = Assert.Single(await ReadAllAsync(session));
 
-        Assert.Equal([5], entry.AnalogChannelNumbers);
-        Assert.Equal(VoltsFor(5, 400), entry.AnalogValues[0], 9);
+        Assert.Empty(entry.AnalogValues);
+        Assert.Equal([], entry.AnalogChannelNumbers);
+        Assert.True(entry.HasDigitalData);
     }
 
     [Fact]

@@ -130,7 +130,7 @@ public sealed record SdCardParseOptions
     /// <remarks>
     /// <para>
     /// An entry holds one value per <em>enabled</em> channel, in ascending channel order, and a
-    /// <c>.bin</c> log does not say which channels those were
+    /// <c>.bin</c> log from firmware before 3.10.0 does not say which channels those were
     /// (daqifi/daqifi-nyquist-firmware#1377). Without this list the parser can only assume the
     /// values are AI0, AI1, AI2…, so a log of AI5 alone was scaled with channel 0's calibration,
     /// port range and internal scale (issue #1088). The caller that started the log knows the
@@ -144,7 +144,9 @@ public sealed record SdCardParseOptions
     /// </para>
     /// <para>
     /// A value past the end of the list falls back to its position, as it does when the list is
-    /// not set.
+    /// not set. A <c>.bin</c> message with fewer values than the list has channels keeps them only
+    /// when it says which channels they are; otherwise it is counted in
+    /// <see cref="SdCardParseProgress.RowsSkipped"/>.
     /// </para>
     /// </remarks>
     public IReadOnlyList<int>? AnalogChannelNumbers { get; init; }
