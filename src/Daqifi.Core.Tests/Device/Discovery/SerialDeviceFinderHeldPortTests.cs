@@ -143,7 +143,7 @@ public class SerialDeviceFinderHeldPortTests
         var thrown = await Record.ExceptionAsync(() => finder.DiscoverAsync(cancellationToken: cts.Token));
 
         Assert.True(thrown is null or OperationCanceledException, $"unexpected {thrown}");
-        Assert.True(lookupReturned.Wait(TimeSpan.FromSeconds(5)), "the holder lookup never ran");
+        Assert.True(lookupReturned.Wait(TimeSpan.FromSeconds(15)), "the holder lookup never ran");
         // The probe would run on the lookup's thread right after it returns, possibly after
         // DiscoverAsync has already surfaced the cancellation; give it ample time to show up.
         Assert.False(SpinWait.SpinUntil(() => !probed.IsEmpty, TimeSpan.FromMilliseconds(500)), "the port was probed");
@@ -180,7 +180,7 @@ public class SerialDeviceFinderHeldPortTests
             gate.Set();
         }
 
-        Assert.True(lookupReturned.Wait(TimeSpan.FromSeconds(5)), "the holder lookup never returned");
+        Assert.True(lookupReturned.Wait(TimeSpan.FromSeconds(15)), "the holder lookup never returned");
         Assert.False(SpinWait.SpinUntil(() => !probed.IsEmpty, TimeSpan.FromMilliseconds(500)), "the port was probed");
     }
 

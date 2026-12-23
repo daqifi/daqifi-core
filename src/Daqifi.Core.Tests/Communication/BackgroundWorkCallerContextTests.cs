@@ -33,7 +33,7 @@ public class BackgroundWorkCallerContextTests
 
         StartInsideAnOperation(consumer.Start);
 
-        Assert.True(received.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(received.Wait(TimeSpan.FromSeconds(15)));
         Assert.False(seenOnReader);
         consumer.Stop();
     }
@@ -54,7 +54,7 @@ public class BackgroundWorkCallerContextTests
         StartInsideAnOperation(producer.Start);
         producer.Send(new ScpiMessage("*IDN?"));
 
-        Assert.True(failed.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(failed.Wait(TimeSpan.FromSeconds(15)));
         Assert.False(seenOnWriter);
         producer.Stop();
     }
@@ -77,7 +77,7 @@ public class BackgroundWorkCallerContextTests
             "gone",
             TimeSpan.FromMilliseconds(10)));
 
-        Assert.True(polled.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(polled.Wait(TimeSpan.FromSeconds(15)));
         Assert.False(seenOnTimer);
     }
 

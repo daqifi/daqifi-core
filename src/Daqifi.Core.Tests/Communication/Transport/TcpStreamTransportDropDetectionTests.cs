@@ -92,7 +92,7 @@ public class TcpStreamTransportDropDetectionTests
             "old reader did not finish", TimeSpan.FromSeconds(15));
         Assert.True(transport.IsConnected);
         next.GetStream().Write("reply\r\n"u8);
-        Assert.True(delivered.Wait(TimeSpan.FromSeconds(5)), "replacement reader did not receive data");
+        Assert.True(delivered.Wait(TimeSpan.FromSeconds(15)), "replacement reader did not receive data");
     }
 
     [Fact]

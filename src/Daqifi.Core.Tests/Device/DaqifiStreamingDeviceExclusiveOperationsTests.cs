@@ -77,14 +77,14 @@ public class DaqifiStreamingDeviceExclusiveOperationsTests
         };
 
         var confirm = Task.Run(() => Invoke(device, method));
-        await verdictReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await verdictReached.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
         var competitor = Task.Run(() => device.QueryAsync(CompetingBadCommand));
         await Task.Delay(100);
         Assert.False(competitor.IsCompleted, "The competing command ran between the drain and the verdict.");
 
         releaseVerdict.SetResult();
-        await Task.WhenAll(confirm, competitor).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(confirm, competitor).WaitAsync(TimeSpan.FromSeconds(15));
 
         Assert.Equal(new[] { CompetingCallersError }, errorQueue); // the competitor's error was not taken as this command's
     }
@@ -112,7 +112,7 @@ public class DaqifiStreamingDeviceExclusiveOperationsTests
             lockHeld.SetResult();
             await releaseLock.Task.ConfigureAwait(false);
         }));
-        await lockHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await lockHeld.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
         using var cts = new CancellationTokenSource();
         if (preCancelled)
@@ -136,7 +136,7 @@ public class DaqifiStreamingDeviceExclusiveOperationsTests
         finally
         {
             releaseLock.SetResult();
-            await holder.WaitAsync(TimeSpan.FromSeconds(5));
+            await holder.WaitAsync(TimeSpan.FromSeconds(15));
         }
 
         Assert.Empty(device.SentCommands);
@@ -176,14 +176,14 @@ public class DaqifiStreamingDeviceExclusiveOperationsTests
         };
 
         var update = Task.Run(() => device.UpdateNetworkConfigurationAsync(configuration, endRestartWait.Token));
-        await applySent.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await applySent.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
         var competitor = Task.Run(() => device.QueryAsync(CompetingBadCommand));
         await Task.Delay(100);
         Assert.False(competitor.IsCompleted, "The competing query ran inside the module restart window.");
 
         endRestartWait.Cancel();
-        await Task.WhenAll(update, competitor).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(update, competitor).WaitAsync(TimeSpan.FromSeconds(15));
 
         Assert.Equal(ScpiMessageProducer.ApplyNetworkLan.Data, device.SentCommands[^2]); // nothing of the competitor's before the apply
         Assert.Equal(CompetingBadCommand, device.SentCommands[^1]);

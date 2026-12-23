@@ -118,7 +118,7 @@ public class MessageProducerIdleWakeupTests
             producer.Start();
             producer.Send(new ScpiMessage("TEST:FIRST"));
 
-            Assert.True(followUpSent.Wait(TimeSpan.FromSeconds(5)),
+            Assert.True(followUpSent.Wait(TimeSpan.FromSeconds(15)),
                 "The message enqueued during the first write was never written.");
         }
         finally

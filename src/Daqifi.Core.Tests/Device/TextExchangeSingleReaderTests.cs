@@ -247,7 +247,7 @@ public class TextExchangeSingleReaderTests
         };
 
         transport.Wire.PushToHost(StatusReplyBytes(Status("slow")));
-        Assert.True(inSubscriber.Wait(TimeSpan.FromSeconds(5)), "the slow subscriber never ran");
+        Assert.True(inSubscriber.Wait(TimeSpan.FromSeconds(15)), "the slow subscriber never ran");
 
         // Queued behind the busy reader: a reply to a command from before this exchange.
         transport.Wire.PushToHost(Encoding.ASCII.GetBytes("LATE REPLY TO AN EARLIER COMMAND\r\n"));

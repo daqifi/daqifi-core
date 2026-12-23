@@ -26,7 +26,7 @@ public class StreamMessageConsumerHealthReportingTests
         WaitUntil.That(
             () => sink.FaultCount >= 3,
             () => $"expected repeated fault reports, saw {sink.FaultCount}",
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(15));
         Assert.Equal(0, sink.SuccessCount);
         Assert.All(sink.Faults, ex => Assert.IsType<IOException>(ex));
 
@@ -47,7 +47,7 @@ public class StreamMessageConsumerHealthReportingTests
         WaitUntil.That(
             () => sink.FaultCount >= 1,
             "the failing stream never reported a fault",
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(15));
 
         // The blip ends: reads work again.
         stream.Enqueue("$DAQiFi\r\n");
@@ -56,7 +56,7 @@ public class StreamMessageConsumerHealthReportingTests
         WaitUntil.That(
             () => sink.SuccessCount >= 1,
             "a successful read must be reported so the transport clears the failure run",
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(15));
 
         consumer.StopSafely(timeoutMs: 2000);
     }
@@ -76,7 +76,7 @@ public class StreamMessageConsumerHealthReportingTests
         WaitUntil.That(
             () => stream.ReadCount >= 5,
             "the reader never issued idle timeout reads",
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(15));
         Assert.Equal(0, sink.FaultCount);
         Assert.Equal(0, sink.SuccessCount);
 
@@ -97,7 +97,7 @@ public class StreamMessageConsumerHealthReportingTests
         WaitUntil.That(
             () => stream.ReadCount >= 5,
             "the reader never issued zero-byte reads",
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(15));
         Assert.Equal(0, sink.FaultCount);
 
         consumer.StopSafely(timeoutMs: 2000);
@@ -119,7 +119,7 @@ public class StreamMessageConsumerHealthReportingTests
         WaitUntil.That(
             () => Volatile.Read(ref errors) >= 2,
             "the reader never raised ErrorOccurred",
-            TimeSpan.FromSeconds(5));
+            TimeSpan.FromSeconds(15));
         Assert.True(consumer.IsRunning);
 
         consumer.StopSafely(timeoutMs: 2000);

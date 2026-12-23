@@ -128,7 +128,7 @@ public partial class SdCardOperationsTests
         };
 
         var set = Task.Run(() => device.SetSdCardCrcProtectionAsync(true));
-        await popReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await popReached.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
         var competitor = Task.Run(async () =>
         {
@@ -140,7 +140,7 @@ public partial class SdCardOperationsTests
         Assert.False(competitor.IsCompleted, "The competing reader ran inside the CRC change.");
 
         releasePop.SetResult();
-        await Task.WhenAll(set, competitor).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(set, competitor).WaitAsync(TimeSpan.FromSeconds(15));
 
         Assert.Equal(SdCardCrcProtectionResult.Pending, await set);
         Assert.Empty(await competitor);                                          // the set popped its own -200

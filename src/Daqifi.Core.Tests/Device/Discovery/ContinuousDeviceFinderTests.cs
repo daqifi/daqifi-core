@@ -8,7 +8,7 @@ namespace Daqifi.Core.Tests.Device.Discovery;
 
 public class ContinuousDeviceFinderTests
 {
-    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(15);
 
     private static DeviceInfo Wifi(string mac, string sn = "SN", string name = "wifi", IPAddress? ip = null, int port = 9760)
         => new()

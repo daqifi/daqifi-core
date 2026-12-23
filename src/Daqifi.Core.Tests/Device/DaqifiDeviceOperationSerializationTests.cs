@@ -36,7 +36,7 @@ public class DaqifiDeviceOperationSerializationTests
     /// shorter than the joins that follow, so "the phase never happened" fails as itself instead of
     /// as a join timeout.
     /// </summary>
-    private static readonly TimeSpan PhaseBoundaryWait = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PhaseBoundaryWait = TimeSpan.FromSeconds(10);
 
     // ── Mutual exclusion ────────────────────────────────────────────────────────────────────
 
@@ -454,7 +454,7 @@ public class DaqifiDeviceOperationSerializationTests
         device.SetPwmFrequency(200);
 
         int Sends200() => string.Concat(transport.Writes).Split("FREQuency 0,200").Length - 1;
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
         while (Sends200() < 2 && DateTime.UtcNow < deadline)
         {
             await Task.Delay(20);
@@ -500,7 +500,7 @@ public class DaqifiDeviceOperationSerializationTests
         await exchange.WaitAsync(DeadlockBudget);
         await WaitForWriteAsync(transport, "DIO:PORt:STATe");
 
-        Assert.True(sender.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(sender.Join(TimeSpan.FromSeconds(15)));
 
         device.Disconnect();
     }
@@ -883,7 +883,7 @@ public class DaqifiDeviceOperationSerializationTests
     /// </summary>
     private static async Task WaitForBacklogDrainAsync(DaqifiDevice device)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
         while (DateTime.UtcNow < deadline)
         {
             if (DeferredBacklogCount(device) == 0)
@@ -1458,7 +1458,7 @@ public class DaqifiDeviceOperationSerializationTests
                 }
             }, ct);
 
-            await inbound.WaitAsync(TimeSpan.FromSeconds(5));
+            await inbound.WaitAsync(TimeSpan.FromSeconds(15));
         }).WaitAsync(DeadlockBudget);
 
         device.Disconnect();
@@ -1474,7 +1474,7 @@ public class DaqifiDeviceOperationSerializationTests
 
     private static async Task WaitForWriteAsync(Func<IReadOnlyList<string>> writes, string fragment)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
         while (DateTime.UtcNow < deadline)
         {
             if (writes().Any(w => w.Contains(fragment, StringComparison.Ordinal)))

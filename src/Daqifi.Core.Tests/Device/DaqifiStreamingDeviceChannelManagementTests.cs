@@ -365,7 +365,7 @@ public class DaqifiStreamingDeviceChannelManagementTests
             // fails deterministically instead.
             try
             {
-                await resyncTask.WaitAsync(TimeSpan.FromSeconds(5));
+                await resyncTask.WaitAsync(TimeSpan.FromSeconds(15));
             }
             catch (TimeoutException)
             {

@@ -12,7 +12,7 @@ namespace Daqifi.Core.Tests.Communication.Consumers;
 /// </summary>
 public class StreamMessageConsumerEmptyReadTests
 {
-    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(15);
 
     [Theory]
     [InlineData(ReadOutcome.Nothing)]

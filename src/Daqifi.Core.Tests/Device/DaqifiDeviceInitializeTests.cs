@@ -1485,15 +1485,15 @@ public class DaqifiDeviceInitializeTests
         var observing = device.InitializeAsync();
 
         // Wait until the observing call is parked inside its first exchange.
-        await device.FirstExchangeEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await device.FirstExchangeEntered.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
         device.PreserveActiveStream = false;
         var overlapping = device.InitializeAsync();
 
         // Act — let the observing initialization finish, now that the flag has moved under it.
         device.ReleaseFirstExchange();
-        await observing.WaitAsync(TimeSpan.FromSeconds(5));
-        await overlapping.WaitAsync(TimeSpan.FromSeconds(5));
+        await observing.WaitAsync(TimeSpan.FromSeconds(15));
+        await overlapping.WaitAsync(TimeSpan.FromSeconds(15));
 
         // Assert — the one initialization that ran reached its hook with the decision it
         // started with. The overlapping call waited for it rather than running a second

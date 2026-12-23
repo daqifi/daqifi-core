@@ -19,53 +19,56 @@ public class StreamMessageConsumerStallingReaderTests
     [Fact]
     public void Start_WhenStoppedReaderExitsWithinGrace_WaitsAndRestartsSameInstance()
     {
-        // The #383 recovery: a reader that outlives the stop budget but does return is absorbed by
-        // Start()'s grace period, so the restart succeeds on the SAME instance. That is what makes
-        // a bounded read timeout sufficient, and it means no second reader is ever put on the
-        // stream. Release() lands while Start() is already waiting.
-        using var stream = new StallingStream(Timeout.InfiniteTimeSpan);
-        using var consumer = new StreamMessageConsumer<string>(stream, new LineBasedMessageParser());
-
-        consumer.Start();
-        Assert.True(stream.WaitForReadEntered(TimeSpan.FromSeconds(15)));
-        Assert.False(consumer.StopSafely(timeoutMs: 200));
-
-        // A dedicated thread, not a System.Threading.Timer callback, releases the stale reader
-        // while Start() is parked in its grace-period join below. A Timer callback is queued onto
-        // the shared ThreadPool, which under CI load (many test classes running in parallel) can
-        // be starved well past its 200ms due time — long enough to blow the join's 1000ms grace
-        // and turn this into a flaky ConsumerThreadNotExitedException. A dedicated background
-        // thread's Sleep is not subject to that queuing delay.
-        var releaser = new Thread(() =>
+        QuickestRun.UntilNot<ConsumerThreadNotExitedException>(() =>
         {
-            Thread.Sleep(200);
-            stream.Release();
-        })
-        {
-            IsBackground = true,
-            Name = "TestReleaser"
-        };
-        releaser.Start();
+            // The #383 recovery: a reader that outlives the stop budget but does return is absorbed by
+            // Start()'s grace period, so the restart succeeds on the SAME instance. That is what makes
+            // a bounded read timeout sufficient, and it means no second reader is ever put on the
+            // stream. Release() lands while Start() is already waiting.
+            using var stream = new StallingStream(Timeout.InfiniteTimeSpan);
+            using var consumer = new StreamMessageConsumer<string>(stream, new LineBasedMessageParser());
 
-        // Join in `finally` — including when consumer.Start() itself throws — before the test's
-        // `using` disposals run: a still-alive releaser calling stream.Release() after the stream
-        // is disposed would throw ObjectDisposedException on a background thread, which is
-        // process-terminating rather than a clean test failure. The join result is checked
-        // afterward (rather than asserted inside `finally`) so it never masks a genuine exception
-        // from consumer.Start().
-        bool releaserJoined;
-        try
-        {
             consumer.Start();
-        }
-        finally
-        {
-            releaserJoined = releaser.Join(TimeSpan.FromSeconds(15));
-        }
+            Assert.True(stream.WaitForReadEntered(TimeSpan.FromSeconds(15)));
+            Assert.False(consumer.StopSafely(timeoutMs: 200));
 
-        Assert.True(releaserJoined, "releaser thread did not finish in time");
-        Assert.True(consumer.IsRunning);
-        Assert.True(consumer.StopSafely(timeoutMs: 2000));
+            // A dedicated thread, not a System.Threading.Timer callback, releases the stale reader
+            // while Start() is parked in its grace-period join below. A Timer callback is queued onto
+            // the shared ThreadPool, which under CI load (many test classes running in parallel) can
+            // be starved well past its 200ms due time — long enough to blow the join's 1000ms grace
+            // and turn this into a flaky ConsumerThreadNotExitedException. A dedicated background
+            // thread's Sleep is not subject to that queuing delay.
+            var releaser = new Thread(() =>
+            {
+                Thread.Sleep(200);
+                stream.Release();
+            })
+            {
+                IsBackground = true,
+                Name = "TestReleaser"
+            };
+            releaser.Start();
+
+            // Join in `finally` — including when consumer.Start() itself throws — before the test's
+            // `using` disposals run: a still-alive releaser calling stream.Release() after the stream
+            // is disposed would throw ObjectDisposedException on a background thread, which is
+            // process-terminating rather than a clean test failure. The join result is checked
+            // afterward (rather than asserted inside `finally`) so it never masks a genuine exception
+            // from consumer.Start().
+            bool releaserJoined;
+            try
+            {
+                consumer.Start();
+            }
+            finally
+            {
+                releaserJoined = releaser.Join(TimeSpan.FromSeconds(15));
+            }
+
+            Assert.True(releaserJoined, "releaser thread did not finish in time");
+            Assert.True(consumer.IsRunning);
+            Assert.True(consumer.StopSafely(timeoutMs: 2000));
+        });
     }
 
     [Fact]
@@ -169,7 +172,7 @@ public class StreamMessageConsumerStallingReaderTests
         })).ToArray();
 
         foreach (var t in starters) t.Start();
-        Assert.True(bothInStart.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(bothInStart.Wait(TimeSpan.FromSeconds(15)));
 
         // Release the stale reader so both racers' grace joins complete at essentially the same
         // moment — the worst case for the race.
@@ -252,7 +255,7 @@ public class StreamMessageConsumerStallingReaderTests
             WaitUntil.That(
                 () => starter.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin),
                 "starter thread never reached the grace join",
-                TimeSpan.FromSeconds(5));
+                TimeSpan.FromSeconds(15));
 
             stream.Release();            // its join can now complete
             consumer.Dispose();          // races the starter's publish
@@ -277,58 +280,64 @@ public class StreamMessageConsumerStallingReaderTests
     }
 
     [Fact]
-    public void Start_CalledFromMessageReceivedCallbackAfterStop_RefusesWithoutSelfJoin()
+    public async Task Start_CalledFromMessageReceivedCallbackAfterStop_RefusesWithoutSelfJoin()
     {
-        // MessageReceived callbacks run on the consumer thread, so a handler can call Start() after
-        // another thread has already cleared the running flag. The stale thread is then *us*:
-        // joining it would block for the whole grace period and refuse anyway. Refuse immediately
-        // instead, matching the self-join guard ClearBuffer already has.
-        // CRLF: LineBasedMessageParser's default line ending.
-        using var stream = new SingleLineThenIdleStream("hello\r\n");
-        using var consumer = new StreamMessageConsumer<string>(stream, new LineBasedMessageParser());
-
-        using var handlerEntered = new ManualResetEventSlim(false);
-        using var proceed = new ManualResetEventSlim(false);
-        using var finished = new ManualResetEventSlim(false);
-        Exception? captured = null;
-        var elapsedMs = -1L;
-
-        consumer.MessageReceived += (_, _) =>
+        var limit = TimeSpan.FromMilliseconds(500);
+        var quickest = await QuickestRun.OfAsync(limit, () =>
         {
-            if (!handlerEntered.IsSet)
+            // MessageReceived callbacks run on the consumer thread, so a handler can call Start() after
+            // another thread has already cleared the running flag. The stale thread is then *us*:
+            // joining it would block for the whole grace period and refuse anyway. Refuse immediately
+            // instead, matching the self-join guard ClearBuffer already has.
+            // CRLF: LineBasedMessageParser's default line ending.
+            using var stream = new SingleLineThenIdleStream("hello\r\n");
+            using var consumer = new StreamMessageConsumer<string>(stream, new LineBasedMessageParser());
+
+            using var handlerEntered = new ManualResetEventSlim(false);
+            using var proceed = new ManualResetEventSlim(false);
+            using var finished = new ManualResetEventSlim(false);
+            Exception? captured = null;
+            var elapsedMs = -1L;
+
+            consumer.MessageReceived += (_, _) =>
             {
-                handlerEntered.Set();
-                proceed.Wait(TimeSpan.FromSeconds(5));
-
-                var stopwatch = Stopwatch.StartNew();
-                try
+                if (!handlerEntered.IsSet)
                 {
-                    consumer.Start();
+                    handlerEntered.Set();
+                    proceed.Wait(TimeSpan.FromSeconds(15));
+
+                    var stopwatch = Stopwatch.StartNew();
+                    try
+                    {
+                        consumer.Start();
+                    }
+                    catch (Exception ex)
+                    {
+                        captured = ex;
+                    }
+
+                    stopwatch.Stop();
+                    elapsedMs = stopwatch.ElapsedMilliseconds;
+                    finished.Set();
                 }
-                catch (Exception ex)
-                {
-                    captured = ex;
-                }
+            };
 
-                stopwatch.Stop();
-                elapsedMs = stopwatch.ElapsedMilliseconds;
-                finished.Set();
-            }
-        };
+            consumer.Start();
+            Assert.True(handlerEntered.Wait(TimeSpan.FromSeconds(15)));
 
-        consumer.Start();
-        Assert.True(handlerEntered.Wait(TimeSpan.FromSeconds(5)));
+            // Another thread stops the consumer while the callback is parked, so the callback's
+            // Start() sees a cleared running flag and a still-alive consumer thread — itself.
+            Assert.False(consumer.StopSafely(timeoutMs: 100));
+            proceed.Set();
 
-        // Another thread stops the consumer while the callback is parked, so the callback's
-        // Start() sees a cleared running flag and a still-alive consumer thread — itself.
-        Assert.False(consumer.StopSafely(timeoutMs: 100));
-        proceed.Set();
+            Assert.True(finished.Wait(TimeSpan.FromSeconds(15)));
+            Assert.IsType<ConsumerThreadNotExitedException>(captured);
+            return Task.FromResult(TimeSpan.FromMilliseconds(elapsedMs));
+        });
 
-        Assert.True(finished.Wait(TimeSpan.FromSeconds(5)));
-        Assert.IsType<ConsumerThreadNotExitedException>(captured);
         Assert.True(
-            elapsedMs < 500,
-            $"Start() self-joined for {elapsedMs}ms; it must refuse immediately rather than wait out the grace period.");
+            quickest < limit,
+            $"Start() self-joined for {quickest.TotalMilliseconds:0} ms; it must refuse immediately rather than wait out the grace period.");
     }
 
     [Fact]

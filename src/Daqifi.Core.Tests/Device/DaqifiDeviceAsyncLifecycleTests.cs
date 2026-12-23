@@ -644,7 +644,7 @@ public class DaqifiDeviceAsyncLifecycleTests
 
         public async Task<bool> WaitForWrittenTextAsync(string expected)
         {
-            var deadline = DateTime.UtcNow.AddSeconds(5);
+            var deadline = DateTime.UtcNow.AddSeconds(15);
             while (DateTime.UtcNow < deadline)
             {
                 try
@@ -720,7 +720,7 @@ public class DaqifiDeviceAsyncLifecycleTests
 
         private static async Task<bool> WaitAsync(Task task)
         {
-            return ReferenceEquals(task, await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(5))));
+            return ReferenceEquals(task, await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(15))));
         }
     }
 }

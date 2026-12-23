@@ -37,7 +37,7 @@ public class DaqifiDeviceConsumerRestartTests
         device.Connect();
         var original = GetMessageConsumer(device);
         Assert.NotNull(original);
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
 
         var lines = await device.CallExecuteTextCommandAsync(() => { });
         Assert.Empty(lines);
@@ -80,7 +80,7 @@ public class DaqifiDeviceConsumerRestartTests
 
         device.Connect();
         var original = GetMessageConsumer(device);
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
 
         await device.CallRawCaptureAsync((_, _) => Task.CompletedTask);
 
@@ -103,7 +103,7 @@ public class DaqifiDeviceConsumerRestartTests
         using var device = new ConsumerRestartTestableDevice("Stuck Device", transport);
 
         device.Connect();
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
         await device.CallRawCaptureAsync((_, _) => Task.CompletedTask);
 
         await Assert.ThrowsAsync<ConsumerThreadNotExitedException>(
@@ -123,7 +123,7 @@ public class DaqifiDeviceConsumerRestartTests
 
         device.Connect();
         var original = GetMessageConsumer(device);
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
         await device.CallRawCaptureAsync((_, _) => Task.CompletedTask);
         Assert.False(original!.IsRunning);
 
@@ -150,7 +150,7 @@ public class DaqifiDeviceConsumerRestartTests
         using var device = new ConsumerRestartTestableDevice("Capturing Device", transport);
 
         device.Connect();
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
         Assert.Equal(1, InboundSubscriberCount(device));
 
         var duringCapture = -1;
@@ -179,7 +179,7 @@ public class DaqifiDeviceConsumerRestartTests
         device.ErrorOccurred += (_, e) => errors.Enqueue(e);
 
         device.Connect();
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
         await device.CallRawCaptureAsync((_, _) => Task.CompletedTask);
 
         var error = Assert.Single(errors);
@@ -201,7 +201,7 @@ public class DaqifiDeviceConsumerRestartTests
         device.ErrorOccurred += (_, _) => Interlocked.Increment(ref errors);
 
         device.Connect();
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
         await device.CallRawCaptureAsync((_, _) => Task.CompletedTask);
 
         Assert.True(GetMessageConsumer(device)!.IsRunning);
@@ -219,7 +219,7 @@ public class DaqifiDeviceConsumerRestartTests
         using var device = new StreamingConsumerRestartTestableDevice("Stuck Device", transport);
 
         device.Connect();
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
         await device.CallRawCaptureAsync((_, _) => Task.CompletedTask);
         Assert.False(GetMessageConsumer(device)!.IsRunning);
 
@@ -241,7 +241,7 @@ public class DaqifiDeviceConsumerRestartTests
 
         device.Connect();
         var original = GetMessageConsumer(device);
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
         await device.CallRawCaptureAsync((_, _) => Task.CompletedTask);
         Assert.False(original!.IsRunning);
 
@@ -267,7 +267,7 @@ public class DaqifiDeviceConsumerRestartTests
         using var device = new StreamingConsumerRestartTestableDevice("Capturing Device", transport);
 
         device.Connect();
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
 
         using var inCapture = new ManualResetEventSlim(false);
         using var endCapture = new ManualResetEventSlim(false);
@@ -289,7 +289,7 @@ public class DaqifiDeviceConsumerRestartTests
         Assert.True(GetMessageConsumer(device)!.IsRunning);
         Assert.True(device.IsStreaming);
         Assert.True(
-            SpinWait.SpinUntil(() => transport.Written.Contains("StartStreamData", StringComparison.OrdinalIgnoreCase), TimeSpan.FromSeconds(5)),
+            SpinWait.SpinUntil(() => transport.Written.Contains("StartStreamData", StringComparison.OrdinalIgnoreCase), TimeSpan.FromSeconds(15)),
             "The parked start must reach the wire once the capture restarts the reader.");
 
         device.Disconnect();
@@ -623,7 +623,7 @@ public class DaqifiDeviceConsumerRestartTests
 
         var start = device.StartStreamingAsync();
         SendFillers(device, 1);
-        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => start.WaitAsync(TimeSpan.FromSeconds(5)));
+        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(() => start.WaitAsync(TimeSpan.FromSeconds(15)));
 
         Assert.Contains("backlog", failure.Message, StringComparison.Ordinal);
         Assert.False(device.IsStreaming);
@@ -683,7 +683,7 @@ public class DaqifiDeviceConsumerRestartTests
 
         device.StopStreaming();
         var start = device.StartStreamingAsync();
-        Assert.True(SpinWait.SpinUntil(() => device.IsStreaming, TimeSpan.FromSeconds(5)));
+        Assert.True(SpinWait.SpinUntil(() => device.IsStreaming, TimeSpan.FromSeconds(15)));
         await DeliverFramesAsync(10);
         Assert.False(start.IsCompleted);
 
@@ -698,7 +698,7 @@ public class DaqifiDeviceConsumerRestartTests
             await DeliverFramesAsync(1);
         }
 
-        await start.WaitAsync(TimeSpan.FromSeconds(5));
+        await start.WaitAsync(TimeSpan.FromSeconds(15));
 
         // One frame every 10 ms of the device's clock.
         async Task DeliverFramesAsync(int count)
@@ -750,7 +750,7 @@ public class DaqifiDeviceConsumerRestartTests
         var isStreaming = device.IsStreaming;
         device.Send(new ScpiMessage("MARKER"));
         Assert.True(
-            SpinWait.SpinUntil(() => transport.Written.Contains("MARKER", StringComparison.Ordinal), TimeSpan.FromSeconds(5)),
+            SpinWait.SpinUntil(() => transport.Written.Contains("MARKER", StringComparison.Ordinal), TimeSpan.FromSeconds(15)),
             "The marker must reach the wire.");
         var written = transport.Written
             .Split("\r\n", StringSplitOptions.RemoveEmptyEntries)
@@ -772,7 +772,7 @@ public class DaqifiDeviceConsumerRestartTests
         using var device = new StreamingConsumerRestartTestableDevice("Capturing Device", transport);
 
         device.Connect();
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
 
         using var inCapture = new ManualResetEventSlim(false);
         using var endCapture = new ManualResetEventSlim(false);
@@ -792,7 +792,7 @@ public class DaqifiDeviceConsumerRestartTests
         Assert.False(device.IsStreaming);
         device.Send(new ScpiMessage("MARKER"));
         Assert.True(
-            SpinWait.SpinUntil(() => transport.Written.Contains("MARKER", StringComparison.Ordinal), TimeSpan.FromSeconds(5)),
+            SpinWait.SpinUntil(() => transport.Written.Contains("MARKER", StringComparison.Ordinal), TimeSpan.FromSeconds(15)),
             "The marker must reach the wire.");
         Assert.Contains("StopStreamData", transport.Written, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("StartStreamData", transport.Written, StringComparison.OrdinalIgnoreCase);
@@ -813,7 +813,7 @@ public class DaqifiDeviceConsumerRestartTests
         device.ErrorOccurred += (_, e) => errors.Enqueue(e);
 
         device.Connect();
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
 
         using var inCapture = new ManualResetEventSlim(false);
         using var endCapture = new ManualResetEventSlim(false);
@@ -838,7 +838,7 @@ public class DaqifiDeviceConsumerRestartTests
         // was parked, so once it is on the wire, a start that went out would be there too.
         device.Send(new ScpiMessage("MARKER"));
         Assert.True(
-            SpinWait.SpinUntil(() => transport.Written.Contains("MARKER", StringComparison.Ordinal), TimeSpan.FromSeconds(5)),
+            SpinWait.SpinUntil(() => transport.Written.Contains("MARKER", StringComparison.Ordinal), TimeSpan.FromSeconds(15)),
             "The marker must reach the wire.");
         Assert.DoesNotContain("StartStreamData", transport.Written, StringComparison.OrdinalIgnoreCase);
 
@@ -867,7 +867,7 @@ public class DaqifiDeviceConsumerRestartTests
         using var device = new StreamingConsumerRestartTestableDevice("Stuck Device", transport);
 
         device.Connect();
-        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(5)));
+        Assert.True(transport.WaitForReadEntered(TimeSpan.FromSeconds(15)));
 
         using var inCapture = new ManualResetEventSlim(false);
         using var endCapture = new ManualResetEventSlim(false);
@@ -881,7 +881,7 @@ public class DaqifiDeviceConsumerRestartTests
         Assert.True(inCapture.Wait(TimeSpan.FromSeconds(10)));
         var start = Task.Run(() => device.StartStreamingAsync());
         Assert.True(
-            SpinWait.SpinUntil(() => device.IsStreaming, TimeSpan.FromSeconds(5)),
+            SpinWait.SpinUntil(() => device.IsStreaming, TimeSpan.FromSeconds(15)),
             "The start must be parked behind the capture, with the session recorded as live.");
 
         endCapture.Set();

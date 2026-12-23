@@ -103,7 +103,7 @@ public class MessageProducerTests
 
         producer.Start();
         producer.Send(new ScpiMessage("FIRST"));
-        Assert.True(stream.WaitForWriteStarted(TimeSpan.FromSeconds(5)), "The first write never started.");
+        Assert.True(stream.WaitForWriteStarted(TimeSpan.FromSeconds(15)), "The first write never started.");
         producer.Send(new ScpiMessage("SECOND"));
         Assert.Equal(1, producer.QueuedMessageCount);
         Assert.False(producer.IsIdle);
@@ -138,7 +138,7 @@ public class MessageProducerTests
 
         producer.Start();
         producer.Send(new ScpiMessage("TEST:COMMAND"));
-        Assert.True(stream.WaitForWriteStarted(TimeSpan.FromSeconds(5)), "The write never started.");
+        Assert.True(stream.WaitForWriteStarted(TimeSpan.FromSeconds(15)), "The write never started.");
 
         var stopped = producer.StopSafely(50);
 
@@ -398,7 +398,7 @@ public class MessageProducerTests
         producer.Start();
         producer.Send(new ScpiMessage("TEST:COMMAND"));
 
-        Assert.True(stream.WaitForWriteStarted(TimeSpan.FromSeconds(5)), "The producer never started the write.");
+        Assert.True(stream.WaitForWriteStarted(TimeSpan.FromSeconds(15)), "The producer never started the write.");
 
         // Still inside the blocking write, so this write has begun and has not finished.
         Assert.Equal(1L, producer.StartedWriteCount);

@@ -315,7 +315,7 @@ public class DaqifiDeviceStaleTextLineTests
         // the earlier command it was stuck behind. Without this the test would also pass against a
         // double that quietly swallowed everything queued.
         Assert.True(
-            SpinWait.SpinUntil(() => transport.WriteCount >= 2, TimeSpan.FromSeconds(5)),
+            SpinWait.SpinUntil(() => transport.WriteCount >= 2, TimeSpan.FromSeconds(15)),
             "The queued command never reached the wire once the writer was released.");
 
         device.Disconnect();

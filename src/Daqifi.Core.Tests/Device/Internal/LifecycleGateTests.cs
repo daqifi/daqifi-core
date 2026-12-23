@@ -23,7 +23,7 @@ namespace Daqifi.Core.Tests.Device.Internal;
 public class LifecycleGateTests
 {
     /// <summary>How long a test waits for something that should already have happened.</summary>
-    private static readonly TimeSpan EventTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan EventTimeout = TimeSpan.FromSeconds(15);
 
     private static LifecycleGate Create(
         ILogger? logger = null,
