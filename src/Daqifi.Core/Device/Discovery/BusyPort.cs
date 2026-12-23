@@ -13,6 +13,10 @@ namespace Daqifi.Core.Device.Discovery;
 /// The processes that have the port open, or <see langword="null"/> when they are not known. On
 /// Windows the failed open does not name the holder, so this is always null there.
 /// </param>
+/// <param name="Reason">
+/// Why the port could not be opened. <see cref="BusySerialPortReason.InUse"/> unless the OS said
+/// that the current user has no permission for the port (issue #1210).
+/// </param>
 /// <remarks>
 /// The location is what makes the name trustworthy. An OS port name is a lease, not an identity:
 /// unplug a device and the next one along can be handed the same name. Matching a tracked device
@@ -24,4 +28,5 @@ namespace Daqifi.Core.Device.Discovery;
 internal readonly record struct BusyPort(
     string PortName,
     string? LocationKey,
-    IReadOnlyList<SerialPortHolder>? Holders = null);
+    IReadOnlyList<SerialPortHolder>? Holders = null,
+    BusySerialPortReason Reason = BusySerialPortReason.InUse);
