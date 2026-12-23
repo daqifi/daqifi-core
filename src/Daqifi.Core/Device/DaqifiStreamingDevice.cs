@@ -917,14 +917,14 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             return;
         }
 
-        if (refusal != null)
-        {
-            ThrowRefused(refusal);
-        }
-
         if (isStreaming == null)
         {
             throw DeviceCommandFailedException.Unconfirmed(command, reply);
+        }
+
+        if (refusal != null)
+        {
+            ThrowRefused(refusal);
         }
 
         // An SD log the device has ended by itself still owns the card's bus on this side;

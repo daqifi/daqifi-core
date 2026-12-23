@@ -372,6 +372,29 @@ public class SdRecordingProtectionTests
     }
 
     [Fact]
+    public async Task StartStreamingAsync_OverWifiWhenOnlyTheSwitchOffIsRefusedAndNoStateComes_CanStillBeStopped()
+    {
+        var board = new SdBoardDouble { IsUsbConnection = false, Firmware = "3.9.1", EndsFileAfterRefusal = true };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        board.SdEnabled = true;
+        board.StreamingStateAnswers = 0;
+        board.BeginFile();
+
+        // Nobody said whether the error was the start's, so it is not reported as a refusal.
+        var exception = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound));
+
+        Assert.Null(exception.ErrorCode);
+        Assert.True(board.IsStreaming);
+        Assert.True(device.IsStreaming);
+
+        device.StopStreaming();
+
+        await board.Received("SYSTem:StopStreamData");
+        Assert.False(board.IsStreaming);
+    }
+
+    [Fact]
     public async Task StartStreamingAsync_OverWifiWhenTheCardStaysBusy_Throws()
     {
         var board = new SdBoardDouble { IsUsbConnection = false, Firmware = "3.9.1", SdEnabled = true };
