@@ -404,7 +404,7 @@ continuous.DeviceDiscovered += (_, e) => devices.Add(e.DeviceInfo);     // bind 
 continuous.DeviceUpdated += (_, e) =>                                   // same device, new metadata
     devices.Replace(e.PreviousDeviceInfo, e.DeviceInfo);
 continuous.DeviceLost += (_, e) => devices.RemoveBySerial(e.DeviceInfo);
-continuous.ScanError += (_, e) => logger.LogWarning(e.Exception, "Discovery pass failed");
+continuous.ScanError += (_, e) => logger.LogWarning(e.Error, "Discovery pass failed");
 
 continuous.Start();
 // ... later, when the view closes:
@@ -499,7 +499,19 @@ dispose it yourself. Registrations whose device stops reporting `IsConnected` ar
 every registration attempt (and by `PruneDisconnected()` on demand). Pruning covers a physically
 unplugged USB device: the transport detects the drop itself (see
 [Detecting a dropped connection](#detecting-a-dropped-connection)) and stops reporting
-`IsConnected`, within the bounds documented there. The registry does not reconnect on its own.
+`IsConnected`, within the bounds documented there.
+
+**Automatic reconnect.** The registry does not reconnect a device on its own. A device that dropped
+and is being [brought back by its `ReconnectOptions`](#reconnecting-automatically-after-a-drop) stays
+registered when you register another device, so check `IsConnected` before you use a device you
+looked up. Once its reconnect gives up or is cancelled, the next registration attempt prunes it.
+Two things end a reconnect early:
+
+- Connecting to or registering the same board, the same key, or the same address (serial port, or IP
+  address and port). The new connection takes the old one's place, and the duplicate policy is not
+  asked.
+- `PruneDisconnected()`, which removes every device that is not connected right now. To keep the
+  reconnecting ones, check `IsReconnecting` and call `Remove(device)` for the devices to drop.
 
 All members are safe to call from any thread; reads return snapshots, and the duplicate policy is
 always invoked without the internal lock held, so a policy that blocks on a user prompt never

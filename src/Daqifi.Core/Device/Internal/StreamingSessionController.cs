@@ -259,10 +259,11 @@ internal sealed class StreamingSessionController
     /// <remarks>
     /// <para>
     /// While <c>SYSTem:STORage:SD:ENAble</c> is 1, the firmware writes every stream that is not a
-    /// WiFi one to the card too, whatever interface is selected, and it empties the file that
-    /// <c>SD:FILE</c> names first. That file is the last recording. A stream that is a WiFi one never
-    /// goes to the card, but from 3.10.0 on the firmware refuses its start with <c>-221</c> in that
-    /// state (#1238).
+    /// WiFi one to the card too, whatever interface is selected. The file it writes is the one that
+    /// <c>SD:FILE</c> names, which is the last recording: before 3.10.0 the firmware empties it first,
+    /// and from 3.10.0 on it refuses the start with <c>-200</c> while that file exists. A stream that
+    /// is a WiFi one never goes to the card, but from 3.10.0 on the firmware refuses its start with
+    /// <c>-221</c> in that state (#1238).
     /// </para>
     /// <para>
     /// A crash, another program or a download that did not finish leaves the board like that, so
