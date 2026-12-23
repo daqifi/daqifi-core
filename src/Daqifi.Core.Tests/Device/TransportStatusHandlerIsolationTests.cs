@@ -24,7 +24,7 @@ public class TransportStatusHandlerIsolationTests
         listener.Start();
         using var transport = new TcpStreamTransport(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
 
-        await AssertADropReachesTheDeviceAsync(transport, transport, subscribedBeforeTheDevice);
+        await AssertALossReachesTheDeviceAsync(transport, () => DropTheLink(transport), subscribedBeforeTheDevice);
     }
 
     [Theory]
@@ -37,7 +37,62 @@ public class TransportStatusHandlerIsolationTests
         serial.StartDropDetection();
         using var transport = new OpenSerialTransport(serial);
 
-        await AssertADropReachesTheDeviceAsync(transport, serial, subscribedBeforeTheDevice);
+        await AssertALossReachesTheDeviceAsync(transport, () => DropTheLink(serial), subscribedBeforeTheDevice);
+    }
+
+    /// <summary>
+    /// An application that closes the transport itself, rather than through its device, tells the
+    /// device through the same event (issue #1315).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ATcpTransportClosedByTheApp_WithAThrowingHandler_StillLosesTheDevice(bool subscribedBeforeTheDevice)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var transport = new TcpStreamTransport(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+
+        await AssertALossReachesTheDeviceAsync(
+            transport, () => transport.DisconnectAsync().GetAwaiter().GetResult(), subscribedBeforeTheDevice);
+    }
+
+    /// <inheritdoc cref="ATcpTransportClosedByTheApp_WithAThrowingHandler_StillLosesTheDevice"/>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ASerialTransportClosedByTheApp_WithAThrowingHandler_StillLosesTheDevice(bool subscribedBeforeTheDevice)
+    {
+        using var serial = new SerialStreamTransport("/dev/ttyTest1315", new SerialTransportOptions { LivenessCheckInterval = TimeSpan.Zero });
+        serial.SetSerialPortForTesting(new SerialPort());
+        using var transport = new OpenSerialTransport(serial);
+
+        await AssertALossReachesTheDeviceAsync(
+            transport, () => serial.DisconnectAsync().GetAwaiter().GetResult(), subscribedBeforeTheDevice);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADeviceDisconnect_WithAThrowingHandler_Completes(bool sync)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var transport = new TcpStreamTransport(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port);
+        transport.StatusChanged += ThrowOnDisconnect;
+        using var device = new DaqifiDevice("Device", transport);
+        await device.ConnectAsync();
+
+        if (sync)
+        {
+            device.Disconnect();
+        }
+        else
+        {
+            await device.DisconnectAsync();
+        }
+
+        Assert.Equal(DeviceState.Disconnected, device.State);
     }
 
     [Fact]
@@ -63,10 +118,10 @@ public class TransportStatusHandlerIsolationTests
     }
 
     /// <param name="transport">What the device is built on.</param>
-    /// <param name="link">What reports the drop.</param>
+    /// <param name="loseTheLink">Ends the connection behind the device's back.</param>
     /// <param name="subscribedBeforeTheDevice">Whether the throwing handler comes before the device's.</param>
-    private static async Task AssertADropReachesTheDeviceAsync(
-        IStreamTransport transport, ITransportHealthSink link, bool subscribedBeforeTheDevice)
+    private static async Task AssertALossReachesTheDeviceAsync(
+        IStreamTransport transport, Action loseTheLink, bool subscribedBeforeTheDevice)
     {
         if (subscribedBeforeTheDevice)
         {
@@ -95,7 +150,7 @@ public class TransportStatusHandlerIsolationTests
         };
         device.ReconnectAttempt += (_, _) => reconnecting.TrySetResult();
 
-        DropTheLink(link);
+        loseTheLink();
 
         // Announced on this thread, so it is the first change recorded whatever the reconnect does.
         lock (states)

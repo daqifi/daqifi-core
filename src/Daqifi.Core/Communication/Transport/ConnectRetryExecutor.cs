@@ -28,7 +28,9 @@ internal static class ConnectRetryExecutor
     /// <param name="onStatusChanged">
     /// Reports connection status: <c>(true, null)</c> on success, and
     /// <c>(false, error)</c> on each failure (a retry-in-progress exception between
-    /// attempts, the real exception on the terminal failure).
+    /// attempts, the real exception on the terminal failure). Throwing on success fails the attempt.
+    /// It must not throw on a failure: that would replace the error being reported and end the
+    /// retries (issue #1315).
     /// </param>
     /// <param name="cancellationToken">
     /// Observed between attempts, while waiting out a backoff delay, and by
