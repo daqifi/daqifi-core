@@ -401,7 +401,7 @@ continuous.DeviceDiscovered += (_, e) => devices.Add(e.DeviceInfo);     // bind 
 continuous.DeviceUpdated += (_, e) =>                                   // same device, new metadata
     devices.Replace(e.PreviousDeviceInfo, e.DeviceInfo);
 continuous.DeviceLost += (_, e) => devices.RemoveBySerial(e.DeviceInfo);
-continuous.ScanError += (_, e) => logger.LogWarning(e.Exception, "Discovery pass failed");
+continuous.ScanError += (_, e) => logger.LogWarning(e.Error, "Discovery pass failed");
 
 continuous.Start();
 // ... later, when the view closes:
