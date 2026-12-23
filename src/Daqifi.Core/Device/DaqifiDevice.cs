@@ -3852,8 +3852,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 // connection that carries the stream it does so in silence. It answers *IDN? in
                 // every state (issue #1233). Asked only now, so an idle board, which has answered
                 // by here, is sent nothing more than before, and only with time left for the reply.
-                if (timeout - clock.GetElapsedTime(startedAt) >= IdentificationResponseTimeout
-                    && await ReadIdentificationAsync(cancellationToken).ConfigureAwait(false) is { } identity)
+                remaining = timeout - clock.GetElapsedTime(startedAt);
+                if (remaining >= IdentificationResponseTimeout
+                    && await ReadIdentificationAsync(remaining, cancellationToken).ConfigureAwait(false) is { } identity)
                 {
                     return identity;
                 }
@@ -3877,26 +3878,46 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <summary>
     /// The longest <see cref="ReadIdentificationAsync"/> waits for a first line. The reply takes
     /// milliseconds. A board that streams on this connection keeps lines coming, and one exchange
-    /// then ends after five times this at the latest.
+    /// then ends after five times this, or when the identity check runs out of time.
     /// </summary>
     private static readonly TimeSpan IdentificationResponseTimeout = TimeSpan.FromMilliseconds(500);
 
     /// <summary>
     /// Asks the board <c>*IDN?</c> once. The identity has a serial number and no MAC address.
     /// </summary>
-    /// <returns>The identity, or <c>null</c> when no readable reply came.</returns>
-    private async Task<DeviceIdentity?> ReadIdentificationAsync(CancellationToken cancellationToken)
+    /// <param name="remaining">
+    /// What is left of the time for the identity check. A reply after it does not count: the caller
+    /// takes control of the board on a match, and must not do that once the check has timed out.
+    /// </param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <returns>The identity, or <c>null</c> when no readable reply came in time.</returns>
+    private async Task<DeviceIdentity?> ReadIdentificationAsync(TimeSpan remaining, CancellationToken cancellationToken)
     {
         IReadOnlyList<string> lines;
+        using var deadline = new CancellationTokenSource(remaining, _timeProvider);
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
 
         // Ends on the reply. Without this, a board that streams on this connection would hold the
         // exchange open to its limit, because its frames read as lines that never stop.
         using (EnableTerminatorShortCircuit())
         {
-            lines = await ExecuteTextCommandAsync(
-                () => Send(ScpiMessageProducer.GetDeviceIdentity),
-                responseTimeout: IdentificationResponseTimeout,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+            try
+            {
+                lines = await ExecuteTextCommandAsync(
+                    () => Send(ScpiMessageProducer.GetDeviceIdentity),
+                    responseTimeout: IdentificationResponseTimeout,
+                    cancellationToken: either.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return null;
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (deadline.IsCancellationRequested)
+        {
+            return null;
         }
 
         return lines.Select(IdentificationReply.TryRead).FirstOrDefault(reply => reply != null) is { } identity

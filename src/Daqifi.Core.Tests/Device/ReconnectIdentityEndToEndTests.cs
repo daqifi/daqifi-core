@@ -387,6 +387,28 @@ public class ReconnectIdentityEndToEndTests
         AssertOnlyIdentityQueries(transport.CommandsSinceDrop);
     }
 
+    // A stream on this connection keeps the text exchange open, so the exchange needs the deadline of
+    // the identity check: a board confirmed after it must not be taken over any more.
+    [Theory]
+    [InlineData(1400)]
+    [InlineData(Timeout.Infinite)]
+    public async Task InitialConnection_IdnReplyLateOrMissingDuringAStream_TimesOutOnTimeAndLeavesTheStreamAlone(
+        int replyDelayMs)
+    {
+        var board = Board.Busy(LostBoardSerial, sessionOnThisConnection: true) with { IdnReplyDelayMs = replyDelayMs };
+        using var transport = new SwappableBoardTransport(board);
+        using var device = new BoardDevice(transport) { ExpectedSerialNumber = LostBoardSerial };
+        await device.ConnectAsync();
+
+        var startedAt = TimeProvider.System.GetTimestamp();
+        await Assert.ThrowsAsync<TimeoutException>(() => device.InitializeAsync(TimeSpan.FromSeconds(1.6)));
+
+        // Without the deadline the exchange, which starts after 1 s, takes 2.5 s more.
+        Assert.InRange(TimeProvider.System.GetElapsedTime(startedAt), TimeSpan.Zero, TimeSpan.FromSeconds(3));
+        Assert.Contains("*IDN?", transport.Commands);
+        AssertOnlyIdentityQueries(transport.Commands);
+    }
+
     [Fact]
     public async Task ObservingABoardThatRefusesToDescribeItself_FailsAtOnceWithTheReason()
     {
@@ -431,6 +453,9 @@ public class ReconnectIdentityEndToEndTests
         /// to this connection only when the stream is not on it.
         /// </summary>
         public bool RefusesWhileBusy { get; init; }
+
+        /// <summary>How long the reply to <c>*IDN?</c> takes; infinite for none.</summary>
+        public int IdnReplyDelayMs { get; init; }
 
         public static Board Busy(ulong serial, bool sessionOnThisConnection) =>
             new(serial, StreamingOnOpen: sessionOnThisConnection) { RefusesWhileBusy = true };
@@ -673,7 +698,15 @@ public class ReconnectIdentityEndToEndTests
                     _refusing = false;
                     return null;
                 case "*IDN?" when board.RefusesWhileBusy:
-                    return Encoding.ASCII.GetBytes($"DAQiFi,Nq1,{board.SerialNumber:X16},01-02\r\n");
+                    var identification = Encoding.ASCII.GetBytes($"DAQiFi,Nq1,{board.SerialNumber:X16},01-02\r\n");
+                    if (board.IdnReplyDelayMs == 0)
+                    {
+                        return identification;
+                    }
+
+                    _ = Task.Delay(board.IdnReplyDelayMs)
+                        .ContinueWith(_ => _toHost.Add(identification), TaskScheduler.Default);
+                    return null;
                 case "SYSTem:ERRor?":
                     return Encoding.ASCII.GetBytes("0,\"No error\"\r\n");
                 case "SYSTem:SYSInfoPB?":
