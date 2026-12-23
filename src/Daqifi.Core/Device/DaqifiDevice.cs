@@ -41,7 +41,7 @@ namespace Daqifi.Core.Device;
 /// it restarts it on a fresh thread afterwards.
 /// </para>
 /// </remarks>
-public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ISerialPortNamed, IErrorQueueReader
+public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ICapabilityDocumentHost, ISerialPortNamed, IErrorQueueReader
 {
     /// <summary>
     /// Gets the name of the device.
@@ -424,7 +424,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// This collection is populated when <see cref="PopulateChannelsFromStatus"/> is called
     /// with a valid protobuf status message from the device.
     /// </remarks>
-    public IReadOnlyList<IChannel> Channels => _channels.AsReadOnly();
+    public IReadOnlyList<IChannel> Channels => _channels.Channels;
 
     /// <summary>
     /// Returns a point-in-time snapshot of the channel collection, taken under the
@@ -438,101 +438,19 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// instead to avoid a concurrent-mutation <see cref="InvalidOperationException"/> or a torn read.
     /// </remarks>
     /// <returns>A lock-protected copy of the current channel collection.</returns>
-    public IReadOnlyList<IChannel> GetChannelsSnapshot()
-    {
-        lock (_channelsLock)
-        {
-            return _channels.ToArray();
-        }
-    }
+    public IReadOnlyList<IChannel> GetChannelsSnapshot() => _channels.Snapshot();
 
     /// <inheritdoc cref="GetChannelsSnapshot"/>
     private protected IReadOnlyList<IChannel> SnapshotChannels() => GetChannelsSnapshot();
 
-    /// <summary>
-    /// A counter that changes whenever this device's set of channels, or any of their enabled
-    /// states, changes.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Lets a caller that would otherwise re-derive something from <see cref="Channels"/> on
-    /// every frame cache that derivation instead and rebuild it only when this value moves. The
-    /// streaming decoder does exactly that with the sorted set of active analog channels, which
-    /// it used to snapshot, filter and sort a thousand times a second for a set that changes
-    /// when someone configures the device (issue #490).
-    /// </para>
-    /// <para>
-    /// It is a change token, not a count: only inequality with a previously observed value is
-    /// meaningful. Read it <em>before</em> taking the snapshot you intend to cache — a change
-    /// landing in between then makes the cached value merely stale-by-one-frame rather than
-    /// stale forever.
-    /// </para>
-    /// </remarks>
-    internal long ChannelStateVersion => Interlocked.Read(ref _channelStateVersion);
+    /// <inheritdoc cref="ChannelSet.Version"/>
+    internal long ChannelStateVersion => _channels.Version;
 
-    /// <summary>
-    /// Bumps <see cref="ChannelStateVersion"/>. Subscribed to every channel this device owns,
-    /// so that every change of <see cref="IChannel.IsEnabled"/> invalidates the same caches that
-    /// <see cref="PopulateChannelsFromStatus"/> does.
-    /// </summary>
-    private void OnChannelEnablementChanged() => Interlocked.Increment(ref _channelStateVersion);
+    /// <inheritdoc cref="ChannelSet.WithLock{T}"/>
+    private protected T WithChannelsLock<T>(Func<T> action) => _channels.WithLock(action);
 
-    /// <summary>
-    /// Whether <paramref name="updated"/> holds a different set of channel instances, in a
-    /// different order, from <paramref name="current"/>.
-    /// </summary>
-    /// <remarks>
-    /// Instance identity, not <c>(type, number)</c> identity. Two channels can carry the same
-    /// number and type and still be different objects — the populator builds a new one whenever
-    /// it cannot reuse the old — and anything caching the old instance would keep writing
-    /// samples into a channel the device has replaced.
-    /// </remarks>
-    private static bool MembershipChanged(List<IChannel> current, List<IChannel> updated)
-    {
-        if (current.Count != updated.Count)
-        {
-            return true;
-        }
-
-        for (var i = 0; i < current.Count; i++)
-        {
-            if (!ReferenceEquals(current[i], updated[i]))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Runs <paramref name="action"/> under the same lock that guards structural access to
-    /// <see cref="_channels"/> and the status-driven <c>IsEnabled</c> resync in
-    /// <see cref="PopulateChannelsFromStatus"/>. A subclass's channel-management API (e.g.
-    /// enable/disable) should mutate <see cref="IChannel.IsEnabled"/> and compute any derived
-    /// outbound state (an ADC/DIO enable mask) inside this critical section, so a concurrent
-    /// status frame on the consumer thread cannot interleave between the mutation and the
-    /// read that derives the mask — which would send a mask computed from a value the status
-    /// frame is about to overwrite (#409). Callers must perform blocking I/O (e.g. <c>Send</c>)
-    /// outside this method; the lock is reentrant, so calling <see cref="SnapshotChannels"/>
-    /// from within <paramref name="action"/> is safe.
-    /// </summary>
-    private protected T WithChannelsLock<T>(Func<T> action)
-    {
-        lock (_channelsLock)
-        {
-            return action();
-        }
-    }
-
-    /// <inheritdoc cref="WithChannelsLock{T}"/>
-    private protected void WithChannelsLock(Action action)
-    {
-        lock (_channelsLock)
-        {
-            action();
-        }
-    }
+    /// <inheritdoc cref="ChannelSet.WithLock{T}"/>
+    private protected void WithChannelsLock(Action action) => _channels.WithLock(action);
 
     /// <summary>
     /// Gets the device's timestamp clock frequency in Hz.
@@ -695,20 +613,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     // device is in. This one says who runs the disposal, which then still has to walk the device
     // through its ordinary disconnect. DeviceState.Disposed marks that teardown as finished.
     private int _disposeClaimed;
-    private readonly List<IChannel> _channels = new();
 
-    // Guards structural access to _channels: the consumer thread repopulates it
-    // (Clear/Add in PopulateChannelsFromStatus) while caller threads fold over a
-    // snapshot via SnapshotChannels for the device-level channel-management API.
-    private readonly Lock _channelsLock = new();
-
-    // Backing counter for ChannelStateVersion. Interlocked because it is bumped from whichever
-    // thread changed a channel and read from the message-consumer thread.
-    private long _channelStateVersion;
-
-    // Translates a status frame's channel description into channel instances. Stateless, so
-    // it is built once per device and reused for every population.
-    private readonly StatusChannelPopulator _channelPopulator;
+    // The channel list, the one lock on it and the version that moves with it, extracted so this
+    // class delegates rather than hosts them (issue #480).
+    private readonly ChannelSet _channels;
 
     /// <summary>
     /// Default time <see cref="InitializeAsync"/> waits for the device to report its
@@ -1442,7 +1350,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     {
         Name = name;
         _logger = logger ?? NullLogger.Instance;
-        _channelPopulator = new StatusChannelPopulator(_logger, () => Name);
+        _channels = new ChannelSet(_logger, () => Name, () => Metadata);
         _lifecycleGate = new LifecycleGate(
             _logger,
             () => Name,
@@ -1451,6 +1359,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         _textExchange = new TextExchangeEngine(this);
         _operations = new OperationSerializer(this);
         _reconnect = new ReconnectSupervisor(this);
+        _capabilityReader = new CapabilityDocumentReader(this);
         _stateChanges = new StateChangeQueue(this, () => StateChanged, ReportStateSubscriberError);
     }
 
@@ -3484,33 +3393,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     public const int MaximumCapabilityDocumentApiVersion = 2;
 
     /// <summary>
-    /// Gap between the queries sent in one capability exchange, so the firmware's SCPI parser
-    /// sees separate commands rather than one write it has to split.
-    /// </summary>
-    private const int CapabilityQuerySpacingMs = 50;
-
-    /// <summary>Time allowed for the first line of the capability response.</summary>
-    private static readonly TimeSpan CapabilityDocumentResponseTimeout = TimeSpan.FromSeconds(3);
-
-    /// <summary>
-    /// Inactivity window that ends capability-document collection. The document is a single
-    /// line of several kilobytes, so the window has to outlast the gaps <i>within</i> the
-    /// transfer — otherwise, on a device that echoes commands, the echo would start the
-    /// completion clock and cut the response off before its only useful line. Measured on the
-    /// bench NQ1 over USB CDC: 8 KB delivered in ~25 ms end to end, longest inter-chunk gap
-    /// 8 ms. 250 ms is an order of magnitude of headroom over that while keeping the cost to
-    /// the connect sequence small.
-    /// </summary>
-    /// <remarks>
-    /// The window measures gaps between <i>bytes</i>, as the paragraph above assumes, only since
-    /// issue #977. Before it, only a complete line restarted the window, so after the
-    /// <c>APIVersion?</c> reply it measured the document's whole transfer time instead. Over
-    /// WiFi that was more than 250 ms in 5 of 27 bench reads (327 to 664 ms), and the read
-    /// returned no document and released the device while the rest of it was still arriving.
-    /// </remarks>
-    private static readonly TimeSpan CapabilityDocumentCompletionTimeout = TimeSpan.FromMilliseconds(250);
-
-    /// <summary>
     /// Reads the device's capability document (<c>CONFigure:CAPabilities:JSON?</c>) and
     /// overlays it onto <see cref="DeviceMetadata.Capabilities"/>.
     /// </summary>
@@ -3553,78 +3435,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
-    public virtual async Task<CapabilityDocument?> ReadCapabilityDocumentAsync(
-        CancellationToken cancellationToken = default)
-    {
-        EnsureConnected();
-
-        if (!Supports(DeviceFeature.CapabilityDocument))
-        {
-            SafeLog(() => _logger.LogDebug(
-                "[ReadCapabilityDocumentAsync] Skipped: the device does not report support for the capability document."));
-            return null;
-        }
-
-        var readStoredStreamingRate = Supports(DeviceFeature.StoredSampleRateQuery);
-
-        // Both queries go out in one text exchange. Each exchange costs far more than either
-        // reply does — its settle window and completion window alone are hundreds of
-        // milliseconds — so a second exchange would roughly double what this adds to the
-        // connect sequence, to fetch a document that measures 8 KB in ~25 ms. The version
-        // is still checked before the document is *trusted*, which is what the gate is for;
-        // asking for both up front only means a device on an unreadable schema transferred a
-        // document that is then discarded. The stored-rate query joins them for the same
-        // reason, and goes last: StoredStreamingRateReply finds its answer by its position
-        // after the document.
-        var lines = await ExecuteTextCommandAsync(
-            async token =>
-            {
-                Send(ScpiMessageProducer.GetCapabilitiesApiVersion);
-                await Task.Delay(TimeSpan.FromMilliseconds(CapabilityQuerySpacingMs), _timeProvider, token).ConfigureAwait(false);
-                Send(ScpiMessageProducer.GetCapabilitiesJson);
-
-                if (readStoredStreamingRate)
-                {
-                    await Task.Delay(TimeSpan.FromMilliseconds(CapabilityQuerySpacingMs), _timeProvider, token).ConfigureAwait(false);
-                    Send(ScpiMessageProducer.GetStoredSampleRate);
-                }
-            },
-            responseTimeout: CapabilityDocumentResponseTimeout,
-            completionTimeout: CapabilityDocumentCompletionTimeout,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        // The reply describes the board on the connection it was read on.
-        ThrowIfInitializationOvertaken();
-
-        // One parse anchors everything else: the version is looked for before this line and the
-        // stored rate is the line after it.
-        var documentIndex = StoredStreamingRateReply.FindCapabilityDocument(lines, out var parsedDocument);
-        var document = TryApplyCapabilityDocument(lines, documentIndex, parsedDocument);
-
-        // After the document, so the rate is checked against the sampling ceiling the document
-        // may just have set. Whether a rate has been configured at all is only taken from a
-        // document that was trusted; an untrusted one leaves it unknown. The firmware reports
-        // actual_rate_millihz as 0 until a start configures a rate (Streaming_IsRateConfigured,
-        // v3.9.0), which is what tells the 1 Hz boot placeholder apart from a 1 Hz somebody
-        // started at: START? answers 1 for both.
-        if (readStoredStreamingRate)
-        {
-            if (StoredStreamingRateReply.TryParse(lines, documentIndex, out var storedRateHz))
-            {
-                var rateConfigured = document?.Streaming?.Timing?.ActualRateMillihertz is { } actualRateMillihertz
-                    ? actualRateMillihertz != 0
-                    : (bool?)null;
-                OnStoredStreamingRateRead(storedRateHz, rateConfigured);
-            }
-            else
-            {
-                SafeLog(() => _logger.LogDebug(
-                    "[ReadCapabilityDocumentAsync] The device did not report a usable stored streaming rate; keeping the current rate."));
-            }
-        }
-
-        return document;
-    }
+    public virtual Task<CapabilityDocument?> ReadCapabilityDocumentAsync(
+        CancellationToken cancellationToken = default) =>
+        _capabilityReader.ReadCapabilityDocumentAsync(cancellationToken);
 
     /// <summary>
     /// Receives the streaming rate the device reported it has stored
@@ -3639,112 +3452,58 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     {
     }
 
-    /// <summary>
-    /// Asks the device for the most it can stream as it is configured right now — interface,
-    /// format and enabled channels — without applying anything else the capability document says.
-    /// </summary>
-    /// <remarks>
-    /// The firmware computes <c>current_max_rate_hz</c> for the interface a stream has been routed
-    /// to, so after routing it to the SD card this is the ceiling an SD log start is checked
-    /// against. The document is deliberately not applied: the routing is temporary, and a cap
-    /// that described the SD card would go on governing live starts after the log ends.
-    /// </remarks>
-    /// <param name="cancellationToken">A cancellation token to observe.</param>
-    /// <returns>The device's current maximum rate in Hz, or <c>null</c> when the reply held no usable document.</returns>
-    internal async Task<int?> ReadCurrentMaximumStreamingRateAsync(CancellationToken cancellationToken)
-    {
-        var lines = await ExecuteTextCommandAsync(
-            _ =>
-            {
-                Send(ScpiMessageProducer.GetCapabilitiesJson);
-                return Task.CompletedTask;
-            },
-            responseTimeout: CapabilityDocumentResponseTimeout,
-            completionTimeout: CapabilityDocumentCompletionTimeout,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        return CapabilityDocumentParser.TryParseLines(lines, out var document)
-            ? document.Streaming?.CurrentMaximumSampleRateHz
-            : null;
-    }
+    /// <inheritdoc cref="CapabilityDocumentReader.ReadCurrentMaximumStreamingRateAsync"/>
+    internal Task<int?> ReadCurrentMaximumStreamingRateAsync(CancellationToken cancellationToken) =>
+        _capabilityReader.ReadCurrentMaximumStreamingRateAsync(cancellationToken);
 
     /// <summary>
-    /// Vets the capability exchange's lines and, when they hold a document this parser can
-    /// trust, applies it.
+    /// The capability-document exchange and the decision to trust its answer, extracted so this
+    /// class delegates rather than hosts them (issue #480).
     /// </summary>
-    /// <param name="lines">The lines of the capability exchange.</param>
-    /// <param name="documentIndex">The index of the document's line in <paramref name="lines"/>, or <c>-1</c>.</param>
-    /// <param name="document">The document parsed from that line, or <c>null</c> when no line parsed.</param>
-    /// <returns>The applied document, or <c>null</c> when nothing was applied.</returns>
-    private CapabilityDocument? TryApplyCapabilityDocument(
-        IReadOnlyList<string> lines,
-        int documentIndex,
-        CapabilityDocument? document)
-    {
-        // The version is only looked for before the document, which is where its query puts it.
-        // On firmware 3.9.0+ the stored-rate reply follows the document and is a bare integer
-        // too, so a version reply that never arrived would otherwise be stood in for by the rate
-        // — and a device storing 2 Hz would vouch for a schema-2 document nothing checked.
-        var versionLines = documentIndex >= 0 ? lines.Take(documentIndex) : lines;
+    private readonly CapabilityDocumentReader _capabilityReader;
 
-        if (!CapabilityDocumentParser.TryParseApiVersion(versionLines, out var apiVersion))
-        {
-            SafeLog(() => _logger.LogDebug(
-                "[ReadCapabilityDocumentAsync] The device did not report a capability schema version; keeping board-derived capabilities."));
-            return null;
-        }
+    #region ICapabilityDocumentHost — the reader's view of this device
 
-        if (apiVersion < MinimumCapabilityDocumentApiVersion || apiVersion > MaximumCapabilityDocumentApiVersion)
-        {
-            SafeLog(() => _logger.LogDebug(
-                "[ReadCapabilityDocumentAsync] Capability schema version {ApiVersion} is outside the supported range {MinVersion}..{MaxVersion}; keeping board-derived capabilities.",
-                apiVersion,
-                MinimumCapabilityDocumentApiVersion,
-                MaximumCapabilityDocumentApiVersion));
-            return null;
-        }
+    /// <inheritdoc />
+    ILogger ICapabilityDocumentHost.Logger => _logger;
 
-        if (document == null)
-        {
-            SafeLog(() => _logger.LogDebug(
-                "[ReadCapabilityDocumentAsync] The capability document did not parse; keeping board-derived capabilities."));
-            return null;
-        }
+    /// <inheritdoc />
+    TimeProvider ICapabilityDocumentHost.TimeProvider => _timeProvider;
 
-        // The document body carries the same schema version the query reports — the firmware
-        // emits both from one macro. If they disagree, the two halves of this exchange did not
-        // come from one coherent response (a stale or interleaved line), so the version that
-        // was vetted above is not the version of the document in hand. Fail closed rather than
-        // apply a document nothing actually vouched for.
-        if (document.SchemaVersion != apiVersion)
-        {
-            SafeLog(() => _logger.LogDebug(
-                "[ReadCapabilityDocumentAsync] The document reports schema version {DocumentVersion} but the device reported {ApiVersion}; keeping board-derived capabilities.",
-                document.SchemaVersion,
-                apiVersion));
-            return null;
-        }
+    /// <inheritdoc />
+    void ICapabilityDocumentHost.EnsureConnected() => EnsureConnected();
 
-        UpdateMetadata(metadata => metadata.WithCapabilityDocument(document));
+    /// <inheritdoc />
+    bool ICapabilityDocumentHost.Supports(DeviceFeature feature) => Supports(feature);
 
-        // The document is also the only description of the device's DAC channels, so this is
-        // the moment they can be modelled (#499).
-        SyncAnalogOutputChannelsFromCapabilities();
+    /// <inheritdoc />
+    void ICapabilityDocumentHost.ThrowIfInitializationOvertaken() => ThrowIfInitializationOvertaken();
 
-        // The document is the only place the device says what its analog readings are measured
-        // in, so this is where a channel learns its unit (#501). Never overwrites a scaling a
-        // caller configured, which matters because this method is re-run on every capability
-        // refresh.
-        var unitsApplied = CapabilityChannelUnits.Apply(GetChannelsSnapshot(), document);
-        if (unitsApplied > 0)
-        {
-            SafeLog(() => _logger.LogDebug(
-                "[ReadCapabilityDocumentAsync] Applied the document's unit to {ChannelCount} analog channel(s).",
-                unitsApplied));
-        }
+    /// <inheritdoc />
+    void ICapabilityDocumentHost.Send<T>(IOutboundMessage<T> message) => Send(message);
 
-        return document;
-    }
+    /// <inheritdoc />
+    Task<IReadOnlyList<string>> ICapabilityDocumentHost.ExecuteTextCommandAsync(
+        Func<CancellationToken, Task> setupActionAsync,
+        TimeSpan responseTimeout,
+        TimeSpan completionTimeout,
+        CancellationToken cancellationToken) =>
+        ExecuteTextCommandAsync(setupActionAsync, responseTimeout, completionTimeout, cancellationToken);
+
+    /// <inheritdoc />
+    void ICapabilityDocumentHost.UpdateMetadata(Func<DeviceMetadata, DeviceMetadata> change) => UpdateMetadata(change);
+
+    /// <inheritdoc />
+    int ICapabilityDocumentHost.SyncAnalogOutputChannelsFromCapabilities() => SyncAnalogOutputChannelsFromCapabilities();
+
+    /// <inheritdoc />
+    IReadOnlyList<IChannel> ICapabilityDocumentHost.GetChannelsSnapshot() => GetChannelsSnapshot();
+
+    /// <inheritdoc />
+    void ICapabilityDocumentHost.OnStoredStreamingRateRead(int rateHz, bool? rateConfigured) =>
+        OnStoredStreamingRateRead(rateHz, rateConfigured);
+
+    #endregion
 
     /// <summary>
     /// Raises the <see cref="MessageReceived"/> event when a message is received from the device.
@@ -5329,7 +5088,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
             // If the response arrived synchronously (e.g. the consumer thread populated the
             // channels before we reached the wait loop), short-circuit. We gate on the
-            // completion source rather than _channels.Count so we only react to a status
+            // completion source rather than Channels.Count so we only react to a status
             // received after this init began — a prior session may have left stale
             // channels behind (Disconnect does not clear them), and a fresh SYSInfoPB?
             // response always repopulates them regardless.
@@ -5815,73 +5574,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             TimestampFrequencyHz = message.TimestampFreq;
         }
 
-        int analogCount;
-        int digitalCount;
-        IChannel[] channelsSnapshot;
-
-        // Repopulate under the channels lock so a caller folding over a snapshot on
-        // another thread (the device-level channel-management API) never observes a
-        // half-cleared or torn list. The mapping itself runs inside the lock exactly as it
-        // did before the extraction — it reads the current channels to reuse them in place.
-        lock (_channelsLock)
-        {
-            var updatedChannels = new List<IChannel>();
-
-            (analogCount, digitalCount) = _channelPopulator.Populate(message, _channels, updatedChannels);
-
-            // Analog-output (DAC) channels are described only by the capability document —
-            // the protobuf declares analog_out_port_num/_res/_range but the firmware never
-            // fills them in — so a status message says nothing about them and must not be read
-            // as "this device has none". Carry the modelled ones across untouched, in the same
-            // order, so the membership comparison below still sees no change.
-            //
-            // Their lifetime is the document's: metadata is updated from this same message
-            // before we get here, so a reconnect that lands this instance on a *different*
-            // known board has already dropped the document it read from the previous one, and
-            // the channels it described go with it rather than lingering as another board's
-            // DACs.
-            if (Metadata.CapabilityDocument is not null)
-            {
-                CarryForwardAnalogOutputChannels(_channels, updatedChannels);
-            }
-
-            // Only a change of *membership* needs handling here. A status that re-asserts a
-            // different enabled mask on channels the device already had has moved the version
-            // already, through those channels' own notifications — they were still subscribed
-            // while Populate ran, which is why the comparison and the swap happen after it.
-            //
-            // Compared by reference rather than by (type, number): the populator builds a fresh
-            // instance whenever it cannot reuse one, and a cache holding the instance it
-            // replaced would go on delivering samples to a channel the device no longer has.
-            // Identical by reference and in order means the list it just built is the list the
-            // device already holds, so there is nothing to swap, re-subscribe or invalidate.
-            if (MembershipChanged(_channels, updatedChannels))
-            {
-                foreach (var channel in _channels)
-                {
-                    if (channel is IChannelEnablementNotifier notifier)
-                    {
-                        notifier.EnablementChanged -= OnChannelEnablementChanged;
-                    }
-                }
-
-                _channels.Clear();
-                _channels.AddRange(updatedChannels);
-
-                foreach (var channel in _channels)
-                {
-                    if (channel is IChannelEnablementNotifier notifier)
-                    {
-                        notifier.EnablementChanged += OnChannelEnablementChanged;
-                    }
-                }
-
-                // No per-channel notification covers the set itself changing.
-                Interlocked.Increment(ref _channelStateVersion);
-            }
-
-            channelsSnapshot = _channels.ToArray();
-        }
+        var (channelsSnapshot, analogCount, digitalCount) = _channels.Populate(message);
 
         // Raise the ChannelsPopulated event with a snapshot to prevent mutations affecting
         // handlers — and outside the lock so a handler that calls back into a channel method
@@ -5904,22 +5597,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             ReportDispatchError);
 
     /// <summary>
-    /// Appends the analog-output channels already modelled on this device to a freshly-built
-    /// channel list, preserving their instances and their order.
-    /// </summary>
-    private static void CarryForwardAnalogOutputChannels(
-        IReadOnlyList<IChannel> existing, List<IChannel> destination)
-    {
-        foreach (var channel in existing)
-        {
-            if (channel.Type == ChannelType.AnalogOutput)
-            {
-                destination.Add(channel);
-            }
-        }
-    }
-
-    /// <summary>
     /// Brings the device's analog-output (DAC) channels into line with the capability document
     /// the device most recently reported, so they appear in <see cref="GetChannelsSnapshot"/>
     /// alongside the input channels.
@@ -5939,106 +5616,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <returns>The number of analog-output channels the device now has.</returns>
     public int SyncAnalogOutputChannelsFromCapabilities()
     {
-        var document = Metadata.CapabilityDocument;
-        if (document is null || document.Channels.Count == 0)
-        {
-            return 0;
-        }
-
-        IChannel[]? channelsSnapshot = null;
-        var analogCount = 0;
-        var digitalCount = 0;
-        int outputCount;
-
-        lock (_channelsLock)
-        {
-            var existingOutputs = new Dictionary<int, AnalogOutputChannel>();
-            var retained = new List<IChannel>(_channels.Count);
-
-            foreach (var channel in _channels)
-            {
-                if (channel is AnalogOutputChannel output)
-                {
-                    existingOutputs[output.ChannelNumber] = output;
-                }
-                else
-                {
-                    retained.Add(channel);
-
-                    if (channel.Type == ChannelType.Analog)
-                    {
-                        analogCount++;
-                    }
-                    else if (channel.Type == ChannelType.Digital)
-                    {
-                        digitalCount++;
-                    }
-                }
-            }
-
-            var rebuiltOutputs = new List<IChannel>();
-            var seenNumbers = new HashSet<int>();
-
-            foreach (var descriptor in document.Channels)
-            {
-                if (descriptor.Kind != CapabilityChannelKind.AnalogOutput)
-                {
-                    continue;
-                }
-
-                if (descriptor.Id < 0)
-                {
-                    var negativeId = descriptor.Id;
-                    SafeLog(() => _logger.LogWarning(
-                        "[SyncAnalogOutputChannels] Device '{DeviceName}' described an analog output with a negative id ({ChannelId}); ignoring it.",
-                        Name, negativeId));
-                    continue;
-                }
-
-                if (!seenNumbers.Add(descriptor.Id))
-                {
-                    var duplicateId = descriptor.Id;
-                    SafeLog(() => _logger.LogWarning(
-                        "[SyncAnalogOutputChannels] Device '{DeviceName}' described analog output {ChannelId} more than once; keeping the first description.",
-                        Name, duplicateId));
-                    continue;
-                }
-
-                var (resolutionBits, minimumVoltage, maximumVoltage, rangeIsAssumed) =
-                    ResolveAnalogOutputDescriptor(descriptor);
-
-                if (existingOutputs.TryGetValue(descriptor.Id, out var existing))
-                {
-                    existing.UpdateFromCapabilities(resolutionBits, minimumVoltage, maximumVoltage, rangeIsAssumed);
-                    rebuiltOutputs.Add(existing);
-                }
-                else
-                {
-                    rebuiltOutputs.Add(new AnalogOutputChannel(
-                        descriptor.Id, resolutionBits, minimumVoltage, maximumVoltage, rangeIsAssumed));
-                }
-            }
-
-            outputCount = rebuiltOutputs.Count;
-
-            // Only disturb the collection when the set of output channels actually changed; a
-            // re-read describing the same DACs updates them in place and raises nothing.
-            var compositionChanged =
-                outputCount != existingOutputs.Count ||
-                !seenNumbers.SetEquals(existingOutputs.Keys);
-
-            if (compositionChanged)
-            {
-                retained.AddRange(rebuiltOutputs);
-                _channels.Clear();
-                _channels.AddRange(retained);
-                channelsSnapshot = _channels.ToArray();
-
-                // An analog output carries no enablement notification of its own, so the set
-                // changing is the only thing a cache keyed on the channel list can observe.
-                Interlocked.Increment(ref _channelStateVersion);
-            }
-        }
+        var (outputCount, channelsSnapshot, analogCount, digitalCount) = _channels.SyncAnalogOutputs();
 
         if (channelsSnapshot is not null)
         {
@@ -6048,55 +5626,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         }
 
         return outputCount;
-    }
-
-    /// <summary>
-    /// Derives the resolution and voltage range to model an analog-output channel with, falling
-    /// back to <see cref="AnalogOutputChannel"/>'s NQ3 defaults for anything the document does
-    /// not state or states implausibly.
-    /// </summary>
-    private (int ResolutionBits, double MinimumVoltage, double MaximumVoltage, bool RangeIsAssumed)
-        ResolveAnalogOutputDescriptor(CapabilityChannel descriptor)
-    {
-        var resolutionBits = descriptor.ResolutionBits ?? AnalogOutputChannel.DefaultResolutionBits;
-
-        if (resolutionBits is < AnalogOutputChannel.MinimumResolutionBits or > AnalogOutputChannel.MaximumResolutionBits)
-        {
-            var stated = resolutionBits;
-            SafeLog(() => _logger.LogWarning(
-                "[SyncAnalogOutputChannels] Device '{DeviceName}' reported an implausible DAC resolution ({Resolution} bits) for analog output {ChannelId}; assuming {AssumedResolution}.",
-                Name, stated, descriptor.Id, AnalogOutputChannel.DefaultResolutionBits));
-            resolutionBits = AnalogOutputChannel.DefaultResolutionBits;
-        }
-
-        var minimum = descriptor.RangeMinimum;
-        var maximum = descriptor.RangeMaximum;
-
-        var statedRangeIsUsable =
-            minimum.HasValue && maximum.HasValue &&
-            double.IsFinite(minimum.Value) && double.IsFinite(maximum.Value) &&
-            Math.Abs(minimum.Value) <= AnalogOutputChannel.MaximumRangeMagnitudeVolts &&
-            Math.Abs(maximum.Value) <= AnalogOutputChannel.MaximumRangeMagnitudeVolts &&
-            minimum.Value < maximum.Value;
-
-        if (statedRangeIsUsable)
-        {
-            return (resolutionBits, minimum!.Value, maximum!.Value, false);
-        }
-
-        if (minimum.HasValue || maximum.HasValue)
-        {
-            SafeLog(() => _logger.LogWarning(
-                "[SyncAnalogOutputChannels] Device '{DeviceName}' reported an unusable output range ({Minimum} to {Maximum}) for analog output {ChannelId}; assuming {AssumedMinimum} to {AssumedMaximum} V.",
-                Name, minimum, maximum, descriptor.Id,
-                AnalogOutputChannel.DefaultMinimumVoltage, AnalogOutputChannel.DefaultMaximumVoltage));
-        }
-
-        return (
-            resolutionBits,
-            AnalogOutputChannel.DefaultMinimumVoltage,
-            AnalogOutputChannel.DefaultMaximumVoltage,
-            true);
     }
 
     /// <summary>

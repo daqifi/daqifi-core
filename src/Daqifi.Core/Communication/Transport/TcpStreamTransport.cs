@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using Daqifi.Core.Device.Internal;
 using static Daqifi.Core.Internal.DiagnosticGuard;
 
 namespace Daqifi.Core.Communication.Transport;
@@ -242,6 +243,10 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink,
     /// <summary>
     /// Occurs when the connection status changes.
     /// </summary>
+    /// <remarks>
+    /// A handler that throws while a connect is being announced fails that connect. One that throws
+    /// while a dropped connection is being reported is traced, and the other handlers are still called.
+    /// </remarks>
     public event EventHandler<TransportStatusEventArgs>? StatusChanged;
 
     /// <inheritdoc />
@@ -587,21 +592,20 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink,
 
         try
         {
-            OnStatusChanged(false, error, session);
-        }
-        catch (Exception ex)
-        {
-            // A subscriber that throws must not cost us the socket (issue #494). The references have
-            // already been taken out of their fields, so if this unwound past the dispose below,
-            // DisconnectAsync() and Dispose() would both find null and skip them too, leaking the socket
-            // for the life of the process. Not rethrown, and traced best-effort because this
-            // transport carries no logger: see SerialStreamTransport.HandleConnectionLost, which
-            // also explains why the line is composed inside the lambda rather than eagerly.
-            SafeTrace(() =>
-                $"[{nameof(TcpStreamTransport)}] a {nameof(StatusChanged)} subscriber threw while a dropped connection was being reported: {ex}");
+            // One at a time: a DaqifiDevice learns of the drop, and starts its reconnect, from a
+            // subscriber of its own, so another one that throws must not keep it from that one
+            // (issue #1304).
+            EventRaiser.Raise(
+                StatusChanged,
+                this,
+                CreateStatus(isConnected: false, error, session),
+                nameof(StatusChanged),
+                TraceDropSubscriberError);
         }
         finally
         {
+            // Whatever happens above, the socket is released (issue #494): it is already out of its
+            // field, so no later DisconnectAsync() or Dispose() would find it.
             try
             {
                 stream?.Dispose();
@@ -624,8 +628,20 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink,
     {
         StatusChanged?.Invoke(
             this,
-            new TransportStatusEventArgs(isConnected, ConnectionInfo, error) { Connection = connection });
+            CreateStatus(isConnected, error, connection));
     }
+
+    private TransportStatusEventArgs CreateStatus(bool isConnected, Exception? error, object? connection) =>
+        new(isConnected, ConnectionInfo, error) { Connection = connection };
+
+    /// <summary>
+    /// Traces a subscriber that threw while a drop was reported. The line is composed inside the
+    /// guard: the exception came out of consumer code too, so a throwing <c>ToString</c> must not
+    /// disturb the watchdog or reader thread this runs on (issue #494).
+    /// </summary>
+    private static void TraceDropSubscriberError(TcpStreamTransport transport, string eventName, Exception error) =>
+        SafeTrace(() =>
+            $"[{nameof(TcpStreamTransport)}] a {eventName} subscriber threw while a dropped connection was being reported: {error}");
 
     /// <summary>
     /// Throws ObjectDisposedException if this instance has been disposed.
