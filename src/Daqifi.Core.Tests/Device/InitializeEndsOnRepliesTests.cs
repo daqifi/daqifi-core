@@ -113,14 +113,47 @@ public class InitializeEndsOnRepliesTests
         Assert.Equal(0, rig.Board.QueuedErrorCount);
     }
 
-    [Fact]
-    public async Task ALateZeroToAnotherQuestion_IsNotTakenForTheSdCardBeingOff()
+    [Theory]
+    [InlineData("SYSTem:STReam:INTerface?")]
+    [InlineData("SYSTem:ERRor:COUNt?")]
+    [InlineData("SYST:ERR:COUN?")]
+    [InlineData("VENDor:UNKNown?")]
+    public async Task ALateZeroToAnotherQuestion_IsNotTakenForTheSdCardBeingOff(string question)
     {
-        const string askInterface = "SYSTem:STReam:INTerface?";
         using var rig = new Rig();
         await rig.Device.ConnectAsync();
-        rig.Board.AnswerLate(askInterface, "0");
-        Assert.Empty(await rig.Device.AskAsync(askInterface).WaitAsync(Hang));
+        rig.Board.AnswerLate(question, "0");
+        Assert.Empty(await rig.Device.AskAsync(question).WaitAsync(Hang));
+
+        await AssertTheCardIsAskedAgainAsync(rig);
+    }
+
+    [Fact]
+    public async Task ALateZeroToAnApplicationsOwnMessage_IsNotTakenForTheSdCardBeingOff()
+    {
+        using var rig = new Rig();
+        await rig.Device.ConnectAsync();
+        rig.Board.AnswerLate("CUSTom?", "0");
+        Assert.Empty(await rig.Device.AskAsync(new BinaryQuestion("CUSTom?")).WaitAsync(Hang));
+
+        await AssertTheCardIsAskedAgainAsync(rig);
+    }
+
+    [Fact]
+    public async Task ALateZeroToARawCapture_IsNotTakenForTheSdCardBeingOff()
+    {
+        using var rig = new Rig();
+        await rig.Device.ConnectAsync();
+        rig.Board.AnswerLate("CUSTom?", "0");
+        await rig.Device.WriteRawAsync("CUSTom?\r\n").WaitAsync(Hang);
+        rig.Board.NobodyWaitsForTheOpenQuestion();
+
+        await AssertTheCardIsAskedAgainAsync(rig);
+    }
+
+    /// <summary>The late <c>0</c> comes first, and then the card's own answer, which is <c>1</c>.</summary>
+    private static async Task AssertTheCardIsAskedAgainAsync(Rig rig)
+    {
         rig.Board.AnswerNext(AskSdState, "1");
 
         await rig.Device.InitializeAsync().WaitAsync(Hang);
@@ -177,8 +210,20 @@ public class InitializeEndsOnRepliesTests
         public override Task<CapabilityDocument?> ReadCapabilityDocumentAsync(CancellationToken cancellationToken = default)
             => Task.FromResult<CapabilityDocument?>(null);
 
-        public Task<IReadOnlyList<string>> AskAsync(string question) =>
-            ExecuteTextCommandAsync(() => Send(new ScpiMessage(question)));
+        public Task<IReadOnlyList<string>> AskAsync(string question) => AskAsync(new ScpiMessage(question));
+
+        public Task<IReadOnlyList<string>> AskAsync<T>(IOutboundMessage<T> question) =>
+            ExecuteTextCommandAsync(() => Send(question));
+
+        public Task WriteRawAsync(string text) =>
+            ExecuteRawCaptureAsync((stream, token) => stream.WriteAsync(Encoding.ASCII.GetBytes(text), token).AsTask());
+    }
+
+    private sealed class BinaryQuestion(string text) : IOutboundMessage<byte[]>
+    {
+        public byte[] Data => Encoding.ASCII.GetBytes(text + "\r\n");
+
+        public byte[] GetBytes() => Data;
     }
 
     private sealed class BoardTransport(Board board, bool isUsb) : IStreamTransport
@@ -274,6 +319,17 @@ public class InitializeEndsOnRepliesTests
             {
                 Script(question, null);
                 _answerLate = reply;
+            }
+        }
+
+        /// <summary>
+        /// For a question written without an exchange around it: the next wait for a reply is another's.
+        /// </summary>
+        public void NobodyWaitsForTheOpenQuestion()
+        {
+            lock (_gate)
+            {
+                _questionLeftOpen = false;
             }
         }
 

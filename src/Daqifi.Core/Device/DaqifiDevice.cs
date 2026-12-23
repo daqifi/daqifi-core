@@ -2631,9 +2631,18 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // Here rather than in Send, so a command that was held back counts when it goes out. After
         // the producer is read, so that a question written to a new connection is never recorded
         // against the one before it.
-        if (message is IOutboundMessage<string> textCommand)
+        switch (message)
         {
-            _replyLedger.RecordSent(textCommand.Data);
+            case ScpiMessage command:
+                _replyLedger.RecordSent(command.Data);
+                break;
+            case TrackedMessage:
+                // Sets something, and works out what when it is written. Never a question.
+                break;
+            default:
+                // An application's own message type: only its bytes say what it asks.
+                _replyLedger.RecordUnknown();
+                break;
         }
 
         // Use the queued message producer when available and the message is string-based;
@@ -2753,7 +2762,14 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         Func<Stream, CancellationToken, Task> rawAction,
         CancellationToken cancellationToken = default)
     {
-        return _textExchange.ExecuteRawCaptureAsync(rawAction, cancellationToken);
+        return _textExchange.ExecuteRawCaptureAsync(
+            (stream, token) =>
+            {
+                // It can write anything to the stream, and leave anything unread.
+                _replyLedger.RecordUnknown();
+                return rawAction(stream, token);
+            },
+            cancellationToken);
     }
 
     /// <summary>

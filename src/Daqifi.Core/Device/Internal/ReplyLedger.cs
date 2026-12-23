@@ -1,4 +1,5 @@
 using System;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Daqifi.Core.Communication.Producers;
 
@@ -16,49 +17,88 @@ namespace Daqifi.Core.Device.Internal;
 /// From then on no reply counts as the last, and exchanges wait out their windows.
 /// </para>
 /// <para>
+/// Only questions known to have exactly one reply of a known kind are counted. Anything else could be
+/// answered in either shape, so after it no reply of either kind counts as the last on this connection.
+/// </para>
+/// <para>
 /// Questions are recorded from any thread, before they are written. Replies are recorded only by the
 /// one exchange that holds the device, so between its read and its write the counts can only grow.
 /// </para>
 /// </remarks>
-internal sealed class ReplyLedger
+internal sealed partial class ReplyLedger
 {
     private int _errorQueueReplies;
     private int _sdStateReplies;
-    private volatile bool _otherQuestionSent;
+    private volatile bool _errorQueueRepliesAmbiguous;
+    private volatile bool _sdStateRepliesAmbiguous;
+
+    /// <summary>
+    /// The queries that pop one error-queue entry, in every spelling the firmware takes. Not
+    /// <c>SYSTem:ERRor:COUNt?</c>, which is answered with a bare number.
+    /// </summary>
+    [GeneratedRegex(@"\A:?SYST(EM)?:ERR(OR)?(:NEXT)?\?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ErrorQueueQuestion();
 
     /// <summary>Records what a command makes the device owe. Call it before the command is written.</summary>
-    internal void RecordSent(string? command)
+    internal void RecordSent(string command)
     {
-        if (command == null || !command.Contains('?', StringComparison.Ordinal))
+        command = command.Trim();
+        if (!command.Contains('?', StringComparison.Ordinal))
         {
-            return;
+            // Only a question is answered with a number or a queue entry, except that a file the
+            // device sends from its card can hold any line (SYSTem:STORage:SD:GET).
+            if (command.Contains(":GET", StringComparison.OrdinalIgnoreCase))
+            {
+                RecordUnknown();
+            }
         }
-
-        if (string.Equals(command, ScpiMessageProducer.GetStorageSdEnabled.Data, StringComparison.Ordinal))
+        else if (string.Equals(command, ScpiMessageProducer.GetStorageSdEnabled.Data, StringComparison.Ordinal))
         {
             Interlocked.Increment(ref _sdStateReplies);
         }
-        else if (command.Contains("ERR", StringComparison.OrdinalIgnoreCase))
+        else if (ErrorQueueQuestion().IsMatch(command))
         {
-            // In any spelling: a caller can send the short form too.
             Interlocked.Increment(ref _errorQueueReplies);
+        }
+        else if (IsAskedByEveryConnection(command))
+        {
+            _sdStateRepliesAmbiguous = true;
         }
         else
         {
-            _otherQuestionSent = true;
+            RecordUnknown();
         }
     }
 
-    /// <summary>
-    /// Records an error-queue reply, and answers whether it was the last one owed.
-    /// </summary>
-    internal bool SettleErrorQueueReply() => Settle(ref _errorQueueReplies);
+    /// <summary>Records that something was sent that could be answered with anything.</summary>
+    internal void RecordUnknown()
+    {
+        _sdStateRepliesAmbiguous = true;
+        _errorQueueRepliesAmbiguous = true;
+    }
 
     /// <summary>
-    /// Records a bare <c>0</c> or <c>1</c>, and answers whether it was the last SD state owed. Never,
-    /// once anything else was asked on this connection: many questions are answered with such a number.
+    /// The questions Core asks on its own while it connects or keeps a connection alive. None has a
+    /// reply that looks like an error-queue entry, so a reconnect still ends its setup on the reply.
     /// </summary>
-    internal bool SettleSdStateReply() => Settle(ref _sdStateReplies) && !_otherQuestionSent;
+    private static bool IsAskedByEveryConnection(string command) =>
+        command == ScpiMessageProducer.GetDeviceInfo.Data
+        || command == ScpiMessageProducer.GetDeviceIdentity.Data
+        || command == ScpiMessageProducer.GetCapabilitiesApiVersion.Data
+        || command == ScpiMessageProducer.GetCapabilitiesJson.Data
+        || command == ScpiMessageProducer.GetStoredSampleRate.Data
+        || command == ScpiMessageProducer.GetDeviceEcho.Data;
+
+    /// <summary>
+    /// Records an error-queue reply, and answers whether it was certainly the last one owed.
+    /// </summary>
+    internal bool SettleErrorQueueReply() => Settle(ref _errorQueueReplies) && !_errorQueueRepliesAmbiguous;
+
+    /// <summary>
+    /// Records a bare <c>0</c> or <c>1</c>, and answers whether it was certainly the last SD state owed.
+    /// Never, once anything but the error queue was asked too: many questions are answered so.
+    /// </summary>
+    internal bool SettleSdStateReply() => Settle(ref _sdStateReplies) && !_sdStateRepliesAmbiguous;
 
     private static bool Settle(ref int owed) =>
         Volatile.Read(ref owed) > 0 && Interlocked.Decrement(ref owed) == 0;

@@ -20,7 +20,11 @@ public class ReplyLedgerTests
 
     [Theory]
     [InlineData(AskErrorQueue)]
-    [InlineData("syst:err?")]
+    [InlineData("SYST:ERR?")]
+    [InlineData("syst:error?")]
+    [InlineData(":SYSTem:ERRor?")]
+    [InlineData("SYSTem:ERRor:NEXT?")]
+    [InlineData(":syst:err:next?")]
     public void AnEarlierErrorQuestion_HasToBeAnsweredToo(string earlier)
     {
         var ledger = new ReplyLedger();
@@ -42,15 +46,57 @@ public class ReplyLedgerTests
         Assert.True(ledger.SettleSdStateReply());
     }
 
-    [Fact]
-    public void AnyOtherQuestion_MakesABareNumberAmbiguousButNotAnErrorReply()
+    [Theory]
+    [InlineData("SYSTem:ERRor:COUNt?")]
+    [InlineData("SYST:ERR:COUN?")]
+    [InlineData(":syst:err:count?")]
+    [InlineData("SYSTem:ERRor:ALL?")]
+    [InlineData("SYSTem:ERRor?;SYSTem:ERRor?")]
+    [InlineData("SYSTem:ERRor?\r\nSYSTem:ERRor:COUNt?")]
+    [InlineData("SYST:STOR:SD:ENA?")]
+    [InlineData("SYSTem:STReam:INTerface?")]
+    [InlineData("SYSTem:STORage:SD:INFO?")]
+    [InlineData("SOURce:VOLTage:LEVel? 0")]
+    [InlineData("STATus:QUEue:NEXT?")]
+    [InlineData("SYSTem:STORage:SD:GET \"log.csv\"")]
+    public void AnythingElseThatIsAnswered_LeavesNoReplyCertain(string other)
     {
         var ledger = new ReplyLedger();
-        ledger.RecordSent("SYSTem:STReam:INTerface?");
+        ledger.RecordSent(other);
+        ledger.RecordSent(AskSdState);
+        ledger.RecordSent(AskErrorQueue);
+
+        Assert.False(ledger.SettleSdStateReply());
+        Assert.False(ledger.SettleErrorQueueReply());
+    }
+
+    [Theory]
+    [InlineData("SYSTem:SYSInfoPB?")]
+    [InlineData("*IDN?")]
+    [InlineData("CONFigure:CAPabilities:APIVersion?")]
+    [InlineData("CONFigure:CAPabilities:JSON?")]
+    [InlineData("SYSTem:STReam:START?")]
+    [InlineData("SYSTem:ECHO?")]
+    public void WhatCoreAsksOnItsOwn_LeavesOnlyAnErrorReplyCertain(string asked)
+    {
+        var ledger = new ReplyLedger();
+        ledger.RecordSent(asked);
         ledger.RecordSent(AskSdState);
         ledger.RecordSent(AskErrorQueue);
 
         Assert.False(ledger.SettleSdStateReply());
         Assert.True(ledger.SettleErrorQueueReply());
+    }
+
+    [Fact]
+    public void AReplyOnItsWayToAnUnknownMessage_LeavesNoReplyCertain()
+    {
+        var ledger = new ReplyLedger();
+        ledger.RecordUnknown();
+        ledger.RecordSent(AskSdState);
+        ledger.RecordSent(AskErrorQueue);
+
+        Assert.False(ledger.SettleSdStateReply());
+        Assert.False(ledger.SettleErrorQueueReply());
     }
 }
