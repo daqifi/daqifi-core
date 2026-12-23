@@ -15,6 +15,9 @@ namespace Daqifi.Core.Tests.Communication.Consumers;
 /// </summary>
 public class StreamMessageConsumerIntegrationTests
 {
+    /// <summary>Only a test that fails waits this long; a busy machine can need more than 1 s.</summary>
+    private static readonly TimeSpan EventTimeout = TimeSpan.FromSeconds(30);
+
     /// <summary>
     /// Demonstrates the complete pipeline: valid protobuf data flows from stream through
     /// parser and arrives as a strongly-typed message via the MessageReceived event.
@@ -53,7 +56,7 @@ public class StreamMessageConsumerIntegrationTests
 
         // Act
         consumer.Start();
-        var eventFired = messageReceived.Wait(TimeSpan.FromSeconds(1));
+        var eventFired = messageReceived.Wait(EventTimeout);
         consumer.Stop();
 
         // Assert
@@ -198,7 +201,7 @@ public class StreamMessageConsumerIntegrationTests
 
         // Act
         consumer.Start();
-        var eventFired = messageReceived.Wait(TimeSpan.FromSeconds(1));
+        var eventFired = messageReceived.Wait(EventTimeout);
         consumer.Stop();
 
         // Assert - Should recover and parse the valid message after skipping the zero byte
@@ -231,7 +234,7 @@ public class StreamMessageConsumerIntegrationTests
 
         // Act
         consumer.Start();
-        var eventFired = errorReceived.Wait(TimeSpan.FromSeconds(1));
+        var eventFired = errorReceived.Wait(EventTimeout);
         consumer.Stop();
 
         // Assert
@@ -603,7 +606,7 @@ public class StreamMessageConsumerIntegrationTests
 
         // Act
         consumer.Start();
-        var eventFired = messageReceived.Wait(TimeSpan.FromSeconds(1));
+        var eventFired = messageReceived.Wait(EventTimeout);
         consumer.Stop();
 
         // Assert - the device is identified despite the echo/prompt wrapper.

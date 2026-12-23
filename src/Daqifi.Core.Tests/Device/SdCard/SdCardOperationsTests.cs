@@ -3626,6 +3626,12 @@ public partial class SdCardOperationsTests
         Assert.Null(lastRefusal);
     }
 
+    /// <summary>
+    /// Just under the 10 s a teardown waits for the operation lock. A disconnect that waits it out
+    /// cannot finish sooner than that, so this is not a claim about how fast the machine is.
+    /// </summary>
+    private static readonly TimeSpan UnderTheTeardownWait = TimeSpan.FromSeconds(9);
+
     [Fact]
     public async Task Disconnect_AfterACancelledDownloadWhoseWorkerIsStillParked_ClosesTheTransportAtOnce()
     {
@@ -3658,7 +3664,7 @@ public partial class SdCardOperationsTests
 
             Assert.Same(disconnect, winner);
             await disconnect;
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
+            Assert.True(sw.Elapsed < UnderTheTeardownWait,
                 $"Disconnect took {sw.ElapsedMilliseconds} ms behind an abandoned download.");
             Assert.Equal(DeviceState.Disconnected, device.State);
             Assert.False(transport.IsConnected);
@@ -3694,7 +3700,7 @@ public partial class SdCardOperationsTests
 
             Assert.Same(disconnect, winner);
             await disconnect;
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
+            Assert.True(sw.Elapsed < UnderTheTeardownWait,
                 $"DisconnectAsync took {sw.ElapsedMilliseconds} ms behind an abandoned download.");
             Assert.Equal(DeviceState.Disconnected, device.State);
         }

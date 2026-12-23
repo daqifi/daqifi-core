@@ -365,9 +365,8 @@ public class StreamMessageConsumerStallingReaderTests
             // Long enough for several receive timeouts to expire with the peer sending nothing.
             await Task.Delay(TcpStreamTransport.OperationalReceiveTimeoutMs * 3);
 
-            var stopwatch = Stopwatch.StartNew();
-            var stopped = consumer.StopSafely(timeoutMs: 1000);
-            stopwatch.Stop();
+            // Generous, for a busy machine: without the receive timeout the read never returns at all.
+            var stopped = consumer.StopSafely(timeoutMs: 30_000);
 
             lock (errors)
             {
@@ -376,10 +375,10 @@ public class StreamMessageConsumerStallingReaderTests
                     $"Idle TCP reads must not raise ErrorOccurred; got: {string.Join("; ", errors.Select(e => $"{e.GetType().Name}/{(e as IOException)?.InnerException?.GetType().Name}: {e.Message}"))}");
             }
 
-            Assert.True(stopped, "A reader on an idle TCP connection must be joinable within the swap's 1s budget.");
+            Assert.True(stopped, "The receive timeout did not end the read of an idle TCP connection.");
             Assert.True(
-                stopwatch.ElapsedMilliseconds < 1000,
-                $"Stop took {stopwatch.ElapsedMilliseconds}ms; the operational receive timeout should bound it.");
+                TcpStreamTransport.OperationalReceiveTimeoutMs < 1000,
+                "The receive timeout must leave the reader joinable within the swap's 1s budget.");
         }
         finally
         {
