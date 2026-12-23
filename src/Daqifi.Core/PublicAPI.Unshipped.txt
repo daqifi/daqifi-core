@@ -1,4 +1,9 @@
 #nullable enable
+Daqifi.Core.Device.Discovery.BusySerialPort.Reason.get -> Daqifi.Core.Device.Discovery.BusySerialPortReason
+Daqifi.Core.Device.Discovery.BusySerialPort.Reason.init -> void
+Daqifi.Core.Device.Discovery.BusySerialPortReason
+Daqifi.Core.Device.Discovery.BusySerialPortReason.AccessDenied = 1 -> Daqifi.Core.Device.Discovery.BusySerialPortReason
+Daqifi.Core.Device.Discovery.BusySerialPortReason.InUse = 0 -> Daqifi.Core.Device.Discovery.BusySerialPortReason
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.ActualRateMillihz.get -> uint
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.ActualRateMillihz.set -> void
 Daqifi.Core.Communication.Messages.DaqifiOutMessage.AnalogInDataMask.get -> uint
