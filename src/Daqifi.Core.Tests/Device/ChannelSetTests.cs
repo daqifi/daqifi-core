@@ -357,6 +357,19 @@ public class ChannelSetTests
     }
 
     [Fact]
+    public void Sync_AnotherOutputAppearing_KeepsTheInstanceOfTheFirst()
+    {
+        var device = DeviceWithOutputs(Dac(0));
+        device.SyncAnalogOutputChannelsFromCapabilities();
+        var first = Assert.Single(device.Channels.OfType<IAnalogOutputChannel>());
+
+        SetDocument(device, string.Join(",", Dac(0), Dac(1)));
+        Assert.Equal(2, device.SyncAnalogOutputChannelsFromCapabilities());
+
+        Assert.Same(first, device.Channels.OfType<IAnalogOutputChannel>().First());
+    }
+
+    [Fact]
     public void Sync_NegativeAndRepeatedIds_AreSkippedWithAWarning_AndTheRestIsRead()
     {
         var logger = new CapturingLogger();
