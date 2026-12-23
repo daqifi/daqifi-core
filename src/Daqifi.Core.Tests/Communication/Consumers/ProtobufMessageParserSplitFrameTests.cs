@@ -1,6 +1,7 @@
 using System.Text;
 using Daqifi.Core.Communication.Consumers;
 using Daqifi.Core.Communication.Messages;
+using Daqifi.Core.Tests.Device.Internal;
 using Google.Protobuf;
 
 namespace Daqifi.Core.Tests.Communication.Consumers;
@@ -45,7 +46,7 @@ public class ProtobufMessageParserSplitFrameTests
     [Fact]
     public void StatusReplySplitAcrossTwoReads_ComesOutWholeAtEverySplitPoint()
     {
-        var status = CompositeMessageParserBenchCaptureTests.BuildStatusMessage();
+        var status = DeviceWireParserBenchCaptureTests.BuildStatusMessage();
         var reply = Delimited(status).Concat(Encoding.ASCII.GetBytes("\r\n")).ToArray();
 
         var lost = new List<int>();
@@ -68,7 +69,7 @@ public class ProtobufMessageParserSplitFrameTests
     {
         // The bench saw two reads; a slower host can see more. Every pair of boundaries a
         // tenth of the frame apart.
-        var status = CompositeMessageParserBenchCaptureTests.BuildStatusMessage();
+        var status = DeviceWireParserBenchCaptureTests.BuildStatusMessage();
         var reply = Delimited(status);
         var step = Math.Max(1, reply.Length / 10);
 
@@ -90,7 +91,7 @@ public class ProtobufMessageParserSplitFrameTests
     {
         // #268 must keep working when the reply behind the echoed command arrives in two
         // reads, wherever inside the frame the boundary falls.
-        var status = CompositeMessageParserBenchCaptureTests.BuildStatusMessage();
+        var status = DeviceWireParserBenchCaptureTests.BuildStatusMessage();
         var frame = Delimited(status);
         var echo = Encoding.ASCII.GetBytes("SYSTem:SYSInfoPB?\r\n");
         var data = echo.Concat(frame).Concat(Encoding.ASCII.GetBytes("\r\nDAQIFI>")).ToArray();
@@ -139,7 +140,7 @@ public class ProtobufMessageParserSplitFrameTests
     [InlineData("SYSTem:STReam:INTerface 0\r\nSYSTem:SYSInfoPB?\r\n")]
     public void EchoedLinesAheadOfAStatusReplyFedOneByteAtATime_ComeOutOnce(string echo)
     {
-        var status = CompositeMessageParserBenchCaptureTests.BuildStatusMessage();
+        var status = DeviceWireParserBenchCaptureTests.BuildStatusMessage();
         var data = Encoding.ASCII.GetBytes(echo).Concat(Delimited(status)).ToArray();
 
         var parsed = ParseInReads(data.Select(b => new[] { b }).ToArray());
