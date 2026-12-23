@@ -30,8 +30,8 @@ namespace Daqifi.Core.Device.SdCard;
 /// be wrong by a factor of 1000. So a non-finite value is excluded from the counts the rule
 /// decides on, and a row whose finite values all agree resolves to their form rather than being
 /// refused because one channel read non-finite (closes #883). A row with no finite value at all
-/// falls back to the caller's whole-number default here. The CSV parser asks that only of a log with no
-/// finite value anywhere; otherwise it gives such a row the unit of a row that has one.
+/// falls back to the caller's whole-number default here. <see cref="Resolve"/> asks that only of a log with
+/// no finite value anywhere; otherwise it gives such a row the unit of a row that has one.
 /// </para>
 /// </remarks>
 internal static class SdCardAnalogValueUnitRule
@@ -85,6 +85,33 @@ internal static class SdCardAnalogValueUnitRule
     /// <param name="value">One analog value, already parsed.</param>
     /// <returns><c>true</c> when the value carries no unit.</returns>
     internal static bool IsUnitlessValue(double value) => !double.IsFinite(value);
+
+    /// <summary>
+    /// Decides the unit of one CSV row or JSON reading. The unit the header states wins. Without one,
+    /// a row with a finite value is read by the form its numbers are written in, and a row with none
+    /// takes <paramref name="knownUnit"/>.
+    /// </summary>
+    /// <param name="statedUnit">The unit the header states, or <c>null</c>.</param>
+    /// <param name="knownUnit">
+    /// The unit of the last row before this one with a finite value, or at the start of the log of the
+    /// first one after it. <c>null</c> when the log has none.
+    /// </param>
+    /// <param name="finiteValueCount">See <see cref="ResolveRowUnit"/>.</param>
+    /// <param name="decimalFormCount">See <see cref="ResolveRowUnit"/>.</param>
+    /// <param name="integerValueUnits">See <see cref="ResolveRowUnit"/>.</param>
+    /// <param name="line">See <see cref="ResolveRowUnit"/>.</param>
+    /// <returns>The unit to apply to the row.</returns>
+    /// <exception cref="InvalidDataException">See <see cref="ResolveRowUnit"/>.</exception>
+    internal static SdCardAnalogValueUnit Resolve(
+        SdCardAnalogValueUnit? statedUnit,
+        SdCardAnalogValueUnit? knownUnit,
+        int finiteValueCount,
+        int decimalFormCount,
+        SdCardIntegerValueUnits? integerValueUnits,
+        string line) =>
+        statedUnit
+        ?? (finiteValueCount == 0 ? knownUnit : null)
+        ?? ResolveRowUnit(finiteValueCount, decimalFormCount, integerValueUnits, line);
 
     /// <summary>
     /// Decides one row's unit from how many of its values are written in the volts form.
