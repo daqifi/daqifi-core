@@ -11,7 +11,7 @@
 ![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square)
 
-**[daqifi.com](https://daqifi.com)** · **[DAQiFi Desktop](https://github.com/daqifi/daqifi-desktop)** · **[Report an issue](https://github.com/daqifi/daqifi-core/issues)**
+**[daqifi.com](https://daqifi.com)** · **[DAQiFi app](https://github.com/daqifi/daqifi-app)** · **[Report an issue](https://github.com/daqifi/daqifi-core/issues)**
 
 ---
 
@@ -21,7 +21,7 @@ DAQiFi builds wireless data acquisition hardware designed to get out of the way 
 
 **DAQiFi Core is how you integrate that hardware into your own .NET applications** — custom dashboards, automated test rigs, research pipelines, production-monitoring tools. Discover devices, connect over WiFi or USB, stream samples in real time, configure networks, push firmware updates — all from one async, strongly-typed .NET API.
 
-Prefer a ready-made GUI? Check out [DAQiFi Desktop](https://github.com/daqifi/daqifi-desktop), which is built on top of this library.
+Prefer a ready-made GUI? Check out the [DAQiFi app](https://github.com/daqifi/daqifi-app), which is built on top of this library.
 
 Want to drive a device from an AI assistant? The repo also ships an **[MCP server](https://github.com/daqifi/daqifi-core/tree/main/src/Daqifi.Mcp)** — point Claude, Cursor, Codex, or any MCP-aware client at it to discover, configure channels, drive digital I/O, PWM and analog outputs, set the sample rate, and run SD-card logging — then list, download, and CSV the recorded data back — through plain conversation.
 
@@ -72,7 +72,7 @@ More examples at [daqifi.com](https://daqifi.com).
 |---|---|
 | Hardware | Nyquist 1 / Nyquist 3 — wireless DAQ devices (and their on-device firmware) |
 | **SDK** | **DAQiFi Core — this library** |
-| App | [DAQiFi Desktop](https://github.com/daqifi/daqifi-desktop) — GUI built on this SDK |
+| App | [DAQiFi app](https://github.com/daqifi/daqifi-app) — GUI built on this SDK |
 | Agent | [MCP server](https://github.com/daqifi/daqifi-core/tree/main/src/Daqifi.Mcp) — drive a device from Claude / Cursor / any MCP client: discover, configure channels, DIO/PWM/analog output, SD logging, and SD data retrieval |
 | Your code | Custom apps, dashboards, pipelines, test rigs |
 
