@@ -1,6 +1,7 @@
 using System.IO.Ports;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using Daqifi.Core.Device.Discovery;
 using Daqifi.Core.Device.Internal;
 using static Daqifi.Core.Internal.DiagnosticGuard;
 
@@ -172,6 +173,18 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     /// it waits for the driver to flush, also without a limit (#1228).
     /// </summary>
     internal static readonly TimeSpan CloseTimeout = TimeSpan.FromMilliseconds(OperationalWriteTimeoutMs);
+
+    /// <summary>
+    /// The longest a connect waits for a discovery probe that has the port open. More than a healthy
+    /// probe takes from start to end, and as long as discovery itself allows one before it gives
+    /// the port up as wedged (#294). Settable so tests do not depend on real time; never set in production.
+    /// </summary>
+    internal TimeSpan ProbeWaitLimit { get; set; } = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Test seam: the clock that <see cref="ProbeWaitLimit"/> is measured by. Never set in production.
+    /// </summary>
+    internal TimeProvider Clock { get; set; } = TimeProvider.System;
 
     /// <summary>
     /// Test seam: replaces the "is this port still enumerated?" probe so the liveness check can be
@@ -365,6 +378,14 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     /// <see cref="ConnectionRetryOptions.ConnectionTimeout"/>.
     /// </para>
     /// <para>
+    /// A serial discovery in this process can also still hold the port. A scan that is stopped,
+    /// cancelled, timed out or disposed gives up on its probe instead of waiting for it, and the probe
+    /// needs a moment to close the port. So each attempt waits for a probe of this port to end, for
+    /// at most 3 seconds, or <see cref="ConnectionRetryOptions.ConnectionTimeout"/> if that is shorter.
+    /// Callers can stop a scan and connect at once, without a retry of their own (#1219). If the
+    /// probe has not ended by then, the port is opened anyway and the platform decides.
+    /// </para>
+    /// <para>
     /// <see cref="DisconnectAsync"/> and <see cref="Dispose"/> end a connect in flight the same way,
     /// retries included.
     /// </para>
@@ -440,6 +461,11 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
                 ReleaseQuietly(dead);
 
                 await WaitForLastOpenAsync(options.ConnectionTimeout, attemptToken).ConfigureAwait(false);
+                await SerialDeviceFinder.WaitForProbeToEndAsync(
+                    _portName,
+                    options.ConnectionTimeout < ProbeWaitLimit ? options.ConnectionTimeout : ProbeWaitLimit,
+                    Clock,
+                    attemptToken).ConfigureAwait(false);
 
                 // Last chance to bail before the open starts — on a serial port a DTR-triggered MCU
                 // reset also fires here, so not opening at all is the only way to honor a cancel
