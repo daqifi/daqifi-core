@@ -116,7 +116,7 @@ public class ReconnectOptions
     /// <remarks>
     /// <para>
     /// When <c>true</c>, each attempt first asks the board that answers which unit it is — a status
-    /// request and nothing else — and compares that <see cref="DeviceIdentity"/> with the identity
+    /// request, then <c>*IDN?</c> when that is not answered, and nothing else — and compares that <see cref="DeviceIdentity"/> with the identity
     /// the session had when the connection dropped, <em>before</em> it initializes the board. A
     /// board that is not the same unit — another board plugged into the same USB port, say — fails
     /// the attempt with a <see cref="DeviceIdentityMismatchException"/> and is left as it was: its
@@ -124,7 +124,7 @@ public class ReconnectOptions
     /// channels are not configured on it, and <see cref="DaqifiDevice.Metadata"/> still describes
     /// the lost board. The loop then goes on to its next attempt, so putting the right board back
     /// still recovers, and if the attempts run out, <see cref="DaqifiDevice.ReconnectFailed"/>
-    /// carries the mismatch as its last error. A board that sends no status at all fails the
+    /// carries the mismatch as its last error. A board that answers neither fails the
     /// attempt with a <see cref="TimeoutException"/>.
     /// </para>
     /// <para>

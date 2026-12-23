@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Ports;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Communication.Consumers;
@@ -16,7 +17,7 @@ namespace Daqifi.Core.Device.Discovery;
 
 /// <summary>
 /// Discovers DAQiFi devices connected via USB/Serial ports.
-/// Probes each port by sending SCPI commands and validating protobuf responses.
+/// Probes each port with read-only SCPI queries and validates the replies.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -93,13 +94,29 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     //   - 1s response timeout instead of 4s — DAQiFi devices reply within
     //     a few hundred ms on USB
     //   - 300ms retry interval instead of 1s
-    //   - 2 attempts instead of 3 — combined with VID/PID prefilter we no
+    //   - 2 status attempts instead of 3 — combined with VID/PID prefilter we no
     //     longer need to be defensive against probing other vendors' ports
     private const int DeviceWakeUpDelayMs = 200;
     private const int ResponseTimeoutMs = 1000;
-    private const int MaxRetries = 2;
     private const int RetryIntervalMs = 300;
     private const int PollIntervalMs = 50;
+
+    /// <summary>
+    /// What a probe asks, one request per <see cref="RetryIntervalMs"/> until the board answers.
+    /// </summary>
+    /// <remarks>
+    /// Firmware 3.10.0 refuses the status request while the board streams or records, so <c>*IDN?</c>
+    /// goes last, for a board that left the status requests unanswered (issue #1232). It fits in the
+    /// same response window: an idle board answers the first request and is never asked it, and a
+    /// silent port takes no longer than before.
+    /// </remarks>
+    private static readonly IOutboundMessage<string>[] ProbeRequests =
+    [
+        ScpiMessageProducer.GetDeviceInfo,
+        ScpiMessageProducer.GetDeviceInfo,
+        ScpiMessageProducer.GetDeviceIdentity
+    ];
+
     // Upper bound on concurrent SerialPort opens during a single discovery
     // pass. Most OS serial stacks tolerate 4-8 simultaneous opens cleanly;
     // beyond that, IO failures and slow opens stack up. Common case (with
@@ -884,7 +901,9 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
 
     /// <summary>
     /// Asks an already-open device stream to identify itself and returns its status message, or
-    /// <c>null</c> if nothing answered within <see cref="ResponseTimeoutMs"/>.
+    /// <c>null</c> if nothing answered within <see cref="ResponseTimeoutMs"/>. For a board that
+    /// refuses the status request because it is streaming or recording, the message carries only the
+    /// part number and serial number from its <c>*IDN?</c> reply (issue #1232).
     /// </summary>
     /// <param name="stream">
     /// The open device stream. Owned by the caller: this method starts and stops its own producer
@@ -912,7 +931,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             producer = new MessageProducer<string>(stream);
             producer.Start();
 
-            var parser = new ProtobufMessageParser();
+            var parser = new ProbeReplyParser();
             consumer = new StreamMessageConsumer<DaqifiOutMessage>(stream, parser);
 
             // Carries the status message itself rather than signalling a separately-assigned local:
@@ -937,7 +956,8 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             consumer.MessageParsed += parsed =>
             {
                 if (parsed.Data is DaqifiOutMessage message
-                    && ProtobufProtocolHandler.DetectMessageType(message) == ProtobufMessageType.Status)
+                    && (parsed is IdentificationMessage
+                        || ProtobufProtocolHandler.DetectMessageType(message) == ProtobufMessageType.Status))
                 {
                     // We have what we came for, so shorten the reader's next read before releasing
                     // the waiter below — see PostIdentifyReadTimeoutMs. This runs on the reader
@@ -950,28 +970,27 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
 
             consumer.Start();
 
-            // Identity probe: GetDeviceInfo only. The rest of the old setup sequence
-            // (StopStreaming / TurnDeviceOn / SetProtobufStreamFormat) is connection setup, not
-            // identification — a healthy DAQiFi answers SYSTem:SYSInfoPB? regardless of stream format or
+            // Identity probe: read-only queries only (see ProbeRequests). The rest of the old setup
+            // sequence (StopStreaming / TurnDeviceOn / SetProtobufStreamFormat) is connection setup, not
+            // identification — a healthy DAQiFi answers one of the queries regardless of stream format or
             // power state, so the caller setting up an actual connection still owns those. Echo is left
             // alone too: an echo-on device wraps its reply in the echoed command text plus a trailing
             // "DAQIFI>" prompt, but ProtobufMessageParser now resyncs past that non-protobuf noise to
-            // the embedded frame (issue #268), so the probe stays GetDeviceInfo-only (closes #157)
+            // the embedded frame (issue #268), so the probe stays query-only (closes #157)
             // instead of toggling device echo.
-            // Send GetDeviceInfo command with retry logic
             var timeout = DateTime.UtcNow.AddMilliseconds(ResponseTimeoutMs);
             var lastRequestTime = DateTime.MinValue;
-            var retryCount = 0;
+            var requestsSent = 0;
 
             while (!statusReceived.Task.IsCompleted && DateTime.UtcNow < timeout
                                                     && !cancellationToken.IsCancellationRequested)
             {
-                // Send request every RetryIntervalMs, up to MaxRetries times
-                if ((DateTime.UtcNow - lastRequestTime).TotalMilliseconds >= RetryIntervalMs && retryCount < MaxRetries)
+                if ((DateTime.UtcNow - lastRequestTime).TotalMilliseconds >= RetryIntervalMs
+                    && requestsSent < ProbeRequests.Length)
                 {
-                    producer.Send(ScpiMessageProducer.GetDeviceInfo);
+                    producer.Send(ProbeRequests[requestsSent]);
                     lastRequestTime = DateTime.UtcNow;
-                    retryCount++;
+                    requestsSent++;
                 }
 
                 // Wait a bit for response
@@ -1015,6 +1034,54 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             }
         }
     }
+
+    /// <summary>
+    /// Reads protobuf frames like <see cref="ProtobufMessageParser"/>, and also a <c>*IDN?</c> reply
+    /// in the text between them.
+    /// </summary>
+    /// <remarks>
+    /// The text is looked for in the bytes as they arrive, apart from the frames: a board that
+    /// streams on this port sends the reply between its frames, and the frame parser discards text.
+    /// </remarks>
+    private sealed class ProbeReplyParser : IMessageParser<DaqifiOutMessage>
+    {
+        private readonly ProtobufMessageParser _frames = new();
+        private readonly StringBuilder _latestText = new();
+
+        // How many bytes the last call left unconsumed. The next call gets them again, first.
+        private int _seenBytes;
+
+        public IEnumerable<IInboundMessage<DaqifiOutMessage>> ParseMessages(byte[] data, out int consumedBytes)
+            => ParseMessages(new ReadOnlySpan<byte>(data), out consumedBytes);
+
+        public IEnumerable<IInboundMessage<DaqifiOutMessage>> ParseMessages(
+            ReadOnlySpan<byte> data, out int consumedBytes)
+        {
+            _latestText.Append(Encoding.Latin1.GetString(data[_seenBytes..]));
+
+            var messages = _frames.ParseMessages(data, out consumedBytes).ToList();
+            _seenBytes = data.Length - consumedBytes;
+
+            if (IdentificationReply.TryRead(_latestText.ToString()) is { } identity)
+            {
+                // After the frames, so a status in the same batch, which says more, is taken first.
+                messages.Add(new IdentificationMessage(identity));
+                _latestText.Clear();
+            }
+            else if (_latestText.Length > IdentificationReply.MaxLength)
+            {
+                _latestText.Remove(0, _latestText.Length - IdentificationReply.MaxLength);
+            }
+
+            return messages;
+        }
+    }
+
+    /// <summary>
+    /// A <c>*IDN?</c> reply. Its own type because the message has no channel counts, which is what
+    /// a status is otherwise recognized by.
+    /// </summary>
+    private sealed class IdentificationMessage(DaqifiOutMessage identity) : ProtobufMessage(identity);
 
     /// <summary>
     /// Reads a stream's current read timeout, or <c>null</c> when it does not have one.
@@ -1189,7 +1256,10 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     /// IUsbLocationProvider error handling) so it can be unit tested directly with a
     /// hand-constructed <see cref="DaqifiOutMessage"/> — no real serial port required.
     /// </summary>
-    /// <param name="statusMessage">The device's SYSInfo status response.</param>
+    /// <param name="statusMessage">
+    /// The device's SYSInfo status response, or the part number and serial number alone for a board
+    /// that was busy (see <see cref="RequestDeviceStatusAsync"/>); the rest is known after a connect.
+    /// </param>
     /// <param name="portName">The serial port name the device was probed on.</param>
     /// <param name="locationKey">The already-resolved USB physical-location key, or null.</param>
     internal static DeviceInfo BuildDeviceInfo(DaqifiOutMessage statusMessage, string portName, string? locationKey)
