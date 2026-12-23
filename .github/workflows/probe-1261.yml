@@ -1,0 +1,26 @@
+name: probe-1261
+# Temporary, for issue 1261. Removed before review.
+on:
+  push:
+    branches: [ chore/ci-macos-intel-fallback ]
+permissions:
+  contents: read
+jobs:
+  arm:
+    timeout-minutes: 5
+    runs-on: macos-latest
+    steps:
+    - run: uname -m; sw_vers
+  intel-full:
+    timeout-minutes: 20
+    runs-on: macos-26-intel
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: |
+          10.0.x
+    - run: uname -m; sw_vers; dotnet --info | head -30
+    - run: dotnet restore Daqifi.Core.sln
+    - run: dotnet build -c Release --no-restore Daqifi.Core.sln
+    - run: dotnet test -c Release --no-build --no-restore Daqifi.Core.sln
