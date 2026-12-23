@@ -9,8 +9,10 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
+using static Daqifi.Core.Device.SdCard.SdCardListReplyClassifier;
 
 namespace Daqifi.Core.Device.SdCard;
 
@@ -106,23 +108,12 @@ internal sealed class SdCardOperations
     private const int SdLogStartQueueReadAttempts = 2;
 
     /// <summary>
-    /// The text <see cref="GetSdCardListError"/> recognizes as a missing card.
-    /// </summary>
-    private const string NoSdCardMarker = "No SD Card Detected";
-
-    /// <summary>
     /// libscpi's <c>SCPI_ERROR_HARDWARE_MISSING</c>: the code strict-SCPI firmware queues for a
     /// missing card (daqifi-nyquist-firmware#1274), in place of today's
     /// <see cref="NoSdCardMarker"/> text and its <c>-200</c>. A bare <c>-200</c> is not read as
     /// "no card": it stays a generic failure (issue #1145).
     /// </summary>
-    private const int ScpiErrorCodeHardwareMissing = -241;
-
-    /// <summary>
-    /// The firmware prefixes this text with <c>[Error:n]</c>, which the SCPI classifiers
-    /// do not recognize, so directory errors need a substring match.
-    /// </summary>
-    private const string DirectoryOpenFailureMarker = "Failed to open directory";
+    internal const int ScpiErrorCodeHardwareMissing = -241;
 
     /// <summary>
     /// Inactivity window that ends the SD listing text exchange, in milliseconds.
@@ -143,13 +134,7 @@ internal sealed class SdCardOperations
     /// This is the wire-level signal behind the <see cref="FeatureNotSupportedException"/>
     /// backstop (ADR 0001, docs/adr/0001-firmware-feature-gating.md).
     /// </summary>
-    private const int ScpiErrorCodeUndefinedHeader = -113;
-
-    /// <summary>libscpi's <c>SCPI_ERROR_EXECUTION_ERROR</c>.</summary>
-    private const int ScpiErrorCodeExecutionError = -200;
-
-    /// <summary>libscpi's <c>SCPI_ERROR_SETTINGS_CONFLICT</c>.</summary>
-    private const int ScpiErrorCodeSettingsConflict = -221;
+    internal const int ScpiErrorCodeUndefinedHeader = -113;
 
     /// <summary>
     /// How long <c>SYSTem:STORage:SD:PROTect</c> may take to answer, in milliseconds. The
@@ -250,12 +235,53 @@ internal sealed class SdCardOperations
     /// reader, and would stack another permanently blocked thread each time (#399).
     /// </summary>
     /// <remarks>
-    /// Deliberately not disposed: we only ever call <see cref="SemaphoreSlim.Wait(int)"/> and
-    /// <see cref="SemaphoreSlim.Release()"/>, never <see cref="SemaphoreSlim.AvailableWaitHandle"/>,
+    /// Deliberately not disposed: we only ever wait on it and release it, never <see cref="SemaphoreSlim.AvailableWaitHandle"/>,
     /// so there is no handle to release — and an abandoned worker may release this long after
     /// the device is disposed, which would otherwise fault a continuation nobody observes.
     /// </remarks>
     private readonly SemaphoreSlim _sdDownloadGate = new(1, 1);
+
+    /// <summary>
+    /// Set while a download that its caller cancelled holds <see cref="_sdDownloadGate"/> and has
+    /// not unwound, which it normally does within one read.
+    /// </summary>
+    private volatile bool _cancelledDownloadUnwinding;
+
+    /// <summary>
+    /// Set while the download that holds <see cref="_sdDownloadGate"/> reads the rest of a file it
+    /// gave up. That is known to end, so the next download waits for it.
+    /// </summary>
+    private volatile bool _discardingRestOfFile;
+
+    /// <summary>How long the next download gives a cancelled one to notice that it was cancelled.</summary>
+    private static readonly TimeSpan CancelledDownloadGrace = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// How long the caller of a download that failed on this side, such as on a full disk, waits
+    /// while the rest of the file is read. After it, the failure is reported and the reading goes on.
+    /// </summary>
+    private static readonly TimeSpan FailedDownloadGrace = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Takes <see cref="_sdDownloadGate"/>, waiting only for a cancelled download that is unwinding.
+    /// </summary>
+    /// <returns><c>false</c> when the gate is held by a download that is not known to end.</returns>
+    private async Task<bool> TryEnterDownloadGateAsync(TimeSpan budget, CancellationToken cancellationToken)
+    {
+        if (_sdDownloadGate.Wait(0))
+        {
+            return true;
+        }
+
+        if (_cancelledDownloadUnwinding
+            && await _sdDownloadGate.WaitAsync(CancelledDownloadGrace, cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        return _discardingRestOfFile
+            && await _sdDownloadGate.WaitAsync(budget, cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Completed by <see cref="OnConnectionEnded"/> when the device's connection ends, for the
@@ -1186,241 +1212,13 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// Splits a raw SD listing response at the <c>SYSTem:ERRor?</c> terminator reply that
-    /// <see cref="GetSdCardFilesAsync"/> appends to the exchange.
+    /// <see cref="SdCardListReplyClassifier.ClassifySdListReply"/> on one exchange with this board.
     /// </summary>
-    /// <param name="lines">The raw response lines captured from the device.</param>
-    /// <param name="listingLines">
-    /// The lines that precede the terminator — the directory listing proper — when the method
-    /// returns <c>true</c>; otherwise the unmodified input.
-    /// </param>
-    /// <returns>
-    /// <c>true</c> when the terminator was present, meaning the response is complete;
-    /// <c>false</c> when it never arrived, meaning the response is missing or truncated.
-    /// </returns>
-    private static bool TrySplitAtSdListTerminator(
-        IReadOnlyList<string> lines,
-        out IReadOnlyList<string> listingLines)
-    {
-        // Scan from the end. A terminator reply from a PREVIOUS, timed-out exchange can still
-        // be sitting in the transport buffer and lead this response; splitting at the first
-        // match would then discard the listing that follows it and report an empty card —
-        // exactly the failure this terminator exists to prevent.
-        var terminatorIndex = -1;
-        for (var i = lines.Count - 1; i >= 0; i--)
-        {
-            if (ScpiResponseClassifier.IsSystemErrorReplyLine(lines[i]))
-            {
-                terminatorIndex = i;
-                break;
-            }
-        }
-
-        if (terminatorIndex < 0)
-        {
-            listingLines = lines;
-            return false;
-        }
-
-        var listing = new List<string>(terminatorIndex);
-        for (var j = 0; j < terminatorIndex; j++)
-        {
-            // Any other terminator-shaped line is a stale reply of the same kind, not
-            // directory content — no firmware listing entry can match that shape, since
-            // entries are always "<path> <size>".
-            if (ScpiResponseClassifier.IsSystemErrorReplyLine(lines[j]))
-            {
-                continue;
-            }
-
-            listing.Add(lines[j]);
-        }
-
-        listingLines = listing;
-        return true;
-    }
-
-    /// <summary>
-    /// What a reply to <c>SYSTem:STORage:SD:LISt?</c> turned out to be. One value per way
-    /// a listing can be judged, in the order <see cref="ClassifySdListReply"/> tests them.
-    /// </summary>
-    private enum SdListVerdictKind
-    {
-        /// <summary>The <c>SYSTem:ERRor?</c> terminator never arrived: the reply is missing or cut short.</summary>
-        NoTerminator = 0,
-
-        /// <summary>The device said there is no SD card.</summary>
-        NoCard,
-
-        /// <summary>The device said the directory is not on the card.</summary>
-        DirectoryNotFound,
-
-        /// <summary>The device could not open the directory for another reason.</summary>
-        FilesystemError,
-
-        /// <summary>The reply holds a device error and no listing entries.</summary>
-        DeviceError,
-
-        /// <summary>The device's end-of-listing marker says the walk failed.</summary>
-        DeviceFailed,
-
-        /// <summary>The device's end-of-listing marker says the walk stopped early.</summary>
-        DeviceIncomplete,
-
-        /// <summary>No end-of-listing marker on firmware that sends one.</summary>
-        MarkerMissing,
-
-        /// <summary>The listing is whole.</summary>
-        Complete,
-    }
-
-    /// <summary>
-    /// The verdict on one SD listing reply, as given by <see cref="ClassifySdListReply"/>.
-    /// </summary>
-    private readonly struct SdListVerdict
-    {
-        internal SdListVerdict(
-            SdListVerdictKind kind,
-            IReadOnlyList<string> listing,
-            bool hasScpiError,
-            SdCardOperationException? error)
-        {
-            Kind = kind;
-            Listing = listing;
-            HasScpiError = hasScpiError;
-            Error = error;
-        }
-
-        internal SdListVerdictKind Kind { get; }
-
-        /// <summary>The reply's lines ahead of the transport terminator.</summary>
-        internal IReadOnlyList<string> Listing { get; }
-
-        /// <summary>Whether the listing holds a SCPI error line, with or without entries.</summary>
-        internal bool HasScpiError { get; }
-
-        /// <summary>
-        /// The exception that reports this verdict; null only when <see cref="IsUsable"/>.
-        /// </summary>
-        internal SdCardOperationException? Error { get; }
-
-        /// <summary>The listing is the card's contents and may be parsed and cached.</summary>
-        internal bool IsUsable => Kind == SdListVerdictKind.Complete;
-
-        /// <summary>
-        /// The reply is of a kind that is often transient, so it is worth one more read before
-        /// it is acted on: a reply that did not finish, a walk that did not reach its end, or a
-        /// SCPI error (frequently the -200 of a bus that was still settling). An error can
-        /// coexist with an otherwise complete listing, but cannot make a short walk usable.
-        /// </summary>
-        internal bool ShouldReadAgain =>
-            Kind == SdListVerdictKind.NoTerminator
-            || Kind == SdListVerdictKind.MarkerMissing
-            || HasScpiError;
-    }
-
-    /// <summary>
-    /// Examines the reply to an SD listing and gives the one verdict on it. The single place
-    /// that decides whether a listing is good, used by <see cref="GetSdCardFilesAsync"/> and by
-    /// the relist in <see cref="DeleteSdCardFileAsync"/> so a rule added here applies to both
-    /// (#942; #887 had gone into one copy only).
-    /// </summary>
-    /// <param name="exchange">
-    /// The raw reply, including the <c>SYSTem:ERRor?</c> terminator the exchange asked for, and
-    /// whether the queue was read empty before it.
-    /// </param>
-    private SdListVerdict ClassifySdListReply(SdExchange exchange)
-    {
-        var lines = exchange.Lines;
-
-        // Prove the EXCHANGE finished before judging what it contained. A reply cut short by
-        // the completion window loses the device's marker too, so nothing else in it can be
-        // trusted (#396).
-        if (!TrySplitAtSdListTerminator(lines, out var listing))
-        {
-            return new SdListVerdict(
-                SdListVerdictKind.NoTerminator,
-                listing,
-                hasScpiError: false,
-                new SdCardListIncompleteException(lines));
-        }
-
-        var hasScpiError = ScpiResponseClassifier.ContainsScpiError(listing);
-
-        // What the device said in words comes next, because it is the more specific answer:
-        // "no card" beats "incomplete".
-        var deviceError = GetSdCardListError(listing);
-
-        // Strict-SCPI firmware (daqifi-nyquist-firmware#1274) says none of that in words: a
-        // refused listing is an empty one, and the refusal is only in the queue reply that ends
-        // the exchange. So a reply with no entries is judged by that reply: -241 is no card, any
-        // other code a failed listing (issue #1145). Only when the queue was read empty before
-        // the listing: otherwise the reply can be an entry an earlier command left. And not a
-        // reply WITH entries, or whose end marker says the walk finished, because those prove the
-        // walk ran. Flagged as a SCPI error so the generic case is read again, like its in-band
-        // twin.
-        if (deviceError == null
-            && exchange.QueueWasEmpty
-            && !HasListingContent(listing)
-            && SdCardFileListParser.GetListingStatus(listing) != SdCardListingStatus.Complete)
-        {
-            var queueVerdict = ErrorQueueVerdict.Read(lines);
-            if (queueVerdict.IsRefusal)
-            {
-                hasScpiError = true;
-                deviceError = queueVerdict.ErrorCode == ScpiErrorCodeHardwareMissing
-                    ? new SdCardNotPresentException(lines, queueVerdict.ErrorLine)
-                    : new SdCardOperationException(
-                        "The SD card list operation failed: " + queueVerdict.ErrorLine,
-                        lines,
-                        queueVerdict.ErrorLine);
-            }
-        }
-
-        if (deviceError != null)
-        {
-            var kind = deviceError switch
-            {
-                SdCardNotPresentException => SdListVerdictKind.NoCard,
-                SdCardDirectoryNotFoundException => SdListVerdictKind.DirectoryNotFound,
-                SdCardFilesystemException => SdListVerdictKind.FilesystemError,
-                _ => SdListVerdictKind.DeviceError,
-            };
-            return new SdListVerdict(kind, listing, hasScpiError, deviceError);
-        }
-
-        // The device's own end-of-listing marker (firmware #794), when it sends one. FAILED
-        // means the walk could not open the directory at all; INCOMPLETE means it stopped
-        // early. Either way the caller is about to cache this list and answer "is my file on
-        // the card?" from it, and a device-truncated listing is the same class of wrong answer
-        // as a transport-truncated one, so it raises the same exception.
-        var status = SdCardFileListParser.GetListingStatus(listing);
-        if (status == SdCardListingStatus.Failed || status == SdCardListingStatus.Incomplete)
-        {
-            return new SdListVerdict(
-                status == SdCardListingStatus.Failed
-                    ? SdListVerdictKind.DeviceFailed
-                    : SdListVerdictKind.DeviceIncomplete,
-                listing,
-                hasScpiError,
-                new SdCardListIncompleteException(lines));
-        }
-
-        // Specific device errors have already returned above. A timeout can leave real
-        // entries followed by **ERROR and no marker (#1180). The error explains why the
-        // walk stopped, but only the marker proves it finished. Older firmware never sends
-        // the marker, so keep the transport terminator sufficient there (#887).
-        if (status == SdCardListingStatus.Unterminated && _host.Supports(DeviceFeature.SdListingEndMarker))
-        {
-            return new SdListVerdict(
-                SdListVerdictKind.MarkerMissing,
-                listing,
-                hasScpiError,
-                new SdCardListIncompleteException(lines));
-        }
-
-        return new SdListVerdict(SdListVerdictKind.Complete, listing, hasScpiError, error: null);
-    }
+    private SdListVerdict ClassifySdListReply(SdExchange exchange) =>
+        SdCardListReplyClassifier.ClassifySdListReply(
+            exchange.Lines,
+            exchange.QueueWasEmpty,
+            _host.Supports(DeviceFeature.SdListingEndMarker));
 
     /// <summary>
     /// Retrieves the free and total byte counts of the device's SD card.
@@ -1451,10 +1249,10 @@ internal sealed class SdCardOperations
 
         // The storage-space query drives the SD card through the same transport-aware
         // PrepareSdInterface() as LIST/GET/DELETE, so it carries the identical SD-over-WiFi
-        // requirement: over WiFi it needs SdOverWifiMinFirmware (newer than v3.9.1) — else it
+        // requirement: over WiFi it needs SdOverWifiMinFirmware (newer than v3.10.0) — else it
         // would access the SD card with the LAN still enabled on firmware that either never
         // learned to arbitrate the shared bus (< v3.7.0, #598/#599) or can wedge its TCP stack
-        // doing so (<= v3.9.1, firmware#1380). Gate it up front for the same reason as its siblings.
+        // doing so (not confirmed fixed up to v3.10.0, firmware#1380). Gate it up front for the same reason as its siblings.
         EnsureSdFileTransferSupportedOnTransport();
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -1822,7 +1620,10 @@ internal sealed class SdCardOperations
                     responseTimeout: SdProtectResponseTimeout,
                     cancellationToken: connection.Token).ConfigureAwait(false);
 
-                var result = ClassifySdCrcProtectionReply(lines, queueWasEmpty);
+                var result = SdCardCrcReplyClassifier.ClassifySdCrcProtectionReply(
+                    lines,
+                    queueWasEmpty,
+                    reply => _host.CreateFeatureNotSupportedException(DeviceFeature.SdCardCrcProtection, reply));
                 if (result == SdCardCrcProtectionResult.Applied)
                 {
                     result = await WaitForCardInModeAsync(connection, enabled).ConfigureAwait(false);
@@ -1904,7 +1705,7 @@ internal sealed class SdCardOperations
                     () => connection.Send(ScpiMessageProducer.GetSdCardInfo),
                     cancellationToken: connection.Token).ConfigureAwait(false);
 
-                if (TryReadCardCrcMode(info, out var cardMode))
+                if (SdCardCrcReplyClassifier.TryReadCardCrcMode(info, out var cardMode))
                 {
                     if (cardMode == enabled)
                     {
@@ -1926,223 +1727,6 @@ internal sealed class SdCardOperations
                 return SdCardCrcProtectionResult.Pending;
             }
         }
-    }
-
-    /// <summary>
-    /// Reads the card's CRC mode from a <c>SYSTem:STORage:SD:INFO?</c> reply.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The reply is read by position from the front, and its field count picks the layout:
-    /// </para>
-    /// <list type="bullet">
-    /// <item><description>
-    /// 8 fields, firmware v3.9.x:
-    /// <c>MID,"OID","PNM",major.minor,PSN,YYYY-MM,CrcOn,Resyncs</c> (CRC flag at index 6).
-    /// </description></item>
-    /// <item><description>
-    /// 9 fields, firmware that reports the capacity:
-    /// <c>MID,"OID","PNM",major.minor,PSN,YYYY-MM,CapacityBytes,CrcOn,Resyncs</c> (CRC flag at
-    /// index 7).
-    /// </description></item>
-    /// </list>
-    /// <para>
-    /// Any other count, or a field that is not the shape its position calls for (a capacity of 0
-    /// or 1, which is a CRC flag one place early, included), is unreadable:
-    /// a layout Core does not know is never guessed at (#1179). Reading from the end instead
-    /// misread the CRC mode on a pre-release firmware that appended the capacity last. The quoted
-    /// OID and PNM are the card's own text, sent raw, so they are read at their fixed widths: a
-    /// comma or a quote inside them does not move the fields after them.
-    /// </para>
-    /// </remarks>
-    /// <param name="lines">Every line the exchange returned; the last readable one wins.</param>
-    /// <param name="crcOn">Whether the card was initialized with CRC checking on.</param>
-    /// <returns>Whether a line of a known layout was found.</returns>
-    internal static bool TryReadCardCrcMode(IReadOnlyList<string> lines, out bool crcOn)
-    {
-        for (var i = lines.Count - 1; i >= 0; i--)
-        {
-            if (TryReadCardInfoLine(lines[i], out crcOn))
-            {
-                return true;
-            }
-        }
-
-        crcOn = false;
-        return false;
-    }
-
-    /// <summary>Reads the CRC flag from one <c>SD:INFO?</c> line of a known layout.</summary>
-    private static bool TryReadCardInfoLine(string line, out bool crcOn)
-    {
-        crcOn = false;
-
-        if (!TrySplitCardInfoFields(line, out var fields))
-        {
-            return false;
-        }
-
-        // The CRC flag and the resync count are the two fields after the date; the capacity,
-        // when present, sits between the date and them.
-        int crcIndex;
-        switch (fields.Count)
-        {
-            case 8:
-                crcIndex = 6;
-                break;
-            case 9:
-                // A capacity of 0 or 1 bytes is no card's: it is a CRC flag one place early,
-                // which is what an 8-field reply with one more field appended after the resync
-                // count looks like. Reading it as the capacity would take the resync count for
-                // the CRC flag.
-                crcIndex = 7;
-                if (!ulong.TryParse(fields[6], NumberStyles.None, CultureInfo.InvariantCulture, out var capacityBytes)
-                    || capacityBytes <= 1)
-                {
-                    return false;
-                }
-
-                break;
-            default:
-                return false;
-        }
-
-        if (!IsUnsignedInteger(fields[0])
-            || !IsUnsignedInteger(fields[crcIndex + 1]))
-        {
-            return false;
-        }
-
-        switch (fields[crcIndex])
-        {
-            case "1":
-                crcOn = true;
-                return true;
-            case "0":
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    /// <summary>The CID's OEM/application ID, as <c>SD:INFO?</c> quotes it: 2 characters.</summary>
-    private const int CardOidLength = 2;
-
-    /// <summary>The CID's product name, as <c>SD:INFO?</c> quotes it: 5 characters.</summary>
-    private const int CardPnmLength = 5;
-
-    /// <summary>
-    /// Splits an <c>SD:INFO?</c> line into its fields, taking the card's OID and PNM at their
-    /// fixed widths.
-    /// </summary>
-    /// <remarks>
-    /// The firmware writes the CID's 2-character OID and 5-character PNM between quotes, raw: a
-    /// quote or a comma in the card's text is sent as is, not escaped. So the two names are read
-    /// by length, where any character is just data, and only the fields after them are split on
-    /// commas. Each name comes back without its quotes.
-    /// </remarks>
-    /// <returns><see langword="false"/> when the line does not open with <c>MID,"OID","PNM",</c>.</returns>
-    private static bool TrySplitCardInfoFields(string line, out List<string> fields)
-    {
-        fields = new List<string>();
-        line = line.Trim();
-
-        var midEnd = line.IndexOf(',', StringComparison.Ordinal);
-        if (midEnd < 0)
-        {
-            return false;
-        }
-
-        // ,"OO","PPPPP", after the MID: each name's quotes, then the comma after it.
-        var oidQuote = midEnd + 1;
-        var pnmQuote = oidQuote + CardOidLength + 3;
-        var tailStart = pnmQuote + CardPnmLength + 3;
-        if (line.Length < tailStart
-            || line[oidQuote] != '"'
-            || line[oidQuote + CardOidLength + 1] != '"'
-            || line[oidQuote + CardOidLength + 2] != ','
-            || line[pnmQuote] != '"'
-            || line[pnmQuote + CardPnmLength + 1] != '"'
-            || line[pnmQuote + CardPnmLength + 2] != ',')
-        {
-            return false;
-        }
-
-        fields.Add(line[..midEnd].Trim());
-        fields.Add(line.Substring(oidQuote + 1, CardOidLength));
-        fields.Add(line.Substring(pnmQuote + 1, CardPnmLength));
-        foreach (var field in line[tailStart..].Split(','))
-        {
-            fields.Add(field.Trim());
-        }
-
-        return true;
-    }
-
-    private static bool IsUnsignedInteger(string field) =>
-        ulong.TryParse(field, NumberStyles.None, CultureInfo.InvariantCulture, out _);
-
-    /// <summary>
-    /// Turns the reply to <c>SYSTem:STORage:SD:PROTect n</c> + <c>SYSTem:ERRor?</c> into the
-    /// documented outcome of <see cref="SetSdCardCrcProtectionAsync"/>.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The codes are the ones <c>SCPI_StorageSDProtectSet</c> pushes at firmware v3.9.0:
-    /// <c>-221</c> when SD storage is on or busy (the value is not stored), and <c>-200</c> when
-    /// the value is stored but the driver has not applied it within the firmware's two-second
-    /// wait, because the SD task is not running. <c>-113</c> is firmware that does not know the
-    /// command at all, which the version gate should already have kept from being sent.
-    /// </para>
-    /// <para>
-    /// The verdict is the queue reply's (issue #1170), the same on firmware that volunteers an
-    /// <c>**ERROR</c> line and on strict-SCPI firmware that does not. A queued refusal that cannot
-    /// be pinned on the set, because the read before it stopped early, may be an older command's
-    /// or the set's own. With no volunteered refusal beside it to decide, the outcome is unknown
-    /// and reported as such: the card-mode check cannot settle it, because a card already in the
-    /// requested mode reads the same whether the set was accepted or refused (Codex review on
-    /// #1173).
-    /// </para>
-    /// </remarks>
-    /// <param name="lines">Every line the exchange returned.</param>
-    /// <param name="queueWasEmpty">Whether the queue was read to "No error" just before the set.</param>
-    private SdCardCrcProtectionResult ClassifySdCrcProtectionReply(IReadOnlyList<string> lines, bool queueWasEmpty)
-    {
-        var verdict = ErrorQueueVerdict.ReadAfterDrain(lines, queueWasEmpty);
-
-        if (!verdict.Answered)
-        {
-            if (lines.Any(ScpiResponseClassifier.IsSystemErrorReplyLine))
-            {
-                throw new SdCardOperationException(
-                    "The device reported an error after the SD CRC protection command that may be left over from an earlier command, so whether the setting changed is unknown.",
-                    lines);
-            }
-
-            throw new SdCardOperationException(
-                "The device did not answer the SD CRC protection command, so whether the setting changed is unknown.",
-                lines);
-        }
-
-        if (verdict.ErrorLine is not { } refusal)
-        {
-            return SdCardCrcProtectionResult.Applied;
-        }
-
-        switch (verdict.ErrorCode)
-        {
-            case ScpiErrorCodeExecutionError:
-                return SdCardCrcProtectionResult.Pending;
-            case ScpiErrorCodeSettingsConflict:
-                throw new SdCardBusyException(lines, refusal);
-            case ScpiErrorCodeUndefinedHeader:
-                throw _host.CreateFeatureNotSupportedException(DeviceFeature.SdCardCrcProtection, lines);
-        }
-
-        throw new SdCardOperationException(
-            "The device refused the SD CRC protection command: " + refusal,
-            lines,
-            refusal);
     }
 
     /// <inheritdoc cref="ISdCardOperations.GetSdCardCrcProtectionAsync" />
@@ -2233,7 +1817,7 @@ internal sealed class SdCardOperations
                 "disables the LAN interface to give the SD card the shared SPI bus, which over " +
                 "a network connection would drop the very link the command arrived on. " +
                 "Listing, downloading and deleting SD files work over WiFi only on firmware " +
-                "newer than v3.9.1.");
+                "newer than v3.10.0.");
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -2334,6 +1918,7 @@ internal sealed class SdCardOperations
             await _host.LowerInheritedStreamingFrequencyAsync(cancellationToken).ConfigureAwait(false);
 
             var startCommand = ScpiMessageProducer.StartStreaming(_host.SampleRateHz).Data;
+            await ConfirmLogSetupAsync(logFileName, startCommand, cancellationToken).ConfigureAwait(false);
             _host.StartSdCardLogStream(_host.SampleRateHz);
 
             // Read once the start is recorded: from here a channel change is refused, so this is
@@ -2410,6 +1995,29 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
+    /// Reads the error queue before an SD log start is sent and throws, with no start sent, unless
+    /// the device took every command that sets the log up.
+    /// </summary>
+    /// <remarks>
+    /// A device that refuses the file name keeps the name of the last log, and the start then
+    /// empties that file on firmware before 3.10.0. Seen on 3.9.1, which had reported "No SD card
+    /// detected". As after the start, only the first read can confirm.
+    /// </remarks>
+    /// <exception cref="SdCardLogStartRefusedException">The device queued an error.</exception>
+    /// <exception cref="DeviceCommandFailedException">The first read did not reach "No error", and a second read found no error.</exception>
+    private async Task ConfirmLogSetupAsync(string logFileName, string startCommand, CancellationToken cancellationToken)
+    {
+        if (!await ReadsNoRefusalAsync(logFileName, null, cancellationToken).ConfigureAwait(false))
+        {
+            throw DeviceCommandFailedException.NotSent(
+                startCommand,
+                new TimeoutException(
+                    "The device did not confirm the file name and the settings of the SD log, so the log " +
+                    "was not started: it could have been written over the last one. Check the connection and retry."));
+        }
+    }
+
+    /// <summary>
     /// Reads the error queue after an SD log start and throws unless it confirms the start: its
     /// first read reached "No error" with nothing queued (issue #1086).
     /// </summary>
@@ -2430,7 +2038,20 @@ internal sealed class SdCardOperations
     /// <exception cref="DeviceCommandFailedException">The first read did not reach "No error", and a second read found no error.</exception>
     private async Task ConfirmLogStartAsync(string logFileName, string startCommand, CancellationToken cancellationToken)
     {
-        if (await ReadErrorQueueAsync(SdLogStartErrorReplyTimeout, cancellationToken).ConfigureAwait(false) is { } first)
+        if (!await ReadsNoRefusalAsync(logFileName, SdLogStartErrorReplyTimeout, cancellationToken).ConfigureAwait(false))
+        {
+            throw DeviceCommandFailedException.Unconfirmed(startCommand, null);
+        }
+    }
+
+    /// <summary>
+    /// Reads the error queue, and once more when the first read does not reach "No error".
+    /// </summary>
+    /// <returns>Whether the first read reached "No error" with nothing queued.</returns>
+    /// <exception cref="SdCardLogStartRefusedException">A read found an error.</exception>
+    private async Task<bool> ReadsNoRefusalAsync(string logFileName, TimeSpan? firstReplyTimeout, CancellationToken cancellationToken)
+    {
+        if (await ReadErrorQueueAsync(firstReplyTimeout, cancellationToken).ConfigureAwait(false) is { } first)
         {
             if (first.Entries.Count > 0)
             {
@@ -2439,17 +2060,17 @@ internal sealed class SdCardOperations
 
             if (first.ReachedEmpty)
             {
-                return;
+                return true;
             }
         }
 
-        if (await ReadErrorQueueAsync(SdLogStartErrorReplyTimeout, cancellationToken).ConfigureAwait(false)
+        if (await ReadErrorQueueAsync(firstReplyTimeout, cancellationToken).ConfigureAwait(false)
             is { Entries.Count: > 0 } retry)
         {
             throw new SdCardLogStartRefusedException(logFileName, retry.Entries);
         }
 
-        throw DeviceCommandFailedException.Unconfirmed(startCommand, null);
+        return false;
     }
 
     /// <summary>
@@ -3492,15 +3113,22 @@ internal sealed class SdCardOperations
     /// have used anyway, and the reconnect this case already calls for is what clears it.
     /// </para>
     /// <para>
-    /// The LAN interface is deliberately <b>not</b> restored in that case: the abandoned
-    /// transfer still owns the transport, and putting the restore commands onto a link it is
-    /// still reading would only add traffic to a device that has already stopped answering. The
-    /// reconnect the caller needs anyway re-establishes the interface. On every other outcome —
-    /// success, a stall, a cancellation the transfer did observe — the restore runs as before.
+    /// The transfer itself puts the bus back (SD off, and over USB LAN on) before it releases the
+    /// lock, so an abandoned one does it when it unwinds, not when this method throws. After a
+    /// cancellation that is once the device sends no more of the file, which the transfer reads and
+    /// throws away: the device refuses <c>SYSTem:STORage:SD:ENAble 0</c> until then (#1215). Over USB
+    /// it is told to stop, from firmware v3.5.0 (<see cref="DeviceFeature.SdTransferAbort"/>); an
+    /// older one sends the file to its end. What the caller sends or asks meanwhile waits for that.
+    /// If the device goes quiet and it cannot be confirmed that the file has ended, Core closes the
+    /// link: the device goes to <see cref="DeviceState.Lost"/>, and has to be
+    /// connected again. A transfer whose read never returns, or whose connection ended, puts nothing
+    /// back. A live stream that this download paused is not started again after an abandoned
+    /// transfer. On every other outcome it is.
     /// </para>
     /// <para>
     /// Until an abandoned transfer unwinds it still owns the transport, so a further download
-    /// on the same device fails fast with <see cref="SdCardBusyException"/> rather than
+    /// on the same device waits for one that is reading the rest of a cancelled file, and
+    /// otherwise fails fast with <see cref="SdCardBusyException"/> rather than
     /// putting a second reader on the same stream. A caller looping over many files against a
     /// wedged card therefore gets one timeout and then immediate, cheap failures — not a
     /// growing pile of blocked threads.
@@ -3533,7 +3161,7 @@ internal sealed class SdCardOperations
 
         _host.EnsureConnected();
 
-        // Over WiFi/TCP this requires firmware newer than v3.9.1 (SdOverWifiMinFirmware: the
+        // Over WiFi/TCP this requires firmware newer than v3.10.0 (SdOverWifiMinFirmware: the
         // #598/#599 SPI arbitration plus the firmware#1380 TCP wedge); over USB it is always
         // available on SD-capable firmware. Older firmware over WiFi gets a typed
         // FeatureNotSupportedException instead of the old blanket USB-only rejection (ADR 0001).
@@ -3581,10 +3209,16 @@ internal sealed class SdCardOperations
         // transport (#959). Below it the queue never says why, so it is not read.
         var readsOpenFailure = _host.Supports(DeviceFeature.SdGetOpenFailureError);
 
+        // Completed with a failure on this side of the link, while the device may still be sending.
+        var failedBeforeTheEnd = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+
         // Whether this download switched the bus to the SD card, and so has a switch to undo. One
         // that stopped before it, such as when echo could not be confirmed off, leaves the
         // interface as the caller had it.
         var busSwitched = false;
+
+        // Whether the end of a transfer that was given up was asked for with SD commands.
+        var askedForCardState = false;
 
         try
         {
@@ -3593,7 +3227,7 @@ internal sealed class SdCardOperations
                 // caller's command (an echo-on among them) lands in between (#1083). Abandonable,
                 // so a disconnect after the worker is given up on does not wait for it (#1097).
                 (token, abandonedSignal) => _host.RunAbandonableExclusiveAsync(
-                    readsOpenFailure ? DownloadReadingOpenFailureAsync : DownloadAsync,
+                    DownloadAndRestoreBusAsync,
                     abandonedSignal,
                     token),
                 budget,
@@ -3601,7 +3235,125 @@ internal sealed class SdCardOperations
                 () => received.Bytes,
                 connection,
                 cancellationToken,
-                onWorkerAbandoned: () => workerAbandoned = true).ConfigureAwait(false);
+                onWorkerAbandoned: () => workerAbandoned = true,
+                failedBeforeTheEnd.Task).ConfigureAwait(false);
+
+            // The bus goes back inside the same block, by the worker, which is the one that knows
+            // when the link is free: a caller that gave up on it is long gone (#1215). So no other
+            // operation can start on the card in between either.
+            async Task DownloadAndRestoreBusAsync(CancellationToken token)
+            {
+                try
+                {
+                    await (readsOpenFailure ? DownloadReadingOpenFailureAsync(token) : DownloadAsync(token))
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (busSwitched)
+                    {
+                        RestoreBusAfterDownload();
+                    }
+
+                    if (askedForCardState)
+                    {
+                        await ForgetRefusalsAsync().ConfigureAwait(false);
+                    }
+                }
+            }
+
+            // Each time the device refused to switch the card off, it queued an error. None of them
+            // is the answer to what the caller does next.
+            async Task ForgetRefusalsAsync()
+            {
+                try
+                {
+                    await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Best effort; the transfer's own failure stands.
+                }
+            }
+
+            async Task EndTransferAsync(SdCardFileReceiver receiver, Exception failure, CancellationToken token)
+            {
+                _discardingRestOfFile = true;
+                if (!token.IsCancellationRequested)
+                {
+                    failedBeforeTheEnd.TrySetResult(failure);
+                }
+
+                // A teardown closes the port under the reads here, and that is no link to close and to
+                // report. The connection is read last, so that the state was that of this one.
+                bool IsStillConnected() =>
+                    !_host.IsDisconnecting && _host.IsConnected
+                    && Volatile.Read(ref _connectionGeneration) == connection;
+
+                // Only over USB: an SD command during a stalled reply can silence a board on WiFi.
+                Action? stopSending = null;
+                Action? switchCardOffAndAsk = null;
+                if (_host.IsUsbConnection)
+                {
+                    askedForCardState = true;
+                    switchCardOffAndAsk = () =>
+                    {
+                        SendOnStartingConnection(ScpiMessageProducer.DisableStorageSd);
+                        SendOnStartingConnection(ScpiMessageProducer.GetStorageSdEnabled);
+                    };
+                    if (_host.Supports(DeviceFeature.SdTransferAbort))
+                    {
+                        stopSending = () => SendOnStartingConnection(ScpiMessageProducer.AbortSdTransfer);
+                    }
+                }
+
+                void SendOnStartingConnection(IOutboundMessage<string> command)
+                {
+                    EnsureOnStartingConnection();
+                    _host.Send(command);
+                }
+
+                var ended = await receiver
+                    .DiscardRestOfReplyAsync(stopSending, switchCardOffAndAsk, budget, IsStillConnected)
+                    .ConfigureAwait(false);
+                if (ended || !IsStillConnected())
+                {
+                    return;
+                }
+
+                try
+                {
+                    await _host.CloseUnusableLinkAsync(
+                        $"The device may still be sending '{fileName}' after its download ended early, so the "
+                        + "connection was closed. Connect the device again.").ConfigureAwait(false);
+                }
+                catch
+                {
+                    // A port that does not close cleanly is reported by the transport.
+                }
+            }
+
+            // Not on a connection that replaced the one the download started on: that board never
+            // had its bus switched by this download (owner review on #1135). Each command checks
+            // again, so a replacement that arrives part-way through gets none of the rest.
+            void RestoreBusAfterDownload()
+            {
+                if (!_host.IsConnected || Volatile.Read(ref _connectionGeneration) != connection)
+                {
+                    return;
+                }
+
+                try
+                {
+                    PrepareWifiInterfaceGuarded(EnsureOnStartingConnection);
+                }
+                catch
+                {
+                    // Best-effort; the device may have disconnected or been replaced. A completed
+                    // file is still returned, and a failure is not replaced by this one.
+                }
+            }
 
             // The v3.9.0+ download. All of it runs in one exclusive block, so no other caller's
             // command lands between the GET and the reads of the error queue around it: a query
@@ -3668,6 +3420,10 @@ internal sealed class SdCardOperations
                             continue;
                         }
 
+                        // The device gave no reason, so it may only be late.
+                        await _host.ExecuteRawCaptureAsync(
+                            (stream, ct) => EndTransferAsync(NewReceiver(stream), stall, ct), token)
+                            .ConfigureAwait(false);
                         throw;
                     }
 
@@ -3706,6 +3462,12 @@ internal sealed class SdCardOperations
                     }
                 }
             }
+
+            SdCardFileReceiver NewReceiver(Stream stream) => new(
+                stream,
+                zeroLengthReadMeansClosed: !_host.IsUsbConnection,
+                idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout,
+                asyncReadsIgnoreCancellation: _host.AsyncReadsIgnoreCancellation);
 
             async Task ReceiveSdFileAsync(int attempt, CancellationToken token)
             {
@@ -3748,10 +3510,7 @@ internal sealed class SdCardOperations
                     // healthy GET can be slow to send its first byte, and the error queue cannot
                     // be asked why while the GET may still be answering, because the query's
                     // reply could land inside the file (Codex review on #1173).
-                    var receiver = new SdCardFileReceiver(
-                        stream,
-                        zeroLengthReadMeansClosed: !_host.IsUsbConnection,
-                        idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout);
+                    var receiver = NewReceiver(stream);
                     var listedFileSizeBytes = TryGetListedFileSize(fileName, connection);
                     long bytesReceived;
                     var retries = 0;
@@ -3811,6 +3570,14 @@ internal sealed class SdCardOperations
                             EnsureOnStartingConnection();
                             _host.Send(ScpiMessageProducer.GetSdFile(fileName));
                         }
+                        // The transfer is over for us and not for the device. What it still sends
+                        // is read here, before the reader is back on the stream and before the bus
+                        // is put back, which the device refuses until it has sent it all (#1215).
+                        catch (Exception ex) when (LeavesRestOfFileOnLink(ex, receiver, readsOpenFailure, _host.IsUsbConnection))
+                        {
+                            await EndTransferAsync(receiver, ex, ct).ConfigureAwait(false);
+                            throw;
+                        }
                     }
 
                     fileSize = bytesReceived;
@@ -3819,34 +3586,13 @@ internal sealed class SdCardOperations
         }
         finally
         {
-            // Restore the LAN interface — but NOT when the transfer was abandoned. An abandoned
-            // worker is still alive and still owns the transport (that is why the download gate
-            // is not released until it finally unwinds), so sending the restore now would put
-            // SCPI commands onto a link a transfer is still reading, on top of a device that has
-            // already stopped answering. There is nothing to gain: the caller is told to
-            // reconnect or power-cycle, and both re-establish the interface anyway (#399/#401).
-            // Nor on a connection that replaced the one the download started on: that board never
-            // had its bus switched or its stream paused by this download (owner review on #1135).
-            // Each restore command checks again, so a replacement that arrives part-way through
-            // the restore gets none of the rest; a completed file is still returned.
+            // The worker has put the bus back. The stream this download paused starts again here
+            // (#533), but not when the worker was abandoned: it is still alive and still owns the
+            // transport (#399/#401), and by the time it is done the caller may have stopped
+            // streaming on purpose. Nor on a connection that replaced the one the download started
+            // on (owner review on #1135).
             if (!workerAbandoned && _host.IsConnected && Volatile.Read(ref _connectionGeneration) == connection)
             {
-                if (busSwitched)
-                {
-                    try
-                    {
-                        PrepareWifiInterfaceGuarded(EnsureOnStartingConnection);
-                    }
-                    catch
-                    {
-                        // Best-effort restoration; the device may have disconnected or been
-                        // replaced, and either way the rest of it is not sent.
-                    }
-                }
-
-                // Same "still owns the transport" reasoning as the LAN restore above applies to
-                // resuming a live stream (#533): an abandoned worker can still be reading the
-                // transport, and StartStreaming's Send would be a second writer on it.
                 RestoreStreamingIfNeeded(wasStreaming, EnsureOnStartingConnection);
             }
         }
@@ -3858,6 +3604,32 @@ internal sealed class SdCardOperations
             Duration = clock.GetElapsedTime(startedAt)
         };
     }
+
+    /// <summary>
+    /// Whether the device may still be sending the file after a transfer ended with
+    /// <paramref name="failure"/>. It may after each one but these: the device has answered that it
+    /// sends no file, or the link is gone. A quiet link says nothing, because the device can pause,
+    /// and neither does marker text that came too early, because a file can hold it.
+    /// </summary>
+    /// <param name="failure">How the transfer ended.</param>
+    /// <param name="receiver">The receiver it ended in.</param>
+    /// <param name="silenceIsExplained">
+    /// Whether the caller first asks the device why a reply never began.
+    /// </param>
+    /// <param name="canAsk">
+    /// Whether the device can be asked if it is done. Where it cannot, the receiver's own finding that
+    /// the device reported a read error stands.
+    /// </param>
+    private static bool LeavesRestOfFileOnLink(
+        Exception failure, SdCardFileReceiver receiver, bool silenceIsExplained, bool canAsk) => failure switch
+    {
+        SdCardTransferStalledException { Reason: SdCardTransferStallReason.TransportClosed } => false,
+        SdCardTransferStalledException { Reason: SdCardTransferStallReason.NoDataReceived, BytesReceived: 0 }
+            => !silenceIsExplained,
+        SdCardNotPresentException or SdCardEmptyTransferException => false,
+        SdCardTransferErrorException => canAsk,
+        _ => !receiver.IsTransportReadFailure(failure),
+    };
 
     /// <summary>
     /// The path an <c>SD:GET</c> or <c>SD:DELete</c> sends for <paramref name="fileName"/>,
@@ -4331,6 +4103,10 @@ internal sealed class SdCardOperations
     /// Lets the caller skip any cleanup that would touch the transport the abandoned worker
     /// still owns.
     /// </param>
+    /// <param name="failedBeforeTheEnd">
+    /// Completes with the transfer's own failure when the worker goes on to read the rest of the
+    /// file. The caller gets that failure after <see cref="FailedDownloadGrace"/> at the latest.
+    /// </param>
     /// <exception cref="SdCardBusyException">
     /// Thrown when a previous download still owns <see cref="_sdDownloadGate"/> — it is either
     /// genuinely in flight or was abandoned and is still parked on the transport.
@@ -4342,15 +4118,16 @@ internal sealed class SdCardOperations
         Func<long> bytesReceived,
         int connection,
         CancellationToken cancellationToken,
-        Action? onWorkerAbandoned = null)
+        Action onWorkerAbandoned,
+        Task<Exception> failedBeforeTheEnd)
     {
         // Checked before taking the gate so a cancelled caller neither acquires it nor gets an
         // answer about some other transfer.
         cancellationToken.ThrowIfCancellationRequested();
 
         // Fail fast rather than becoming a second reader on a stream an abandoned transfer
-        // still holds. Wait(0) never blocks: this either takes the gate or reports the state.
-        if (!_sdDownloadGate.Wait(0))
+        // still holds, unless that transfer is on its way out.
+        if (!await TryEnterDownloadGateAsync(budget, cancellationToken).ConfigureAwait(false))
         {
             // Cancellation wins when it raced the gate check — the same precedence the abandon
             // path below applies. The caller asked to stop; that is a truer answer than a
@@ -4373,6 +4150,9 @@ internal sealed class SdCardOperations
             {
                 return;
             }
+
+            _cancelledDownloadUnwinding = false;
+            _discardingRestOfFile = false;
 
             try
             {
@@ -4430,7 +4210,16 @@ internal sealed class SdCardOperations
             // The worker first: when it has already finished, its own outcome wins even if the
             // connection ended at the same moment.
             var deadlineTask = Task.Delay(hardDeadline, Clock, raceCts.Token);
-            var winner = await Task.WhenAny(workerTask, deadlineTask, connectionEnded.Task).ConfigureAwait(false);
+            var winner = await Task.WhenAny(workerTask, deadlineTask, connectionEnded.Task, failedBeforeTheEnd)
+                .ConfigureAwait(false);
+
+            if (winner == failedBeforeTheEnd && !workerTask.IsCompleted)
+            {
+                winner = await Task.WhenAny(
+                    workerTask,
+                    deadlineTask,
+                    Task.Delay(FailedDownloadGrace, Clock, raceCts.Token)).ConfigureAwait(false);
+            }
 
             // A connection that ended gives the worker a short grace before it is given up on. A
             // transfer that already has the end-of-file marker is only confirming nothing follows
@@ -4452,7 +4241,11 @@ internal sealed class SdCardOperations
             {
                 // Tell the caller before unwinding: the worker keeps running and keeps the
                 // transport, so any cleanup that would write to it has to be skipped.
-                onWorkerAbandoned?.Invoke();
+                onWorkerAbandoned();
+
+                // Before the caller hears of the cancellation, so that its next download sees it.
+                _cancelledDownloadUnwinding = cancellationToken.IsCancellationRequested
+                    && !connectionEnded.Task.IsCompleted;
 
                 // And tell a disconnect not to wait for the operation lock this worker holds:
                 // the transport close that ends its parked read comes after that wait (#1097).
@@ -4488,6 +4281,11 @@ internal sealed class SdCardOperations
                 // Prefer surfacing caller cancellation over a generic timeout when both raced.
                 cancellationToken.ThrowIfCancellationRequested();
 
+                if (failedBeforeTheEnd.IsCompletedSuccessfully)
+                {
+                    ExceptionDispatchInfo.Throw(await failedBeforeTheEnd.ConfigureAwait(false));
+                }
+
                 // A connection that ended is the truer answer than the deadline: nothing more of
                 // the file could arrive, and the caller needs to reconnect either way.
                 throw connectionEnded.Task.IsCompleted
@@ -4519,160 +4317,6 @@ internal sealed class SdCardOperations
         }
     }
 
-
-    /// <summary>
-    /// Harmony <c>SYS_FS_ERROR</c> codes meaning "that path is not on the card":
-    /// <c>SYS_FS_ERROR_NO_FILE = 4</c> and <c>SYS_FS_ERROR_NO_PATH = 5</c>. The
-    /// enum runs sequentially from <c>SYS_FS_ERROR_OK = 0</c> — see the
-    /// firmware's <c>config/default/system/fs/sys_fs.h</c>.
-    /// </summary>
-    private static readonly int[] DirectoryNotFoundFsErrors = { 4, 5 };
-
-    /// <summary>
-    /// Reads the <c>N</c> out of a <c>"[Error:N]Failed to open directory [path]"</c>
-    /// line and reports whether it is a not-found code. An unparsable or
-    /// unrecognised code answers false, so anything unfamiliar keeps the broader
-    /// <see cref="SdCardFilesystemException"/> rather than being narrowed on a guess.
-    /// </summary>
-    private static bool IsDirectoryNotFound(string deviceMessage)
-    {
-        var match = System.Text.RegularExpressions.Regex.Match(
-            deviceMessage, @"^\[Error:(\d+)\]");
-        if (!match.Success)
-        {
-            return false;
-        }
-
-        return int.TryParse(match.Groups[1].Value, out var code)
-            && System.Array.IndexOf(DirectoryNotFoundFsErrors, code) >= 0;
-    }
-
-    /// <summary>
-    /// Pulls the path out of the trailing <c>[path]</c> of a firmware directory
-    /// error line, or null when there is none.
-    /// </summary>
-    /// <remarks>
-    /// Searches only AFTER the leading <c>[Error:N]</c>. Taking the last bracket
-    /// pair in the whole line looks equivalent and is not: on the older phrasing
-    /// <c>"[Error:5]Failed to open directory /Daqifi"</c>, which has no bracketed
-    /// path at all, the last pair IS the error prefix and the path comes back as
-    /// <c>"Error:5"</c>. Caught by the test that pins that phrasing.
-    /// </remarks>
-    private static string? ExtractBracketedPath(string deviceMessage)
-    {
-        var prefixEnd = deviceMessage.IndexOf(']');
-        var searchFrom = prefixEnd >= 0 ? prefixEnd + 1 : 0;
-        if (searchFrom >= deviceMessage.Length)
-        {
-            return null;
-        }
-
-        var close = deviceMessage.LastIndexOf(']');
-        if (close < searchFrom)
-        {
-            return null;
-        }
-
-        var open = deviceMessage.LastIndexOf('[', close - 1);
-        if (open < searchFrom)
-        {
-            return null;
-        }
-
-        var path = deviceMessage.Substring(open + 1, close - open - 1).Trim();
-        return path.Length == 0 ? null : path;
-    }
-
-    /// <summary>
-    /// Inspects the final response from a <c>SYSTem:STORage:SD:LISt?</c> exchange
-    /// and returns the typed <see cref="SdCardOperationException"/> for a real failure the
-    /// device reported (no SD card, filesystem error, generic SCPI error), or null when
-    /// there is none. Returned rather than thrown so <see cref="ClassifySdListReply"/> can
-    /// rank it and each caller can decide what to do with it.
-    /// A reply with entries and an interleaved SCPI error still has to pass the listing
-    /// status and firmware checks in <see cref="ClassifySdListReply"/>.
-    /// </summary>
-    private static SdCardOperationException? GetSdCardListError(IReadOnlyList<string> lines)
-    {
-        // LastScpiError must only carry a real SCPI-formatted error so callers
-        // can rely on its shape. Firmware status text ("Error !! ...") is
-        // surfaced via the exception's Message and RawDeviceResponse instead.
-        var lastScpiError = ScpiResponseClassifier.GetLastScpiErrorLine(lines);
-
-        // Specific firmware-emitted error markers take precedence over generic
-        // content/error checks. They're plain text (not SCPI-shaped), so a
-        // simple "is there any content line?" check would otherwise miss them
-        // and pass garbage to the parser.
-        if (lines.Any(l => l.IndexOf(NoSdCardMarker, StringComparison.OrdinalIgnoreCase) >= 0))
-        {
-            return new SdCardNotPresentException(lines, lastScpiError);
-        }
-
-        var filesystemErrorLine = lines.FirstOrDefault(l =>
-            l.IndexOf(DirectoryOpenFailureMarker, StringComparison.OrdinalIgnoreCase) >= 0);
-        if (filesystemErrorLine != null)
-        {
-            var trimmed = filesystemErrorLine.Trim();
-
-            // "The directory is not there" is a normal state, not a fault, and
-            // it is worth telling apart: a freshly formatted card has no log
-            // directory until the first capture writes one, so a caller that
-            // renders every filesystem error identically shows a scary message
-            // for "you have not logged anything yet". Firmware #798 is what
-            // makes this observable at all -- before it, listing a directory
-            // that did not exist created it and reported it empty.
-            if (IsDirectoryNotFound(trimmed))
-            {
-                return new SdCardDirectoryNotFoundException(
-                    lines, lastScpiError, trimmed, ExtractBracketedPath(trimmed));
-            }
-
-            return new SdCardFilesystemException(lines, lastScpiError, trimmed);
-        }
-
-        // If any line looks like a real result (non-empty, not an error or
-        // firmware status line), let the marker checks decide. Stray interleaved
-        // error lines are still parsed away by SdCardFileListParser.
-        //
-        // The end-of-listing marker is framing, not a result. Counting it as
-        // content would let a stale marker -- one left in the buffer by an
-        // earlier timed-out exchange, which is exactly what
-        // TrySplitAtSdListTerminator warns about -- vouch for a reply whose
-        // only other line is this request's SCPI error, and the caller would
-        // be handed a confidently empty card.
-        if (HasListingContent(lines))
-        {
-            return null;
-        }
-
-        if (lastScpiError != null)
-        {
-            return new SdCardOperationException(
-                "The SD card list operation failed: " + lastScpiError,
-                lines,
-                lastScpiError);
-        }
-
-        // Defensive fallback: firmware status text ("Error !! ...") with no
-        // SCPI error and no recognized marker. Shouldn't happen for known
-        // firmware paths, but surfacing it as a typed exception is far
-        // better than silently returning an empty list.
-        var nonResultLine = lines.FirstOrDefault(l =>
-            !string.IsNullOrWhiteSpace(l) && ScpiResponseClassifier.IsErrorResponseLine(l))?.Trim();
-        if (nonResultLine != null)
-        {
-            return new SdCardOperationException(
-                "The SD card list operation failed: " + nonResultLine,
-                lines,
-                lastScpiError: null);
-        }
-
-        // No error lines and no content lines — empty directory. Caller continues.
-        // Safe to treat as empty rather than as a lost reply: GetSdCardFilesAsync only reaches
-        // this point once the device has answered the end-of-listing terminator (#396).
-        return null;
-    }
-
     /// <summary>
     /// The refusal in a delete exchange (<c>DELETE</c>, <c>LIST</c>, <c>SYSTem:ERRor?</c>), or
     /// null when there is none: the volunteered <c>**ERROR</c> line while the firmware still
@@ -4682,43 +4326,4 @@ internal sealed class SdCardOperations
     /// </summary>
     private static string? GetDeleteExchangeError(SdExchange exchange) =>
         ScpiResponseClassifier.GetLastScpiErrorLine(exchange.Lines) ?? AttributedQueueVerdict(exchange).ErrorLine;
-
-    /// <summary>
-    /// True when a listing holds a line that looks like a real result: not blank, not an error
-    /// or firmware status line, not the end-of-listing marker, and not the device's echo of a
-    /// command the SD exchanges send.
-    /// </summary>
-    private static bool HasListingContent(IReadOnlyList<string> listing) =>
-        listing.Any(line =>
-            !string.IsNullOrWhiteSpace(line)
-            && !ScpiResponseClassifier.IsErrorResponseLine(line)
-            && !SdCardFileListParser.IsListEndMarker(line, out _)
-            && !IsSdCommandEcho(line));
-
-    /// <summary>
-    /// True when <paramref name="line"/> is the device echoing a command an SD listing exchange
-    /// sends (<c>LIST?</c>, <c>DELete</c>, <c>SYSTem:ERRor?</c>), with or without the
-    /// <c>DAQIFI&gt;</c> prompt ahead of it, or the bare prompt. A board reset turns echo back on,
-    /// and an echo is not a listing entry: counted as one, it kept a no-card reply from being read
-    /// as no card (issue #1145).
-    /// </summary>
-    private static bool IsSdCommandEcho(string line)
-    {
-        var text = line.Trim();
-        if (text.StartsWith(EchoPromptPrefix, StringComparison.OrdinalIgnoreCase))
-        {
-            text = text[EchoPromptPrefix.Length..].Trim();
-        }
-
-        return text.Length == 0
-            || string.Equals(text, ScpiMessageProducer.GetSdFileList.Data, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(text, ScpiMessageProducer.GetSystemError.Data, StringComparison.OrdinalIgnoreCase)
-            || text.StartsWith(SdDeleteCommandPrefix, StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>The prompt the firmware prints ahead of a command it echoes.</summary>
-    private const string EchoPromptPrefix = "DAQIFI>";
-
-    /// <summary>The start of the <c>DELete</c> command, as <see cref="ScpiMessageProducer.DeleteSdFile"/> builds it.</summary>
-    private const string SdDeleteCommandPrefix = "SYSTem:STORage:SD:DELete ";
 }

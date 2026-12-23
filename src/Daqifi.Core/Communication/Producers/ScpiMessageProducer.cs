@@ -232,6 +232,15 @@ public static class ScpiMessageProducer
     /// </remarks>
     public static IOutboundMessage<string> DisableStorageSd { get; } = new ScpiMessage("SYSTem:STORage:SD:ENAble 0");
 
+    /// <summary>Asks whether the SD card is enabled: <c>1</c> or <c>0</c>. Firmware 3.5.0 and later.</summary>
+    internal static IOutboundMessage<string> GetStorageSdEnabled { get; } = new ScpiMessage("SYSTem:STORage:SD:ENAble?");
+
+    /// <summary>
+    /// Stops the file the device is sending (<see cref="DeviceFeature.SdTransferAbort"/>). It
+    /// answers nothing, and sends no terminal marker when part of the file is already out.
+    /// </summary>
+    internal static IOutboundMessage<string> AbortSdTransfer { get; } = new ScpiMessage("SYSTem:STORage:SD:ABORt");
+
     /// <summary>
     /// Creates a query message to get the list of files on the SD card.
     /// </summary>
@@ -259,9 +268,12 @@ public static class ScpiMessageProducer
     /// <summary>
     /// Creates a command message to set the logging file name on the SD card.
     /// </summary>
-    /// <param name="fileName">The name of the file to create or append to. Provide the bare name without surrounding quotes; they are added automatically.</param>
+    /// <param name="fileName">The name of the file to log to. Provide the bare name without surrounding quotes; they are added automatically.</param>
     /// <remarks>
-    /// The specified file will be created if it doesn't exist, or appended to if it already exists.
+    /// The file is created when logging starts. No firmware appends to one that already exists:
+    /// before 3.10.0 the start overwrites it, and from 3.10.0 on the start is refused with
+    /// <c>-200</c>, unless the name was sent with the firmware's overwrite argument, which this
+    /// command does not send (daqifi-core#1130).
     /// Command: SYSTem:STORage:SD:FILE "filename.bin"
     /// Requires firmware v3.5.0 or newer; the command was renamed from
     /// <c>SYSTem:STORage:SD:LOGging</c> and older firmware does not accept it (see daqifi-core#251).
@@ -456,7 +468,7 @@ public static class ScpiMessageProducer
             throw new ArgumentOutOfRangeException(nameof(streamInterface), streamInterface, "Unknown stream interface.");
         }
 
-        return new ScpiMessage($"SYSTem:STReam:INTerface {(int)streamInterface}");
+        return new ScpiMessage($"{SetStreamInterfaceCommand} {(int)streamInterface}");
     }
 
     /// <summary>
@@ -511,6 +523,12 @@ public static class ScpiMessageProducer
     /// <see cref="StartStreamingCommand"/> for why this is exposed.
     /// </summary>
     internal const string EnableAdcChannelsCommand = "ENAble:VOLTage:DC";
+
+    /// <summary>
+    /// The wire command <see cref="SetStreamInterface"/> emits, without its interface argument. See
+    /// <see cref="StartStreamingCommand"/> for why this is exposed.
+    /// </summary>
+    internal const string SetStreamInterfaceCommand = "SYSTem:STReam:INTerface";
 
     /// <summary>
     /// The wire command <see cref="SetProtobufStreamFormat"/>/<see cref="SetJsonStreamFormat"/>/

@@ -34,6 +34,18 @@ public class DaqifiStreamingDeviceAnalogOutputTests
     #region Population from the capability document
 
     [Fact]
+    public void Sync_WhenAChannelsPopulatedHandlerThrows_StillReportsTheOutputs()
+    {
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        var laterHandlerRuns = 0;
+        device.ChannelsPopulated += (_, _) => throw new InvalidOperationException("broken handler");
+        device.ChannelsPopulated += (_, _) => laterHandlerRuns++;
+
+        Assert.Equal(2, device.SyncAnalogOutputChannelsFromCapabilities());
+        Assert.Equal(1, laterHandlerRuns);
+    }
+
+    [Fact]
     public void Sync_DocumentWithDacChannels_PutsThemInTheChannelSnapshot()
     {
         var device = ConnectedDeviceWith(TwoDacDocument);
@@ -382,6 +394,84 @@ public class DaqifiStreamingDeviceAnalogOutputTests
     }
 
     [Fact]
+    public void LatchAnalogOutputs_WhenAHandlerThrows_StillUpdatesEveryOutputAndCallsTheOtherHandlers()
+    {
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        device.SyncAnalogOutputChannelsFromCapabilities();
+        var seen = new List<double>();
+        Output(device, 0).SampleReceived += (_, _) => throw new InvalidOperationException("broken handler");
+        Output(device, 0).SampleReceived += (_, e) => seen.Add(e.Sample.Value);
+        Output(device, 1).SampleReceived += (_, e) => seen.Add(e.Sample.Value);
+        device.StageAnalogOutput(Output(device, 0), 1.5);
+        device.StageAnalogOutput(Output(device, 1), -1.5);
+
+        // The voltages are on the pins whatever the handler did, so the call does not fail.
+        device.LatchAnalogOutputs();
+
+        Assert.Equal(1.5, Output(device, 0).OutputVoltage);
+        Assert.Equal(-1.5, Output(device, 1).OutputVoltage);
+        Assert.All(OutputChannels(device), c => Assert.Null(c.PendingVoltage));
+        Assert.Equal(new[] { 1.5, -1.5 }, seen);
+    }
+
+    [Fact]
+    public void LatchAnalogOutputs_UpdatesEveryOutputBeforeTheFirstHandlerRuns()
+    {
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        device.SyncAnalogOutputChannelsFromCapabilities();
+        double? otherOutput = null;
+        Output(device, 0).SampleReceived += (_, _) => otherOutput = Output(device, 1).OutputVoltage;
+        device.StageAnalogOutput(Output(device, 0), 1.5);
+        device.StageAnalogOutput(Output(device, 1), -1.5);
+
+        device.LatchAnalogOutputs();
+
+        Assert.Equal(-1.5, otherOutput);
+    }
+
+    [Fact]
+    public void LatchAnalogOutputs_AHandlerDoesNotHoldUpAnotherThreadsCommand()
+    {
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        device.SyncAnalogOutputChannelsFromCapabilities();
+        var otherThreadGotThrough = false;
+        Output(device, 0).SampleReceived += (_, _) =>
+        {
+            var other = new Thread(() => device.StageAnalogOutput(Output(device, 1), 2.0)) { IsBackground = true };
+            other.Start();
+            // Only a command that is blocked takes this long.
+            otherThreadGotThrough = other.Join(TimeSpan.FromSeconds(10));
+        };
+
+        device.SetAnalogOutput(Output(device, 0), 1.5);
+
+        Assert.True(otherThreadGotThrough);
+        Assert.Equal(2.0, Output(device, 1).PendingVoltage);
+    }
+
+    [Fact]
+    public void SetAnalogOutput_FromAHandler_LeavesTheNextHandlerOnTheLatestVoltage()
+    {
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        device.SyncAnalogOutputChannelsFromCapabilities();
+        var output = Output(device, 0);
+        output.SampleReceived += (_, e) =>
+        {
+            if (e.Sample.Value > 5.0)
+            {
+                device.SetAnalogOutput(output, 5.0);
+            }
+        };
+        var seen = new List<double>();
+        output.SampleReceived += (_, e) => seen.Add(e.Sample.Value);
+
+        device.SetAnalogOutput(output, 8.0);
+
+        Assert.Equal(new[] { 8.0, 5.0 }, seen);
+        Assert.Equal(5.0, output.OutputVoltage);
+    }
+
+    [Fact]
     public void StageAnalogOutput_NotConnected_ThrowsAndStagesNothing()
     {
         var device = ConnectedDeviceWith(TwoDacDocument);
@@ -445,6 +535,22 @@ public class DaqifiStreamingDeviceAnalogOutputTests
         // The drain's query, then the readback and the query that confirms it (#991).
         Assert.Equal(new[] { "SYSTem:ERRor?", "SOURce:VOLTage:LEVel? 0", "SYSTem:ERRor?" }, device.SentCommands);
         Assert.Equal(2.5, OutputChannels(device)[0].OutputVoltage);
+    }
+
+    [Fact]
+    public async Task GetAnalogOutputAsync_WhenAHandlerThrows_StillReturnsTheVoltage()
+    {
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        device.SyncAnalogOutputChannelsFromCapabilities();
+        device.CannedTextResponse.Add("2.5000");
+        device.CannedTextResponse.Add("0,\"No error\"");
+        var laterHandlerRuns = 0;
+        Output(device, 0).SampleReceived += (_, _) => throw new InvalidOperationException("broken handler");
+        Output(device, 0).SampleReceived += (_, _) => laterHandlerRuns++;
+
+        Assert.Equal(2.5, await device.GetAnalogOutputAsync(Output(device, 0)));
+
+        Assert.Equal(1, laterHandlerRuns);
     }
 
     [Fact]

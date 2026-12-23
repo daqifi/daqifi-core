@@ -1,6 +1,7 @@
 using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Firmware;
+using Daqifi.Core.Internal;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -152,6 +153,13 @@ internal sealed class StreamFrameDecoder
     private long _sessionGeneration;
 
     /// <summary>
+    /// Makes counting a failure for the session its frame arrived under, and beginning the next
+    /// session, one step each, so a failure of the old session is never the new one's. Held only for
+    /// that, and never while consumer code runs.
+    /// </summary>
+    private readonly Lock _failureLock = new();
+
+    /// <summary>
     /// The <see cref="IDeviceOperationHost.ChannelStateVersion"/> the two cached views below
     /// were built from, or -1 before the first build. Any other value means they are stale.
     /// </summary>
@@ -246,7 +254,6 @@ internal sealed class StreamFrameDecoder
         // consumer thread. Once per session, so there is nothing to save here anyway.
         (_awaitingFirstFullAnalogFrame, _digitalEnabledAtStart) = EnabledInputs(_host.SnapshotChannels());
         _suppressedWarmupFrameCount = 0;
-        Interlocked.Exchange(ref _decodeFailureCount, 0);
 
         // Re-arm the cross-session leftover guard against the counter value this session
         // inherits, and at this session's rate — the window is measured in sample periods. On
@@ -259,7 +266,11 @@ internal sealed class StreamFrameDecoder
             validateFirstFramesWithoutReference: DeviceLatchesFramesAcrossSessions());
         Interlocked.Exchange(ref _discardedStreamFrameCount, 0);
         Interlocked.Exchange(ref _admittedStreamFrameCount, 0);
-        Interlocked.Increment(ref _sessionGeneration);
+        lock (_failureLock)
+        {
+            Interlocked.Exchange(ref _decodeFailureCount, 0);
+            Interlocked.Increment(ref _sessionGeneration);
+        }
     }
 
     /// <summary>
@@ -462,12 +473,13 @@ internal sealed class StreamFrameDecoder
             // #1186: a damaged packed list can contain the start of the next packet. Once
             // one count is impossible, even the apparently valid entries have no reliable
             // channel positions. Check before publishing *any* of it, including the raw event.
-            if (HasImpossibleAdcCount(message))
+            // The same goes for a mask that does not fit the values it describes (#1255).
+            if (HasImpossibleAdcCount(message) || HasUnusableAnalogMask(message))
             {
                 RaiseStreamFrameDiscarded(
                     StreamFrameDiscardReason.InvalidAnalogData,
                     message,
-                    message.AnalogInData.Count,
+                    CountAnalogValues(message),
                     GetActiveAnalogChannels().Length);
 
                 // Keep an independent digital port snapshot. Never edit the caller's protobuf
@@ -481,6 +493,7 @@ internal sealed class StreamFrameDecoder
                 message.AnalogInData.Clear();
                 message.AnalogInDataFloat.Clear();
                 message.AnalogInDataTs.Clear();
+                message.AnalogInDataMask = 0;
             }
 
             // Preserve the raw-frame MessageReceived event so existing consumers that hand-demux
@@ -496,9 +509,10 @@ internal sealed class StreamFrameDecoder
         }
 
         StreamFrameDecodedEventArgs? decoded = null;
+        Exception? failure = null;
         try
         {
-            decoded = DecodeStreamFrame(message, suppressAnalog, generation);
+            decoded = DecodeStreamFrame(message, suppressAnalog, generation, ref failure);
         }
         catch (Exception ex)
         {
@@ -506,11 +520,16 @@ internal sealed class StreamFrameDecoder
             // consumers; decoding is best-effort per frame. That isolation stays exactly as it
             // was — the frame is dropped and the loop continues — but it is no longer silent
             // (issue #378): a decode that throws on every frame yields no samples, which used
-            // to be indistinguishable from a device sending nothing at all. Both the counter
-            // and the (throttled) event are observation only; neither changes what happens to
-            // this frame or the next one.
-            Interlocked.Increment(ref _decodeFailureCount);
-            _host.RaiseStreamDecodeFailure(ex);
+            // to be indistinguishable from a device sending nothing at all.
+            failure = ex;
+        }
+
+        // Once per frame, whether it failed to decode or a SampleReceived subscriber threw on it
+        // (issue #1305). Both the counter and the (throttled) event are observation only; neither
+        // changes what happens to this frame or the next one.
+        if (failure != null)
+        {
+            ReportFailure(failure, generation);
         }
 
         // Outside the try: the frame is done, and what a subscriber does with it is not a decode
@@ -523,6 +542,39 @@ internal sealed class StreamFrameDecoder
         {
             _host.RaiseStreamFrameDecoded(decoded);
         }
+    }
+
+    /// <summary>
+    /// Counts and reports what went wrong on a frame, unless a new session has begun since the frame
+    /// arrived: that session's counter, throttle and subscribers are not for the old one's failures.
+    /// After a stop alone it is still reported.
+    /// </summary>
+    /// <param name="failure">What went wrong.</param>
+    /// <param name="generation">The session generation the frame arrived under.</param>
+    private void ReportFailure(Exception failure, long generation)
+    {
+        Action? report = null;
+        bool isCurrent;
+        lock (_failureLock)
+        {
+            isCurrent = Interlocked.Read(ref _sessionGeneration) == generation;
+            if (isCurrent)
+            {
+                Interlocked.Increment(ref _decodeFailureCount);
+                report = _host.PrepareStreamDecodeFailure(failure);
+            }
+        }
+
+        if (!isCurrent)
+        {
+            DiagnosticGuard.SafeTrace(() =>
+                $"[{nameof(StreamFrameDecoder)}] A frame of a session that has since been replaced failed: {failure}");
+            return;
+        }
+
+        // The subscribers were picked in the step above, so one that a new session adds from here on
+        // does not get this.
+        report?.Invoke();
     }
 
     /// <summary>
@@ -562,6 +614,20 @@ internal sealed class StreamFrameDecoder
     }
 
     /// <summary>
+    /// Whether a frame says which channels its analog values belong to, but not in a way that fits
+    /// them. Its values are known to be incomplete, so taking them by position would put some on
+    /// the wrong channel.
+    /// </summary>
+    private bool HasUnusableAnalogMask(DaqifiOutMessage message)
+    {
+        var mask = message.AnalogInDataMask;
+        var valueCount = CountAnalogValues(message);
+        return mask != 0
+            && valueCount != 0
+            && !AnalogDataMask.Fits(mask, valueCount, GetActiveAnalogChannels().Length);
+    }
+
+    /// <summary>
     /// Decides whether a leading frame's analog payload is the firmware's malformed warmup frame
     /// (issue #351): fewer analog values than there are enabled analog channels. Disarms the
     /// guard on the first analog-bearing frame that is not short, or once
@@ -574,6 +640,11 @@ internal sealed class StreamFrameDecoder
     /// <see cref="StreamFrameDiscardReason.PartialAnalogFrame"/> and issue #544). Narrowing this
     /// to <c>analogValueCount == 1</c> would pass a 7-value leading frame straight through on a
     /// wide capture, reintroducing issue #351 at a width plausible enough to go unnoticed.
+    /// <para>
+    /// A frame whose <c>analog_in_data_mask</c> says which channels it holds is withheld here too.
+    /// Its values could be assigned, but a consumer that takes its layout from the first frame it
+    /// sees (issue #425) would still lose the missing channel for the whole capture.
+    /// </para>
     /// </remarks>
     /// <param name="message">The frame about to be delivered.</param>
     /// <param name="isFirstFrame">Whether this is the first frame admitted by the session gate.</param>
@@ -685,8 +756,12 @@ internal sealed class StreamFrameDecoder
     /// The session generation the frame arrived under. A subscriber that ends that session stops
     /// the frame's remaining samples.
     /// </param>
+    /// <param name="subscriberError">
+    /// Receives the first exception a <see cref="IChannel.SampleReceived"/> subscriber threw. The
+    /// frame is still delivered in full to everyone else.
+    /// </param>
     private StreamFrameDecodedEventArgs? DecodeStreamFrame(
-        DaqifiOutMessage message, bool isWarmupFrame, long generation)
+        DaqifiOutMessage message, bool isWarmupFrame, long generation, ref Exception? subscriberError)
     {
         var hasFloat = message.AnalogInDataFloat.Count > 0;
         var hasRawAnalog = message.AnalogInData.Count > 0;
@@ -734,12 +809,12 @@ internal sealed class StreamFrameDecoder
 
         if (hasFloat || hasRawAnalog)
         {
-            DecodeAnalog(message, activeAnalog, hostTimestamp, deviceTimestamp, hasFloat, published, generation);
+            DecodeAnalog(message, activeAnalog, hostTimestamp, deviceTimestamp, hasFloat, published, generation, ref subscriberError);
         }
 
         if (hasDigital)
         {
-            DecodeDigital(message, channels, hostTimestamp, deviceTimestamp, published, generation);
+            DecodeDigital(message, channels, hostTimestamp, deviceTimestamp, published, generation, ref subscriberError);
         }
 
         return published == null
@@ -832,7 +907,8 @@ internal sealed class StreamFrameDecoder
     }
 
     /// <summary>
-    /// Maps a frame's analog values to the enabled analog channels, in ascending channel order.
+    /// Maps a frame's analog values to the enabled analog channels, in ascending channel order,
+    /// leaving out the ones a short frame's <c>analog_in_data_mask</c> says are missing.
     /// A frame carrying raw ADC counts is scaled per channel via
     /// <see cref="IAnalogChannel.GetScaledValue"/> — this is what every supported firmware
     /// sends, on every transport. A frame carrying pre-scaled floats is used as-is; the
@@ -852,6 +928,7 @@ internal sealed class StreamFrameDecoder
     /// </param>
     /// <param name="published">Collects each sample once it is published; <c>null</c> for none.</param>
     /// <param name="generation">The session generation the frame arrived under.</param>
+    /// <param name="subscriberError">See <see cref="DecodeStreamFrame"/>.</param>
     private void DecodeAnalog(
         DaqifiOutMessage message,
         AnalogChannel[] activeAnalog,
@@ -859,10 +936,13 @@ internal sealed class StreamFrameDecoder
         uint deviceTimestamp,
         bool hasFloat,
         List<LiveSample>? published,
-        long generation)
+        long generation,
+        ref Exception? subscriberError)
     {
         var dataCount = hasFloat ? message.AnalogInDataFloat.Count : message.AnalogInData.Count;
         var count = Math.Min(dataCount, activeAnalog.Length);
+        var mask = message.AnalogInDataMask;
+        var isMasked = mask != 0;
 
         for (var i = 0; i < count; i++)
         {
@@ -872,7 +952,14 @@ internal sealed class StreamFrameDecoder
                 return;
             }
 
-            var channel = activeAnalog[i];
+            var position = isMasked ? AnalogDataMask.TakeNextPosition(ref mask) : i;
+            if (position >= activeAnalog.Length)
+            {
+                // The channels changed after the mask was checked against them.
+                return;
+            }
+
+            var channel = activeAnalog[position];
             double scaled;
             int? raw;
 
@@ -897,7 +984,8 @@ internal sealed class StreamFrameDecoder
             // per sample because scaling can change at any time without a channel-state version
             // bump, which is what the cached channel array keys off (#501).
             var sample = new DataSample(hostTimestamp, scaled, raw, deviceTimestamp) { Scaling = channel.Scaling };
-            channel.SetActiveSample(sample);
+            var thrown = channel.SetActiveSample(sample);
+            subscriberError ??= thrown;
             published?.Add(new LiveSample(channel, sample));
         }
     }
@@ -920,7 +1008,8 @@ internal sealed class StreamFrameDecoder
         DateTime hostTimestamp,
         uint deviceTimestamp,
         List<LiveSample>? published,
-        long generation)
+        long generation,
+        ref Exception? subscriberError)
     {
         var digitalData = message.DigitalData;
         var bitCount = digitalData.Length * 8;
@@ -947,7 +1036,8 @@ internal sealed class StreamFrameDecoder
             var bit = (digitalData[bitIndex / 8] & (1 << (bitIndex % 8))) != 0;
 
             var sample = new DataSample(hostTimestamp, bit ? 1.0 : 0.0, bit ? 1 : 0, deviceTimestamp);
-            digital.SetActiveSample(sample);
+            var thrown = digital.SetActiveSample(sample);
+            subscriberError ??= thrown;
             published?.Add(new LiveSample(digital, sample));
         }
     }

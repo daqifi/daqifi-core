@@ -177,6 +177,50 @@ public class SdCardCsvTruncatedRowTests
         Assert.True(progress[^1].TruncatedFinalRow);
     }
 
+    [Theory]
+    // A blank digital pair and a blank value as the last thing on the row, too: a cut there leaves
+    // the right number of fields and looks like the blank that firmware writes.
+    [InlineData("2000,12.3456,2000,13.25,2000,65535")]
+    [InlineData("2000,12.3456,2000,13.25,,")]
+    [InlineData("2000,12.3456,,,2000,65535")]
+    public async Task ALogCutAnywhereInsideItsLastRow_GivesNoFalseValueAndSaysSo(string lastRow)
+    {
+        await using var whole = Csv("1000,1.5000,1000,12.0000,1000,1", lastRow);
+        var bytes = whole.ToArray();
+        var rowStart = bytes.Length - lastRow.Length - 1;
+
+        // From one character of the last row to all of them without the newline (issue #1252).
+        for (var length = rowStart + 1; length < bytes.Length; length++)
+        {
+            await using var cut = new MemoryStream(bytes[..length]);
+
+            var (samples, progress) = await ParseAsync(cut);
+
+            var sample = Assert.Single(samples);
+            Assert.Equal(new[] { 1.5, 12.0 }, sample.AnalogValues);
+            Assert.True(progress[^1].TruncatedFinalRow);
+            Assert.Equal(0, progress[^1].RowsSkipped);
+        }
+
+        await using var uncut = new MemoryStream(bytes);
+        var (all, end) = await ParseAsync(uncut);
+        Assert.Equal(2, all.Count);
+        Assert.False(end[^1].TruncatedFinalRow);
+    }
+
+    [Fact]
+    public async Task ACutLastRow_DoesNotHideAShortRowBeforeIt()
+    {
+        await using var whole = Csv("1000,0,1000,12,1000,0", "2000,0,2000", "3000,0,3000,13,3000,65535");
+        await using var cut = new MemoryStream(whole.ToArray()[..^4]);
+
+        var (samples, progress) = await ParseAsync(cut);
+
+        Assert.Single(samples);
+        Assert.Equal(1, progress[^1].RowsSkipped);
+        Assert.True(progress[^1].TruncatedFinalRow);
+    }
+
     [Fact]
     public async Task AFileWithNoColumnHeader_StillParsesItsRows()
     {

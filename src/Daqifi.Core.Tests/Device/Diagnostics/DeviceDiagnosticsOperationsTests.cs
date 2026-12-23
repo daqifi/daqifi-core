@@ -546,7 +546,7 @@ public partial class DeviceDiagnosticsOperationsTests
         public void RaiseStreamFrameDiscarded(StreamFrameDiscardedEventArgs e) => throw new NotSupportedException();
         public void RaiseGapDetected(TimestampGapEventArgs e) => throw new NotSupportedException();
         public void RaiseRawStreamFrame(DaqifiOutMessage message) => throw new NotSupportedException();
-        public void RaiseStreamDecodeFailure(Exception error) => throw new NotSupportedException();
+        public Action? PrepareStreamDecodeFailure(Exception error) => throw new NotSupportedException();
     }
 
     #endregion

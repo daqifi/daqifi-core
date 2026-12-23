@@ -213,8 +213,10 @@ var options = new DeviceConnectionOptions { ExpectedSerialNumber = 9090539562006
 await using var device = await DaqifiDeviceFactory.ConnectFromDeviceInfoAsync(info, options);
 ```
 
-Initialization first reads `SYSTem:SYSInfoPB?` on the very same transport. A missing or
-different serial in a status raises `DeviceIdentityMismatchException`. No valid status
+Initialization first reads `SYSTem:SYSInfoPB?` on the very same transport. If no status
+comes, it asks `*IDN?`, because firmware 3.10.0 refuses the status request while the
+board streams or records. A missing or different serial in the answer raises
+`DeviceIdentityMismatchException`. No answer to either query
 within the channel population timeout raises `TimeoutException`. The normal wait for
 channels has its own timeout after the check. Until a match, initialization leaves any
 running stream, power state and stream format alone. A match still allows normal takeover.
@@ -292,6 +294,12 @@ var device = await DaqifiDeviceFactory.DiscoverAndConnectAsync(
     timeout: TimeSpan.FromSeconds(5));
 ```
 
+`DiscoverAndConnectAsync` stops discovery at the first device that matches, so `timeout` is the
+longest wait for a match, not a fixed delay. The first match is the first device to **answer**. When
+several boards match, or one board is reachable on both USB and WiFi, that can differ from call to
+call: name the board (`d => d.SerialNumber == "..."`) or the transport in the filter if it matters.
+It tries one device, and throws the connection's exception if that fails.
+
 Because `AllTransportsDeviceFinder` is itself an `IDeviceFinder`, wrapping it in a
 `ContinuousDeviceFinder` (below) gives deduplicated *continuous* discovery across every
 transport for free. A transport finder that fails (e.g. WiFi discovery with no network) is
@@ -299,6 +307,12 @@ logged and skipped, so the other transports still return. Deduplication reuses
 `ContinuousDeviceFinder`'s per-transport identity, so the same physical unit reachable over
 both WiFi and USB appears as two connection options; pass a custom `identitySelector` (e.g.
 by serial number) to collapse them.
+
+`DeviceDiscovered` is raised while the pass runs: a board that USB finds in 0.3 s is announced
+then, not when the WiFi listen window ends. `DiscoverAsync` still returns the whole list when the
+slowest transport ends. Each identity is announced once per pass, and one handler call of a pass
+runs at a time. If two finders report the same identity, the event carries the report that came
+first; the list keeps the one from the finder you listed first, so the two can differ.
 
 ### Naming a Discovered Device
 
@@ -336,6 +350,9 @@ keep:
   `_daqifi._tcp.local.` on 224.0.0.251:5353 instead, which consumer routers already reflect
   across APs and which also survives WSL2 NAT (broadcast is dropped) and client-isolated
   guest networks.
+- **The WiFi query is repeated.** `WifiDeviceFinder` asks when the pass starts and again about
+  1 s and 2 s later, so one lost packet does not hide a board. A pass shorter than that asks
+  fewer times; use 3 s or more on a lossy network.
 - **What the mDNS finder reads.** The device answers with PTR + SRV + TXT + A in one reply;
   the finder takes the port from SRV, the address from A, and `sn` / `pn` / `fw` /
   `friendly` from TXT, and reports the result as `ConnectionType.Wifi`.
@@ -399,7 +416,7 @@ continuous.DeviceDiscovered += (_, e) => devices.Add(e.DeviceInfo);     // bind 
 continuous.DeviceUpdated += (_, e) =>                                   // same device, new metadata
     devices.Replace(e.PreviousDeviceInfo, e.DeviceInfo);
 continuous.DeviceLost += (_, e) => devices.RemoveBySerial(e.DeviceInfo);
-continuous.ScanError += (_, e) => logger.LogWarning(e.Exception, "Discovery pass failed");
+continuous.ScanError += (_, e) => logger.LogWarning(e.Error, "Discovery pass failed");
 
 continuous.Start();
 // ... later, when the view closes:
@@ -494,7 +511,19 @@ dispose it yourself. Registrations whose device stops reporting `IsConnected` ar
 every registration attempt (and by `PruneDisconnected()` on demand). Pruning covers a physically
 unplugged USB device: the transport detects the drop itself (see
 [Detecting a dropped connection](#detecting-a-dropped-connection)) and stops reporting
-`IsConnected`, within the bounds documented there. The registry does not reconnect on its own.
+`IsConnected`, within the bounds documented there.
+
+**Automatic reconnect.** The registry does not reconnect a device on its own. A device that dropped
+and is being [brought back by its `ReconnectOptions`](#reconnecting-automatically-after-a-drop) stays
+registered when you register another device, so check `IsConnected` before you use a device you
+looked up. Once its reconnect gives up or is cancelled, the next registration attempt prunes it.
+Two things end a reconnect early:
+
+- Connecting to or registering the same board, the same key, or the same address (serial port, or IP
+  address and port). The new connection takes the old one's place, and the duplicate policy is not
+  asked.
+- `PruneDisconnected()`, which removes every device that is not connected right now. To keep the
+  reconnecting ones, check `IsReconnecting` and call `Remove(device)` for the devices to drop.
 
 All members are safe to call from any thread; reads return snapshots, and the duplicate policy is
 always invoked without the internal lock held, so a policy that blocks on a user prompt never
@@ -548,6 +577,11 @@ The observing session is fully usable for status, metadata, and channel inspecti
 the format and destination interface are left as the other session set them, and frames keep going
 wherever they were already going. A session that later wants to stream itself has to take control,
 which necessarily stops the other one — reconnect with the default options for that.
+
+**Firmware 3.10.0.** During a session this firmware can refuse `SYSTem:ECHO -1` and
+`SYSTem:SYSInfoPB?` with `-221`. No query it does answer reports the channel layout, so an observing
+connection then fails: with `ScpiInitializationErrorException`, or with `TimeoutException` on the
+connection that carries the stream, where the firmware does not report the refusal.
 
 **Limits.** This is a courtesy, not arbitration. It stops *this* library from clobbering a stream;
 it cannot stop anything else from doing so, and the firmware does not currently reject or announce
@@ -1291,8 +1325,8 @@ if (device.Metadata.DeviceType != DeviceType.Unknown
     device.SetAnalogOutput(device.GetChannelsSnapshot().OfType<IAnalogOutputChannel>().First(), 2.5);
 }
 
-// SdFileTransferOverWifi (firmware newer than 3.9.1 plus SD and WiFi hardware) is the gate only
-// on a network link. Don't ask it over USB: it would say no for a 3.9.1 device whose SD card USB
+// SdFileTransferOverWifi (firmware newer than 3.10.0 plus SD and WiFi hardware) is the gate only
+// on a network link. Don't ask it over USB: it would say no for a 3.10.0 device whose SD card USB
 // reads fine. When it says no over WiFi, tell the user to connect by USB.
 if (device.IsUsbConnection || device.Supports(DeviceFeature.SdFileTransferOverWifi))
 {
@@ -1544,8 +1578,8 @@ device.ErrorOccurred += (_, e) =>
 
 | Source | What it means |
 |---|---|
-| `MessageConsumer` | A read from the transport stream failed, a frame could not be parsed, or a `MessageReceived` subscriber threw |
-| `StreamDecode` | A streaming frame could not be decoded into channel samples. That frame is dropped; the stream continues |
+| `MessageConsumer` | A read from the transport stream failed, a frame could not be parsed, or a `MessageReceived` or `ChannelsPopulated` subscriber threw. That frame is still decoded, and the other subscribers still get it |
+| `StreamDecode` | A streaming frame could not be decoded into channel samples, and is dropped; or a `SampleReceived` handler threw on one, and every other subscriber still gets it. The stream continues |
 | `StateNotification` | A `StateChanged` subscriber threw. The state change itself still completed |
 | `Reconnect` | Automatic reconnection ran out of attempts (see [Reconnecting automatically after a drop](#reconnecting-automatically-after-a-drop)) |
 
@@ -1578,16 +1612,21 @@ bucket is (`Source`, exception type):
 ### Decode failure counter
 
 `DaqifiStreamingDevice.DecodeFailureCount` is the always-on companion to the event: the number of
-frames whose decode threw and was discarded during the current streaming session. It is reset by
-`StartStreaming()`, and a healthy stream leaves it at zero — so a non-zero value while samples are
-missing is the fastest confirmation that frames are arriving but not decoding.
+frames in the current streaming session that could not be decoded, or on which a `SampleReceived`
+handler threw. It is reset by `StartStreaming()`, and a healthy stream leaves it at zero — so a
+non-zero value while samples are missing is the fastest confirmation that frames are arriving but not
+decoding.
+
+A handler that throws costs only itself: the other handlers, the other channels, `StreamSamplesAsync`
+and `StreamFrameDecoded` still get every sample of that frame. The frame counts once, however many
+handlers threw on it.
 
 ```csharp
 device.StartStreaming();
 // ...
 if (device.DecodeFailureCount > 0)
 {
-    Console.WriteLine($"{device.DecodeFailureCount} frame(s) failed to decode this session");
+    Console.WriteLine($"{device.DecodeFailureCount} frame(s) went wrong this session");
 }
 ```
 

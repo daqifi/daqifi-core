@@ -12,7 +12,7 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 /// Pins what the CSV parser does with a non-finite reading and with a row it cannot read at all
 /// (issue #884).
 /// <para>
-/// Firmware writes a non-finite reading with <c>printf("%f")</c>, which produces C's <c>nan</c>,
+/// Firmware 3.8.0 and older write a non-finite reading with <c>printf("%f")</c>, which produces C's <c>nan</c>,
 /// <c>inf</c> and <c>-inf</c>. <c>double.TryParse</c> takes <c>nan</c> and .NET's
 /// <c>Infinity</c>, but not C's <c>inf</c> — so a row holding one used to fail the parse and be
 /// dropped whole, with no exception, no progress warning and no count. Both halves are pinned
@@ -93,12 +93,11 @@ public sealed class SdCardCsvNonFiniteValueTests
     }
 
     [Theory]
-    [InlineData(null, SdCardAnalogValueUnit.RawAdcCodes)]
-    [InlineData(SdCardIntegerValueUnits.RawAdcCodes, SdCardAnalogValueUnit.RawAdcCodes)]
-    [InlineData(SdCardIntegerValueUnits.Millivolts, SdCardAnalogValueUnit.Millivolts)]
-    public async Task ParseAsync_RowOfNothingButCSpelledInfinities_ParsesAndKeepsItsUnit(
-        SdCardIntegerValueUnits? integerValueUnits,
-        SdCardAnalogValueUnit expectedUnit)
+    [InlineData(null)]
+    [InlineData(SdCardIntegerValueUnits.RawAdcCodes)]
+    [InlineData(SdCardIntegerValueUnits.Millivolts)]
+    public async Task ParseAsync_RowOfNothingButCSpelledInfinities_ParsesInTheUnitOfTheLog(
+        SdCardIntegerValueUnits? integerValueUnits)
     {
         // Arrange — where the two fixes meet. #883 excluded a non-finite reading from the
         // decimal-form tally by testing the parsed number rather than the token, and #884 then
@@ -115,11 +114,10 @@ public sealed class SdCardCsvNonFiniteValueTests
         var (samples, progress) = await ParseAsync(stream, Options(integerValueUnits));
 
         // Assert — the row survives whole, and because it holds no finite value at all it takes
-        // the caller's whole-number default rather than refusing. That default is harmless: no
-        // conversion in the parser alters an infinity.
+        // the unit of the row before it rather than refusing or changing the log's unit.
         Assert.Equal(2, samples.Count);
         Assert.Equal(SdCardAnalogValueUnit.Volts, samples[0].SourceAnalogValueUnit);
-        Assert.Equal(expectedUnit, samples[1].SourceAnalogValueUnit);
+        Assert.Equal(SdCardAnalogValueUnit.Volts, samples[1].SourceAnalogValueUnit);
         Assert.True(double.IsPositiveInfinity(samples[1].AnalogValues[0]));
         Assert.True(double.IsNegativeInfinity(samples[1].AnalogValues[1]));
 

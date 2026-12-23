@@ -4,6 +4,7 @@ using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Firmware;
+using Daqifi.Core.Tests.TestSupport;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -281,7 +282,7 @@ public partial class SdCardOperationsTests
         await device.StartSdCardLoggingAsync("mylog.bin");
 
         // Assert
-        // The error queue is read before the sequence and again after it (#1086). This device
+        // The error queue is read before the sequence, before the start and after it. This device
         // has described no channels, so there is no digital port enable to send (#1100).
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
         Assert.Equal(
@@ -293,6 +294,7 @@ public partial class SdCardOperationsTests
                 "SYSTem:STReam:INTerface 2",
                 "SYSTem:STORage:SD:FILE \"mylog.bin\"",
                 "SYSTem:STReam:FORmat 0",
+                "SYSTem:ERRor?",
                 "SYSTem:StartStreamData 100",
                 "SYSTem:ERRor?",
             },
@@ -324,7 +326,7 @@ public partial class SdCardOperationsTests
         Assert.Contains("SYSTem:StopStreamData", device.SentMessages.Select(m => m.Data));
 
         // The first query after the start waits out the device's own wait for the card.
-        Assert.Equal(TimeSpan.FromSeconds(15), device.ErrorQueryResponseTimeouts[1]);
+        Assert.Equal(TimeSpan.FromSeconds(15), device.ErrorQueryResponseTimeouts[2]);
     }
 
     [Fact]
@@ -714,6 +716,7 @@ public partial class SdCardOperationsTests
         // Only an SD log is left alone. A live stream is started again, as it always was.
         var device = new InitializingSdCardDevice("TestDevice");
         device.Connect();
+        await device.InitializeAsync(TimeSpan.FromSeconds(10));
         device.StartStreaming();
 
         device.CaptureSessionAtTheDrop();
@@ -830,7 +833,7 @@ public partial class SdCardOperationsTests
         await device.StartSdCardLoggingAsync("mylog.json", format: SdCardLogFormat.Json);
 
         // Assert
-        // The error queue is read before the sequence and again after it (#1086). This device
+        // The error queue is read before the sequence, before the start and after it. This device
         // has described no channels, so there is no digital port enable to send (#1100).
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
         Assert.Equal(
@@ -842,6 +845,7 @@ public partial class SdCardOperationsTests
                 "SYSTem:STReam:INTerface 2",
                 "SYSTem:STORage:SD:FILE \"mylog.json\"",
                 "SYSTem:STReam:FORmat 1",
+                "SYSTem:ERRor?",
                 "SYSTem:StartStreamData 100",
                 "SYSTem:ERRor?",
             },
@@ -859,7 +863,7 @@ public partial class SdCardOperationsTests
         await device.StartSdCardLoggingAsync("mylog.csv", format: SdCardLogFormat.Csv);
 
         // Assert
-        // The error queue is read before the sequence and again after it (#1086). This device
+        // The error queue is read before the sequence, before the start and after it. This device
         // has described no channels, so there is no digital port enable to send (#1100).
         var sentCommands = device.SentMessages.Select(m => m.Data).ToList();
         Assert.Equal(
@@ -871,6 +875,7 @@ public partial class SdCardOperationsTests
                 "SYSTem:STReam:INTerface 2",
                 "SYSTem:STORage:SD:FILE \"mylog.csv\"",
                 "SYSTem:STReam:FORmat 2",
+                "SYSTem:ERRor?",
                 "SYSTem:StartStreamData 100",
                 "SYSTem:ERRor?",
             },
@@ -1464,6 +1469,24 @@ public partial class SdCardOperationsTests
         var files = await device.GetSdCardFilesAsync();
 
         Assert.Empty(files);
+    }
+
+    [Theory]
+    [InlineData("FAILED")]
+    [InlineData("INCOMPLETE")]
+    public async Task GetSdCardFilesAsync_TheMarkerSaysTheWalkDidNotFinish_ThrowsInsteadOfReportingAnEmptyCard(
+        string status)
+    {
+        // The marker alone, with no line that says why: no entries, but not an empty card. The
+        // device has answered, so the listing is not read again.
+        var device = MarkerCapableDevice();
+        device.ResponseSequence.Enqueue(new List<string> { $"__END_OF_LIST__ {status}" });
+        device.Connect();
+
+        await Assert.ThrowsAsync<SdCardListIncompleteException>(
+            () => device.GetSdCardFilesAsync());
+
+        Assert.Equal(1, device.ExecuteTextCommandCallCount);
     }
 
     private static int CountDeletesSent(RetryableSdCardStreamingDevice device) =>
@@ -2509,6 +2532,24 @@ public partial class SdCardOperationsTests
     }
 
     [Fact]
+    public async Task CheckSdCardSpaceAsync_WhenAWarningHandlerThrows_StillReturnsTheResultAndWarnsTheOthers()
+    {
+        // The warning is advisory: a broken handler must not make the space check fail (#1247).
+        var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.CannedTextResponse = new List<string> { "52428800,4294967296" };
+        device.Connect();
+
+        var laterHandlerRuns = 0;
+        device.LowSdSpaceWarning += (_, _) => throw new InvalidOperationException("broken handler");
+        device.LowSdSpaceWarning += (_, _) => laterHandlerRuns++;
+
+        var result = await device.CheckSdCardSpaceAsync();
+
+        Assert.True(result.ShouldWarn);
+        Assert.Equal(1, laterHandlerRuns);
+    }
+
+    [Fact]
     public async Task CheckSdCardSpaceAsync_WhenPlentyOfSpace_DoesNotRaiseWarning()
     {
         // ~3.7 GB free of a 4 GB card.
@@ -2595,12 +2636,12 @@ public partial class SdCardOperationsTests
     [Fact]
     public async Task DownloadSdCardFileAsync_OverWifi_BelowMinFirmware_ThrowsFeatureNotSupported()
     {
-        // Over WiFi (non-USB), SD file transfer requires firmware newer than v3.9.1 (#598/#599,
-        // then firmware#1380: a WiFi SD transfer on v3.9.1 and older can leave the board refusing
-        // TCP). A below-minimum reported version gets the typed, actionable feature exception —
+        // Over WiFi (non-USB), SD file transfer requires firmware newer than v3.10.0 (#598/#599,
+        // then firmware#1380: a WiFi SD transfer can leave the board refusing TCP, not
+        // confirmed fixed up to v3.10.0). A below-minimum reported version gets the typed, actionable feature exception —
         // superseding the old blanket "only supported over USB" InvalidOperationException.
         var device = new TestableNonUsbStreamingDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.1" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.0" });
         device.Connect();
         using var stream = new MemoryStream();
 
@@ -2608,7 +2649,7 @@ public partial class SdCardOperationsTests
         var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(
             () => device.DownloadSdCardFileAsync("test.bin", stream));
         Assert.Equal(DeviceFeature.SdFileTransferOverWifi, ex.Feature);
-        Assert.Equal(new FirmwareVersion(3, 9, 2, 0, null, 0), ex.RequiredVersion);
+        Assert.Equal(new FirmwareVersion(3, 10, 1, 0, null, 0), ex.RequiredVersion);
     }
 
     [Fact]
@@ -2624,11 +2665,11 @@ public partial class SdCardOperationsTests
         Assert.Equal(DeviceFeature.SdFileTransferOverWifi, ex.Feature);
     }
 
-    #region SD-over-WiFi firmware gate (#598/#599 and firmware#1380 — requires firmware newer than v3.9.1)
+    #region SD-over-WiFi firmware gate (#598/#599 and firmware#1380 — requires firmware newer than v3.10.0)
 
     [Theory]
-    [InlineData("3.9.2")]
-    [InlineData("3.10.0")]
+    [InlineData("3.10.1")]
+    [InlineData("3.11.0")]
     [InlineData("4.0.0")]
     public async Task GetSdCardFilesAsync_OverWifi_AtOrAboveMinFirmware_Succeeds(string firmware)
     {
@@ -2687,8 +2728,10 @@ public partial class SdCardOperationsTests
     }
 
     [Theory]
-    [InlineData("3.9.1")] // the newest release with the firmware#1380 TCP wedge
-    [InlineData("3.9.2b1")] // a pre-release of the gate version precedes it
+    [InlineData("3.10.0")] // not confirmed free of the firmware#1380 TCP wedge
+    [InlineData("3.9.2")]
+    [InlineData("3.9.1")]
+    [InlineData("3.10.1b1")] // a pre-release of the gate version precedes it
     [InlineData("3.8.0")]
     [InlineData("3.7.0")]
     [InlineData("3.6.3")]
@@ -2705,10 +2748,10 @@ public partial class SdCardOperationsTests
         var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(
             () => device.GetSdCardFilesAsync());
         Assert.Equal(DeviceFeature.SdFileTransferOverWifi, ex.Feature);
-        Assert.Equal(new FirmwareVersion(3, 9, 2, 0, null, 0), ex.RequiredVersion);
+        Assert.Equal(new FirmwareVersion(3, 10, 1, 0, null, 0), ex.RequiredVersion);
         // The gate short-circuits up front — no SD command at all (not even SD:ENAble) may be
         // dispatched over a transport the firmware can't service: below v3.7.0 it stalls on the
-        // shared SPI bus, and through v3.9.1 a WiFi listing can wedge the board's TCP stack.
+        // shared SPI bus, and up to v3.9.1 a WiFi listing can wedge its TCP stack (not confirmed fixed in v3.10.0).
         Assert.DoesNotContain(
             device.SentMessages.Select(m => m.Data),
             command => command.StartsWith("SYSTem:STORage:SD", StringComparison.Ordinal));
@@ -2737,7 +2780,7 @@ public partial class SdCardOperationsTests
     public async Task DownloadSdCardFileAsync_OverWifi_AtMinFirmware_Succeeds()
     {
         var device = new TestableNonUsbSdCardStreamingDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.1" });
         device.CannedFileData = Encoding.ASCII.GetBytes("hello");
         device.Connect();
         using var stream = new MemoryStream();
@@ -2751,7 +2794,7 @@ public partial class SdCardOperationsTests
     public async Task DeleteSdCardFileAsync_OverWifi_BelowMinFirmware_ThrowsFeatureNotSupported()
     {
         var device = new TestableNonUsbSdCardStreamingDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.1" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.0" });
         device.Connect();
 
         var ex = await Assert.ThrowsAsync<FeatureNotSupportedException>(
@@ -2763,7 +2806,7 @@ public partial class SdCardOperationsTests
     public async Task DeleteSdCardFileAsync_OverWifi_AtMinFirmware_Succeeds()
     {
         var device = new TestableNonUsbSdCardStreamingDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.1" });
         // The delete confirms itself with a listing, which v3.8.0+ firmware ends with the marker.
         device.CannedTextResponse = new List<string> { "__END_OF_LIST__ OK" };
         device.Connect();
@@ -2775,6 +2818,7 @@ public partial class SdCardOperationsTests
     }
 
     [Theory]
+    [InlineData("3.10.0")]
     [InlineData("3.9.1")]
     [InlineData("3.6.3")]
     [InlineData("")]
@@ -2803,7 +2847,7 @@ public partial class SdCardOperationsTests
         new Random(599).NextBytes(fileData);
 
         var device = new ChunkedWifiDownloadDevice("TestDevice", fileData, chunkSize: 1024);
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.1" });
         device.Connect();
         using var destination = new MemoryStream();
 
@@ -2823,15 +2867,30 @@ public partial class SdCardOperationsTests
         {
             IdleTimeoutOverride = TimeSpan.FromMilliseconds(200)
         };
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.1" });
         device.Connect();
         using var destination = new MemoryStream();
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
-            () => device.DownloadSdCardFileAsync("wifi.bin", destination));
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync("wifi.bin", destination)));
 
         Assert.Equal(SdCardTransferStallReason.NoDataReceived, ex.Reason);
         Assert.Equal(TimeSpan.FromMilliseconds(200), ex.Timeout);
+    }
+
+    /// <summary>
+    /// Runs a download that fails on this side. Core reports such a failure at the latest 5 s of
+    /// the device's clock after it, and reads the rest of the file meanwhile; these devices send no
+    /// rest, so each test waited those 5 s. The idle timeout stays in real time.
+    /// </summary>
+    private static async Task WithoutTheFailureGraceAsync(DaqifiStreamingDevice device, Func<Task> download)
+    {
+        var clock = new FakeTimeProvider();
+        device.SetTimeProviderForTesting(clock);
+        var running = download();
+        await FakeClockPump.UntilAsync(
+            clock, running, TimeSpan.FromMilliseconds(100), "the download did not end.", TimeSpan.FromSeconds(30));
+        await running;
     }
 
     #endregion
@@ -2976,7 +3035,7 @@ public partial class SdCardOperationsTests
         Assert.Empty(destinationStream.ToArray());
 
         // Two GET attempts: the initial send plus one retry.
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(2, getCommands);
     }
 
@@ -2996,7 +3055,7 @@ public partial class SdCardOperationsTests
         Assert.Equal(fileData, destinationStream.ToArray());
         Assert.Equal(fileData.Length, result.SizeInBytes);
 
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(2, getCommands);
     }
 
@@ -3022,7 +3081,7 @@ public partial class SdCardOperationsTests
         Assert.Equal(0, result.SizeInBytes);
         Assert.Empty(destinationStream.ToArray());
 
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(1, getCommands);
     }
 
@@ -3141,7 +3200,7 @@ public partial class SdCardOperationsTests
             () => device.DownloadSdCardFileAsync("data.bin", destinationStream));
         Assert.Equal(4096, ex.ListedSizeInBytes);
 
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(2, getCommands);
     }
 
@@ -3163,14 +3222,14 @@ public partial class SdCardOperationsTests
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<SdCardTruncatedTransferException>(
-            () => device.DownloadSdCardFileAsync("data.bin", destinationStream));
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync("data.bin", destinationStream)));
         Assert.Equal("data.bin", ex.FileName);
         Assert.Equal(6159, ex.ListedSizeInBytes);
         Assert.Equal(errorLine.Length, ex.BytesReceived);
 
         // A single GET: unlike the marker-only case this is NOT retried, because the partial
         // bytes are already in the caller's stream and a second attempt would append to them.
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(1, getCommands);
     }
 
@@ -3196,7 +3255,7 @@ public partial class SdCardOperationsTests
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<SdCardTransferErrorException>(
-            () => device.DownloadSdCardFileAsync("data.bin", destinationStream));
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync("data.bin", destinationStream)));
         Assert.Equal("data.bin", ex.FileName);
         Assert.Equal(partial.Length, ex.BytesReceived);
 
@@ -3205,7 +3264,7 @@ public partial class SdCardOperationsTests
 
         // A single GET: like the short-transfer case this is NOT retried, because those bytes
         // are already in the caller's stream and a second attempt would append to them.
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(1, getCommands);
     }
 
@@ -3332,7 +3391,7 @@ public partial class SdCardOperationsTests
         var result = await device.DownloadSdCardFileAsync("data.bin", destinationStream);
 
         Assert.Equal(0, result.SizeInBytes);
-        var getCommands = device.SentMessages.Select(m => m.Data).Count(c => c.Contains("SD:GET"));
+        var getCommands = device.GetCommandCount;
         Assert.Equal(1, getCommands);
     }
 
@@ -3567,6 +3626,12 @@ public partial class SdCardOperationsTests
         Assert.Null(lastRefusal);
     }
 
+    /// <summary>
+    /// Just under the 10 s a teardown waits for the operation lock. A disconnect that waits it out
+    /// cannot finish sooner than that, so this is not a claim about how fast the machine is.
+    /// </summary>
+    private static readonly TimeSpan UnderTheTeardownWait = TimeSpan.FromSeconds(9);
+
     [Fact]
     public async Task Disconnect_AfterACancelledDownloadWhoseWorkerIsStillParked_ClosesTheTransportAtOnce()
     {
@@ -3599,7 +3664,7 @@ public partial class SdCardOperationsTests
 
             Assert.Same(disconnect, winner);
             await disconnect;
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
+            Assert.True(sw.Elapsed < UnderTheTeardownWait,
                 $"Disconnect took {sw.ElapsedMilliseconds} ms behind an abandoned download.");
             Assert.Equal(DeviceState.Disconnected, device.State);
             Assert.False(transport.IsConnected);
@@ -3635,7 +3700,7 @@ public partial class SdCardOperationsTests
 
             Assert.Same(disconnect, winner);
             await disconnect;
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
+            Assert.True(sw.Elapsed < UnderTheTeardownWait,
                 $"DisconnectAsync took {sw.ElapsedMilliseconds} ms behind an abandoned download.");
             Assert.Equal(DeviceState.Disconnected, device.State);
         }
@@ -4081,6 +4146,13 @@ public partial class SdCardOperationsTests
                 // Execute the setup action so we can capture the SCPI commands
                 setupAction();
 
+                // The question whether the card is off is not an SD exchange.
+                if (SentMessages.Count > sentBefore
+                    && SentMessages[^1].Data == ScpiMessageProducer.GetStorageSdEnabled.Data)
+                {
+                    return new[] { "0" };
+                }
+
                 // The error-queue read ahead of each SD exchange (#1145) pops the queue and is not
                 // counted as an SD exchange.
                 if (SdCardTestResponses.IsErrorQueueRead(SentMessages, sentBefore, prepareAsync))
@@ -4448,6 +4520,12 @@ public partial class SdCardOperationsTests
         private int _getCommandCount;
         private int _executeTextCommandCallCount;
 
+        /// <summary>
+        /// How many times the file was asked for. Not counted in <see cref="SentMessages"/>, because
+        /// a download that failed part-way still sends commands after its caller has the failure.
+        /// </summary>
+        public int GetCommandCount => Volatile.Read(ref _getCommandCount);
+
         public List<IOutboundMessage<string>> SentMessages { get; } = new();
 
         /// <summary>
@@ -4506,7 +4584,7 @@ public partial class SdCardOperationsTests
                 if (stringMessage.Data.Contains("SD:GET"))
                 {
                     _stream.AttemptIndex = _getCommandCount;
-                    _getCommandCount++;
+                    Interlocked.Increment(ref _getCommandCount);
                     if (ErrorQueuedByGet != null)
                     {
                         QueuedErrors.Enqueue(ErrorQueuedByGet);

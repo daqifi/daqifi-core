@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Communication.Consumers;
 using Daqifi.Core.Communication.Messages;
+using Daqifi.Core.Device.Internal;
 
 namespace Daqifi.Core.Device.SdCard;
 
@@ -67,7 +68,8 @@ internal sealed class SdCardFileParser
         // A forward-only stream can only be read once, so it has to be decoded up front.
         // Callers that want the streaming parse hand the parser a seekable stream or a path.
         var buffered = new List<DaqifiOutMessage>();
-        await foreach (var message in ReadMessagesAsync(fileStream, options, options.Progress, -1L, ct)
+        var progress = options.Progress == null ? null : new SkipCountingProgress(options.Progress);
+        await foreach (var message in ReadMessagesAsync(fileStream, options, progress, -1L, ct)
                            .WithCancellation(ct).ConfigureAwait(false))
         {
             buffered.Add(message);
@@ -77,7 +79,8 @@ internal sealed class SdCardFileParser
             (_, _) => SdCardTextLineReader.ToAsyncEnumerable(buffered),
             fileName,
             options,
-            ct).ConfigureAwait(false);
+            ct,
+            progress?.LastReport).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -118,11 +121,20 @@ internal sealed class SdCardFileParser
     /// Resolves the session's configuration from a short prefix of the log, then hands the
     /// session a sample iterator that re-reads the log lazily.
     /// </summary>
+    /// <param name="openMessages">Opens the log's messages from the start.</param>
+    /// <param name="fileName">The log's file name.</param>
+    /// <param name="options">The parse options.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <param name="readProgress">
+    /// The last progress report of a log that was read up front, or <c>null</c> for one that is
+    /// read, and reports, as its samples are enumerated.
+    /// </param>
     private static async Task<SdCardLogSession> BuildSessionAsync(
         Func<IProgress<SdCardParseProgress>?, CancellationToken, IAsyncEnumerable<DaqifiOutMessage>> openMessages,
         string fileName,
         SdCardParseOptions options,
-        CancellationToken ct)
+        CancellationToken ct,
+        SdCardParseProgress? readProgress = null)
     {
         var fileCreatedDate = options.SessionStartTime
                               ?? SdCardFileListParser.TryParseDateFromLogFileName(fileName);
@@ -165,7 +177,10 @@ internal sealed class SdCardFileParser
             // ObservedAnalogValueCount at 0 when it did (issue #1100): firmware 3.9.1's metadata
             // message states AnalogInPortNum, which is the board's channel count, not how many
             // values an entry holds.
-            if (statusConfig is { TimestampFrequencyHz: not 0 } && scanner.HasObservedAnalogValues)
+            //
+            // An entry whose mask says it is short does not settle the width either, unless the
+            // file names its channels: the mask says only how wide the log is at least (#1255).
+            if (statusConfig is { TimestampFrequencyHz: not 0 } && scanner.HasSettledAnalogWidth)
             {
                 break;
             }
@@ -220,11 +235,13 @@ internal sealed class SdCardFileParser
             options.FallbackTimestampFrequencyHz);
 
         // The file's own enabled-channel mask wins; the caller's list covers a log that states
-        // none, which is every log firmware writes today (daqifi/daqifi-nyquist-firmware#1377).
+        // none, which is every log from firmware before 3.10.0 (daqifi/daqifi-nyquist-firmware#1377).
         var channelNumbers = scanner.AnalogChannelNumbers ?? options.AnalogChannelNumbers?.ToArray();
 
         var samples = ProduceSamples(
-            token => openMessages(options.Progress, token),
+            openMessages,
+            options.Progress,
+            readProgress,
             // Anchored once, here, rather than inside the iterator: a session whose samples can
             // be enumerated more than once must not shift its timestamps between reads when the
             // file name carries no date.
@@ -238,7 +255,7 @@ internal sealed class SdCardFileParser
         {
             TimestampFrequencyHz = timestampFrequency,
             TimestampFrequencySource = timestampSource,
-            ObservedAnalogValueCount = scanner.MaxAnalogValueCount,
+            ObservedAnalogValueCount = scanner.AnalogWidth,
             AnalogChannelNumbers = channelNumbers,
             RawAdcCodesScaled = config is { FullScaleCount: not 0 }
         };
@@ -454,17 +471,20 @@ internal sealed class SdCardFileParser
     /// Produces <see cref="SdCardLogEntry"/> samples, decoding the log as they are consumed.
     /// </summary>
     private static async IAsyncEnumerable<SdCardLogEntry> ProduceSamples(
-        Func<CancellationToken, IAsyncEnumerable<DaqifiOutMessage>> openMessages,
+        Func<IProgress<SdCardParseProgress>?, CancellationToken, IAsyncEnumerable<DaqifiOutMessage>> openMessages,
+        IProgress<SdCardParseProgress>? callerProgress,
+        SdCardParseProgress? readProgress,
         DateTime baseTime,
         uint timestampFrequency,
         SdCardDeviceConfiguration? config,
         IReadOnlyList<int>? channelNumbers,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
+        var progress = callerProgress == null ? null : new SkipCountingProgress(callerProgress, readProgress);
         var timestampReconstructor =
             SdCardTimestampReconstructor.ForTimestampFrequency(timestampFrequency);
 
-        var enumerator = openMessages(ct).GetAsyncEnumerator(ct);
+        var enumerator = openMessages(progress, ct).GetAsyncEnumerator(ct);
         await using (enumerator.ConfigureAwait(false))
         {
             var current = await enumerator.MoveNextAsync().ConfigureAwait(false)
@@ -509,6 +529,11 @@ internal sealed class SdCardFileParser
                         : null;
                     mergedKinds |= nextKinds;
 
+                    // Merge into a copy. A forward-only stream's messages are kept and read again
+                    // by the next enumeration, which has to find them as they were decoded (issue
+                    // #1274). With two kinds of payload an entry is merged, and copied, once.
+                    msg = msg.Clone();
+
                     // Take the kinds this message adds. The guard above means every assignment
                     // here lands on an empty field, so nothing can be overwritten.
                     if (next.AnalogInDataFloat.Count > 0)
@@ -530,6 +555,12 @@ internal sealed class SdCardFileParser
                     {
                         msg.AnalogInDataTs.AddRange(next.AnalogInDataTs);
                     }
+
+                    // So does the mask that says which channels that payload holds.
+                    if ((nextKinds & StreamPayloadKinds.Analog) != 0)
+                    {
+                        msg.AnalogInDataMask = next.AnalogInDataMask;
+                    }
                 }
 
                 // Reconstruct timestamp
@@ -538,10 +569,27 @@ internal sealed class SdCardFileParser
                     ? timestampReconstructor.Advance(msg.MsgTimeStamp, baseTime)
                     : baseTime;
 
+                // Values whose channels are not known are left out: read by position, a short
+                // message's values land on the wrong channels (issue #1255). The clock above has
+                // already advanced, so the next message's timestamp is still right.
+                var channelsKnown = TryResolveChannels(msg, channelNumbers, out var entryChannels);
+                if (!channelsKnown)
+                {
+                    progress?.CountSkipped();
+                    if (msg.DigitalData.Length == 0)
+                    {
+                        continue;
+                    }
+                }
+
                 // Extract analog values (prefer float, fall back to scaled raw int)
                 IReadOnlyList<double> analogValues;
                 var valueUnit = SdCardAnalogValueUnit.RawAdcCodes;
-                if (msg.AnalogInDataFloat.Count > 0)
+                if (!channelsKnown)
+                {
+                    analogValues = Array.Empty<double>();
+                }
+                else if (msg.AnalogInDataFloat.Count > 0)
                 {
                     // Hand-rolled rather than LINQ: this runs once per sample in the file.
                     var floats = msg.AnalogInDataFloat;
@@ -562,7 +610,7 @@ internal sealed class SdCardFileParser
                 {
                     // Each code with its own channel's coefficients, not those of the channel at
                     // its position: a log of AI5 alone holds one value per entry (issue #1088).
-                    analogValues = SdCardAnalogScaling.ScaleRawAnalogValues(msg.AnalogInData, config, channelNumbers);
+                    analogValues = SdCardAnalogScaling.ScaleRawAnalogValues(msg.AnalogInData, config, entryChannels);
                 }
                 else
                 {
@@ -581,7 +629,7 @@ internal sealed class SdCardFileParser
                 }
 
                 // Per-channel timestamps
-                IReadOnlyList<uint>? analogTimestamps = msg.AnalogInDataTs.Count > 0
+                IReadOnlyList<uint>? analogTimestamps = channelsKnown && msg.AnalogInDataTs.Count > 0
                     ? msg.AnalogInDataTs.ToArray()
                     : null;
 
@@ -594,12 +642,101 @@ internal sealed class SdCardFileParser
                     HasDeviceTimestamp = hasDeviceTimestamp,
                     SourceAnalogValueUnit = valueUnit,
                     HasDigitalData = msg.DigitalData.Length > 0,
-                    AnalogChannelNumbers = SdCardAnalogScaling.EffectiveChannelNumbers(channelNumbers, analogValues.Count)
+                    AnalogChannelNumbers = entryChannels
                 };
             }
         }
+
+        progress?.ReportSkipped();
     }
 
+    /// <summary>
+    /// Works out which channel each of a message's analog values belongs to.
+    /// </summary>
+    /// <remarks>
+    /// Firmware leaves a channel out of a message when it has no valid sample on that tick. From
+    /// 3.10.0 it then says which channels are there; before that, a short message says nothing.
+    /// When nothing names the log's channels either, how many a full message holds is not known, so
+    /// a message with no mask is read by position whatever its length.
+    /// </remarks>
+    /// <param name="message">The message.</param>
+    /// <param name="channelNumbers">The enabled channels, or <c>null</c> when nothing names them.</param>
+    /// <param name="entryChannels">
+    /// The channel number of each value, or <c>null</c> when they are AI0, AI1… by position.
+    /// </param>
+    /// <returns><c>false</c> when the message has values and their channels cannot be known.</returns>
+    private static bool TryResolveChannels(
+        DaqifiOutMessage message,
+        IReadOnlyList<int>? channelNumbers,
+        out IReadOnlyList<int>? entryChannels)
+    {
+        var valueCount = AnalogValueCountOf(message);
+        var mask = message.AnalogInDataMask;
+        var named = channelNumbers is { Count: > 0 } ? channelNumbers : null;
+
+        if (valueCount == 0 || mask == 0)
+        {
+            var isShort = valueCount != 0 && valueCount < named?.Count;
+            entryChannels = SdCardAnalogScaling.EffectiveChannelNumbers(channelNumbers, isShort ? 0 : valueCount);
+            return !isShort;
+        }
+
+        if (!AnalogDataMask.Fits(mask, valueCount, named?.Count))
+        {
+            entryChannels = SdCardAnalogScaling.EffectiveChannelNumbers(channelNumbers, 0);
+            return false;
+        }
+
+        var channels = new int[valueCount];
+        for (var i = 0; i < channels.Length; i++)
+        {
+            var position = AnalogDataMask.TakeNextPosition(ref mask);
+            channels[i] = named?[position] ?? position;
+        }
+
+        entryChannels = channels;
+        return true;
+    }
+
+    /// <summary>
+    /// The number of analog values a message holds, in whichever form it holds them.
+    /// </summary>
+    private static int AnalogValueCountOf(DaqifiOutMessage message) =>
+        message.AnalogInDataFloat.Count > 0 ? message.AnalogInDataFloat.Count : message.AnalogInData.Count;
+
+    /// <summary>
+    /// Adds <see cref="SdCardParseProgress.RowsSkipped"/> to the reports of one enumeration. The
+    /// reader that makes the reports does not know the channels, so it cannot count the messages
+    /// whose values have none, and its last report comes before the last message is looked at.
+    /// </summary>
+    private sealed class SkipCountingProgress(
+        IProgress<SdCardParseProgress> inner,
+        SdCardParseProgress? lastReport = null) : IProgress<SdCardParseProgress>
+    {
+        private int _rowsSkipped;
+
+        /// <summary>Gets the last report made, or the one this was created with.</summary>
+        public SdCardParseProgress? LastReport { get; private set; } = lastReport;
+
+        /// <inheritdoc />
+        public void Report(SdCardParseProgress value)
+        {
+            LastReport = _rowsSkipped == 0 ? value : value with { RowsSkipped = _rowsSkipped };
+            inner.Report(LastReport);
+        }
+
+        /// <summary>Counts one message whose analog values were left out.</summary>
+        public void CountSkipped() => _rowsSkipped++;
+
+        /// <summary>Repeats the last report if messages have been skipped since.</summary>
+        public void ReportSkipped()
+        {
+            if (LastReport is { } last && last.RowsSkipped != _rowsSkipped)
+            {
+                Report(last);
+            }
+        }
+    }
 
     /// <summary>
     /// The kinds of sample payload a stream message can carry. Firmware splits one sample period
@@ -674,19 +811,30 @@ internal sealed class SdCardFileParser
         private IReadOnlyList<double>? _internalScaleM;
         private IReadOnlyList<int>? _analogChannelNumbers;
         private int _maxAnalogValueCount;
+        private bool _hasFullAnalogMessage;
 
         /// <summary>
         /// Gets the widest analog payload any scanned message carried, which is how many analog
-        /// columns an export of this log needs when nothing states a port count (issue #902).
+        /// columns an export of this log needs when nothing states a port count (issue #902). When
+        /// the file names its channels it is at least their number, because a message can be
+        /// missing one (issue #1255).
         /// </summary>
-        public int MaxAnalogValueCount => _maxAnalogValueCount;
+        /// <remarks>
+        /// Only the file's own list counts. A caller compares this with the list it passed in to
+        /// tell whether that list belongs to the log, so that list must not change it.
+        /// </remarks>
+        public int AnalogWidth => _maxAnalogValueCount == 0
+            ? 0
+            : Math.Max(_maxAnalogValueCount, _analogChannelNumbers?.Count ?? 0);
 
         /// <summary>
-        /// Gets a value indicating whether a message carrying analog values has been seen, so
-        /// <see cref="MaxAnalogValueCount"/> measures the data. A stated port count does not
+        /// Gets a value indicating whether <see cref="AnalogWidth"/> is known: from a message with
+        /// analog values and no mask, which is a full one, or from any message with analog values
+        /// once the file has named its channels. A stated port count does not
         /// settle this: it is the board's channel count, not how many values an entry holds.
         /// </summary>
-        public bool HasObservedAnalogValues => _maxAnalogValueCount != 0;
+        public bool HasSettledAnalogWidth =>
+            _hasFullAnalogMessage || (_maxAnalogValueCount != 0 && _analogChannelNumbers != null);
 
         /// <summary>
         /// Gets the channel numbers of the enabled analog channels, in ascending order, from the
@@ -700,7 +848,7 @@ internal sealed class SdCardFileParser
         /// can change the result.
         /// </summary>
         public bool IsComplete =>
-            HasObservedAnalogValues &&
+            HasSettledAnalogWidth &&
             _timestampFreq != 0 && _analogPortNum != 0 && _digitalPortNum != 0 &&
             _deviceSn != 0 && _devicePn != null && _fwRev != null && _calibration != null &&
             _resolution != 0 && _portRange != null && _internalScaleM != null;
@@ -715,9 +863,17 @@ internal sealed class SdCardFileParser
             // carries, and it is the only width a log that states no port count has. The widest
             // payload wins rather than the first, so a short leading message cannot narrow the
             // export below the log's real width.
-            var analogValues = msg.AnalogInDataFloat.Count > 0
-                ? msg.AnalogInDataFloat.Count
-                : msg.AnalogInData.Count;
+            var analogValues = AnalogValueCountOf(msg);
+            if (analogValues > 0 && msg.AnalogInDataMask == 0)
+            {
+                _hasFullAnalogMessage = true;
+            }
+            else if (analogValues > 0 && AnalogDataMask.Fits(msg.AnalogInDataMask, analogValues, null))
+            {
+                // A message that says it is short is at least as wide as the last channel it has.
+                analogValues = AnalogDataMask.HighestPosition(msg.AnalogInDataMask) + 1;
+            }
+
             if (analogValues > _maxAnalogValueCount)
             {
                 _maxAnalogValueCount = analogValues;

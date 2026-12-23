@@ -692,11 +692,10 @@ internal sealed class TextExchangeEngine
                 // arrived, waiting for lines that by construction are never coming: 500ms on
                 // every connect.
                 //
-                // The host decides, and answers no unless the exchange opted in — today only the
-                // connect-time init does. The reason the SD listing and the confirming commands
-                // do NOT, though they send the same terminator and would save twice as much, is
-                // the residual case below; DaqifiDevice.EnableTerminatorShortCircuit records it
-                // in full.
+                // The host decides, and answers no unless the exchange opted in, which only the
+                // connect-time exchanges and the identity check do. The SD listing and the
+                // confirming commands send the same terminator and do NOT opt in;
+                // DaqifiDevice.EndExchangesOn records why.
                 //
                 // The guard in front of the question is the exchange's own pre-send boundary. A
                 // terminator-shaped line that arrived before this exchange sent anything is a
@@ -706,11 +705,10 @@ internal sealed class TextExchangeEngine
                 // exchange, and the projection below still hands the caller every line it
                 // collected: this decides only when to stop listening, never what is returned.
                 //
-                // What the guard cannot catch, and why this stays opt-in rather than becoming
-                // the default: a stale reply the device only emits AFTER this exchange's
-                // commands have begun going out is indistinguishable from ours. SCPI replies
-                // carry no correlation, so there is nothing here that could tell them apart —
-                // the safety has to come from the caller knowing no such reply can be pending.
+                // What the guard cannot catch is a stale reply the device only emits AFTER this
+                // exchange's commands have begun going out: nothing in the line tells it from
+                // ours. The host does that, by counting the replies the connection still owes
+                // (issue #1263), so it is asked about every line, and about each only once.
                 bool TryFindTerminator(int from, int to)
                 {
                     var candidates = new List<string>();

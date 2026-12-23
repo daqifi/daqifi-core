@@ -160,6 +160,7 @@ public sealed class CsvExporter
         long? currentTick = null;
         var bucket = new List<SampleRow>();
         var processed = 0L;
+        var reporter = new ProgressReporter(progress, totalSamples);
 
         await foreach (var sample in source.StreamSamplesAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -169,7 +170,7 @@ public sealed class CsvExporter
             {
                 await WriteTimestampRowAsync(writer, sb, bucket, channelKeys, firstTicks.Value, options, zone).ConfigureAwait(false);
                 processed += bucket.Count;
-                ReportProgress(progress, processed, totalSamples);
+                reporter.Advance(processed);
                 bucket.Clear();
             }
 
@@ -240,6 +241,7 @@ public sealed class CsvExporter
         // middle of a timestamp and split its values over two rows.
         var windowRows = 0;
         var processed = 0L;
+        var reporter = new ProgressReporter(progress, totalSamples);
 
         await foreach (var sample in source.StreamSamplesAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -267,14 +269,15 @@ public sealed class CsvExporter
             lastTick = sample.TimestampTicks;
             lastKind = sample.TimestampKind;
 
-            if (totals.ContainsKey(sample.ChannelKey))
+            // NaN is "no valid reading"; added to the total it would blank the whole window.
+            if (!double.IsNaN(sample.Value) && totals.ContainsKey(sample.ChannelKey))
             {
                 totals[sample.ChannelKey] += sample.Value;
                 counts[sample.ChannelKey]++;
             }
 
             processed++;
-            ReportProgress(progress, processed, totalSamples);
+            reporter.Advance(processed);
         }
 
         // Flush the last window, full or not.
@@ -488,12 +491,42 @@ public sealed class CsvExporter
         return value;
     }
 
-    private static void ReportProgress(IProgress<int>? progress, long processed, long? total)
+    /// <summary>
+    /// Reports a percentage when the running sample count has passed the next multiple of
+    /// <see cref="Step"/> and the percentage is larger than the last one reported. Capped at 99,
+    /// so that only completion reports 100.
+    /// </summary>
+    /// <remarks>
+    /// Passes, not equals. The all-samples export adds a whole timestamp row at a time, so after
+    /// one short row (a timestamp that is missing channels) the count can step over every later
+    /// multiple, and a test for an exact multiple never reported again (#1213). The averaged
+    /// export adds one sample at a time, so for it the two tests are the same.
+    /// <para>
+    /// The percentage test keeps the number of reports down: at most one per <see cref="Step"/>
+    /// samples, and one per percent (0 to 99) before the final 100, however large the export is.
+    /// </para>
+    /// </remarks>
+    private sealed class ProgressReporter(IProgress<int>? progress, long? total)
     {
-        if (progress == null || total is not > 0)
-            return;
+        private const long Step = 5000;
+        private long _nextReportAt = Step;
+        private int _lastPercent = -1;
 
-        if (processed % 5000 == 0)
-            progress.Report(Math.Min(99, (int)((double)processed / total.Value * 100)));
+        public void Advance(long processed)
+        {
+            if (progress == null || total is not > 0 || processed < _nextReportAt)
+                return;
+
+            // The next multiple after this count, however many this row passed, so that one
+            // row never reports more than once.
+            _nextReportAt = (processed / Step + 1) * Step;
+
+            var percent = Math.Min(99, (int)((double)processed / total.Value * 100));
+            if (percent <= _lastPercent)
+                return;
+
+            _lastPercent = percent;
+            progress.Report(percent);
+        }
     }
 }

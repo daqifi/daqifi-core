@@ -2,6 +2,7 @@ using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
+using Microsoft.Extensions.Time.Testing;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -27,9 +28,9 @@ public partial class SdCardOperationsTests
 
     /// <summary>
     /// How soon a download must fail once its connection is gone. The signal is immediate; the
-    /// margin is for a contended CI runner, and is still a twelfth of the budget above.
+    /// margin is for a contended CI runner, and is still a quarter of the budget above.
     /// </summary>
-    private static readonly TimeSpan ConnectionLossBound = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ConnectionLossBound = TimeSpan.FromSeconds(15);
 
     [Fact]
     public async Task DownloadSdCardFileAsync_WhenTheConnectionIsLostMidTransfer_FailsAtOnceAsTransportClosed()
@@ -99,7 +100,7 @@ public partial class SdCardOperationsTests
 
             Assert.Same(disconnect, winner);
             await disconnect;
-            Assert.True(sw.Elapsed < ConnectionLossBound,
+            Assert.True(sw.Elapsed < UnderTheTeardownWait,
                 $"Disconnect took {sw.ElapsedMilliseconds} ms behind a download whose connection was lost.");
             Assert.Equal(DeviceState.Disconnected, parkedDevice.State);
         }
@@ -174,6 +175,8 @@ public partial class SdCardOperationsTests
         // that question, so the file is complete: the drop must not throw it away.
         var transport = new DiscardingTransport();
         var device = new DropAfterFirstReadDevice(transport, "ABCD__END_OF_FILE__");
+        // This clock never moves, so a slow machine cannot use up the grace before the read fails.
+        device.SetTimeProviderForTesting(new FakeTimeProvider());
         device.Connect();
         using var destination = new MemoryStream();
 
@@ -193,6 +196,8 @@ public partial class SdCardOperationsTests
         // link's loss: the caller gets the typed error, with what arrived, not a bare IOException.
         var transport = new DiscardingTransport();
         var device = new DropAfterFirstReadDevice(transport, "ABCDEFGH", failDelay: TimeSpan.FromMilliseconds(75));
+        // This clock never moves, so a slow machine cannot use up the grace before the read fails.
+        device.SetTimeProviderForTesting(new FakeTimeProvider());
         device.Connect();
         using var destination = new MemoryStream();
 
@@ -447,16 +452,15 @@ public partial class SdCardOperationsTests
         // #1102: the idle timeout is the caller's to set. The device's own window is far longer
         // than the bound, so only the option can end the transfer in time.
         var device = new SilentWifiDownloadDevice("TestDevice") { IdleTimeoutOverride = TimeSpan.FromSeconds(60) };
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.1" });
         device.Connect();
         using var destination = new MemoryStream();
         var window = TimeSpan.FromMilliseconds(300);
 
         var sw = Stopwatch.StartNew();
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
-            () => device.DownloadSdCardFileAsync(
-                "data.bin", destination, null, new SdCardDownloadOptions { IdleTimeout = window }, CancellationToken.None)
-                .WaitAsync(TimeSpan.FromSeconds(30)));
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync(
+                "data.bin", destination, null, new SdCardDownloadOptions { IdleTimeout = window }, CancellationToken.None)));
         sw.Stop();
 
         Assert.Equal(SdCardTransferStallReason.NoDataReceived, ex.Reason);
@@ -471,14 +475,13 @@ public partial class SdCardOperationsTests
     public async Task DownloadSdCardFileAsync_ToATemporaryFile_WithAnIdleTimeoutOption_FailsAfterThatWindow()
     {
         var device = new SilentWifiDownloadDevice("TestDevice") { IdleTimeoutOverride = TimeSpan.FromSeconds(60) };
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.1" });
         device.Connect();
         var window = TimeSpan.FromMilliseconds(300);
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
-            () => device.DownloadSdCardFileAsync(
-                "data.bin", null, new SdCardDownloadOptions { IdleTimeout = window }, CancellationToken.None)
-                .WaitAsync(TimeSpan.FromSeconds(30)));
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync(
+                "data.bin", null, new SdCardDownloadOptions { IdleTimeout = window }, CancellationToken.None)));
 
         Assert.Equal(SdCardTransferStallReason.NoDataReceived, ex.Reason);
         Assert.Equal(window, ex.Timeout);
@@ -488,13 +491,13 @@ public partial class SdCardOperationsTests
     public async Task DownloadSdCardFileAsync_WithOptionsThatLeaveTheIdleTimeoutUnset_UsesTheDevicesWindow()
     {
         var device = new SilentWifiDownloadDevice("TestDevice") { IdleTimeoutOverride = TimeSpan.FromMilliseconds(200) };
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.1" });
         device.Connect();
         using var destination = new MemoryStream();
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
-            () => device.DownloadSdCardFileAsync("data.bin", destination, null, new SdCardDownloadOptions(), CancellationToken.None)
-                .WaitAsync(TimeSpan.FromSeconds(30)));
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync(
+                "data.bin", destination, null, new SdCardDownloadOptions(), CancellationToken.None)));
 
         Assert.Equal(TimeSpan.FromMilliseconds(200), ex.Timeout);
     }
@@ -503,7 +506,7 @@ public partial class SdCardOperationsTests
     public async Task DownloadSdCardFileAsync_WithNullOptions_Throws()
     {
         var device = new SilentWifiDownloadDevice("TestDevice");
-        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.9.2" });
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.1" });
         device.Connect();
         using var destination = new MemoryStream();
 

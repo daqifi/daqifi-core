@@ -1,7 +1,9 @@
+using Daqifi.Core.Device.Internal;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using static Daqifi.Core.Internal.DiagnosticGuard;
 
@@ -23,6 +25,11 @@ namespace Daqifi.Core.Device.Discovery;
 /// entries (two genuine ways to connect), while a device reported twice by one transport collapses
 /// to one. A single transport finder throwing (e.g. WiFi discovery with no network) is logged and
 /// skipped so the other transports still return results.
+/// <para>
+/// <see cref="DeviceDiscovered"/> is raised while the pass runs, as soon as a transport finder raises
+/// its own event, so a board on USB is not held back by a WiFi finder that is still listening. A
+/// device from a finder that raises no event is announced when every finder has ended.
+/// </para>
 /// </remarks>
 public sealed class AllTransportsDeviceFinder : IDeviceFinder, IBusyPortReporter, IPartialResultReporter
 {
@@ -31,11 +38,24 @@ public sealed class AllTransportsDeviceFinder : IDeviceFinder, IBusyPortReporter
     private readonly bool _ownsFinders;
     private bool _disposed;
 
+    // The pass that called the transport finder now running. It flows with that call, so it tells
+    // whose pass an event comes from: a finder can also raise events for another user's pass, for a
+    // second pass that runs on this instance, or late, for a pass that has already ended.
+    private readonly AsyncLocal<Channel<IDeviceInfo>?> _callingPass = new();
+
     // 1 when a transport answered its timeout by throwing, so the merged list lacks whatever it
     // would have found (see IPartialResultReporter).
     private int _transportTimedOut;
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Raised once per device identity in a pass, and one at a time within a pass. Every handler has
+    /// returned before <see cref="DiscoveryCompleted"/> is raised and <see cref="DiscoverAsync"/> ends;
+    /// a slow handler delays the events after it and the end of the pass, but not the transport
+    /// finders. When two finders report one identity, the event carries the report that came first, and the
+    /// returned list holds the one from the finder that comes first in the constructor's order. They
+    /// can be different objects, on different transports if a custom identity selector merges those.
+    /// </remarks>
     public event EventHandler<DeviceDiscoveredEventArgs>? DeviceDiscovered;
 
     /// <inheritdoc />
@@ -164,67 +184,131 @@ public sealed class AllTransportsDeviceFinder : IDeviceFinder, IBusyPortReporter
         ThrowIfDisposed();
 
         Volatile.Write(ref _transportTimedOut, 0);
+
+        // The finders only queue what they find. Handlers run in AnnounceAsync, so a slow one holds up
+        // no finder, and none runs under a lock that a finder holds while it raises its event.
+        var found = System.Threading.Channels.Channel.CreateUnbounded<IDeviceInfo>(
+            new UnboundedChannelOptions { SingleReader = true });
+        var announcing = AnnounceAsync(found.Reader, cancellationToken);
         try
         {
             // Fan out concurrently; results[i] corresponds to _finders[i], giving a stable,
             // finder-ordered "first wins" for deduplication.
             var results = await Task.WhenAll(
-                    _finders.Select(f => SafeDiscoverAsync(f, timeout, cancellationToken)))
+                    _finders.Select(f => SafeDiscoverAsync(f, found, timeout, cancellationToken)))
                 .ConfigureAwait(false);
 
-            cancellationToken.ThrowIfCancellationRequested();
-            return MergeAndPublish(results);
+            // Closed for good: an event that a finder raises from here on goes nowhere.
+            found.Writer.Complete();
+            var announced = await announcing.ConfigureAwait(false);
+
+            return MergeAndPublish(results, announced, cancellationToken);
         }
         finally
         {
-            RaiseIsolated(() => DiscoveryCompleted?.Invoke(this, EventArgs.Empty), nameof(DiscoveryCompleted));
+            EventRaiser.Raise(DiscoveryCompleted, this, nameof(DiscoveryCompleted), TraceSubscriberError);
         }
     }
 
     /// <summary>
-    /// Deduplicates the per-finder results (finder-ordered, first-wins) and publishes
-    /// <see cref="DeviceDiscovered"/>, isolating subscriber exceptions so a throwing consumer
-    /// callback cannot abort discovery.
+    /// Raises <see cref="DeviceDiscovered"/> for each identity the transport finders report while they
+    /// run, until the queue is closed. A cancelled pass announces nothing more.
     /// </summary>
-    private IReadOnlyList<IDeviceInfo> MergeAndPublish(IEnumerable<IEnumerable<IDeviceInfo>> results)
+    /// <returns>The identities announced.</returns>
+    private async Task<HashSet<string>> AnnounceAsync(
+        ChannelReader<IDeviceInfo> found, CancellationToken cancellationToken)
+    {
+        var announced = new HashSet<string>(StringComparer.Ordinal);
+        await foreach (var device in found.ReadAllAsync(CancellationToken.None).ConfigureAwait(false))
+        {
+            if (!cancellationToken.IsCancellationRequested)
+            {
+                AnnounceOnce(device, Identity(device), announced);
+            }
+        }
+
+        return announced;
+    }
+
+    /// <summary>
+    /// Raises <see cref="DeviceDiscovered"/> unless the identity was already announced, isolating
+    /// subscriber exceptions so a throwing consumer callback cannot abort discovery.
+    /// </summary>
+    private void AnnounceOnce(IDeviceInfo device, string identity, HashSet<string> announced)
+    {
+        if (announced.Add(identity))
+        {
+            EventRaiser.Raise(
+                DeviceDiscovered,
+                this,
+                new DeviceDiscoveredEventArgs(device),
+                nameof(DeviceDiscovered),
+                TraceSubscriberError);
+        }
+    }
+
+    /// <summary>
+    /// Deduplicates the per-finder results (finder-ordered, first-wins) and announces the devices
+    /// that no finder raised an event for. A handler can cancel the pass, so the token is checked
+    /// before each device and after the last one.
+    /// </summary>
+    private IReadOnlyList<IDeviceInfo> MergeAndPublish(
+        IEnumerable<IEnumerable<IDeviceInfo>> results,
+        HashSet<string> announced,
+        CancellationToken cancellationToken)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var unique = new List<IDeviceInfo>();
         foreach (var device in results.SelectMany(r => r))
         {
-            if (device != null && seen.Add(Identity(device)))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (device == null)
+            {
+                continue;
+            }
+
+            var identity = Identity(device);
+            if (seen.Add(identity))
             {
                 unique.Add(device);
-                RaiseIsolated(() => DeviceDiscovered?.Invoke(this, new DeviceDiscoveredEventArgs(device)), nameof(DeviceDiscovered));
+                AnnounceOnce(device, identity, announced);
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return unique;
     }
 
-    private static void RaiseIsolated(Action raise, string eventName)
-    {
-        try
-        {
-            raise();
-        }
-        catch (Exception ex)
-        {
-            // Discovery outcome must not depend on consumer callback correctness (nor on the
-            // logging path — SafeTrace swallows a throwing TraceListener). The line is composed
-            // inside the lambda so a throwing Exception.ToString cannot escape this catch either.
-            SafeTrace(() =>
-                $"[{nameof(AllTransportsDeviceFinder)}] {eventName} subscriber threw: {ex}");
-        }
-    }
+    /// <summary>
+    /// Traces a subscriber that threw, so the discovery outcome never depends on consumer callback
+    /// correctness. The line is composed inside the guard, so a throwing <c>ToString</c> cannot
+    /// escape either.
+    /// </summary>
+    private static void TraceSubscriberError(AllTransportsDeviceFinder finder, string eventName, Exception error) =>
+        SafeTrace(() => $"[{nameof(AllTransportsDeviceFinder)}] {eventName} subscriber threw: {error}");
 
     private async Task<IReadOnlyList<IDeviceInfo>> SafeDiscoverAsync(
         IDeviceFinder finder,
+        Channel<IDeviceInfo> pass,
         TimeSpan? timeout,
         CancellationToken cancellationToken)
     {
+        // Set in this async method, so it reaches the finder's call and nothing outside it.
+        _callingPass.Value = pass;
+
+        // An event that is not ours is dropped, not misattributed: what this pass finds is in the
+        // finder's list too, and is announced from there.
+        void QueueOwnEvent(object? sender, DeviceDiscoveredEventArgs e)
+        {
+            if (ReferenceEquals(_callingPass.Value, pass))
+            {
+                pass.Writer.TryWrite(e.DeviceInfo);
+            }
+        }
+
         try
         {
+            finder.DeviceDiscovered += QueueOwnEvent;
             return await finder.DiscoverAsync(timeout, cancellationToken).ConfigureAwait(false) ?? [];
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -245,6 +329,10 @@ public sealed class AllTransportsDeviceFinder : IDeviceFinder, IBusyPortReporter
             SafeTrace(() =>
                 $"[{nameof(AllTransportsDeviceFinder)}] {finder.GetType().Name} discovery failed: {ex}");
             return [];
+        }
+        finally
+        {
+            finder.DeviceDiscovered -= QueueOwnEvent;
         }
     }
 

@@ -38,6 +38,13 @@ public class DeviceReconnectTests
     /// </summary>
     private static readonly TimeSpan GateTimeout = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// How long a connect stays wedged when the test's subject is a caller that stops waiting for it.
+    /// Far above the wait under test, so that a slow machine cannot use it up, and below the device's
+    /// default 30 s, so that a wait which ignores its own limit is caught.
+    /// </summary>
+    private static readonly TimeSpan WedgedConnectLimit = TimeSpan.FromSeconds(20);
+
     /// <summary>A policy that reconnects promptly, so tests do not spend their time waiting.</summary>
     private static ReconnectOptions FastPolicy(int maxAttempts = 4) => new()
     {
@@ -1022,8 +1029,8 @@ public class DeviceReconnectTests
 
         ConnectAndInitialize(device);
 
-        // Never released: this connect is wedged, exactly as a hung port would be.
-        transport.BlockConnects();
+        // Held until this test has asserted: the connect is wedged, exactly as a hung port would be.
+        var connectGate = transport.BlockConnects(WedgedConnectLimit);
         transport.ConnectEntered.Reset();
 
         transport.SimulateDrop();
@@ -1031,15 +1038,13 @@ public class DeviceReconnectTests
             transport.ConnectEntered.Wait(EventTimeout),
             "the reconnect never reached the transport's connect");
 
-        var stopwatch = Stopwatch.StartNew();
         device.Disconnect();
-        stopwatch.Stop();
 
-        // It gave up on the stuck holder instead of waiting for a return that may never come.
+        // It gave up on the stuck holder instead of waiting for a return that may never come. The
+        // connect still being stuck is the proof; how long the wait took depends on the machine.
         Assert.True(
-            stopwatch.Elapsed < TimeSpan.FromSeconds(3),
-            $"Disconnect blocked for {stopwatch.ElapsedMilliseconds}ms behind a wedged connect; "
-            + "it should have abandoned the wait");
+            transport.IsInsideALifecycleCall,
+            "Disconnect only returned once the wedged connect had; it should have abandoned the wait");
 
         // The caller's intent is still recorded, even though the transport could not be touched.
         Assert.Equal(DeviceState.Disconnected, device.State);
@@ -1047,6 +1052,9 @@ public class DeviceReconnectTests
 
         // And it did not race the wedged connect to get there.
         Assert.False(transport.SawConcurrentLifecycleCalls);
+
+        connectGate.Set();
+        WaitUntil.That(() => !device.IsReconnecting, "the reconnect loop never finished", EventTimeout);
     }
 
     [Fact]
@@ -2073,6 +2081,7 @@ public class DeviceReconnectTests
         public ManualResetEventSlim ConnectEntered { get; } = new(false);
 
         private volatile ManualResetEventSlim? _connectGate;
+        private TimeSpan _connectGateLimit = GateTimeout;
 
         /// <summary>
         /// Parks every subsequent connect attempt until the returned gate is set, so a test can
@@ -2080,9 +2089,11 @@ public class DeviceReconnectTests
         /// Real connects block for as long as opening a port takes; this makes that window
         /// controllable instead of a race to lose.
         /// </summary>
-        public ManualResetEventSlim BlockConnects()
+        /// <param name="limit">How long a connect stays parked if nobody sets the gate.</param>
+        public ManualResetEventSlim BlockConnects(TimeSpan? limit = null)
         {
             var gate = new ManualResetEventSlim(false);
+            _connectGateLimit = limit ?? GateTimeout;
             _connectGate = gate;
             return gate;
         }
@@ -2096,6 +2107,9 @@ public class DeviceReconnectTests
         /// undefined, so the device must never do it.
         /// </summary>
         public bool SawConcurrentLifecycleCalls => _sawConcurrentLifecycleCalls;
+
+        /// <summary>True while a connect or a disconnect has entered this transport and not returned.</summary>
+        public bool IsInsideALifecycleCall => Volatile.Read(ref _lifecycleDepth) > 0;
 
         private void EnterLifecycle()
         {
@@ -2128,7 +2142,7 @@ public class DeviceReconnectTests
             // Outside the lock: a test holding the gate must still be able to inspect the
             // transport and drive the device while the connect is parked here.
             ConnectEntered.Set();
-            _connectGate?.Wait(GateTimeout);
+            _connectGate?.Wait(_connectGateLimit);
 
             lock (_gate)
             {

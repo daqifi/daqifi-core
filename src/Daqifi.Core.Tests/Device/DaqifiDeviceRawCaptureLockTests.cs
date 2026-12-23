@@ -21,7 +21,7 @@ namespace Daqifi.Core.Tests.Device;
 /// </remarks>
 public class DaqifiDeviceRawCaptureLockTests
 {
-    private static readonly TimeSpan DeadlockBudget = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan DeadlockBudget = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// Long enough that a send which was NOT deferred would have reached the wire — the queued
@@ -216,7 +216,7 @@ public class DaqifiDeviceRawCaptureLockTests
         await captureEntered.Task.WaitAsync(DeadlockBudget);
 
         var send = Task.Run(() => device.Send(ScpiMessageProducer.GetDeviceInfo));
-        var returned = await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(2))) == send;
+        var returned = await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(15))) == send;
 
         releaseCapture.SetResult();
         await capture.WaitAsync(DeadlockBudget);
@@ -505,7 +505,7 @@ public class DaqifiDeviceRawCaptureLockTests
 
     private static async Task WaitForWriteAsync(CaptureTransport transport, string fragment)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
         while (DateTime.UtcNow < deadline)
         {
             if (transport.Writes.Any(w => w.Text.Contains(fragment, StringComparison.Ordinal)))

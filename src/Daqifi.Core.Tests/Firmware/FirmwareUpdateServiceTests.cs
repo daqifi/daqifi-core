@@ -5412,8 +5412,8 @@ public class FirmwareUpdateServiceTests
         // wall-clock time independent of attempt counts.
         //
         // The fake's per-attempt latency is the Task.Delay below; with
-        // 200ms latency × 10 max attempts × 100ms retry delay, a naive
-        // implementation would block ~2.9s. The 100ms total timeout
+        // 200ms latency × 2 max attempts and a 30s retry delay, a naive
+        // implementation would block for over 30s. The 100ms total timeout
         // forces an early ChipInfoUnavailable return after the first
         // attempt's latency exceeds the budget.
         var device = new SlowFakeWifiChipInfoStreamingDevice(
@@ -5421,8 +5421,8 @@ public class FirmwareUpdateServiceTests
             attemptLatency: TimeSpan.FromMilliseconds(200));
 
         var options = CreateFastOptions();
-        options.WifiChipInfoMaximumAttempts = 10;
-        options.WifiChipInfoRetryDelay = TimeSpan.FromMilliseconds(100);
+        options.WifiChipInfoMaximumAttempts = 2;
+        options.WifiChipInfoRetryDelay = TimeSpan.FromSeconds(30);
         options.WifiChipInfoTotalTimeout = TimeSpan.FromMilliseconds(100);
 
         var service = new FirmwareUpdateService(
@@ -5440,10 +5440,9 @@ public class FirmwareUpdateServiceTests
 
         Assert.False(status.IsUpToDate);
         Assert.Equal(WifiFirmwareStatusReason.ChipInfoUnavailable, status.Reason);
-        // Should bail well before attempting all 10 × (200ms + 100ms) = 3s.
-        // Allowing 1500ms for CI variance / xunit overhead.
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromMilliseconds(1500),
-            $"Probe took {stopwatch.ElapsedMilliseconds}ms, expected <1500ms with TotalTimeout=100ms.");
+        // Halfway to the retry delay a probe without the cap has to sit through.
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(15),
+            $"Probe took {stopwatch.ElapsedMilliseconds}ms with TotalTimeout=100ms; the cap did not end it.");
     }
 
     private sealed class SlowFakeWifiChipInfoStreamingDevice : IStreamingDevice, IWifiChipInfoProvider
@@ -6278,7 +6277,9 @@ public class FirmwareUpdateServiceTests
     private static string CreateTempFile()
     {
         var path = Path.GetTempFileName();
-        File.WriteAllText(path, "test");
+
+        // The records come from the fake protocol; the file only has to be a complete HEX file.
+        File.WriteAllText(path, ":00000001FF");
         return path;
     }
 

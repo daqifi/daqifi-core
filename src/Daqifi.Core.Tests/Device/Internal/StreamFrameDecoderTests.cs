@@ -524,6 +524,75 @@ public class StreamFrameDecoderTests
     }
 
     [Fact]
+    public void MaskedShortFrame_PutsEachValueOnItsOwnChannel()
+    {
+        // Firmware 3.10.0 says which enabled channels a short frame holds (#1255). Bit j is the
+        // j-th enabled channel, so 0b110 of AI0, AI5 and AI7 is AI5 and AI7.
+        var (host, channels) = MaskedAnalogHost([0, 5, 7]);
+        host.HasStreamFrameDecodedSubscribers = true;
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 100);
+        decoder.ProcessFrame(RawCountFrame(1000, 100, 200, 300));
+        host.Calls.Clear();
+
+        var frame = RawCountFrame(1010, 201, 301);
+        frame.AnalogInDataMask = 0b110;
+        decoder.ProcessFrame(frame);
+
+        Assert.Equal(new[] { "raw", "decoded" }, host.Calls);
+        Assert.Equal(100, channels[0].ActiveSample!.RawValue);
+        Assert.Equal(201, channels[5].ActiveSample!.RawValue);
+        Assert.Equal(301, channels[7].ActiveSample!.RawValue);
+        Assert.Equal(2, host.Decoded[^1].Samples.Count);
+    }
+
+    [Theory]
+    [InlineData(0b111u)]  // three channels named, two values held
+    [InlineData(0b010u)]  // one channel named, two values held
+    [InlineData(0b1010u)] // names a fourth enabled channel; there are three
+    public void MaskThatDisagreesWithTheFrame_AssignsNoAnalog_AndKeepsTheDigitalPort(uint mask)
+    {
+        var (host, channels) = MaskedAnalogHost([0, 5, 7]);
+        var di1 = host.AddDigital(1, enabled: true);
+        StreamFrameDiscardedEventArgs? discarded = null;
+        host.OnDiscard = e => discarded = e;
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 100);
+        decoder.ProcessFrame(RawCountFrame(1000, 100, 200, 300));
+
+        var frame = RawCountFrame(1010, 201, 301);
+        frame.AnalogInDataMask = mask;
+        frame.DigitalData = ByteString.CopyFrom(0x02, 0x00);
+        decoder.ProcessFrame(frame);
+
+        Assert.Equal(StreamFrameDiscardReason.InvalidAnalogData, discarded!.Reason);
+        Assert.Equal(2, discarded.AnalogValueCount);
+        Assert.Equal(3, discarded.EnabledAnalogChannelCount);
+        Assert.Equal(100, channels[0].ActiveSample!.RawValue);
+        Assert.Equal(200, channels[5].ActiveSample!.RawValue);
+        Assert.Equal(300, channels[7].ActiveSample!.RawValue);
+        Assert.Equal(1.0, di1.ActiveSample!.Value);
+        Assert.Equal(2, frame.AnalogInData.Count); // the caller's frame is not edited
+    }
+
+    [Fact]
+    public void MaskedShortFrame_AtTheStartOfASession_IsStillWithheld()
+    {
+        // The mask makes the values safe to assign, but a consumer that takes its layout from the
+        // first frame would still lose the channel that is missing from it (#425).
+        var (host, channels) = MaskedAnalogHost([0, 5, 7]);
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 100);
+
+        var frame = RawCountFrame(1000, 201, 301);
+        frame.AnalogInDataMask = 0b110;
+        decoder.ProcessFrame(frame);
+
+        Assert.Equal(new[] { "discard" }, host.Calls);
+        Assert.All(channels, channel => Assert.Null(channel.ActiveSample));
+    }
+
+    [Fact]
     public void CorruptAnalog_ZeroTimestampFragmentFromTheSameCaptureIsNotAStreamFrame()
     {
         using var bytes = new MemoryStream(Convert.FromHexString("08B08F98C50D121000"));
@@ -1562,17 +1631,92 @@ public class StreamFrameDecoderTests
     {
         // Not every sample of a frame whose decode threw was published, so it is not reported.
         var host = new FakeHost { IsStreaming = true, HasStreamFrameDecodedSubscribers = true };
-        var channel = host.AddAnalog(0, enabled: true);
-        var thrower = AttachThrowingSubscriber(channel);
+        host.AddAnalog(0, enabled: true);
+        host.DecodeError = new InvalidOperationException("the decode itself failed");
         var decoder = new StreamFrameDecoder(host);
         decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
 
         decoder.ProcessFrame(AnalogFrame(1000, 1f));
-        thrower.Error = null;
+        host.DecodeError = null;
         decoder.ProcessFrame(AnalogFrame(2000, 7f));
 
         Assert.Equal(new[] { "raw", "decode-failure", "raw", "decoded" }, host.Calls);
         Assert.Equal(2000u, Assert.Single(host.Decoded).DeviceTimestamp);
+    }
+
+    [Fact]
+    public void DecodeFailure_OfAFrameWhoseSessionWasReplaced_IsNeitherCountedNorReported()
+    {
+        // The same as for a handler that threw, when the decode itself fails after a restart.
+        var host = new FakeHost { IsStreaming = true };
+        host.AddAnalog(0, enabled: true);
+        host.DecodeError = new InvalidOperationException("the decode itself failed");
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        host.OnDecodeError = () => decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+
+        Assert.Equal(new[] { "raw" }, host.Calls);
+        Assert.Equal(0, decoder.DecodeFailureCount);
+
+        // A frame of the new session that fails is that session's own. Far enough on that the
+        // leftover guard does not take it for the old session's.
+        host.OnDecodeError = null;
+        decoder.ProcessFrame(AnalogFrame(1_000_000, 1f));
+
+        Assert.Equal(new[] { "raw", "raw", "decode-failure" }, host.Calls);
+        Assert.Equal(1, decoder.DecodeFailureCount);
+    }
+
+    [Fact]
+    public void DecodeFailure_AfterAStop_IsStillCountedAndReported()
+    {
+        var host = new FakeHost { IsStreaming = true };
+        host.AddAnalog(0, enabled: true);
+        host.DecodeError = new InvalidOperationException("the decode itself failed");
+        host.OnDecodeError = () => host.IsStreaming = false;
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+
+        Assert.Equal(new[] { "raw", "decode-failure" }, host.Calls);
+        Assert.Equal(1, decoder.DecodeFailureCount);
+    }
+
+    [Fact]
+    public void DecodeFailure_IsCountedInOneStep_AgainstARestartFromAnotherThread()
+    {
+        var host = new FakeHost { IsStreaming = true };
+        host.AddAnalog(0, enabled: true);
+        host.DecodeError = new InvalidOperationException("the decode itself failed");
+        var decoder = new StreamFrameDecoder(host);
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        var restarted = false;
+        var restart = new Thread(() =>
+        {
+            decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+            Volatile.Write(ref restarted, true);
+        })
+        { IsBackground = true };
+        var restartedDuringTheStep = false;
+        host.OnPrepareDecodeFailure = () =>
+        {
+            restart.Start();
+
+            // Until the restart has either got through or has to wait for this step to end.
+            SpinWait.SpinUntil(
+                () => Volatile.Read(ref restarted) || restart.ThreadState.HasFlag(ThreadState.WaitSleepJoin),
+                TimeSpan.FromSeconds(30));
+            restartedDuringTheStep = Volatile.Read(ref restarted);
+        };
+
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+        Assert.True(restart.Join(TimeSpan.FromSeconds(30)));
+
+        Assert.False(restartedDuringTheStep);
+        Assert.Equal(0, decoder.DecodeFailureCount);
     }
 
     [Fact]
@@ -1954,7 +2098,26 @@ public class StreamFrameDecoderTests
             OnRaw?.Invoke();
         }
 
-        public bool HasStreamFrameDecodedSubscribers { get; set; }
+        /// <summary>Thrown from the middle of every decode while set.</summary>
+        public Exception? DecodeError { get; set; }
+
+        /// <summary>Runs just before <see cref="DecodeError"/> is thrown.</summary>
+        public Action? OnDecodeError { get; set; }
+
+        public bool HasStreamFrameDecodedSubscribers
+        {
+            get
+            {
+                if (DecodeError is null)
+                {
+                    return field;
+                }
+
+                OnDecodeError?.Invoke();
+                throw DecodeError;
+            }
+            set;
+        }
 
         public List<StreamFrameDecodedEventArgs> Decoded { get; } = new();
 
@@ -1967,10 +2130,17 @@ public class StreamFrameDecoderTests
             OnDecoded?.Invoke(e);
         }
 
-        public void RaiseStreamDecodeFailure(Exception error)
+        /// <summary>Runs while a decode failure is being counted, before it is reported.</summary>
+        public Action? OnPrepareDecodeFailure { get; set; }
+
+        public Action? PrepareStreamDecodeFailure(Exception error)
         {
-            Calls.Add("decode-failure");
-            LastDecodeFailure = error;
+            OnPrepareDecodeFailure?.Invoke();
+            return () =>
+            {
+                Calls.Add("decode-failure");
+                LastDecodeFailure = error;
+            };
         }
 
         // Not part of the decode path.

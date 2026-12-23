@@ -16,13 +16,13 @@ namespace Daqifi.Core.Device.Internal;
 /// <para>
 /// This is the pure mapping half of <see cref="DaqifiDevice.PopulateChannelsFromStatus"/>:
 /// protobuf fields in, channel instances out, plus the sanitization of the device-reported
-/// calibration values. The device keeps everything that is not mapping — the channels lock,
-/// the list swap, the timestamp-frequency update, and the <c>ChannelsPopulated</c> event —
-/// because those are device state and device notification, not translation.
+/// calibration values. Everything that is not mapping stays outside, because it is device state
+/// and device notification, not translation: <see cref="ChannelSet"/> has the channels lock and
+/// the list swap, and the device the timestamp frequency and the <c>ChannelsPopulated</c> event.
 /// </para>
 /// <para>
 /// Holds no state of its own, so nothing here needs resetting between populations and it is
-/// safe to call on whatever thread the device already holds its channels lock on.
+/// safe to call on whatever thread already holds the channels lock.
 /// </para>
 /// </remarks>
 internal sealed class StatusChannelPopulator

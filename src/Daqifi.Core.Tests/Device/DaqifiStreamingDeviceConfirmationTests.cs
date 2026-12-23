@@ -560,7 +560,7 @@ public class DaqifiStreamingDeviceConfirmationTests
         {
             device.DuringExchange = null;
             start = device.StartStreamingAsync();
-            SpinWait.SpinUntil(() => device.IsStreaming, TimeSpan.FromSeconds(5));
+            SpinWait.SpinUntil(() => device.IsStreaming, TimeSpan.FromSeconds(15));
         };
 
         // The "1" is that stream's, so it is neither a failure of this stop nor a reason to bring

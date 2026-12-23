@@ -196,9 +196,12 @@ public class SdCardLogExportChannelNumberTests
     [Fact]
     public async Task Json_LaterReadingOfAChannelWithNoColumn_IsCountedNotWrittenUnderAnotherPin()
     {
+        // The parse looks for channels in the first reading and the 512 after it.
         using var stream = Text(
-            "{\"ts\":1000,\"ai\":[{\"ch\":0,\"val\":10}]}",
-            "{\"ts\":2000,\"ai\":[{\"ch\":5,\"val\":4567}]}");
+        [
+            .. Enumerable.Range(1, 513).Select(i => $"{{\"ts\":{i * 1000},\"ai\":[{{\"ch\":0,\"val\":10}}]}}"),
+            "{\"ts\":514000,\"ai\":[{\"ch\":5,\"val\":4567}]}"
+        ]);
 
         var session = await new SdCardJsonFileParser().ParseAsync(stream, "log.json");
         var source = session.AsSampleSource();
@@ -223,7 +226,7 @@ public class SdCardLogExportChannelNumberTests
         var rows = await Collect(source);
 
         Assert.Equal(
-            new[] { ("Bench:42:AI0", 4567.0), ("Bench:42:DIO", 0.0) },
+            new[] { ("Bench:42:AI0", 4567.0) },   // the log has no digital columns
             rows.Select(r => (r.ChannelKey, r.Value)).ToArray());
         Assert.Equal(0, source.UnmappedAnalogValueCount);
     }
@@ -285,6 +288,7 @@ public class SdCardLogExportChannelNumberTests
             AnalogValues = analog,
             AnalogChannelNumbers = channelNumbers,
             DigitalData = 0,
+            HasDigitalData = true,
             AnalogTimestamps = null
         };
 
@@ -300,6 +304,7 @@ public class SdCardLogExportChannelNumberTests
             Timestamp = T0.AddSeconds(secondsFromT0),
             AnalogValues = analog,
             DigitalData = 0,
+            HasDigitalData = true,
             AnalogTimestamps = null
         };
 

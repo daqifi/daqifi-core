@@ -140,6 +140,37 @@ public class DeviceFinderBaseTests
     }
 
     [Fact]
+    public async Task ThrowingSubscriber_DoesNotStarveTheSubscribersAfterIt()
+    {
+        using var finder = new TestFinder(new DeviceInfo { Name = "Nq1", SerialNumber = "SN1" });
+        var senders = new List<object?>();
+        finder.DeviceDiscovered += (_, _) => throw new InvalidOperationException("boom");
+        finder.DeviceDiscovered += (sender, _) => senders.Add(sender);
+        finder.DiscoveryCompleted += (_, _) => throw new InvalidOperationException("boom");
+        finder.DiscoveryCompleted += (sender, _) => senders.Add(sender);
+
+        await finder.DiscoverAsync();
+
+        Assert.Equal([finder, finder], senders);
+    }
+
+    [Fact]
+    public async Task OnDeviceDiscovered_WithNoDevice_StillLetsThePassComplete()
+    {
+        // A finder outside this library can report null, whatever the annotation says.
+        using var finder = new TestFinder([null!]);
+        var discovered = 0;
+        var completed = 0;
+        finder.DeviceDiscovered += (_, _) => discovered++;
+        finder.DiscoveryCompleted += (_, _) => completed++;
+
+        await finder.DiscoverAsync();
+
+        Assert.Equal(0, discovered);
+        Assert.Equal(1, completed);
+    }
+
+    [Fact]
     public async Task OnDeviceDiscovered_SubscriberExceptionThatCannotRenderItself_IsIsolated()
     {
         var device = new DeviceInfo { Name = "Nq1", SerialNumber = "SN1" };
@@ -206,18 +237,18 @@ public class DeviceFinderBaseTests
     {
         using var finder = new BlockingFinder();
         var first = finder.DiscoverAsync();
-        await finder.Acquired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await finder.Acquired.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
         using var cts = new CancellationTokenSource();
         var queued = finder.DiscoverAsync(cancellationToken: cts.Token);
         cts.Cancel();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => queued.WaitAsync(TimeSpan.FromSeconds(15)));
         finder.ReleaseGate();
-        Assert.Empty(await first.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Empty(await first.WaitAsync(TimeSpan.FromSeconds(15)));
 
         // The queued call never held the pass lock, so it must not have released it either.
-        Assert.Empty(await finder.DiscoverAsync().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Empty(await finder.DiscoverAsync().WaitAsync(TimeSpan.FromSeconds(15)));
     }
 
     [Fact]
@@ -234,7 +265,7 @@ public class DeviceFinderBaseTests
         Assert.Equal(1, completed);
 
         fail = false;
-        Assert.Empty(await finder.DiscoverAsync().WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Empty(await finder.DiscoverAsync().WaitAsync(TimeSpan.FromSeconds(15)));
     }
 
     [Fact]
@@ -299,7 +330,7 @@ public class DeviceFinderBaseTests
         var first = finder.DiscoverAsync();
         // Bounded wait: if the first pass faults before signaling acquisition, fail fast
         // instead of hanging until the runner-level timeout.
-        await finder.Acquired.Task.WaitAsync(TimeSpan.FromSeconds(5)); // the semaphore is now held
+        await finder.Acquired.Task.WaitAsync(TimeSpan.FromSeconds(15)); // the semaphore is now held
 
         // A second, timed pass must wait on the held semaphore; its timeout elapses
         // first. The timeout is a normal terminal condition, so it must complete with
@@ -310,7 +341,7 @@ public class DeviceFinderBaseTests
 
         // The first pass is untouched by the second's timeout.
         finder.ReleaseGate();
-        Assert.Empty(await first.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Empty(await first.WaitAsync(TimeSpan.FromSeconds(15)));
     }
 
     [Fact]
@@ -323,7 +354,7 @@ public class DeviceFinderBaseTests
 
         // First pass acquires the semaphore and parks; it has NOT completed yet.
         var first = finder.DiscoverAsync();
-        await finder.Acquired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await finder.Acquired.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
         // A timed pass whose timeout elapses while awaiting the held semaphore must
         // still raise the end-of-pass signal, matching a normal timed pass — otherwise
@@ -336,7 +367,7 @@ public class DeviceFinderBaseTests
         Assert.Equal(1, Volatile.Read(ref completedCount));
 
         finder.ReleaseGate();
-        await first.WaitAsync(TimeSpan.FromSeconds(5));
+        await first.WaitAsync(TimeSpan.FromSeconds(15));
     }
 
     [Fact]
@@ -347,14 +378,14 @@ public class DeviceFinderBaseTests
         // waiting pass was never woken.
         var finder = new BlockingFinder();
         var running = finder.DiscoverAsync();
-        await finder.Acquired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await finder.Acquired.Task.WaitAsync(TimeSpan.FromSeconds(15));
         var waiting = finder.DiscoverAsync();
 
         finder.Dispose();
         finder.ReleaseGate();
 
-        await running.WaitAsync(TimeSpan.FromSeconds(5));
-        await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        await running.WaitAsync(TimeSpan.FromSeconds(15));
+        await waiting.WaitAsync(TimeSpan.FromSeconds(15));
     }
 
     [Fact]

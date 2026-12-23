@@ -21,8 +21,8 @@ public sealed record SdCardParseProgress
     public required int MessagesRead { get; init; }
 
     /// <summary>
-    /// Gets how many of the data rows counted by <see cref="MessagesRead"/> the parser could
-    /// not read and discarded.
+    /// Gets how many data rows of a CSV log, or objects of a JSON log, the parser could not read
+    /// and discarded.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -32,14 +32,26 @@ public sealed record SdCardParseProgress
     /// "every reading imported" should check this first.
     /// </para>
     /// <para>
-    /// Reported by the CSV path. The final progress report of an enumeration carries the total
-    /// for the whole file.
+    /// Reported for CSV and JSON logs. The final progress report of an enumeration carries the
+    /// total for the whole file.
+    /// </para>
+    /// <para>
+    /// In a CSV log <see cref="MessagesRead"/> counts these rows too. In a JSON log it counts
+    /// samples, so it does not include them. A JSON object counts once when any reading in it
+    /// was lost, even if other readings in the same object could be read. It also counts when a
+    /// reading is still reported but its time or its channel could not be read.
+    /// </para>
+    /// <para>
+    /// Also reported by the binary path, for messages whose analog values were left out because
+    /// nothing says which channels they belong to: fewer values than enabled channels, and no
+    /// usable <c>analog_in_data_mask</c> (issue #1255). The digital state of such a message is
+    /// still returned.
     /// </para>
     /// </remarks>
     public int RowsSkipped { get; init; }
 
     /// <summary>
-    /// Gets whether a CSV row or binary protobuf frame at the end of the file was
+    /// Gets whether a CSV row, JSON object or binary protobuf frame at the end of the file was
     /// dropped as incomplete. Complete readings before it are still available.
     /// </summary>
     /// <remarks>
@@ -65,10 +77,15 @@ public sealed record SdCardParseProgress
     /// enumerating the samples, or after parsing a forward-only binary stream.
     /// </para>
     /// <para>
-    /// For CSV this means the last row did not match the header's column count.
+    /// For CSV this means the last row did not end with a newline, or did not match the header's
+    /// column count.
     /// A short row in the middle of a file is a parse problem rather than a
     /// truncated tail, and is counted in <see cref="RowsSkipped"/> with the other rows the parser
     /// could not read.
+    /// </para>
+    /// <para>
+    /// For JSON this means the file ended inside an object. A damaged object with more of the
+    /// file after it is counted in <see cref="RowsSkipped"/> instead.
     /// </para>
     /// </remarks>
     public bool TruncatedFinalRow { get; init; }

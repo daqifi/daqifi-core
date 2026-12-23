@@ -1004,6 +1004,60 @@ public class ChannelControlOperationsTests
 
     #endregion
 
+    #region A handler of an earlier change is still running — a latch is raised as a whole
+
+    [Fact]
+    public void LatchAnalogOutputs_WhileAnotherThreadIsRaisingChanges_ShowsNoHalfAppliedLatch()
+    {
+        // Review on #1316: that thread takes what is queued as soon as it is there, so it must not be
+        // able to get at the first output's change while the last output is still to be updated.
+        var outputs = new[] { new AnalogOutputChannel(0), new AnalogOutputChannel(1), new AnalogOutputChannel(2) };
+        var host = new FakeHost(outputs);
+        var ops = new ChannelControlOperations(host);
+        using var earlierIsRunning = new ManualResetEventSlim();
+        using var letEarlierGo = new ManualResetEventSlim();
+        var raised = new List<(int Channel, double Voltage, double? LastPending, double? LastOutput)>();
+        foreach (var output in outputs)
+        {
+            output.SampleReceived += (_, e) =>
+            {
+                if (e.Sample.Value == 1.0)
+                {
+                    earlierIsRunning.Set();
+                    letEarlierGo.Wait(TimeSpan.FromSeconds(30));
+                    return;
+                }
+
+                lock (raised)
+                {
+                    raised.Add((e.Channel.ChannelNumber, e.Sample.Value, outputs[2].PendingVoltage, outputs[2].OutputVoltage));
+                }
+            };
+        }
+
+        var earlier = new Thread(() => ops.SetAnalogOutput(outputs[0], 1.0)) { IsBackground = true };
+        earlier.Start();
+        Assert.True(earlierIsRunning.Wait(TimeSpan.FromSeconds(30)));
+        ops.StageAnalogOutput(outputs[0], 2.0);
+        ops.StageAnalogOutput(outputs[1], 3.0);
+        ops.StageAnalogOutput(outputs[2], 4.0);
+
+        // The first two outputs are updated, the last is not. The earlier thread raises whatever it
+        // can get at now, and is done.
+        var earlierFinished = false;
+        host.BeforeChannel = (2, () =>
+        {
+            letEarlierGo.Set();
+            earlierFinished = earlier.Join(TimeSpan.FromSeconds(30));
+        });
+        ops.LatchAnalogOutputs();
+
+        Assert.True(earlierFinished);
+        Assert.Equal([(0, 2.0, null, 4.0), (1, 3.0, null, 4.0), (2, 4.0, null, 4.0)], raised);
+    }
+
+    #endregion
+
     #region Two calls at once — the last command sent matches the state Core records
 
     [Fact]
@@ -1334,7 +1388,45 @@ public class ChannelControlOperationsTests
             OnSend?.Invoke();
         }
 
-        public IReadOnlyList<IChannel> SnapshotChannels() => _channels.ToArray();
+        /// <summary>
+        /// When set, runs as the next snapshot is walked to this index, so a test can stop a command
+        /// between two channels.
+        /// </summary>
+        public (int Index, Action Run)? BeforeChannel { get; set; }
+
+        public IReadOnlyList<IChannel> SnapshotChannels()
+        {
+            var channels = _channels.ToArray();
+            if (BeforeChannel is not { } hook)
+            {
+                return channels;
+            }
+
+            BeforeChannel = null;
+            return new HookedList(channels, hook.Index, hook.Run);
+        }
+
+        private sealed class HookedList(IChannel[] channels, int index, Action run) : IReadOnlyList<IChannel>
+        {
+            public int Count => channels.Length;
+
+            public IChannel this[int i] => channels[i];
+
+            public IEnumerator<IChannel> GetEnumerator()
+            {
+                for (var i = 0; i < channels.Length; i++)
+                {
+                    if (i == index)
+                    {
+                        run();
+                    }
+
+                    yield return channels[i];
+                }
+            }
+
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        }
 
         public void WithChannelsLock(Action action)
         {
@@ -1422,7 +1514,7 @@ public class ChannelControlOperationsTests
         public void RaiseStreamFrameDiscarded(StreamFrameDiscardedEventArgs e) => throw new NotSupportedException();
         public void RaiseGapDetected(TimestampGapEventArgs e) => throw new NotSupportedException();
         public void RaiseRawStreamFrame(DaqifiOutMessage message) => throw new NotSupportedException();
-        public void RaiseStreamDecodeFailure(Exception error) => throw new NotSupportedException();
+        public Action? PrepareStreamDecodeFailure(Exception error) => throw new NotSupportedException();
     }
 
     #endregion

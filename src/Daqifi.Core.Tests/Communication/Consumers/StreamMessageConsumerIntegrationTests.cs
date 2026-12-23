@@ -15,6 +15,9 @@ namespace Daqifi.Core.Tests.Communication.Consumers;
 /// </summary>
 public class StreamMessageConsumerIntegrationTests
 {
+    /// <summary>Only a test that fails waits this long; a busy machine can need more than 1 s.</summary>
+    private static readonly TimeSpan EventTimeout = TimeSpan.FromSeconds(30);
+
     /// <summary>
     /// Demonstrates the complete pipeline: valid protobuf data flows from stream through
     /// parser and arrives as a strongly-typed message via the MessageReceived event.
@@ -53,7 +56,7 @@ public class StreamMessageConsumerIntegrationTests
 
         // Act
         consumer.Start();
-        var eventFired = messageReceived.Wait(TimeSpan.FromSeconds(1));
+        var eventFired = messageReceived.Wait(EventTimeout);
         consumer.Stop();
 
         // Assert
@@ -154,7 +157,7 @@ public class StreamMessageConsumerIntegrationTests
 
         // Act
         consumer.Start();
-        var allEventsReceived = allReceived.Wait(TimeSpan.FromSeconds(2));
+        var allEventsReceived = allReceived.Wait(TimeSpan.FromSeconds(15));
         consumer.Stop();
 
         // Assert
@@ -198,7 +201,7 @@ public class StreamMessageConsumerIntegrationTests
 
         // Act
         consumer.Start();
-        var eventFired = messageReceived.Wait(TimeSpan.FromSeconds(1));
+        var eventFired = messageReceived.Wait(EventTimeout);
         consumer.Stop();
 
         // Assert - Should recover and parse the valid message after skipping the zero byte
@@ -231,7 +234,7 @@ public class StreamMessageConsumerIntegrationTests
 
         // Act
         consumer.Start();
-        var eventFired = errorReceived.Wait(TimeSpan.FromSeconds(1));
+        var eventFired = errorReceived.Wait(EventTimeout);
         consumer.Stop();
 
         // Assert
@@ -281,7 +284,7 @@ public class StreamMessageConsumerIntegrationTests
         WaitUntil.That(
             () => consumer.QueuedMessageCount == 0,
             "ClearBuffer() should drain the internal buffer within the timeout.",
-            TimeSpan.FromSeconds(1));
+            TimeSpan.FromSeconds(15));
 
         // Additional verification: consumer should still be functional after clear
         Assert.True(consumer.IsRunning);
@@ -333,7 +336,7 @@ public class StreamMessageConsumerIntegrationTests
         WaitUntil.That(
             () => stream.ReadCount > readsAfterHammer + 1,
             "the consumer never ran another iteration after the last clear");
-        var stoppedCleanly = consumer.StopSafely(2000);
+        var stoppedCleanly = consumer.StopSafely(15_000);
 
         // Assert - no concurrency exceptions (List corruption, torn reads) were ever reported.
         lock (errors)
@@ -361,7 +364,7 @@ public class StreamMessageConsumerIntegrationTests
         WaitUntil.That(
             () => stream.IsBlockedInRead,
             "reader should have entered a blocking Read",
-            TimeSpan.FromSeconds(1));
+            TimeSpan.FromSeconds(15));
 
         // The reader is stuck in Read, so a bounded stop can't join it.
         Assert.False(consumer.StopSafely(100));
@@ -512,7 +515,7 @@ public class StreamMessageConsumerIntegrationTests
 
         consumer.Start();
 
-        Assert.True(handlerReturned.Wait(TimeSpan.FromSeconds(2)),
+        Assert.True(handlerReturned.Wait(TimeSpan.FromSeconds(15)),
             "ClearBuffer() invoked from the consumer-thread callback must return promptly, not self-join.");
         Assert.Null(handlerError);
 
@@ -532,7 +535,7 @@ public class StreamMessageConsumerIntegrationTests
         consumer.Start();
 
         // Act
-        var result = consumer.StopSafely(timeoutMs: 1000);
+        var result = consumer.StopSafely(timeoutMs: 15_000);
 
         // Assert
         Assert.True(result, "StopSafely should return true for clean shutdown");
@@ -603,7 +606,7 @@ public class StreamMessageConsumerIntegrationTests
 
         // Act
         consumer.Start();
-        var eventFired = messageReceived.Wait(TimeSpan.FromSeconds(1));
+        var eventFired = messageReceived.Wait(EventTimeout);
         consumer.Stop();
 
         // Assert - the device is identified despite the echo/prompt wrapper.

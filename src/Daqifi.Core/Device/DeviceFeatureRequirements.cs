@@ -56,7 +56,7 @@ internal static class DeviceFeatureRequirements
 {
     /// <summary>
     /// Minimum firmware for SD-card access (file transfer and the storage-space query) over a
-    /// WiFi/TCP connection: <b>v3.9.2</b>, i.e. anything newer than v3.9.1. Two firmware
+    /// WiFi/TCP connection: <b>v3.10.1</b>, i.e. anything newer than v3.10.0. Two firmware
     /// histories set it:
     /// <list type="bullet">
     /// <item>Firmware <c>#598/#599</c> (first released v3.7.0) route the SD reply to the
@@ -64,12 +64,16 @@ internal static class DeviceFeatureRequirements
     /// <item>On every release up to and including v3.9.1, a WiFi <c>SYSTem:STORage:SD:LISt?</c>
     /// reply can be cut short (~640 bytes, mid-line), and within minutes the board stops
     /// accepting TCP connections until its power state is cycled (daqifi-app <c>#857</c>;
-    /// firmware <c>#1380</c>, <c>#881</c>).</item>
+    /// firmware <c>#1380</c>, <c>#881</c>). v3.10.0 fixes one cause of a WiFi side that goes silent
+    /// (firmware <c>#1259</c>), but no soak has confirmed it, nothing in it is known to fix the cut
+    /// listing, and both issues are still open. So is <c>#1234</c>, a WiFi control session that
+    /// stalls while SD is logging (#1236).</item>
     /// </list>
-    /// No released firmware carries the second fix yet, so this is "newer than v3.9.1" rather
-    /// than a known-good version. Set it to the first release that carries the fix once one ships.
+    /// This is "newer than the last version not confirmed to be safe", not a known-good version. Set
+    /// it to the first release that is confirmed. When another release ships before that, move this
+    /// past it: the comparison alone lets every newer version through.
     /// </summary>
-    internal static readonly FirmwareVersion SdOverWifiMinFirmware = new(3, 9, 2, 0, null, 0);
+    internal static readonly FirmwareVersion SdOverWifiMinFirmware = new(3, 10, 1, 0, null, 0);
 
     /// <summary>
     /// Minimum firmware for the capability document (<c>CONFigure:CAPabilities:JSON?</c> /
@@ -85,6 +89,12 @@ internal static class DeviceFeatureRequirements
     /// not finish.
     /// </summary>
     internal static readonly FirmwareVersion SdListingEndMarkerMinFirmware = new(3, 8, 0, 0, null, 0);
+
+    /// <summary>
+    /// Minimum firmware for <c>SYSTem:STORage:SD:ABORt</c>, first released in <b>v3.5.0</b>. Older
+    /// firmware answers it with <c>-113</c> (undefined header).
+    /// </summary>
+    internal static readonly FirmwareVersion SdTransferAbortMinFirmware = new(3, 5, 0, 0, null, 0);
 
     /// <summary>
     /// Minimum firmware whose capability document advertises the PWM frequency floor it actually
@@ -205,6 +215,11 @@ internal static class DeviceFeatureRequirements
 
             [DeviceFeature.SdCardCrcProtection] = new(
                 MinVersion: SdCardCrcProtectionMinFirmware,
+                Boards: null,
+                Hardware: HardwareRequirement.SdCard),
+
+            [DeviceFeature.SdTransferAbort] = new(
+                MinVersion: SdTransferAbortMinFirmware,
                 Boards: null,
                 Hardware: HardwareRequirement.SdCard)
         };

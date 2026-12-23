@@ -120,6 +120,162 @@ public class SerialStreamTransportDropDetectionTests
     }
 
     [Fact]
+    public void WhenThePortIsReplacedUnderTheSameName_TheDropIsReported()
+    {
+        // Issue #1322: a restarting device is off USB for about a second, between two polls. The name
+        // is there at every poll, but the open handle belongs to the port that went away.
+        var handleAlive = true;
+        using var transport = CreatePresentPort(_ => handleAlive);
+        var drops = CountDrops(transport);
+        transport.StartDropDetection();
+
+        transport.PollLivenessForTesting();
+        handleAlive = false;
+        transport.PollLivenessForTesting();
+        handleAlive = true;
+        transport.PollLivenessForTesting();
+        handleAlive = false;
+        transport.PollLivenessForTesting();
+        Assert.Empty(drops); // One refusal at a time is not a drop.
+
+        transport.PollLivenessForTesting();
+
+        Assert.IsType<TransportNotConnectedException>(Assert.Single(drops));
+        Assert.False(transport.IsLivenessMonitorActive);
+    }
+
+    [Fact]
+    public void WhenTheWatchedPortClosesByItself_TheDropIsReported()
+    {
+        // On Windows .NET marks the port closed when the device goes, and then the modem status throws.
+        // The name can be back by the next poll.
+        var opened = true;
+        using var transport = CreatePresentPort(port => opened || port.CDHolding);
+        var drops = CountDrops(transport);
+        transport.StartDropDetection();
+        opened = false; // The test port was never open, so its real modem status throws.
+
+        transport.PollLivenessForTesting();
+        Assert.Empty(drops);
+        transport.PollLivenessForTesting();
+
+        Assert.IsType<TransportNotConnectedException>(Assert.Single(drops));
+    }
+
+    [Theory]
+    [InlineData(false)] // A driver without modem status, such as a pseudo-terminal.
+    [InlineData(true)] // A port that is closed here.
+    public void WhenTheHandleNeverAnswered_ItIsNotHeldAgainstThePort(bool throws)
+    {
+        using var transport = CreatePresentPort(_ => throws ? throw new InvalidOperationException("The port is closed.") : false);
+        var drops = CountDrops(transport);
+        transport.StartDropDetection();
+        Assert.True(transport.IsLivenessMonitorActive);
+
+        for (var i = 0; i < TransportConnectionWatchdog.PresenceMissThreshold * 5; i++)
+        {
+            transport.PollLivenessForTesting();
+        }
+
+        Assert.Empty(drops);
+    }
+
+    [Fact]
+    public async Task WhenTheCloseNeverReturns_DisconnectStillEnds()
+    {
+        // Issue #1322: with a write queued on a port whose device restarted, SerialPort.Close hangs.
+        using var never = new ManualResetEventSlim();
+        using var transport = CreatePresentPort(_ => true);
+        transport.PortCloser = _ => never.Wait();
+        var drops = CountDrops(transport);
+        transport.StartDropDetection();
+
+        try
+        {
+            await Task.Run(() => transport.DisconnectAsync()).WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.Null(Assert.Single(drops));
+            Assert.False(transport.IsConnected);
+        }
+        finally
+        {
+            never.Set();
+        }
+    }
+
+    [Fact]
+    public async Task WhenTheCloseOfALostPortNeverReturns_TheNextConnectionIsStillWatched()
+    {
+        // The loss is reported from the presence poll, so a close that kept that poll from returning
+        // would leave the reconnected port without one.
+        using var never = new ManualResetEventSlim();
+        SerialPort? restarted = null;
+        using var transport = CreatePresentPort(port => !ReferenceEquals(port, restarted));
+        transport.PortCloser = _ => never.Wait();
+        var drops = CountDrops(transport);
+
+        try
+        {
+            for (var connection = 1; connection <= 2; connection++)
+            {
+                var port = new SerialPort("COM-test");
+                transport.SetSerialPortForTesting(port);
+                transport.StartDropDetection();
+                restarted = port;
+
+                await Task.Run(() =>
+                {
+                    transport.PollLivenessForTesting();
+                    transport.PollLivenessForTesting();
+                }).WaitAsync(TimeSpan.FromSeconds(30));
+
+                Assert.Equal(connection, drops.Count);
+            }
+        }
+        finally
+        {
+            never.Set();
+        }
+    }
+
+    [Fact]
+    public async Task WhenTheCloseFails_DisconnectReportsTheFailure()
+    {
+        using var transport = CreatePresentPort(_ => true);
+        transport.PortCloser = _ => throw new IOException("close failed");
+
+        var error = await Assert.ThrowsAsync<IOException>(() => transport.DisconnectAsync());
+
+        Assert.Equal("close failed", error.Message);
+    }
+
+    /// <summary>A port whose name is always there, polled only when the test says so.</summary>
+    private static SerialStreamTransport CreatePresentPort(Func<SerialPort, bool> handleProbe)
+    {
+        var transport = new SerialStreamTransport("/dev/ttyTest1322", new SerialTransportOptions { LivenessCheckInterval = TimeSpan.FromHours(1) })
+        {
+            PortPresenceProbe = _ => true,
+            PortHandleProbe = handleProbe
+        };
+        transport.SetSerialPortForTesting(new SerialPort("COM-test"));
+        return transport;
+    }
+
+    /// <summary>The error of every end of a connection the transport reports.</summary>
+    private static System.Collections.Concurrent.ConcurrentQueue<Exception?> CountDrops(SerialStreamTransport transport)
+    {
+        var drops = new System.Collections.Concurrent.ConcurrentQueue<Exception?>();
+        transport.StatusChanged += (_, e) =>
+        {
+            if (!e.IsConnected)
+            {
+                drops.Enqueue(e.Error);
+            }
+        };
+        return drops;
+    }
+
+    [Fact]
     public void WhenThePresenceProbeStartsThrowing_NoDropIsReported()
     {
         // A probe that cannot answer is a failure to observe, not evidence the port went away.

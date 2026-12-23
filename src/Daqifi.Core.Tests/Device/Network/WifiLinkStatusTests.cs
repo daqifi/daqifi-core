@@ -226,16 +226,16 @@ public class WifiLinkStatusTests
             await release.Task.ConfigureAwait(false);
             device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.7.2" });
         }));
-        await held.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
         var poll = device.GetWifiLinkStateAsync();
         await Task.Delay(50);
         Assert.False(poll.IsCompleted, "The poll ran inside the other caller's exclusive operation.");
 
         release.SetResult();
-        await reconnect.WaitAsync(TimeSpan.FromSeconds(5));
+        await reconnect.WaitAsync(TimeSpan.FromSeconds(15));
 
-        await Assert.ThrowsAsync<FeatureNotSupportedException>(() => poll.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.ThrowsAsync<FeatureNotSupportedException>(() => poll.WaitAsync(TimeSpan.FromSeconds(15)));
         Assert.Empty(device.SentCommands);
     }
 
@@ -272,7 +272,7 @@ public class WifiLinkStatusTests
         };
 
         var link = Task.Run(() => device.GetWifiLinkStateAsync());
-        await popReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await popReached.Task.WaitAsync(TimeSpan.FromSeconds(15));
         Assert.Equal(new[] { ErrorQueueQuery }, device.SentCommands);
 
         var competitor = Task.Run(async () =>
@@ -285,7 +285,7 @@ public class WifiLinkStatusTests
         Assert.False(competitor.IsCompleted, "The competing reader ran inside the link-state read.");
 
         releasePop.SetResult();
-        await Task.WhenAll(link, competitor).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(link, competitor).WaitAsync(TimeSpan.FromSeconds(15));
 
         Assert.Equal(WifiLinkState.Unavailable, await link);
         Assert.Empty(await competitor);                           // the poll's -200 was already gone

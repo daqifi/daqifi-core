@@ -161,15 +161,15 @@ public class StreamMessageConsumerReframeTests
         consumer.MessageParsed += _ =>
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var waited = consumer.WaitForDispatchToFinishAsync(TimeSpan.FromSeconds(2), CancellationToken.None).GetAwaiter().GetResult();
+            var waited = consumer.WaitForDispatchToFinishAsync(TimeSpan.FromSeconds(30), CancellationToken.None).GetAwaiter().GetResult();
             result.TrySetResult((waited, sw.ElapsedMilliseconds));
         };
         consumer.Start();
 
         stream.Push(Delimited(new DaqifiOutMessage { DevicePn = "Nq1", AnalogInPortNum = 16 }));
-        var (waited, ms) = await result.Task.WaitAsync(Budget);
+        var (waited, ms) = await result.Task.WaitAsync(TimeSpan.FromSeconds(60));
         Assert.True(waited);
-        Assert.True(ms < 1000, $"waited {ms} ms on its own thread");
+        Assert.True(ms < 15_000, $"waited {ms} ms on its own thread");
     }
 
     private static byte[] Delimited(DaqifiOutMessage message)

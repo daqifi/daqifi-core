@@ -1308,6 +1308,23 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.Equal("keep.bin", Assert.Single(ops.SdCardFiles).FileName);
     }
 
+    [Theory]
+    [InlineData("[Error:5]Failed to open directory /Daqifi")]
+    [InlineData("[Error:5]Failed to open directory []")]
+    public async Task DeleteSdCardFileAsync_NotFoundLineNamesNoDirectory_LeavesTheDirectoryPathNull(string line)
+    {
+        // The older phrasing has no bracketed path: the only brackets are the error prefix's, and
+        // "Error:5" is not a directory.
+        var host = new FakeHost();
+        host.EnqueueResponse(line, NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+
+        var ex = await Assert.ThrowsAsync<SdCardDirectoryNotFoundException>(
+            () => ops.DeleteSdCardFileAsync("gone.bin"));
+
+        Assert.Null(ex.DirectoryPath);
+    }
+
     [Fact]
     public async Task DeleteSdCardFileAsync_WasStreaming_RestoresEvenWhenTheDeleteFails()
     {
@@ -1382,7 +1399,7 @@ public partial class SdCardOperationsCollaboratorTests
     public async Task StartSequence_HasTheNumberOfSpacedCommandsTheCancellationTheoryCovers()
     {
         // Keeps the theory above honest: if a command is added to the sequence, the theory must
-        // gain a case for cancelling after it. The two drains around the sequence are not sends.
+        // gain a case for cancelling after it. The three drains, one of them ahead of the start, are not sends.
         var host = HostWithChannels();
         var ops = new SdCardOperations(host);
 
@@ -1390,7 +1407,7 @@ public partial class SdCardOperationsCollaboratorTests
 
         var calls = host.Calls;
         Assert.Equal(SpacedStartCommands + 1, calls.Count(c => c.StartsWith("send:", StringComparison.Ordinal)));
-        Assert.Equal(SpacedStartCommands + 3, calls.Count);
+        Assert.Equal(SpacedStartCommands + 4, calls.Count);
     }
 
     [Theory]
@@ -3467,6 +3484,24 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
+    public async Task DownloadSdCardFileAsync_ReadErrorOverTcp_KeepsTheConnection()
+    {
+        // The device's own answer, before the listed size, and nothing comes after it.
+        var host = new FakeHost { IsUsbConnection = false };
+        host.EnqueueResponse("Daqifi/log.bin 9000", NoErrorTerminator);
+        host.RawCaptureStreamFactory = () => new TimedSegmentsStream(
+            (TimeSpan.Zero, Encoding.ASCII.GetBytes("first half__TRANSFER_ERROR__")),
+            (Timeout.InfiniteTimeSpan, []));
+        var ops = new SdCardOperations(host);
+        await ops.GetSdCardFilesAsync();
+
+        await Assert.ThrowsAsync<SdCardTransferErrorException>(
+            () => ops.DownloadSdCardFileAsync("log.bin", new MemoryStream()).WaitAsync(TimeSpan.FromSeconds(30)));
+
+        Assert.DoesNotContain("closelink", host.Calls);
+    }
+
+    [Fact]
     public async Task DownloadSdCardFileAsync_OverTcpOnV390_APauseAfterTheReplyHasStartedIsNotCut()
     {
         // A pause after the reply has started is the ordinary inactivity window's to judge.
@@ -3876,6 +3911,7 @@ public partial class SdCardOperationsCollaboratorTests
 
         public bool IsConnected { get; set; } = true;
         public bool IsUsbConnection { get; set; } = true;
+        public bool AsyncReadsIgnoreCancellation => false;
         public int SampleRateHz { get; set; } = 100;
 
         private bool _isStreaming;
@@ -4095,6 +4131,12 @@ public partial class SdCardOperationsCollaboratorTests
 
         public FeatureNotSupportedException CreateFeatureNotSupportedException(DeviceFeature feature, IReadOnlyList<string> rawDeviceResponse)
             => new(feature, null, null, null, rawDeviceResponse);
+
+        public Task CloseUnusableLinkAsync(string reason)
+        {
+            Record("closelink");
+            return Task.CompletedTask;
+        }
 
         public void RaiseLowSdSpaceWarning(LowSdSpaceWarningEventArgs e)
         {
@@ -4328,6 +4370,6 @@ public partial class SdCardOperationsCollaboratorTests
         public void RaiseStreamFrameDiscarded(StreamFrameDiscardedEventArgs e) => throw new NotSupportedException();
         public void RaiseGapDetected(TimestampGapEventArgs e) => throw new NotSupportedException();
         public void RaiseRawStreamFrame(DaqifiOutMessage message) => throw new NotSupportedException();
-        public void RaiseStreamDecodeFailure(Exception error) => throw new NotSupportedException();
+        public Action? PrepareStreamDecodeFailure(Exception error) => throw new NotSupportedException();
     }
 }

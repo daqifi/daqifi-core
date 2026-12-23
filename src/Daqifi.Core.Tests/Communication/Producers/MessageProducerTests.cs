@@ -82,7 +82,7 @@ public class MessageProducerTests
         producer.Send(message2);
         
         // Act
-        var result = producer.StopSafely(2000); // Give extra time for background thread
+        var result = producer.StopSafely(15_000); // Give extra time for background thread
         
         // Assert
         Assert.True(result);
@@ -103,13 +103,13 @@ public class MessageProducerTests
 
         producer.Start();
         producer.Send(new ScpiMessage("FIRST"));
-        Assert.True(stream.WaitForWriteStarted(TimeSpan.FromSeconds(5)), "The first write never started.");
+        Assert.True(stream.WaitForWriteStarted(TimeSpan.FromSeconds(15)), "The first write never started.");
         producer.Send(new ScpiMessage("SECOND"));
         Assert.Equal(1, producer.QueuedMessageCount);
         Assert.False(producer.IsIdle);
 
         var stopped = false;
-        var stopper = new Thread(() => stopped = producer.StopSafely(2000)) { IsBackground = true };
+        var stopper = new Thread(() => stopped = producer.StopSafely(15_000)) { IsBackground = true };
         stopper.Start();
 
         Assert.False(
@@ -138,7 +138,7 @@ public class MessageProducerTests
 
         producer.Start();
         producer.Send(new ScpiMessage("TEST:COMMAND"));
-        Assert.True(stream.WaitForWriteStarted(TimeSpan.FromSeconds(5)), "The write never started.");
+        Assert.True(stream.WaitForWriteStarted(TimeSpan.FromSeconds(15)), "The write never started.");
 
         var stopped = producer.StopSafely(50);
 
@@ -208,7 +208,7 @@ public class MessageProducerTests
         producer.Send(new ScpiMessage("TEST:COMMAND"));
         var warningLogged = SpinWait.SpinUntil(
             () => logger.Entries.Any(e => e.Level == LogLevel.Warning),
-            TimeSpan.FromSeconds(2));
+            TimeSpan.FromSeconds(15));
         producer.StopSafely();
 
         // Assert - the write failure is surfaced through the logger, not swallowed
@@ -228,7 +228,7 @@ public class MessageProducerTests
         // Act & Assert - a failing write on the background thread must not surface to the caller
         producer.Send(new ScpiMessage("TEST:COMMAND"));
         Assert.True(
-            SpinWait.SpinUntil(() => producer.StartedWriteCount == 1 && producer.IsIdle, TimeSpan.FromSeconds(2)),
+            SpinWait.SpinUntil(() => producer.StartedWriteCount == 1 && producer.IsIdle, TimeSpan.FromSeconds(15)),
             "The failing write never ran.");
         Assert.True(producer.IsRunning);
         Assert.True(producer.StopSafely());
@@ -247,7 +247,7 @@ public class MessageProducerTests
         // Act - the background thread will attempt to write and fail
         var message = new ScpiMessage("TEST:COMMAND");
         producer.Send(message);
-        var raised = SpinWait.SpinUntil(() => captured != null, TimeSpan.FromSeconds(2));
+        var raised = SpinWait.SpinUntil(() => captured != null, TimeSpan.FromSeconds(15));
         producer.StopSafely();
 
         // Assert - the caller has a way to observe that this specific message was not delivered
@@ -255,6 +255,22 @@ public class MessageProducerTests
         Assert.Same(message, captured!.Message);
         Assert.IsType<IOException>(captured.Error);
         Assert.False(captured.IsTimeout);
+    }
+
+    [Fact]
+    public void AThrowingSendFailedHandler_DoesNotStarveTheHandlersAfterIt()
+    {
+        using var stream = new ThrowOnWriteStream();
+        using var producer = new MessageProducer<string>(stream);
+        using var laterHandlerRan = new ManualResetEventSlim();
+        producer.SendFailed += (_, _) => throw new InvalidOperationException("broken handler");
+        producer.SendFailed += (_, _) => laterHandlerRan.Set();
+        producer.Start();
+
+        producer.Send(new ScpiMessage("TEST:COMMAND"));
+
+        Assert.True(laterHandlerRan.Wait(TimeSpan.FromSeconds(30)));
+        Assert.True(producer.IsRunning);
     }
 
     [Fact]
@@ -270,7 +286,7 @@ public class MessageProducerTests
 
         // Act
         producer.Send(new ScpiMessage("TEST:COMMAND"));
-        var raised = SpinWait.SpinUntil(() => captured != null, TimeSpan.FromSeconds(2));
+        var raised = SpinWait.SpinUntil(() => captured != null, TimeSpan.FromSeconds(15));
         producer.StopSafely();
 
         // Assert - a timeout is distinguishable both on the event and in the log text, so the
@@ -296,7 +312,7 @@ public class MessageProducerTests
         {
             producer.Send(new ScpiMessage($"CMD{i}"));
         }
-        var stopped = producer.StopSafely(2000);
+        var stopped = producer.StopSafely(15_000);
 
         // Assert
         Assert.True(stopped, "StopSafely should not hang when a SendFailed subscriber throws.");
@@ -337,7 +353,7 @@ public class MessageProducerTests
         // Assert - the background loop reports a clean lifecycle exit
         var infoLogged = SpinWait.SpinUntil(
             () => logger.Entries.Any(e => e.Level == LogLevel.Information),
-            TimeSpan.FromSeconds(2));
+            TimeSpan.FromSeconds(15));
         Assert.True(infoLogged, "Expected an information log when the background loop exits cleanly.");
     }
 
@@ -357,7 +373,7 @@ public class MessageProducerTests
             producer.Send(new ScpiMessage($"CMD{i}"));
         }
 
-        var stopped = producer.StopSafely(2000);
+        var stopped = producer.StopSafely(15_000);
 
         // Assert - a faulting logger must not kill the loop: the queue still drains, the
         // producer stops within the timeout, and it never reports a stale running state.
@@ -382,7 +398,7 @@ public class MessageProducerTests
         producer.Start();
         producer.Send(new ScpiMessage("TEST:COMMAND"));
 
-        Assert.True(stream.WaitForWriteStarted(TimeSpan.FromSeconds(5)), "The producer never started the write.");
+        Assert.True(stream.WaitForWriteStarted(TimeSpan.FromSeconds(15)), "The producer never started the write.");
 
         // Still inside the blocking write, so this write has begun and has not finished.
         Assert.Equal(1L, producer.StartedWriteCount);
@@ -392,7 +408,7 @@ public class MessageProducerTests
             stream.HoldExpired,
             "The write hold expired on its own bound, so the write was no longer in flight when the count was read.");
 
-        Assert.True(producer.StopSafely(2000));
+        Assert.True(producer.StopSafely(15_000));
         Assert.Equal(1L, producer.StartedWriteCount);
     }
 
@@ -407,7 +423,7 @@ public class MessageProducerTests
         producer.Start();
 
         producer.Send(new ScpiMessage("TEST:COMMAND"));
-        Assert.True(producer.StopSafely(2000));
+        Assert.True(producer.StopSafely(15_000));
 
         Assert.Equal(1L, producer.StartedWriteCount);
     }

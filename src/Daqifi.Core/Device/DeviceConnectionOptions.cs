@@ -37,9 +37,10 @@ public class DeviceConnectionOptions
     /// initialization may change its state. The default, <c>null</c>, skips the check.
     /// </summary>
     /// <remarks>
-    /// On the same open transport, initialization asks only <c>SYSTem:SYSInfoPB?</c> until
-    /// it can confirm the serial. A missing or different serial in a status raises
-    /// <see cref="DeviceIdentityMismatchException"/>. No status within the channel population
+    /// On the same open transport, initialization asks only <c>SYSTem:SYSInfoPB?</c>, and
+    /// <c>*IDN?</c> when that is not answered, until it can confirm the serial. A missing or
+    /// different serial in the answer raises
+    /// <see cref="DeviceIdentityMismatchException"/>. No answer within the channel population
     /// timeout raises <see cref="TimeoutException"/>. The normal wait for channels has a
     /// separate budget of the same duration. The check also runs on later initializations.
     /// With <see cref="InitializeDevice"/> set to <c>false</c>, the connection is unverified

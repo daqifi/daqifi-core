@@ -26,11 +26,17 @@ public class DaqifiDeviceOperationSerializationTests
     private static readonly TimeSpan DeadlockBudget = TimeSpan.FromSeconds(15);
 
     /// <summary>
+    /// Just under the 10 s a teardown waits for the lock. A disconnect that waits the holder out
+    /// cannot finish sooner than that, so this is not a claim about how fast the machine is.
+    /// </summary>
+    private static readonly TimeSpan UnderTheTeardownWait = TimeSpan.FromSeconds(9);
+
+    /// <summary>
     /// How long a helper thread waits for the phase of the run it is meant to race. Deliberately
     /// shorter than the joins that follow, so "the phase never happened" fails as itself instead of
     /// as a join timeout.
     /// </summary>
-    private static readonly TimeSpan PhaseBoundaryWait = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PhaseBoundaryWait = TimeSpan.FromSeconds(10);
 
     // ── Mutual exclusion ────────────────────────────────────────────────────────────────────
 
@@ -158,7 +164,7 @@ public class DaqifiDeviceOperationSerializationTests
 
         Assert.False(device.IsConnected);
         Assert.True(
-            sw.Elapsed < TimeSpan.FromSeconds(5),
+            sw.Elapsed < UnderTheTeardownWait,
             $"Disconnect from inside an exclusive operation took {sw.Elapsed.TotalSeconds:0.#}s; it waited on its own lock.");
     }
 
@@ -242,18 +248,18 @@ public class DaqifiDeviceOperationSerializationTests
             CancellationToken.None));
         await entered.Task.WaitAsync(DeadlockBudget);
 
+        var sw = Stopwatch.StartNew();
         var disconnect = StartDisconnectOnItsOwnThread(device);
         await Task.Delay(TimeSpan.FromMilliseconds(300));
         Assert.False(disconnect.IsCompleted, "Disconnect skipped the wait before the operation was abandoned.");
 
-        var sw = Stopwatch.StartNew();
         await abandoned.CancelAsync();
         await disconnect.WaitAsync(DeadlockBudget);
         sw.Stop();
 
         Assert.False(device.IsConnected);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
-            $"Disconnect took {sw.ElapsedMilliseconds} ms to notice the abandonment.");
+        Assert.True(sw.Elapsed < UnderTheTeardownWait,
+            $"Disconnect took {sw.ElapsedMilliseconds} ms; it did not notice the abandonment.");
 
         release.SetResult();
         await operation.WaitAsync(DeadlockBudget);
@@ -332,7 +338,7 @@ public class DaqifiDeviceOperationSerializationTests
         var send = Task.Run(() => device.Send(ScpiMessageProducer.SetDioPortState(4, true)));
         try
         {
-            var returnedWhileOwned = await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(2))) == send;
+            var returnedWhileOwned = await Task.WhenAny(send, Task.Delay(TimeSpan.FromSeconds(15))) == send;
             Assert.True(returnedWhileOwned, "Send blocked while another flow owned the device.");
             await send;
 
@@ -448,7 +454,7 @@ public class DaqifiDeviceOperationSerializationTests
         device.SetPwmFrequency(200);
 
         int Sends200() => string.Concat(transport.Writes).Split("FREQuency 0,200").Length - 1;
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
         while (Sends200() < 2 && DateTime.UtcNow < deadline)
         {
             await Task.Delay(20);
@@ -494,7 +500,7 @@ public class DaqifiDeviceOperationSerializationTests
         await exchange.WaitAsync(DeadlockBudget);
         await WaitForWriteAsync(transport, "DIO:PORt:STATe");
 
-        Assert.True(sender.Join(TimeSpan.FromSeconds(5)));
+        Assert.True(sender.Join(TimeSpan.FromSeconds(15)));
 
         device.Disconnect();
     }
@@ -877,7 +883,7 @@ public class DaqifiDeviceOperationSerializationTests
     /// </summary>
     private static async Task WaitForBacklogDrainAsync(DaqifiDevice device)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
         while (DateTime.UtcNow < deadline)
         {
             if (DeferredBacklogCount(device) == 0)
@@ -1452,7 +1458,7 @@ public class DaqifiDeviceOperationSerializationTests
                 }
             }, ct);
 
-            await inbound.WaitAsync(TimeSpan.FromSeconds(5));
+            await inbound.WaitAsync(TimeSpan.FromSeconds(15));
         }).WaitAsync(DeadlockBudget);
 
         device.Disconnect();
@@ -1468,7 +1474,7 @@ public class DaqifiDeviceOperationSerializationTests
 
     private static async Task WaitForWriteAsync(Func<IReadOnlyList<string>> writes, string fragment)
     {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
         while (DateTime.UtcNow < deadline)
         {
             if (writes().Any(w => w.Contains(fragment, StringComparison.Ordinal)))

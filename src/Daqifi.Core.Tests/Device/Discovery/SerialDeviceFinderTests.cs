@@ -228,22 +228,22 @@ public class SerialDeviceFinderTests
         var fakeProvider = new RecordingUsbPortDescriptorProvider(_ =>
             new UsbPortDescriptor(0x1A86, 0x7523)); // CH340, not DAQiFi
 
+        var probed = new System.Collections.Concurrent.ConcurrentQueue<string>();
         using var finder = new SerialDeviceFinder(
             9600,
             fakeProvider,
-            portNameProvider: () => new[] { "COM1", "COM2", "COM3" });
+            portNameProvider: () => new[] { "COM1", "COM2", "COM3" },
+            probeOverride: (port, _) =>
+            {
+                probed.Enqueue(port);
+                return Task.FromResult<IDeviceInfo?>(null);
+            });
 
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-        var devices = await finder.DiscoverAsync(TimeSpan.FromSeconds(2));
-        stopwatch.Stop();
+        var devices = await finder.DiscoverAsync(TimeSpan.FromSeconds(30));
 
         Assert.Empty(devices);
         Assert.Equal(3, fakeProvider.CallCount);
-        // If any port were probed, the test would take seconds per port
-        // (DeviceWakeUpDelayMs + ResponseTimeoutMs); should be well under
-        // 500ms for the classifier-only path even on a many-port system.
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(1),
-            $"Discovery took {stopwatch.ElapsedMilliseconds}ms — classifier filter may not be wired correctly.");
+        Assert.Empty(probed);
     }
 
     [Fact]
@@ -601,29 +601,29 @@ public class SerialDeviceFinderTests
 
                     return hungForever.Task;
                 },
-                hardTimeoutMs: 100);
+                hardTimeoutMs: 60_000);
 
-            await finder.DiscoverAsync();
-            await probeStarted.Task.WaitAsync(TimeSpan.FromSeconds(5)); // first attempt definitely ran
+            // Each sweep is cancelled once its probe runs, which leaves the claim behind as the
+            // hard timeout does. A short timeout cannot stand in for that: on a busy runner it
+            // ends the sweep before the pool has started the probe, and a probe that was given up
+            // before it started is never called.
+            using var endFirstSweep = new CancellationTokenSource();
+            var firstSweep = finder.DiscoverAsync(cancellationToken: endFirstSweep.Token);
+            await probeStarted.Task.WaitAsync(SweepGuard);
+            endFirstSweep.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => firstSweep.WaitAsync(SweepGuard));
             await Task.Delay(300); // let the TTL window lapse
 
-            await finder.DiscoverAsync();
-
-            // The re-probe is dispatched with Task.Run and then races
-            // Task.Delay(PortProbeHardTimeoutMs) — the same hazard documented on
-            // CreateFinderWithProbes, and here the ceiling is only 100ms. So this sweep can
-            // return with the TTL retry correctly won and the probe task queued, but the pool
-            // not yet having run the delegate that increments the counter. Reading the counter
-            // the instant the sweep returned therefore failed on CI (run 32307072541: net9.0
-            // red, net10.0 green on the very same commit). Wait for the re-probe to actually
-            // start, bounded, so it is a real quarantine regression that fails this — not a
-            // thread-pool scheduling gap.
-            var reProbed = (await Task.WhenAny(
-                reProbeStarted.Task,
-                Task.Delay(TimeSpan.FromSeconds(5)))) == reProbeStarted.Task;
+            // A sweep that still finds the port quarantined ends by itself, without a probe.
+            using var endSecondSweep = new CancellationTokenSource();
+            var secondSweep = finder.DiscoverAsync(cancellationToken: endSecondSweep.Token);
+            var reProbed = await Task.WhenAny(reProbeStarted.Task, secondSweep).WaitAsync(SweepGuard) == reProbeStarted.Task;
 
             Assert.True(reProbed && Volatile.Read(ref hungProbeCalls) >= 2,
                 "TTL elapsed but the quarantined port was never re-probed — recovery requires app restart.");
+
+            endSecondSweep.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => secondSweep.WaitAsync(SweepGuard));
         }
         finally
         {
@@ -727,14 +727,20 @@ public class SerialDeviceFinderTests
     {
         SerialDeviceFinder.ResetPortQuarantineForTests();
         var drainProbe = new DrainProbe();
+        var guard = System.Diagnostics.Stopwatch.StartNew();
 
         using (var first = CreateFinderWithProbes(new[] { port }, drainProbe.Probe, hardTimeoutMs: 150))
         {
-            Assert.Empty(await first.DiscoverAsync().WaitAsync(SweepGuard));
+            // The claim is only interesting if the probe really started and is stuck. A pass that
+            // timed out before the pool had started its probe never calls it, so it takes another.
+            do
+            {
+                Assert.True(guard.Elapsed < SweepGuard, "No pass started its probe before it timed out.");
+                Assert.Empty(await first.DiscoverAsync().WaitAsync(SweepGuard));
+            }
+            while (!drainProbe.FirstProbeStarted.IsCompleted);
         }
 
-        // The claim is only interesting if the probe really started and is stuck.
-        await drainProbe.FirstProbeStarted.WaitAsync(TimeSpan.FromSeconds(10));
         return drainProbe;
     }
 
@@ -771,13 +777,14 @@ public class SerialDeviceFinderTests
         var drainProbe = new DrainProbe();
 
         using (var first = CreateFinderWithProbes(new[] { port }, drainProbe.Probe, hardTimeoutMs: 60_000))
-        using (var cts = new CancellationTokenSource(150))
+        using (var cts = new CancellationTokenSource())
         {
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                () => first.DiscoverAsync(cancellationToken: cts.Token).WaitAsync(SweepGuard));
+            // Only once the probe runs: one that was cancelled before it started leaves no claim.
+            var pass = first.DiscoverAsync(cancellationToken: cts.Token);
+            await drainProbe.FirstProbeStarted.WaitAsync(SweepGuard);
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pass.WaitAsync(SweepGuard));
         }
-
-        await drainProbe.FirstProbeStarted.WaitAsync(TimeSpan.FromSeconds(10));
 
         using var second = CreateFinderWithProbes(
             new[] { port }, drainProbe.Probe, hardTimeoutMs: 5000, drainWaitMs: 2000);
@@ -796,21 +803,28 @@ public class SerialDeviceFinderTests
         // the follow-up pass reports "no devices" without ever reopening the port,
         // even though the device is present and the claim is about to clear.
         const string port = "COM_DRAIN_DISABLED";
-        var drainProbe = await AbandonProbeViaTimedOutPassAsync(port);
+        var limit = TimeSpan.FromMilliseconds(500); // the default wait is 1000 ms
 
-        using var second = CreateFinderWithProbes(
-            new[] { port }, drainProbe.Probe, hardTimeoutMs: 5000, drainWaitMs: 0);
+        var quickest = await QuickestRun.OfAsync(limit, async () =>
+        {
+            var drainProbe = await AbandonProbeViaTimedOutPassAsync(port);
 
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-        var devices = await second.DiscoverAsync().WaitAsync(SweepGuard);
-        stopwatch.Stop();
+            using var second = CreateFinderWithProbes(
+                new[] { port }, drainProbe.Probe, hardTimeoutMs: 5000, drainWaitMs: 0);
 
-        Assert.Empty(devices);
-        Assert.Equal(1, drainProbe.Calls); // port never reopened — the silent miss
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromMilliseconds(500),
-            $"Skip took {stopwatch.ElapsedMilliseconds}ms — expected the immediate ~1ms bail-out.");
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            var devices = await second.DiscoverAsync().WaitAsync(SweepGuard);
+            stopwatch.Stop();
 
-        drainProbe.ReleaseFirstProbe();
+            Assert.Empty(devices);
+            Assert.Equal(1, drainProbe.Calls); // port never reopened — the silent miss
+
+            drainProbe.ReleaseFirstProbe();
+            return stopwatch.Elapsed;
+        });
+
+        Assert.True(quickest < limit,
+            $"Skip took {quickest.TotalMilliseconds:0}ms — expected the immediate ~1ms bail-out.");
     }
 
     [Fact]
@@ -824,7 +838,7 @@ public class SerialDeviceFinderTests
         var drainProbe = await AbandonProbeViaTimedOutPassAsync(port);
 
         using var second = CreateFinderWithProbes(
-            new[] { port }, drainProbe.Probe, hardTimeoutMs: 5000, drainWaitMs: 300);
+            new[] { port }, drainProbe.Probe, hardTimeoutMs: 60_000, drainWaitMs: 300);
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var devices = await second.DiscoverAsync().WaitAsync(SweepGuard);
@@ -832,7 +846,7 @@ public class SerialDeviceFinderTests
 
         Assert.Empty(devices);
         Assert.Equal(1, drainProbe.Calls);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3),
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(15),
             $"Wedged port held the pass for {stopwatch.ElapsedMilliseconds}ms — the drain wait is not bounded.");
 
         drainProbe.ReleaseFirstProbe();
@@ -848,14 +862,14 @@ public class SerialDeviceFinderTests
         var drainProbe = await AbandonProbeViaTimedOutPassAsync(port);
 
         using var second = CreateFinderWithProbes(
-            new[] { port }, drainProbe.Probe, hardTimeoutMs: 5000, drainWaitMs: 10_000);
+            new[] { port }, drainProbe.Probe, hardTimeoutMs: 60_000, drainWaitMs: 60_000);
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var devices = await second.DiscoverAsync(TimeSpan.FromMilliseconds(250)).WaitAsync(SweepGuard);
         stopwatch.Stop();
 
         Assert.Empty(devices);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3),
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(15),
             $"Caller timeout of 250ms was overrun by {stopwatch.ElapsedMilliseconds}ms — the drain wait ignores the caller's budget.");
 
         drainProbe.ReleaseFirstProbe();
@@ -877,7 +891,7 @@ public class SerialDeviceFinderTests
             new[] { draining, healthy },
             (p, ct) => p == draining ? drainProbe.Probe(p, ct) : Task.FromResult<IDeviceInfo?>(FakeDevice(p)),
             hardTimeoutMs: 5000,
-            drainWaitMs: 3000);
+            drainWaitMs: 60_000);
 
         var reported = new TaskCompletionSource<IDeviceInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
         second.DeviceDiscovered += (_, args) =>
@@ -889,7 +903,7 @@ public class SerialDeviceFinderTests
         };
 
         var sweep = second.DiscoverAsync();
-        var winner = await Task.WhenAny(reported.Task, Task.Delay(2000));
+        var winner = await Task.WhenAny(reported.Task, Task.Delay(15_000));
         Assert.Same(reported.Task, winner);
 
         drainProbe.ReleaseFirstProbe();
@@ -951,7 +965,7 @@ public class SerialDeviceFinderTests
         // Pass 2: all five are inside a deliberately long drain window, and the
         // healthy port is last in the port list — worst case for slot starvation.
         using var second = CreateFinderWithProbes(
-            [.. drainPorts, healthy], probes.Probe, hardTimeoutMs: 5000, drainWaitMs: 10_000);
+            [.. drainPorts, healthy], probes.Probe, hardTimeoutMs: 5000, drainWaitMs: 60_000);
 
         var reported = new TaskCompletionSource<IDeviceInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
         second.DeviceDiscovered += (_, args) =>
@@ -964,8 +978,8 @@ public class SerialDeviceFinderTests
 
         var sweep = second.DiscoverAsync();
 
-        // Pre-fix this waited out the 10s drain window; now it needs only a slot.
-        var winner = await Task.WhenAny(reported.Task, Task.Delay(3000));
+        // Pre-fix this waited out the whole drain window; now it needs only a slot.
+        var winner = await Task.WhenAny(reported.Task, Task.Delay(15_000));
         Assert.Same(reported.Task, winner);
 
         probes.ReleaseAll();

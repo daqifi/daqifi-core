@@ -17,7 +17,7 @@ public class SdCardInfoCrcModeTests
     [InlineData("3,\"SD\",\"SC64G\",8.0,305419896,2021-05,0,12", false)]
     public void V3_9_Layout_ReadsTheCrcFlag(string line, bool expected)
     {
-        Assert.True(SdCardOperations.TryReadCardCrcMode(new[] { line }, out var crcOn));
+        Assert.True(SdCardCrcReplyClassifier.TryReadCardCrcMode(new[] { line }, out var crcOn));
         Assert.Equal(expected, crcOn);
     }
 
@@ -32,7 +32,7 @@ public class SdCardInfoCrcModeTests
     {
         var line = $"3,\"SD\",\"SC64G\",8.0,305419896,2021-05,{CapacityBytes},{(crc ? 1 : 0)},{resyncs}";
 
-        Assert.True(SdCardOperations.TryReadCardCrcMode(new[] { line }, out var crcOn));
+        Assert.True(SdCardCrcReplyClassifier.TryReadCardCrcMode(new[] { line }, out var crcOn));
         Assert.Equal(crc, crcOn);
     }
 
@@ -61,7 +61,7 @@ public class SdCardInfoCrcModeTests
         {
             var line = $"3,\"{oid}\",\"{pnm}\",8.0,305419896,2021-05,{(crc ? 1 : 0)},1";
 
-            Assert.True(SdCardOperations.TryReadCardCrcMode(new[] { line }, out var crcOn), line);
+            Assert.True(SdCardCrcReplyClassifier.TryReadCardCrcMode(new[] { line }, out var crcOn), line);
             Assert.Equal(crc, crcOn);
         }
     }
@@ -74,7 +74,7 @@ public class SdCardInfoCrcModeTests
         {
             var line = $"3,\"{oid}\",\"{pnm}\",8.0,305419896,2021-05,{CapacityBytes},{(crc ? 1 : 0)},1";
 
-            Assert.True(SdCardOperations.TryReadCardCrcMode(new[] { line }, out var crcOn), line);
+            Assert.True(SdCardCrcReplyClassifier.TryReadCardCrcMode(new[] { line }, out var crcOn), line);
             Assert.Equal(crc, crcOn);
         }
     }
@@ -85,7 +85,7 @@ public class SdCardInfoCrcModeTests
     {
         var line = $"3,\"{oid}\",\"{pnm}\",8.0,305419896,2021-05,1,0,{CapacityBytes}";
 
-        Assert.False(SdCardOperations.TryReadCardCrcMode(new[] { line }, out _));
+        Assert.False(SdCardCrcReplyClassifier.TryReadCardCrcMode(new[] { line }, out _));
     }
 
     /// <summary>
@@ -105,7 +105,7 @@ public class SdCardInfoCrcModeTests
     {
         var line = $"3,\"SD\",\"SC64G\",8.0,305419896,2021-05,{(crc ? 1 : 0)},{resyncs},{CapacityBytes}";
 
-        Assert.False(SdCardOperations.TryReadCardCrcMode(new[] { line }, out _));
+        Assert.False(SdCardCrcReplyClassifier.TryReadCardCrcMode(new[] { line }, out _));
     }
 
     [Theory]
@@ -116,7 +116,7 @@ public class SdCardInfoCrcModeTests
     [InlineData("3,\"SD\",\"SC64G\",8.0,305419896,2021-05,1,0,1")]
     public void UnknownTrailingField_IsUnreadable(string line)
     {
-        Assert.False(SdCardOperations.TryReadCardCrcMode(new[] { line }, out _));
+        Assert.False(SdCardCrcReplyClassifier.TryReadCardCrcMode(new[] { line }, out _));
     }
 
     [Theory]
@@ -139,7 +139,27 @@ public class SdCardInfoCrcModeTests
     [InlineData("**ERROR: -200, \"Execution error\"")]
     public void MalformedLine_IsUnreadable(string line)
     {
-        Assert.False(SdCardOperations.TryReadCardCrcMode(new[] { line }, out _));
+        Assert.False(SdCardCrcReplyClassifier.TryReadCardCrcMode(new[] { line }, out _));
+    }
+
+    /// <summary>
+    /// Every quote and comma around the two names is checked: with any one of them replaced, the
+    /// fixed widths no longer line up with the line, so nothing after them can be trusted.
+    /// </summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(13)]
+    [InlineData(14)]
+    public void OneDelimiterAroundTheCardNamesReplaced_IsUnreadable(int index)
+    {
+        var line = "3,\"SD\",\"SC64G\",8.0,305419896,2021-05,1,0".ToCharArray();
+        Assert.Contains(line[index], "\",");
+        line[index] = 'x';
+
+        Assert.False(SdCardCrcReplyClassifier.TryReadCardCrcMode(new[] { new string(line) }, out _));
     }
 
     [Fact]
@@ -152,7 +172,7 @@ public class SdCardInfoCrcModeTests
             "Error !! No SD Card Detected",
         };
 
-        Assert.True(SdCardOperations.TryReadCardCrcMode(lines, out var crcOn));
+        Assert.True(SdCardCrcReplyClassifier.TryReadCardCrcMode(lines, out var crcOn));
         Assert.True(crcOn);
     }
 }

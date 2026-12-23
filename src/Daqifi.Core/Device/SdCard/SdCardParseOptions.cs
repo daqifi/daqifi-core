@@ -103,11 +103,16 @@ public sealed record SdCardParseOptions
     /// <para>
     /// Firmware writes volts with a decimal point, so the parser reads that unit from the file
     /// and reports those values unchanged. It writes raw ADC codes and millivolts as whole
-    /// numbers, and nothing in the file separates the two
-    /// (daqifi/daqifi-nyquist-firmware#1179), so this option supplies the answer. A recording
+    /// numbers, and in a log from firmware 3.9.1 or older the parser finds nothing that separates
+    /// the two, so this option supplies the answer. A recording
     /// made in raw mode (<c>CONF:ADC:USECal 2</c>) is
     /// <see cref="SdCardIntegerValueUnits.RawAdcCodes"/>; one made at
     /// <c>CONF:VOLTage:PRECision 0</c> is <see cref="SdCardIntegerValueUnits.Millivolts"/>.
+    /// </para>
+    /// <para>
+    /// A log from firmware 3.10.0 or newer states its unit in the header
+    /// (daqifi/daqifi-nyquist-firmware#1179). The parser uses that unit, and this option has no
+    /// effect on such a log.
     /// </para>
     /// <para>
     /// Unset means <see cref="SdCardIntegerValueUnits.RawAdcCodes"/>, which is what every
@@ -125,7 +130,7 @@ public sealed record SdCardParseOptions
     /// <remarks>
     /// <para>
     /// An entry holds one value per <em>enabled</em> channel, in ascending channel order, and a
-    /// <c>.bin</c> log does not say which channels those were
+    /// <c>.bin</c> log from firmware before 3.10.0 does not say which channels those were
     /// (daqifi/daqifi-nyquist-firmware#1377). Without this list the parser can only assume the
     /// values are AI0, AI1, AI2…, so a log of AI5 alone was scaled with channel 0's calibration,
     /// port range and internal scale (issue #1088). The caller that started the log knows the
@@ -139,7 +144,9 @@ public sealed record SdCardParseOptions
     /// </para>
     /// <para>
     /// A value past the end of the list falls back to its position, as it does when the list is
-    /// not set.
+    /// not set. A <c>.bin</c> message with fewer values than the list has channels keeps them only
+    /// when it says which channels they are; otherwise it is counted in
+    /// <see cref="SdCardParseProgress.RowsSkipped"/>.
     /// </para>
     /// </remarks>
     public IReadOnlyList<int>? AnalogChannelNumbers { get; init; }

@@ -49,7 +49,19 @@ internal sealed class MacOsSerialPortHolderProvider : ISerialPortHolderProvider
 
     // Measured 0.1-0.25 s on a laptop. The lookup runs inside the per-port probe, under
     // SerialDeviceFinder's hard per-port timeout, so a stuck lsof must give up well before that.
-    private const int LsofTimeoutMs = 1000;
+    private static readonly TimeSpan LsofTimeout = TimeSpan.FromSeconds(1);
+
+    private readonly TimeSpan _lsofTimeout;
+
+    public MacOsSerialPortHolderProvider() : this(LsofTimeout)
+    {
+    }
+
+    // Tests of the real lsof pass a longer limit: a busy CI runner can need more than 1 s.
+    internal MacOsSerialPortHolderProvider(TimeSpan lsofTimeout)
+    {
+        _lsofTimeout = lsofTimeout;
+    }
 
     public IReadOnlyList<SerialPortHolder>? GetHolders(string portName)
     {
@@ -126,7 +138,7 @@ internal sealed class MacOsSerialPortHolderProvider : ISerialPortHolderProvider
         return holders;
     }
 
-    private static string? RunLsof(IReadOnlyList<string> devicePaths)
+    private string? RunLsof(IReadOnlyList<string> devicePaths)
     {
         try
         {
@@ -160,7 +172,7 @@ internal sealed class MacOsSerialPortHolderProvider : ISerialPortHolderProvider
             // exit code nor stderr means failure: stdout alone is the answer.
             var readStdout = process.StandardOutput.ReadToEndAsync();
             _ = process.StandardError.ReadToEndAsync();
-            if (process.WaitForExit(LsofTimeoutMs) && readStdout.Wait(LsofTimeoutMs))
+            if (process.WaitForExit(_lsofTimeout) && readStdout.Wait(_lsofTimeout))
             {
                 return readStdout.Result;
             }

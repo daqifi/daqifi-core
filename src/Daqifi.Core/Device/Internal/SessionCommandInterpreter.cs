@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using Daqifi.Core.Communication;
 using Daqifi.Core.Communication.Producers;
 
 namespace Daqifi.Core.Device.Internal;
@@ -32,6 +33,12 @@ internal enum SessionCommandEffectKind
     /// An ADC enable bitmask was sent; <see cref="SessionCommandEffect.AdcEnableMask"/> carries it.
     /// </summary>
     SetAdcEnableMask,
+
+    /// <summary>
+    /// A stream interface was selected; <see cref="SessionCommandEffect.StreamsToSdCard"/> says
+    /// whether the SD card is part of it.
+    /// </summary>
+    SelectStreamInterface,
 }
 
 /// <summary>
@@ -44,12 +51,14 @@ internal readonly struct SessionCommandEffect
         SessionCommandEffectKind kind,
         int streamingFrequency,
         uint adcEnableMask,
-        string? rejectedRate)
+        string? rejectedRate,
+        bool streamsToSdCard = false)
     {
         Kind = kind;
         SampleRateHz = streamingFrequency;
         AdcEnableMask = adcEnableMask;
         RejectedRate = rejectedRate;
+        StreamsToSdCard = streamsToSdCard;
     }
 
     /// <summary>Gets what the command means for the session.</summary>
@@ -91,6 +100,16 @@ internal readonly struct SessionCommandEffect
     /// <summary>An ADC enable bitmask of <paramref name="mask"/> was sent.</summary>
     public static SessionCommandEffect SetAdcEnableMask(uint mask) =>
         new(SessionCommandEffectKind.SetAdcEnableMask, 0, mask, null);
+
+    /// <summary>A stream interface was selected that does, or does not, include the SD card.</summary>
+    public static SessionCommandEffect SelectStreamInterface(bool streamsToSdCard) =>
+        new(SessionCommandEffectKind.SelectStreamInterface, 0, 0, null, streamsToSdCard);
+
+    /// <summary>
+    /// Gets whether the selected stream interface includes the SD card, when <see cref="Kind"/> is
+    /// <see cref="SessionCommandEffectKind.SelectStreamInterface"/>. False otherwise.
+    /// </summary>
+    public bool StreamsToSdCard { get; }
 }
 
 /// <summary>
@@ -189,6 +208,17 @@ internal static class SessionCommandInterpreter
             return InterpretAdcEnableMask(trimmed.AsSpan(ScpiMessageProducer.EnableAdcChannelsCommand.Length));
         }
 
+        if (trimmed.StartsWith(ScpiMessageProducer.SetStreamInterfaceCommand, StringComparison.OrdinalIgnoreCase))
+        {
+            return InterpretStreamInterface(trimmed.AsSpan(ScpiMessageProducer.SetStreamInterfaceCommand.Length));
+        }
+
+        // With the card, the firmware takes away an interface that includes it: it goes to USB.
+        if (string.Equals(trimmed, ScpiMessageProducer.DisableStorageSd.Data, StringComparison.OrdinalIgnoreCase))
+        {
+            return SessionCommandEffect.SelectStreamInterface(streamsToSdCard: false);
+        }
+
         return SessionCommandEffect.None;
     }
 
@@ -205,6 +235,15 @@ internal static class SessionCommandInterpreter
         }
 
         return SessionCommandEffect.StartStreaming(frequency);
+    }
+
+    private static SessionCommandEffect InterpretStreamInterface(ReadOnlySpan<char> argument)
+    {
+        // The query (SYSTem:STReam:INTerface?) starts the same way and does not parse.
+        return int.TryParse(argument.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+            ? SessionCommandEffect.SelectStreamInterface(
+                (StreamInterface)value is StreamInterface.SdCard or StreamInterface.All)
+            : SessionCommandEffect.None;
     }
 
     private static SessionCommandEffect InterpretAdcEnableMask(ReadOnlySpan<char> argument)

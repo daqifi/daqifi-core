@@ -51,6 +51,26 @@ internal interface IStreamingSessionHost
     /// <inheritdoc cref="DaqifiDevice.PreserveActiveStream"/>
     bool PreserveActiveStream { get; }
 
+    /// <inheritdoc cref="DaqifiStreamingDevice.IsUsbConnection"/>
+    bool IsUsbConnection { get; }
+
+    /// <summary>
+    /// Switches SD logging off and waits for the device to say so, if that is not known
+    /// (<see cref="StreamingSessionController.SdCardDoubt"/>). For a caller that starts a stream next.
+    /// </summary>
+    Task SwitchSdLoggingOffBeforeStartAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Has the device asked whether SD logging is off, after a live start was refused because that
+    /// is not known (<see cref="StreamingSessionController.SdCardDoubt"/>).
+    /// </summary>
+    /// <param name="refusal">Why the start was not sent.</param>
+    /// <param name="startWasHeldBack">
+    /// Whether the start had returned to its caller already, so that the refusal goes to
+    /// <c>ErrorOccurred</c>.
+    /// </param>
+    void ReportSdCardInDoubt(Exception refusal, bool startWasHeldBack);
+
     /// <inheritdoc cref="DaqifiDevice.Send{T}"/>
     void Send<T>(IOutboundMessage<T> message);
 

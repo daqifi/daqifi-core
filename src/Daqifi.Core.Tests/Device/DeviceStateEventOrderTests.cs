@@ -690,8 +690,8 @@ public class DeviceStateEventOrderTests
 
     #endregion
 
-    /// <summary>Well short of the 10 and 30 second waits a lifecycle call gives up after.</summary>
-    private static readonly TimeSpan StallLimit = TimeSpan.FromSeconds(5);
+    /// <summary>Just under the 10 and 30 second waits a lifecycle call gives up after.</summary>
+    private static readonly TimeSpan StallLimit = TimeSpan.FromSeconds(9);
 
     /// <summary>A thread that inherits nothing from this one, as a UI thread or another service has.</summary>
     private static Task IndependentThread(Action action)

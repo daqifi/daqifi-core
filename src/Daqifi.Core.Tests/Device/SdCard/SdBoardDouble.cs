@@ -1,0 +1,501 @@
+using Daqifi.Core.Communication;
+using Daqifi.Core.Communication.Messages;
+using Daqifi.Core.Communication.Transport;
+using Daqifi.Core.Device;
+using Google.Protobuf;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Xunit;
+
+namespace Daqifi.Core.Tests.Device.SdCard;
+
+/// <summary>
+/// A board, as its SD state looks from the other end of the link, by the rules of firmware 3.9.1:
+/// with <c>SD:ENAble</c> at 1, each start that is not a WiFi one empties the file <c>SD:FILE</c>
+/// names and writes to it, and while a file is being sent <c>SD:ENAble 0</c> and a start are refused.
+/// With interface 0, a start goes to the link it came from. From 3.10.0, one that goes to WiFi is
+/// refused with <c>-221</c> while <c>SD:ENAble</c> is 1.
+/// </summary>
+internal sealed class SdBoardDouble : Stream, IStreamTransport
+{
+    /// <summary>What the last recording on the card holds.</summary>
+    public const string Recording = "the last recording";
+
+    /// <summary>What it holds once a stream start has written over it.</summary>
+    public const string NewLog = "(written by a stream start)";
+
+    /// <summary>How long a test waits for something that has to happen.</summary>
+    public static readonly TimeSpan Bound = TimeSpan.FromSeconds(20);
+
+    private readonly object _gate = new();
+    private readonly List<string> _commands = [];
+    private readonly Queue<byte> _toHost = new();
+    private readonly Queue<string> _errors = new();
+    private readonly List<string> _commandsInsideAFile = [];
+    private bool _sendingFile;
+
+    /// <summary>
+    /// How many bytes the host has to read to have all of the file that was sent so far. A reply
+    /// that comes later does not count: a slow host can leave one unread while it sends on.
+    /// </summary>
+    private int _unreadFileBytes;
+    private volatile bool _portIsClosed;
+    private long _abortedAt = -1000;
+    private uint _timestamp;
+
+    public string Card { get; set; } = Recording;
+    public bool SdEnabled { get; set; }
+
+    /// <summary>
+    /// Whether the board finds its card when it is given a file name. A card with a bad contact is
+    /// gone one moment and back the next, so a start can still write to it.
+    /// </summary>
+    public bool FindsCard { get; set; } = true;
+    public bool LanEnabled { get; private set; } = true;
+    public bool IsStreaming { get; set; }
+    public StreamInterface Interface { get; set; } = StreamInterface.Usb;
+
+    /// <summary>How often the board still answers when it is asked whether it is streaming.</summary>
+    public int StreamingStateAnswers { get; set; } = int.MaxValue;
+
+    /// <summary>Whether the board answers when it is asked for its SD state.</summary>
+    public bool AnswersSdState { get; set; } = true;
+
+    /// <summary>Whether the file ends right after the next refusal, ahead of the next command.</summary>
+    public bool EndsFileAfterRefusal { get; set; }
+
+    /// <summary>
+    /// The firmware the device object believes it has after
+    /// <see cref="ConnectInitializedDeviceAsync"/>. From 3.5.0 the board knows <c>SD:ABORt</c>.
+    /// </summary>
+    public string Firmware { get; init; } = "3.4.4";
+
+    /// <summary>How many <c>SD:ABORt</c> commands have no effect, from the next one on.</summary>
+    public int MissedAborts { get; set; }
+
+    /// <summary>The size a listing gives for <c>log.bin</c>.</summary>
+    public int ListedSize { get; init; } = 100;
+
+    /// <summary>
+    /// The commands that came while the board was sending a file, or before the host had read all of
+    /// it, but for those that ask for its end.
+    /// </summary>
+    public IReadOnlyList<string> CommandsInsideAFile
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _commandsInsideAFile.ToList();
+            }
+        }
+    }
+
+    public bool IsSendingFile
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _sendingFile;
+            }
+        }
+    }
+
+    /// <summary>Has the board send a file that this link did not ask for.</summary>
+    public void BeginFile()
+    {
+        lock (_gate)
+        {
+            _sendingFile = true;
+        }
+    }
+
+    /// <summary>Whether a start would stream over WiFi.</summary>
+    private bool StartsOverWifi =>
+        Interface == StreamInterface.Wifi || (Interface == StreamInterface.Usb && !IsUsbConnection);
+
+    /// <summary>The errors that nobody has read.</summary>
+    public int QueuedErrors
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _errors.Count;
+            }
+        }
+    }
+
+    /// <summary>How many commands the board has refused because it was sending a file.</summary>
+    public int Refusals { get; private set; }
+
+    public int UnreadBytes
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _toHost.Count;
+            }
+        }
+    }
+
+    public IReadOnlyList<string> Commands
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _commands.ToList();
+            }
+        }
+    }
+
+    public async Task Received(string command, int times = 1)
+    {
+        var deadline = Environment.TickCount64 + (long)Bound.TotalMilliseconds;
+        while (Commands.Count(sent => sent.StartsWith(command, StringComparison.Ordinal)) < times)
+        {
+            Assert.True(Environment.TickCount64 < deadline,
+                $"The board did not get '{command}' {times} time(s): {string.Join(" | ", Commands)}");
+            await Task.Delay(5);
+        }
+    }
+
+    public void SendFileBytes(int count) => SendFileText(new string('x', count));
+
+    public void SendFileText(string text)
+    {
+        lock (_gate)
+        {
+            Send(text);
+            _unreadFileBytes = _toHost.Count;
+        }
+    }
+
+    /// <summary>Sends more of the file, unless the board has stopped sending it.</summary>
+    /// <returns>Whether it sent anything.</returns>
+    public bool TrySendFileBytes(int count)
+    {
+        lock (_gate)
+        {
+            if (_sendingFile)
+            {
+                SendFileBytes(count);
+            }
+
+            return _sendingFile;
+        }
+    }
+
+    /// <summary>
+    /// Sends samples of <paramref name="value"/> on the first analog input. A log file and a live
+    /// stream hold the same frames.
+    /// </summary>
+    public void SendSamples(int value, int count)
+    {
+        for (var sample = 0; sample < count; sample++)
+        {
+            var frame = new DaqifiOutMessage { MsgTimeStamp = _timestamp += 500_000 };
+            frame.AnalogInData.Add(value);
+            Send(frame);
+        }
+    }
+
+    public void EndFile(bool withMarker = true)
+    {
+        lock (_gate)
+        {
+            _sendingFile = false;
+            if (withMarker)
+            {
+                SendFileText("__END_OF_FILE__");
+            }
+        }
+    }
+
+    private void Send(DaqifiOutMessage message)
+    {
+        using var frame = new MemoryStream();
+        message.WriteDelimitedTo(frame);
+        Send(frame.ToArray());
+    }
+
+    private void Send(string text) => Send(Encoding.ASCII.GetBytes(text));
+
+    private void Send(byte[] bytes)
+    {
+        lock (_gate)
+        {
+            foreach (var value in bytes)
+            {
+                _toHost.Enqueue(value);
+            }
+
+            Monitor.PulseAll(_gate);
+        }
+    }
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        var text = Encoding.ASCII.GetString(buffer, offset, count);
+        lock (_gate)
+        {
+            foreach (var command in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                Execute(command);
+                _commands.Add(command);
+            }
+        }
+    }
+
+    private void Execute(string command)
+    {
+        var argument = command.Split(' ').Last();
+        if ((_sendingFile || _unreadFileBytes > 0)
+            && command is not ("SYSTem:STORage:SD:ENAble 0" or "SYSTem:STORage:SD:ENAble?" or "SYSTem:STORage:SD:ABORt"))
+        {
+            _commandsInsideAFile.Add(command);
+        }
+
+        if (_sendingFile
+            && (command == "SYSTem:STORage:SD:ENAble 0"
+                || command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal)))
+        {
+            Refusals++;
+            _errors.Enqueue("-200,\"Execution error\"");
+            if (EndsFileAfterRefusal)
+            {
+                EndFile();
+            }
+
+            return;
+        }
+
+        if (command.StartsWith("SYSTem:STORage:SD:ENAble ", StringComparison.Ordinal))
+        {
+            SdEnabled = argument == "1";
+            if (!SdEnabled && Interface is StreamInterface.SdCard or StreamInterface.All)
+            {
+                Interface = StreamInterface.Usb;
+            }
+        }
+        else if (command.StartsWith("SYSTem:COMMunicate:LAN:ENAbled ", StringComparison.Ordinal))
+        {
+            LanEnabled = argument == "1";
+        }
+        else if (command.StartsWith("SYSTem:STReam:INTerface ", StringComparison.Ordinal))
+        {
+            Interface = (StreamInterface)int.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        else if (command.StartsWith("SYSTem:STORage:SD:FILE ", StringComparison.Ordinal) && !FindsCard)
+        {
+            // The name is not taken; the one before it stays.
+            _errors.Enqueue("-200,\"Execution error\"");
+        }
+        else if (command.StartsWith("SYSTem:STORage:SD:GET", StringComparison.Ordinal))
+        {
+            _sendingFile = true;
+        }
+        else if (command.StartsWith("SYSTem:StopStreamData", StringComparison.Ordinal))
+        {
+            IsStreaming = false;
+        }
+        else if (command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal))
+        {
+            if (SdEnabled && StartsOverWifi && Version.Parse(Firmware) >= new Version(3, 10, 0))
+            {
+                _errors.Enqueue("-221,\"Settings conflict\"");
+                return;
+            }
+
+            IsStreaming = true;
+            if (SdEnabled && !StartsOverWifi)
+            {
+                Card = NewLog;
+            }
+        }
+        else if (command == "SYSTem:ERRor?")
+        {
+            Send((_errors.TryDequeue(out var error) ? error : "0,\"No error\"") + "\r\n");
+        }
+        else if (command.StartsWith("CONFigure:CAPabilities", StringComparison.Ordinal) || command == "SYSTem:STReam:START?")
+        {
+            Send("**ERROR: -113, \"Undefined header\"\r\n");
+        }
+        else if (command == "SYSTem:STORage:SD:ABORt")
+        {
+            if (Firmware == "3.4.4")
+            {
+                _errors.Enqueue("-113,\"Undefined header\"");
+            }
+            else if (MissedAborts-- <= 0)
+            {
+                // No marker, when part of the file is out.
+                _sendingFile = false;
+            }
+
+            // As on a real board, a question that follows at once gets no answer.
+            _abortedAt = Environment.TickCount64;
+        }
+        else if (command.StartsWith("SYSTem:STORage:SD:LIS", StringComparison.OrdinalIgnoreCase))
+        {
+            Send($"Daqifi/log.bin {ListedSize}\r\n__END_OF_LIST__ OK\r\n");
+        }
+        else if (command == "SYSTem:STORage:SD:ENAble?" && AnswersSdState && Environment.TickCount64 - _abortedAt > 200)
+        {
+            Send(SdEnabled ? "1\r\n" : "0\r\n");
+        }
+        else if (command == "SYSTem:StreamData?" && StreamingStateAnswers-- > 0)
+        {
+            Send(IsStreaming ? "1\r\n" : "0\r\n");
+        }
+        else if (command == "SYSTem:SYSInfoPB?")
+        {
+            Send(Status());
+        }
+    }
+
+    // A firmware that Core does not ask for a capability document.
+    private static DaqifiOutMessage Status() => new()
+    {
+        DevicePn = "Nq1",
+        DeviceSn = 1234,
+        DeviceFwRev = "3.4.4",
+        AnalogInPortNum = 2,
+        DigitalPortNum = 2,
+    };
+
+    public override bool CanTimeout => true;
+    public override int ReadTimeout { get; set; } = 50;
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        lock (_gate)
+        {
+            if (_portIsClosed)
+            {
+                throw new IOException("The port is closed.");
+            }
+
+            if (_toHost.Count == 0)
+            {
+                Monitor.Wait(_gate, ReadTimeout);
+            }
+
+            var read = 0;
+            while (read < count && _toHost.TryDequeue(out var value))
+            {
+                buffer[offset + read++] = value;
+            }
+
+            _unreadFileBytes = Math.Max(0, _unreadFileBytes - read);
+
+            return read;
+        }
+    }
+
+    // As .NET's serial stream outside Windows: the token is not looked at during a read, and a
+    // read that times out returns nothing.
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        => cancellationToken.IsCancellationRequested
+            ? Task.FromCanceled<int>(cancellationToken)
+            : Task.Run(() => Read(buffer, offset, count), CancellationToken.None);
+
+    /// <summary>A device on this board, connected and initialized. Forgets the commands of that.</summary>
+    public async Task<SdBoardDevice> ConnectInitializedDeviceAsync()
+    {
+        var device = ConnectDevice();
+        await device.InitializeAsync().WaitAsync(Bound);
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = Firmware });
+        lock (_gate)
+        {
+            _commands.Clear();
+            _commandsInsideAFile.Clear();
+        }
+
+        return device;
+    }
+
+    /// <summary>A device on this board, connected but not initialized.</summary>
+    public SdBoardDevice ConnectDevice()
+    {
+        var device = new SdBoardDevice(this);
+        device.Connect();
+        device.SampleRateHz = 100;
+        return device;
+    }
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+    public bool IsUsbConnection { get; init; } = true;
+    public Stream Stream => this;
+    public bool IsConnected { get; private set; }
+    public string ConnectionInfo => "Board double";
+    public event EventHandler<TransportStatusEventArgs>? StatusChanged;
+
+    public Task ConnectAsync(ConnectionRetryOptions? retryOptions = null, CancellationToken cancellationToken = default)
+    {
+        _portIsClosed = false;
+        IsConnected = true;
+        StatusChanged?.Invoke(this, new TransportStatusEventArgs(true, ConnectionInfo));
+        return Task.CompletedTask;
+    }
+
+    /// <summary>How long the port takes to close, after it has failed the reads.</summary>
+    public TimeSpan ClosingTakes { get; init; }
+
+    public async Task DisconnectAsync(CancellationToken cancellationToken = default)
+    {
+        _portIsClosed = true;
+        await Task.Delay(ClosingTakes, CancellationToken.None);
+        Drop();
+    }
+
+    public void Drop()
+    {
+        IsConnected = false;
+        StatusChanged?.Invoke(this, new TransportStatusEventArgs(false, ConnectionInfo));
+    }
+}
+
+/// <summary>A device on an <see cref="SdBoardDouble"/>.</summary>
+internal sealed class SdBoardDevice(SdBoardDouble board) : DaqifiStreamingDevice("Board", board)
+{
+    /// <summary>What a command that is refused does before its caller hears of it.</summary>
+    public Action? OnRefusal { get; set; }
+
+    public override void Send<T>(IOutboundMessage<T> message)
+    {
+        try
+        {
+            base.Send(message);
+        }
+        catch
+        {
+            OnRefusal?.Invoke();
+            throw;
+        }
+    }
+
+    internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
+
+    internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
+        => Task.FromResult<IReadOnlyList<string>>(["-1"]);
+}

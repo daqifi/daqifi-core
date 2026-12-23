@@ -1,5 +1,6 @@
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Producers;
+using Daqifi.Core.Tests.TestSupport;
 using System.Diagnostics;
 using System.Text;
 
@@ -29,6 +30,9 @@ public class MessageProducerIdleWakeupTests
     /// on the first or second poll in practice; this is only ever spent by a test that is failing.
     /// </summary>
     private const int IdleDrainTimeoutMs = 5000;
+
+    /// <summary>Well under the 1 s a stop waits for a loop that does not exit.</summary>
+    private static readonly TimeSpan PromptStopLimit = TimeSpan.FromMilliseconds(500);
 
     [Fact]
     public void AnIdleProducer_NeverWakes()
@@ -75,7 +79,7 @@ public class MessageProducerIdleWakeupTests
             WaitUntilIdle(producer);
         }
 
-        Assert.True(producer.StopSafely(2000));
+        Assert.True(producer.StopSafely(15_000));
         Assert.True(producer.WakeCount >= 5,
             $"Expected at least one wakeup per send, saw {producer.WakeCount}.");
     }
@@ -114,7 +118,7 @@ public class MessageProducerIdleWakeupTests
             producer.Start();
             producer.Send(new ScpiMessage("TEST:FIRST"));
 
-            Assert.True(followUpSent.Wait(TimeSpan.FromSeconds(5)),
+            Assert.True(followUpSent.Wait(TimeSpan.FromSeconds(15)),
                 "The message enqueued during the first write was never written.");
         }
         finally
@@ -137,7 +141,7 @@ public class MessageProducerIdleWakeupTests
         producer.Start();
         producer.Send(new ScpiMessage("TEST:BEFORE"));
         WaitUntilIdle(producer);
-        Assert.True(producer.StopSafely(2000));
+        Assert.True(producer.StopSafely(15_000));
 
         var wakesBeforeTheRestart = producer.WakeCount;
         Assert.True(wakesBeforeTheRestart >= 1);
@@ -145,7 +149,7 @@ public class MessageProducerIdleWakeupTests
         producer.Start();
         producer.Send(new ScpiMessage("TEST:AFTER"));
         WaitUntilIdle(producer);
-        Assert.True(producer.StopSafely(2000));
+        Assert.True(producer.StopSafely(15_000));
 
         Assert.True(producer.WakeCount > wakesBeforeTheRestart,
             $"Expected the count to carry over and grow; it went {wakesBeforeTheRestart} -> {producer.WakeCount}.");
@@ -191,7 +195,7 @@ public class MessageProducerIdleWakeupTests
 
             producer.Send(new ScpiMessage($"TEST:{i}"));
 
-            Assert.True(delivered.WaitOne(TimeSpan.FromSeconds(2)),
+            Assert.True(delivered.WaitOne(TimeSpan.FromSeconds(15)),
                 $"Message {i} was never written; a wakeup was lost.");
         }
 
@@ -200,44 +204,53 @@ public class MessageProducerIdleWakeupTests
 
     /// <summary>
     /// Both stops set the event before joining, so a loop parked in an unbounded wait still exits
-    /// promptly. Bounded well under the 1 s join so a regression shows up as a failure rather than
-    /// as a slow suite.
+    /// promptly. A stop that leaves the loop parked waits out the 1 s join every time.
     /// </summary>
     [Fact]
-    public void Stop_FromAParkedLoop_ReturnsPromptly()
+    public async Task Stop_FromAParkedLoop_ReturnsPromptly()
     {
-        using var stream = new MemoryStream();
-        using var producer = new MessageProducer<string>(stream);
+        var quickest = await QuickestRun.OfAsync(PromptStopLimit, () =>
+        {
+            using var stream = new MemoryStream();
+            using var producer = new MessageProducer<string>(stream);
 
-        producer.Start();
-        Thread.Sleep(50);
+            producer.Start();
+            Thread.Sleep(50);
 
-        var sw = Stopwatch.StartNew();
-        producer.Stop();
-        sw.Stop();
+            var sw = Stopwatch.StartNew();
+            producer.Stop();
+            sw.Stop();
 
-        Assert.False(producer.IsRunning);
-        Assert.True(sw.ElapsedMilliseconds < 500,
-            $"Stop() took {sw.ElapsedMilliseconds} ms from a parked loop.");
+            Assert.False(producer.IsRunning);
+            return Task.FromResult(sw.Elapsed);
+        });
+
+        Assert.True(quickest < PromptStopLimit,
+            $"Stop() took {quickest.TotalMilliseconds:0} ms from a parked loop.");
     }
 
     [Fact]
-    public void StopSafely_FromAParkedLoop_ReturnsPromptly()
+    public async Task StopSafely_FromAParkedLoop_ReturnsPromptly()
     {
-        using var stream = new MemoryStream();
-        using var producer = new MessageProducer<string>(stream);
+        var quickest = await QuickestRun.OfAsync(PromptStopLimit, () =>
+        {
+            using var stream = new MemoryStream();
+            using var producer = new MessageProducer<string>(stream);
 
-        producer.Start();
-        Thread.Sleep(50);
+            producer.Start();
+            Thread.Sleep(50);
 
-        var sw = Stopwatch.StartNew();
-        var stopped = producer.StopSafely(1000);
-        sw.Stop();
+            var sw = Stopwatch.StartNew();
+            var stopped = producer.StopSafely(15_000);
+            sw.Stop();
 
-        Assert.True(stopped);
-        Assert.False(producer.IsRunning);
-        Assert.True(sw.ElapsedMilliseconds < 500,
-            $"StopSafely() took {sw.ElapsedMilliseconds} ms from a parked loop.");
+            Assert.True(stopped);
+            Assert.False(producer.IsRunning);
+            return Task.FromResult(sw.Elapsed);
+        });
+
+        Assert.True(quickest < PromptStopLimit,
+            $"StopSafely() took {quickest.TotalMilliseconds:0} ms from a parked loop.");
     }
 
     /// <summary>

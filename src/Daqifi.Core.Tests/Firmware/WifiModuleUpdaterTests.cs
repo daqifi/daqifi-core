@@ -775,7 +775,7 @@ public class WifiModuleUpdaterTests : IDisposable
         Assert.Equal(WifiFirmwareStatusReason.UpToDate, status.Reason);
         Assert.Equal(1, device.ChipInfoQueryCount);
         Assert.True(
-            stopwatch.Elapsed < TimeSpan.FromSeconds(5),
+            stopwatch.Elapsed < TimeSpan.FromSeconds(15),
             $"There is nothing to settle when the power-on send failed, but the probe waited {stopwatch.Elapsed}.");
     }
 

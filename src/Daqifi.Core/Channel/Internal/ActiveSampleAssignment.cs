@@ -10,7 +10,8 @@ namespace Daqifi.Core.Channel.Internal;
 /// Deliberately does not also raise <c>SampleReceived</c>: that has to happen outside the lock (so a
 /// subscriber that reads back from the channel can't self-deadlock), and — just as importantly — the
 /// event field has to be read fresh at that point rather than snapshotted into a delegate parameter
-/// before the lock is even taken, so each channel raises it itself immediately after this returns.
+/// before the lock is even taken, so each channel raises it itself immediately after this returns
+/// (a streamed sample through <see cref="SampleReceivedEvent"/>).
 /// Taking the backing field by <c>ref</c> instead of via a store delegate also keeps this
 /// allocation-free, which matters on the streaming decode hot path that calls
 /// <c>SetActiveSample</c> once per enabled channel per frame.

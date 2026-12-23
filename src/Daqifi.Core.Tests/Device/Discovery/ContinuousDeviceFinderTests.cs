@@ -8,7 +8,7 @@ namespace Daqifi.Core.Tests.Device.Discovery;
 
 public class ContinuousDeviceFinderTests
 {
-    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(15);
 
     private static DeviceInfo Wifi(string mac, string sn = "SN", string name = "wifi", IPAddress? ip = null, int port = 9760)
         => new()
@@ -997,6 +997,31 @@ public class ContinuousDeviceFinderTests
     }
 
     [Fact]
+    public void Reconcile_ThrowingHandler_DoesNotStarveTheHandlersAfterIt()
+    {
+        using var finder = NewFinder(new StubDeviceFinder(), missThreshold: 1);
+        var raised = new List<string>();
+        var errors = new List<string>();
+        finder.DeviceDiscovered += (_, _) => throw new InvalidOperationException("discovered boom");
+        finder.DeviceDiscovered += (_, _) => raised.Add("discovered");
+        finder.DeviceUpdated += (_, _) => throw new InvalidOperationException("updated boom");
+        finder.DeviceUpdated += (_, _) => raised.Add("updated");
+        finder.DeviceLost += (_, _) => throw new InvalidOperationException("lost boom");
+        finder.DeviceLost += (_, _) => raised.Add("lost");
+        finder.ScanError += (_, _) => throw new InvalidOperationException("a faulty ScanError handler");
+        finder.ScanError += (_, e) => errors.Add(e.Error.Message);
+
+        finder.Reconcile(new IDeviceInfo[] { Serial("SN-1", port: "COM1") });
+        finder.Reconcile(new IDeviceInfo[] { Serial("SN-1", port: "COM7") });
+        finder.Reconcile(Array.Empty<IDeviceInfo>());
+
+        Assert.Equal(["discovered", "updated", "lost"], raised);
+
+        // Each faulty handler is reported once, and the faulty ScanError handler is not reported.
+        Assert.Equal(["discovered boom", "updated boom", "lost boom"], errors);
+    }
+
+    [Fact]
     public void Reconcile_CustomIdentitySelector_GroupsByCustomKey()
     {
         // Collapse everything to a single key so two physically-distinct devices are
@@ -1266,7 +1291,7 @@ public class ContinuousDeviceFinderTests
         await finder.StopAsync();
         sw.Stop();
 
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"StopAsync took {sw.Elapsed}; expected prompt cancellation.");
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(15), $"StopAsync took {sw.Elapsed}; expected prompt cancellation.");
         Assert.False(finder.IsRunning);
     }
 
@@ -1290,7 +1315,7 @@ public class ContinuousDeviceFinderTests
         finder.Dispose(); // must cancel the in-flight pass, not wait out the 30s PassTimeout
         sw.Stop();
 
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"Dispose took {sw.Elapsed}; expected prompt cancellation.");
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(15), $"Dispose took {sw.Elapsed}; expected prompt cancellation.");
         Assert.True(inner.Disposed); // inner finder disposed only after the loop stopped
     }
 

@@ -41,7 +41,7 @@ namespace Daqifi.Core.Device;
 /// it restarts it on a fresh thread afterwards.
 /// </para>
 /// </remarks>
-public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ISerialPortNamed, IErrorQueueReader
+public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ICapabilityDocumentHost, ISerialPortNamed, IErrorQueueReader
 {
     /// <summary>
     /// Gets the name of the device.
@@ -424,7 +424,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// This collection is populated when <see cref="PopulateChannelsFromStatus"/> is called
     /// with a valid protobuf status message from the device.
     /// </remarks>
-    public IReadOnlyList<IChannel> Channels => _channels.AsReadOnly();
+    public IReadOnlyList<IChannel> Channels => _channels.Channels;
 
     /// <summary>
     /// Returns a point-in-time snapshot of the channel collection, taken under the
@@ -438,101 +438,19 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// instead to avoid a concurrent-mutation <see cref="InvalidOperationException"/> or a torn read.
     /// </remarks>
     /// <returns>A lock-protected copy of the current channel collection.</returns>
-    public IReadOnlyList<IChannel> GetChannelsSnapshot()
-    {
-        lock (_channelsLock)
-        {
-            return _channels.ToArray();
-        }
-    }
+    public IReadOnlyList<IChannel> GetChannelsSnapshot() => _channels.Snapshot();
 
     /// <inheritdoc cref="GetChannelsSnapshot"/>
     private protected IReadOnlyList<IChannel> SnapshotChannels() => GetChannelsSnapshot();
 
-    /// <summary>
-    /// A counter that changes whenever this device's set of channels, or any of their enabled
-    /// states, changes.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Lets a caller that would otherwise re-derive something from <see cref="Channels"/> on
-    /// every frame cache that derivation instead and rebuild it only when this value moves. The
-    /// streaming decoder does exactly that with the sorted set of active analog channels, which
-    /// it used to snapshot, filter and sort a thousand times a second for a set that changes
-    /// when someone configures the device (issue #490).
-    /// </para>
-    /// <para>
-    /// It is a change token, not a count: only inequality with a previously observed value is
-    /// meaningful. Read it <em>before</em> taking the snapshot you intend to cache — a change
-    /// landing in between then makes the cached value merely stale-by-one-frame rather than
-    /// stale forever.
-    /// </para>
-    /// </remarks>
-    internal long ChannelStateVersion => Interlocked.Read(ref _channelStateVersion);
+    /// <inheritdoc cref="ChannelSet.Version"/>
+    internal long ChannelStateVersion => _channels.Version;
 
-    /// <summary>
-    /// Bumps <see cref="ChannelStateVersion"/>. Subscribed to every channel this device owns,
-    /// so that every change of <see cref="IChannel.IsEnabled"/> invalidates the same caches that
-    /// <see cref="PopulateChannelsFromStatus"/> does.
-    /// </summary>
-    private void OnChannelEnablementChanged() => Interlocked.Increment(ref _channelStateVersion);
+    /// <inheritdoc cref="ChannelSet.WithLock{T}"/>
+    private protected T WithChannelsLock<T>(Func<T> action) => _channels.WithLock(action);
 
-    /// <summary>
-    /// Whether <paramref name="updated"/> holds a different set of channel instances, in a
-    /// different order, from <paramref name="current"/>.
-    /// </summary>
-    /// <remarks>
-    /// Instance identity, not <c>(type, number)</c> identity. Two channels can carry the same
-    /// number and type and still be different objects — the populator builds a new one whenever
-    /// it cannot reuse the old — and anything caching the old instance would keep writing
-    /// samples into a channel the device has replaced.
-    /// </remarks>
-    private static bool MembershipChanged(List<IChannel> current, List<IChannel> updated)
-    {
-        if (current.Count != updated.Count)
-        {
-            return true;
-        }
-
-        for (var i = 0; i < current.Count; i++)
-        {
-            if (!ReferenceEquals(current[i], updated[i]))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Runs <paramref name="action"/> under the same lock that guards structural access to
-    /// <see cref="_channels"/> and the status-driven <c>IsEnabled</c> resync in
-    /// <see cref="PopulateChannelsFromStatus"/>. A subclass's channel-management API (e.g.
-    /// enable/disable) should mutate <see cref="IChannel.IsEnabled"/> and compute any derived
-    /// outbound state (an ADC/DIO enable mask) inside this critical section, so a concurrent
-    /// status frame on the consumer thread cannot interleave between the mutation and the
-    /// read that derives the mask — which would send a mask computed from a value the status
-    /// frame is about to overwrite (#409). Callers must perform blocking I/O (e.g. <c>Send</c>)
-    /// outside this method; the lock is reentrant, so calling <see cref="SnapshotChannels"/>
-    /// from within <paramref name="action"/> is safe.
-    /// </summary>
-    private protected T WithChannelsLock<T>(Func<T> action)
-    {
-        lock (_channelsLock)
-        {
-            return action();
-        }
-    }
-
-    /// <inheritdoc cref="WithChannelsLock{T}"/>
-    private protected void WithChannelsLock(Action action)
-    {
-        lock (_channelsLock)
-        {
-            action();
-        }
-    }
+    /// <inheritdoc cref="ChannelSet.WithLock{T}"/>
+    private protected void WithChannelsLock(Action action) => _channels.WithLock(action);
 
     /// <summary>
     /// Gets the device's timestamp clock frequency in Hz.
@@ -591,9 +509,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     internal ulong? ExpectedSerialNumber { get; init; }
 
     /// <summary>
-    /// Where this device is in its life. Written only by <see cref="TryCommitTransition"/> and
-    /// <see cref="TryBeginInitialization"/>, under <see cref="_lifecycleTransitionLock"/>, each time
-    /// with a place in <see cref="_stateChanges"/>.
+    /// Where this device is in its life. Written only by <see cref="TryCommitTransition"/>,
+    /// <see cref="TryBeginInitialization"/> and <see cref="HandleConnectionLost"/>, under
+    /// <see cref="_lifecycleTransitionLock"/>, each time with a place in <see cref="_stateChanges"/>.
     /// </summary>
     private volatile DeviceState _state = DeviceState.Disconnected;
 
@@ -637,6 +555,33 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private IMessageProducer<string>? _messageProducer;
 
     /// <summary>
+    /// The transport stream the pumps were built over, so a connect can tell that the transport has
+    /// opened another one since. <c>null</c> when this device built no pumps.
+    /// </summary>
+    private Stream? _pumpStream;
+
+    /// <summary>
+    /// Which of the transport's connections the session is on, as
+    /// <see cref="TransportStatusEventArgs.Connection"/> names it, or <c>null</c> when the transport
+    /// does not say. Set before the session goes live.
+    /// </summary>
+    private object? _connection;
+
+    /// <summary>
+    /// The newest session epoch whose call is no longer waiting, which a drop of the live session is
+    /// handled on. Behind the supervisor's own while a caller waits to disconnect or connect. Under
+    /// <see cref="_lifecycleTransitionLock"/>.
+    /// </summary>
+    private int _settledEpoch;
+
+    /// <summary>
+    /// Set once the transport was found closed with its loss not handled yet, which shows that its
+    /// <see cref="IStreamTransport.IsConnected"/> does not wait for the report. Until then a report
+    /// is believed whatever that property says.
+    /// </summary>
+    private volatile bool _transportClosesBeforeReporting;
+
+    /// <summary>
     /// The device's one reader: frames protobuf, and — while a text exchange holds it — reply
     /// lines, through <see cref="_wireParser"/> (issue #900). Built with the parser in
     /// <see cref="CompleteConnect"/> and dropped with it in <see cref="StopMessagePumps"/>.
@@ -668,20 +613,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     // device is in. This one says who runs the disposal, which then still has to walk the device
     // through its ordinary disconnect. DeviceState.Disposed marks that teardown as finished.
     private int _disposeClaimed;
-    private readonly List<IChannel> _channels = new();
 
-    // Guards structural access to _channels: the consumer thread repopulates it
-    // (Clear/Add in PopulateChannelsFromStatus) while caller threads fold over a
-    // snapshot via SnapshotChannels for the device-level channel-management API.
-    private readonly Lock _channelsLock = new();
-
-    // Backing counter for ChannelStateVersion. Interlocked because it is bumped from whichever
-    // thread changed a channel and read from the message-consumer thread.
-    private long _channelStateVersion;
-
-    // Translates a status frame's channel description into channel instances. Stateless, so
-    // it is built once per device and reused for every population.
-    private readonly StatusChannelPopulator _channelPopulator;
+    // The channel list, the one lock on it and the version that moves with it, extracted so this
+    // class delegates rather than hosts them (issue #480).
+    private readonly ChannelSet _channels;
 
     /// <summary>
     /// Default time <see cref="InitializeAsync"/> waits for the device to report its
@@ -691,20 +626,32 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private static readonly TimeSpan DefaultChannelPopulationTimeout = TimeSpan.FromSeconds(8);
 
     /// <summary>
-    /// Set while <see cref="WaitForChannelsPopulatedAsync"/> is in flight, so that wait can see
-    /// each status message itself and not only the channel counts the
-    /// <see cref="ChannelsPopulated"/> event carries.
+    /// Set while <see cref="WaitForChannelsPopulatedAsync"/> is in flight, so that wait sees each
+    /// status message and the channels it populated without subscribing to a public event, where
+    /// its outcome would depend on the application's handlers (issue #1247).
     /// </summary>
     /// <remarks>
-    /// Invoked before the message is applied, on the same consumer thread that applies it, so
-    /// what it records is already in place when that event is raised further down the same call.
     /// Only one such wait runs at a time on a connection -- a second concurrent
     /// <see cref="InitializeAsync"/> on the same instance waits for the first and takes its
     /// result, see <see cref="TryBeginInitialization"/> -- so a single field is enough. A wait
     /// left over from a connection that has since been replaced clears the field only if it
-    /// still holds its own watcher.
+    /// still holds its own callbacks.
     /// </remarks>
-    private Action<DaqifiOutMessage>? _initialStatusWatcher;
+    private ChannelPopulationWait? _channelPopulationWait;
+
+    /// <summary>
+    /// The callbacks of one <see cref="WaitForChannelsPopulatedAsync"/>. One object, so they are
+    /// installed and removed together.
+    /// </summary>
+    /// <param name="OnStatus">
+    /// Receives a status message before it is applied, on the consumer thread that applies it.
+    /// </param>
+    /// <param name="OnPopulated">
+    /// Receives the analog and digital channel counts of that status, later in the same call.
+    /// </param>
+    private sealed record ChannelPopulationWait(
+        Action<DaqifiOutMessage> OnStatus,
+        Action<int, int> OnPopulated);
 
     /// <summary>
     /// Interval at which <see cref="InitializeAsync"/> re-sends <c>GetDeviceInfo</c> while
@@ -733,11 +680,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// rather than through the public <see cref="StatusMessageReceived"/> event.
     /// </summary>
     /// <remarks>
-    /// <see cref="RaiseClassifiedEvent"/> wraps the WHOLE multicast delegate in one try/catch,
-    /// which isolates the device from a throwing subscriber but not subscribers from each
-    /// other: .NET stops invoking an invocation list at the first exception, so a consumer
-    /// that subscribed earlier and throws would prevent the refresh from ever seeing its own
-    /// reply -- and it would time out while the status it asked for had already been applied.
+    /// The status it asked for has been applied by then, so no consumer subscribed to that event
+    /// may delay the refresh or make it time out.
     /// Only one refresh runs at a time (<see cref="_statusRefreshGate"/>), so a single field
     /// is enough.
     /// </remarks>
@@ -1017,6 +961,73 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     }
 
     /// <summary>
+    /// The initialization running on the current flow, or <c>null</c>. Everything it sends is held
+    /// to the connection it began on (issue #1246).
+    /// </summary>
+    /// <remarks>
+    /// On the flow rather than passed along, because much of what an initialization sends goes
+    /// through members a subclass can override, whose signatures have no room for it.
+    /// </remarks>
+    private readonly AsyncLocal<InitializationFlow?> _initializationFlow = new();
+
+    /// <summary>One run of <see cref="InitializeAsync"/>.</summary>
+    /// <param name="ticket">The ticket from <see cref="TryBeginInitialization"/>.</param>
+    /// <param name="producer">
+    /// The producer of the connection the ticket is for. A command queued on it reaches that
+    /// connection or none, however long after a check it is queued: a teardown disposes it, and the
+    /// next connect builds another.
+    /// </param>
+    private sealed class InitializationFlow(long ticket, IMessageProducer<string>? producer)
+    {
+        internal long Ticket { get; } = ticket;
+
+        internal IMessageProducer<string>? Producer { get; } = producer;
+
+        /// <summary>
+        /// Set just before the initialization reports its result, so that neither a handler of that
+        /// change nor work a subclass started from an initialization hook is held to it afterwards.
+        /// </summary>
+        internal volatile bool Ended;
+    }
+
+    /// <summary>The initialization the current flow is still held to, if any.</summary>
+    private InitializationFlow? RunningInitialization =>
+        _initializationFlow.Value is { Ended: false } flow ? flow : null;
+
+    /// <summary>
+    /// Throws when the current flow is an initialization whose connection has ended. Does nothing on
+    /// any other flow.
+    /// </summary>
+    private void ThrowIfInitializationOvertaken()
+    {
+        if (RunningInitialization is { } flow && !OwnsInitialization(flow.Ticket))
+        {
+            throw InitializationOvertaken();
+        }
+    }
+
+    private DeviceNotConnectedException InitializationOvertaken() => new(
+        ConnectionChangedDuringInitialization,
+        isShuttingDown: _state is DeviceState.Disposed or DeviceState.Disconnecting);
+
+    /// <summary>
+    /// Runs <paramref name="write"/> as one step with the check that the initialization on the
+    /// current flow still owns the device, so that it never replaces what a later one has set.
+    /// </summary>
+    private void WriteWhileInitializing(Action write)
+    {
+        lock (_lifecycleTransitionLock)
+        {
+            if (RunningInitialization is { } flow && flow.Ticket != _lifecycleVersion)
+            {
+                throw InitializationOvertaken();
+            }
+
+            write();
+        }
+    }
+
+    /// <summary>
     /// The second half of <see cref="TryTransition"/>: lets the library react to a change, then
     /// raises <see cref="StateChanged"/> for it in its turn. Nothing in the caller may come after
     /// this that a handler's own connect or disconnect could invalidate.
@@ -1155,6 +1166,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <summary>
     /// Occurs when a message is received from the device.
     /// </summary>
+    /// <remarks>
+    /// A handler that throws costs neither the other handlers nor the decoding of the frame; the
+    /// exception is reported on <see cref="ErrorOccurred"/> as
+    /// <see cref="DeviceErrorSource.MessageConsumer"/>.
+    /// </remarks>
     public event EventHandler<MessageReceivedEventArgs>? MessageReceived;
 
     /// <summary>
@@ -1178,6 +1194,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <summary>
     /// Occurs when channels have been populated from a device status message.
     /// </summary>
+    /// <remarks>
+    /// A handler that throws costs neither the other handlers nor a connect in progress; the
+    /// exception is reported on <see cref="ErrorOccurred"/> as
+    /// <see cref="DeviceErrorSource.MessageConsumer"/>.
+    /// </remarks>
     public event EventHandler<ChannelsPopulatedEventArgs>? ChannelsPopulated;
 
     /// <summary>
@@ -1329,7 +1350,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     {
         Name = name;
         _logger = logger ?? NullLogger.Instance;
-        _channelPopulator = new StatusChannelPopulator(_logger, () => Name);
+        _channels = new ChannelSet(_logger, () => Name, () => Metadata);
         _lifecycleGate = new LifecycleGate(
             _logger,
             () => Name,
@@ -1338,6 +1359,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         _textExchange = new TextExchangeEngine(this);
         _operations = new OperationSerializer(this);
         _reconnect = new ReconnectSupervisor(this);
+        _capabilityReader = new CapabilityDocumentReader(this);
         _stateChanges = new StateChangeQueue(this, () => StateChanged, ReportStateSubscriberError);
     }
 
@@ -1596,27 +1618,49 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     public void Connect()
     {
         _callerWantsDisconnected = false;
-        _reconnect.Supersede();
-        ConnectCore();
+        ConnectCore(_reconnect.Supersede());
     }
 
     /// <summary>
     /// The body of <see cref="Connect"/>, without the reconnect-supersede step — the reconnect
     /// loop calls this so it does not cancel itself.
     /// </summary>
-    private void ConnectCore()
+    /// <param name="sessionEpoch">
+    /// The epoch the session is built for. A drop found during the connect belongs to it, and not to
+    /// a caller who has superseded this connect and is waiting for it to finish.
+    /// </param>
+    private void ConnectCore(int sessionEpoch)
     {
-        _lifecycleGate.Run(ConnectCoreUnsynchronized, LifecycleContention.Fail);
+        try
+        {
+            _lifecycleGate.Run(() => ConnectCoreUnsynchronized(sessionEpoch), LifecycleContention.Fail);
+        }
+        catch
+        {
+            // It may never have had its turn, and a session it left alone is still to be recovered.
+            SettleEpoch(sessionEpoch);
+            throw;
+        }
+
         HonourTeardownRaisedDuringConnect();
     }
 
     /// <inheritdoc cref="ConnectCore"/>
-    private async Task ConnectCoreAsync(CancellationToken cancellationToken)
+    private async Task ConnectCoreAsync(int sessionEpoch, CancellationToken cancellationToken)
     {
-        await _lifecycleGate.RunAsync(
-            () => ConnectCoreUnsynchronizedAsync(cancellationToken),
-            LifecycleContention.Fail,
-            cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _lifecycleGate.RunAsync(
+                () => ConnectCoreUnsynchronizedAsync(sessionEpoch, cancellationToken),
+                LifecycleContention.Fail,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // See ConnectCore.
+            SettleEpoch(sessionEpoch);
+            throw;
+        }
 
         HonourTeardownRaisedDuringConnect();
     }
@@ -1659,7 +1703,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         DisconnectCore(DeviceState.Disconnected);
     }
 
-    private void ConnectCoreUnsynchronized()
+    private void ConnectCoreUnsynchronized(int sessionEpoch)
     {
         // A lost connection leaves the pumps bound to the dead stream (see DeviceState.Lost).
         // Tear that session down the way the reconnect loop does, so this connect builds new pumps
@@ -1671,16 +1715,29 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
         BeginConnect();
 
+        var transportConnected = false;
         try
         {
             // Connect transport if available
             BlockOnTransport(static transport => transport.ConnectAsync());
+            transportConnected = true;
 
-            CompleteConnect();
+            CompleteConnect(sessionEpoch);
         }
         catch
         {
             FailConnect();
+
+            // See ConnectCoreUnsynchronizedAsync.
+            if (_transport != null)
+            {
+                StopMessagePumps();
+                if (transportConnected)
+                {
+                    BlockOnTransport(_ => SafeDisconnectTransportAsync());
+                }
+            }
+
             throw;
         }
     }
@@ -1739,11 +1796,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     public async Task ConnectAsync(CancellationToken cancellationToken = default)
     {
         _callerWantsDisconnected = false;
-        _reconnect.Supersede();
-        await ConnectCoreAsync(cancellationToken).ConfigureAwait(false);
+        await ConnectCoreAsync(_reconnect.Supersede(), cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task ConnectCoreUnsynchronizedAsync(CancellationToken cancellationToken)
+    private async Task ConnectCoreUnsynchronizedAsync(int sessionEpoch, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -1766,26 +1822,31 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            CompleteConnect();
-        }
-        catch (OperationCanceledException)
-        {
-            FailConnect();
-
-            // The transport opened and then the caller gave up — close it rather than leave a
-            // live connection owned by a device that reports itself disconnected. Matters most
-            // for a reconnect loop (issue #379), where the leaked handle would still be holding
-            // the serial port when the next attempt tries to open it.
-            if (transportConnected)
-            {
-                await SafeDisconnectTransportAsync().ConfigureAwait(false);
-            }
-
-            throw;
+            CompleteConnect(sessionEpoch);
         }
         catch
         {
             FailConnect();
+
+            // The next connect keeps any pump it finds, so one left here would go on writing to a
+            // dead stream while the device reads Connected (issue #1248). Not without a transport:
+            // those pumps are over the caller's stream and nothing could build them again.
+            if (_transport != null)
+            {
+                // Off the caller's thread for the same reason as in DisconnectCoreUnsynchronizedAsync.
+                await Task.Run(StopMessagePumps, CancellationToken.None).ConfigureAwait(false);
+
+                // The transport opened and then the connect failed or the caller gave up — close it
+                // rather than leave a live connection owned by a device that reports itself
+                // disconnected. Matters most for a reconnect loop (issue #379), where the leaked
+                // handle would still be holding the serial port when the next attempt tries to
+                // open it.
+                if (transportConnected)
+                {
+                    await SafeDisconnectTransportAsync().ConfigureAwait(false);
+                }
+            }
+
             throw;
         }
     }
@@ -1820,18 +1881,33 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// marks the device connected. Shared by <see cref="Connect"/> and
     /// <see cref="ConnectAsync"/> so the sync and async paths cannot drift apart.
     /// </summary>
-    private void CompleteConnect()
+    /// <param name="sessionEpoch">See <see cref="ConnectCore"/>.</param>
+    private void CompleteConnect(int sessionEpoch)
     {
         // Create message producer and consumer from transport if needed
         if (_transport != null)
         {
+            // Read once, so both pumps are over the same connection.
+            var stream = _transport.Stream;
+
+            // A connect on a live device keeps its pumps, unless the link dropped during it and the
+            // transport dialled again: then they are over the connection that is gone.
+            if (_pumpStream != null && !ReferenceEquals(_pumpStream, stream))
+            {
+                StopMessagePumps();
+            }
+
+            _connection = (_transport as IStreamSessionSource)?.GetReaderSession(stream)?.Handle;
+
             // The reader/writer loops are the first thing to notice a device that has
             // gone away; a transport that can act on that gets told (issue #382).
             var healthSink = _transport as ITransportHealthSink;
 
             if (_messageProducer == null)
             {
-                _messageProducer = new MessageProducer<string>(_transport.Stream, healthSink: healthSink);
+                _replyLedger = new ReplyLedger();
+                _messageProducer = new MessageProducer<string>(stream, healthSink: healthSink);
+                _pumpStream = stream;
                 _messageProducer.SendFailed += OnMessageSendFailed;
             }
 
@@ -1842,9 +1918,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 // putting a second reader on the stream (issue #900).
                 _wireParser = new DeviceWireParser();
                 _messageConsumer = new StreamMessageConsumer<WireMessage>(
-                    _transport.Stream,
+                    stream,
                     _wireParser,
                     healthSink: healthSink);
+                _pumpStream = stream;
             }
 
             // Read/parse/dispatch failures used to be raised into an event with no
@@ -1867,9 +1944,23 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         _messageProducer?.Start();
         _messageConsumer?.Start();
 
+        SettleEpoch(sessionEpoch);
+
         if (!TryTransition(DeviceState.Connected))
         {
             CloseDisownedConnect();
+            return;
+        }
+
+        // The transport reports a loss once, and one that landed before the line above was ignored
+        // because the device was not live yet. The transport reads closed before it reports, so
+        // either its event finds the device live or this finds the transport closed. No subscriber
+        // has run since: their events wait until this connect lets go of the lifecycle gate, so the
+        // session looked at here is still the one just built.
+        if (_transport is { IsConnected: false })
+        {
+            _transportClosesBeforeReporting = true;
+            HandleConnectionLost(_connection);
         }
     }
 
@@ -1908,8 +1999,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     }
 
     /// <summary>
-    /// Best-effort transport close used on the cancellation path, where an exception must not
-    /// replace the <see cref="OperationCanceledException"/> the caller is waiting for.
+    /// Best-effort transport close after a failed or cancelled connect, where an exception must not
+    /// replace the one that says why the connect failed.
     /// </summary>
     private async Task SafeDisconnectTransportAsync()
     {
@@ -1926,7 +2017,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         {
             SafeLog(() => _logger.LogDebug(
                 ex,
-                "Failed to close the transport after a cancelled connect attempt."));
+                "Failed to close the transport after a failed connect attempt."));
         }
     }
 
@@ -2232,6 +2323,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         DisposeMessagePump(ref _messageConsumer);
         _wireParser = null;
         DisposeMessagePump(ref _messageProducer);
+        _pumpStream = null;
+        _connection = null;
 
         // The next connect subscribes its reader at once (CompleteConnect), because text replies
         // ride that subscription. Without this, frames arriving between that connect and its
@@ -2355,33 +2448,28 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private protected bool SendOrHoldBack<T>(IOutboundMessage<T> message, ITrackedSend? tracked)
     {
         EnsureConnected();
+        ThrowIfInitializationOvertaken();
 
         // Checked before the message can be parked. A null used to fail loudly at the producer;
         // deferred, it would instead fail on a background flush where the exception is logged
         // and dropped, turning a caller's bug into a silently missing command.
         ArgumentNullException.ThrowIfNull(message);
 
-        // Remember what a running exchange sent last, so the engine can recognise the reply that
-        // ends it (issue #667 item 4). Guarded by the in-exchange flag, which is AsyncLocal: a
-        // send from any other flow — including one being parked by TryDeferSend just below —
-        // reads false there and so cannot overwrite the running exchange's last command.
-        if (_isInsideTextExchange.Value && message is IOutboundMessage<string> textCommand)
-        {
-            _lastExchangeTextCommand = textCommand.Data;
-        }
-
-        if (_operations.TryDeferSend(message, tracked))
+        // An initialization's command goes to its own connection's producer whatever happens from
+        // here on, and also when it is held back and replayed later (issue #1246).
+        var producer = RunningInitialization?.Producer;
+        if (_operations.TryDeferSend(message, tracked, producer == null ? null : () => SendNow(message, producer)))
         {
             return true;
         }
 
         if (tracked == null)
         {
-            SendNow(message);
+            SendNow(message, producer);
         }
         else
         {
-            tracked.GoOut(() => SendNow(message));
+            tracked.GoOut(() => SendNow(message, producer));
         }
 
         return false;
@@ -2399,17 +2487,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     internal bool SendsAreHeldBack => _operations.WouldDeferSend;
 
     /// <summary>
-    /// The last text command a running text exchange enqueued, or <c>null</c> outside one and
-    /// before the first send of each.
+    /// What the current connection has been asked and has not answered. Replaced with the producer: an
+    /// initialization finds the line quiet before its first question (see
+    /// <see cref="WaitForStreamToStopAsync"/>), so nothing the previous connection owed is still coming.
     /// </summary>
-    /// <remarks>
-    /// Written only by the exchange's own flow (see <see cref="Send{T}"/>) and read only by
-    /// <see cref="ITextExchangeHost.IsExchangeTerminatorReply"/> on that same flow, but the two
-    /// sit either side of the awaits the setup action may contain, so the read can land on a
-    /// different thread-pool thread than the write. <c>volatile</c> for that hop; no lock,
-    /// because the seam that reads it is documented as taking none.
-    /// </remarks>
-    private volatile string? _lastExchangeTextCommand;
+    private volatile ReplyLedger _replyLedger = new();
 
     /// <summary>
     /// Serializes writes on the producer-less path, where <see cref="Send{T}"/> writes to the
@@ -2436,7 +2518,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// once it knows nothing else owns the device, and the body a deferred send is replayed
     /// through afterwards.
     /// </summary>
-    private void SendNow<T>(IOutboundMessage<T> message)
+    /// <param name="message">The message to send.</param>
+    /// <param name="boundProducer">
+    /// The producer a text command has to go out on; <c>null</c> for the current connection's.
+    /// </param>
+    private void SendNow<T>(IOutboundMessage<T> message, IMessageProducer<string>? boundProducer = null)
     {
         // The console keep-alive measures the link's quiet from here (issue #1105). Stamped before
         // the write, so a write that throws still counts: something was attempted on the link.
@@ -2449,7 +2535,24 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // the two reads throws NullReferenceException out of a public API. The window is not
         // limited to a user-initiated Disconnect() — every auto-reconnect attempt goes through
         // DisconnectCore(Retrying) and nulls the field the same way (issue #497).
-        var producer = _messageProducer;
+        var producer = boundProducer ?? _messageProducer;
+
+        // Here rather than in Send, so a command that was held back counts when it goes out. After
+        // the producer is read, so that a question written to a new connection is never recorded
+        // against the one before it.
+        switch (message)
+        {
+            case ScpiMessage command:
+                _replyLedger.RecordSent(command.Data);
+                break;
+            case TrackedMessage:
+                // Sets something, and works out what when it is written. Never a question.
+                break;
+            default:
+                // An application's own message type: only its bytes say what it asks.
+                _replyLedger.RecordUnknown();
+                break;
+        }
 
         // Use the queued message producer when available and the message is string-based;
         // this is the common path (SCPI text commands).
@@ -2568,7 +2671,14 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         Func<Stream, CancellationToken, Task> rawAction,
         CancellationToken cancellationToken = default)
     {
-        return _textExchange.ExecuteRawCaptureAsync(rawAction, cancellationToken);
+        return _textExchange.ExecuteRawCaptureAsync(
+            (stream, token) =>
+            {
+                // It can write anything to the stream, and leave anything unread.
+                _replyLedger.RecordUnknown();
+                return rawAction(stream, token);
+            },
+            cancellationToken);
     }
 
     /// <summary>
@@ -2721,6 +2831,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         bool keepBlankLines,
         CancellationToken cancellationToken)
     {
+        // Before the engine waits for the operation lock, which by now may be the next session's.
+        ThrowIfInitializationOvertaken();
+
         return _textExchange.ExecuteAsync(
             prepareAsync,
             finalizeAsync,
@@ -2802,6 +2915,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     {
         var consumer = _messageConsumer as StreamMessageConsumer<WireMessage>;
         var parser = _wireParser;
+
+        // After the reads, so that what was read is this initialization's own reader and the next
+        // session's is never switched to text for it (issue #1246).
+        ThrowIfInitializationOvertaken();
+
         if (consumer == null || parser == null)
         {
             // A teardown that gave up waiting for the exchange's lock nulls both. Report that as
@@ -2927,105 +3045,81 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     bool ITextExchangeHost.IsInsideTextExchange
     {
         get => _isInsideTextExchange.Value;
-        set
-        {
-            // The engine raises this flag exactly once at the start of each exchange and each
-            // raw capture, which is also the moment command tracking has to start over: without
-            // the reset, an exchange whose setup action sends nothing at all would inherit the
-            // previous exchange's last command and could be ended by a reply to a query it
-            // never sent.
-            if (value)
-            {
-                _lastExchangeTextCommand = null;
-            }
-
-            _isInsideTextExchange.Value = value;
-        }
+        set => _isInsideTextExchange.Value = value;
     }
 
     /// <inheritdoc />
     /// <remarks>
     /// <para>
-    /// One query terminates an exchange: <c>SYSTem:ERRor?</c>. Three call sites send it last for
-    /// exactly this purpose — the connect-time init (#667 item 2), the SD directory listing
-    /// (#396) and the confirming administration commands — but only the init exchange opts into
-    /// finishing early on it, via <see cref="EnableTerminatorShortCircuit"/>. The other two are
-    /// deliberately left on their completion windows; see that method for why.
+    /// Replies are recorded for every exchange, also one that waits out its window: a later exchange
+    /// can only trust its own reply if the earlier ones are accounted for.
     /// </para>
     /// <para>
-    /// The other two halves are load-bearing too. The command check keeps an exchange that never
-    /// asked from being ended by an error reply the device volunteered on its own, and the shape
-    /// check is the bare <c>-200,"Execution error"</c> form the query answers with — deliberately
-    /// not <see cref="ScpiResponseClassifier.IsScpiErrorLine"/>, which matches the
-    /// <c>**ERROR:</c> form a device volunteers alongside a command's output and would fire on a
-    /// complaint that is not this exchange's terminator at all.
+    /// The error-queue shape is the bare <c>-200,"Execution error"</c> the query answers with,
+    /// deliberately not <see cref="ScpiResponseClassifier.IsScpiErrorLine"/>, which matches the
+    /// <c>**ERROR:</c> form a device volunteers alongside a command's output.
     /// </para>
     /// </remarks>
     bool ITextExchangeHost.IsExchangeTerminatorReply(string line)
     {
-        return _terminatorShortCircuitEnabled.Value
-               && string.Equals(
-                   _lastExchangeTextCommand,
-                   ScpiMessageProducer.GetSystemError.Data,
-                   StringComparison.Ordinal)
-               && ScpiResponseClassifier.IsSystemErrorReplyLine(line);
+        var finalReply = _finalReply.Value;
+        if (ScpiResponseClassifier.IsSystemErrorReplyLine(line))
+        {
+            return _replyLedger.SettleErrorQueueReply() && finalReply == FinalReply.ErrorQueueEntry;
+        }
+
+        if (line.Trim() is "0" or "1")
+        {
+            return _replyLedger.SettleSdStateReply() && finalReply == FinalReply.SdState;
+        }
+
+        // A late reply to an earlier *IDN? says the same thing, so this one is not counted.
+        return finalReply == FinalReply.Identification && IdentificationReply.TryRead(line) != null;
     }
 
     /// <summary>
-    /// Whether the exchange running on this flow may finish as soon as its terminator reply
-    /// arrives, rather than waiting out its completion window.
+    /// The reply that ends the exchanges running on this flow, or <see cref="FinalReply.None"/> when
+    /// they wait out their completion windows.
     /// </summary>
     /// <remarks>
-    /// <see cref="AsyncLocal{T}"/> so the opt-in reaches the engine and its wait loop — which run
-    /// as callees of the flow that sets it — without leaking to an exchange another thread is
-    /// running at the same time. The direction matters: an AsyncLocal write flows forward to
-    /// callees but never back to the caller, and callees are exactly who has to see this. That is
-    /// the opposite of <see cref="_lastExchangeTextCommand"/>, which is written by a callee (a
-    /// <see cref="Send{T}"/> inside the setup action) and so cannot be one.
+    /// <see cref="AsyncLocal{T}"/> so that it reaches the engine through
+    /// <see cref="DrainErrorQueueAsync"/>, which a subclass can override and so cannot take it as a
+    /// parameter, without leaking to an exchange another flow is running at the same time.
     /// </remarks>
-    private readonly AsyncLocal<bool> _terminatorShortCircuitEnabled = new();
+    private readonly AsyncLocal<FinalReply> _finalReply = new();
 
     /// <summary>
-    /// Lets the exchange started on this flow end as soon as its <c>SYSTem:ERRor?</c> reply
-    /// arrives. Dispose the returned scope to put it back.
+    /// Lets the exchanges started on this flow end as soon as <paramref name="finalReply"/> arrives.
+    /// Dispose the returned scope to put it back.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Opt-in rather than always-on because the terminator cannot be proven to be <i>ours</i>. A
-    /// reply to an earlier, timed-out exchange that the device only emits once this exchange has
-    /// begun sending passes every boundary the engine has, and finishing on it truncates the
-    /// response. Where the response is a directory listing, the caller then caches a partial or
-    /// empty one and answers "is my file on the card?" from it — silently, because a listing cut
-    /// short before its end-of-listing marker reads as <c>Unterminated</c>, which is explicitly
-    /// not an error. That is the failure #396 exists to prevent, and it is not worth a second
-    /// off a listing.
+    /// For an exchange whose last question has exactly one reply, and whose caller reads nothing after
+    /// it. The connect uses it to switch SD logging off, to empty the error queue and for the setup
+    /// commands; the identity check uses it for <c>*IDN?</c>.
     /// </para>
     /// <para>
-    /// The connect-time init exchange is the one place that hazard does not apply. It is the
-    /// first exchange on a freshly opened transport, so there is no earlier exchange of this
-    /// session to have left a reply in flight; a previous session's leftovers are what the
-    /// consumer settle and the stale-line boundary already cover; and its retry only runs once a
-    /// reply has been read, so the retry cannot inherit one either.
+    /// These are not the first exchanges on their connection, so an earlier one may have timed out with
+    /// its reply still to come. <see cref="ReplyLedger"/> keeps such a reply from ending a later
+    /// exchange: while one may be on its way, exchanges wait out their windows.
     /// </para>
     /// <para>
-    /// Widening this to the SD listing or the confirming commands needs the terminator tied to
-    /// the query that asked for it — a correlation SCPI does not offer — or a caller that can
-    /// detect a truncated response and re-run it on the full window. Neither is in scope here.
+    /// The SD directory listing and the confirming administration commands also finish with
+    /// <c>SYSTem:ERRor?</c>, and deliberately do not use this. A listing cut short is not reported as an
+    /// error: the caller would cache a partial or empty one and answer "is my file on the card?" from it
+    /// (issue #396).
     /// </para>
     /// </remarks>
-    internal IDisposable EnableTerminatorShortCircuit()
+    internal IDisposable EndExchangesOn(FinalReply finalReply)
     {
-        _terminatorShortCircuitEnabled.Value = true;
-        return new TerminatorShortCircuitScope(this);
+        var scope = new FinalReplyScope(this, _finalReply.Value);
+        _finalReply.Value = finalReply;
+        return scope;
     }
 
-    private sealed class TerminatorShortCircuitScope : IDisposable
+    private sealed class FinalReplyScope(DaqifiDevice device, FinalReply previous) : IDisposable
     {
-        private readonly DaqifiDevice _device;
-
-        internal TerminatorShortCircuitScope(DaqifiDevice device) => _device = device;
-
-        public void Dispose() => _device._terminatorShortCircuitEnabled.Value = false;
+        public void Dispose() => device._finalReply.Value = previous;
     }
 
     /// <inheritdoc />
@@ -3274,33 +3368,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     public const int MaximumCapabilityDocumentApiVersion = 2;
 
     /// <summary>
-    /// Gap between the queries sent in one capability exchange, so the firmware's SCPI parser
-    /// sees separate commands rather than one write it has to split.
-    /// </summary>
-    private const int CapabilityQuerySpacingMs = 50;
-
-    /// <summary>Time allowed for the first line of the capability response.</summary>
-    private static readonly TimeSpan CapabilityDocumentResponseTimeout = TimeSpan.FromSeconds(3);
-
-    /// <summary>
-    /// Inactivity window that ends capability-document collection. The document is a single
-    /// line of several kilobytes, so the window has to outlast the gaps <i>within</i> the
-    /// transfer — otherwise, on a device that echoes commands, the echo would start the
-    /// completion clock and cut the response off before its only useful line. Measured on the
-    /// bench NQ1 over USB CDC: 8 KB delivered in ~25 ms end to end, longest inter-chunk gap
-    /// 8 ms. 250 ms is an order of magnitude of headroom over that while keeping the cost to
-    /// the connect sequence small.
-    /// </summary>
-    /// <remarks>
-    /// The window measures gaps between <i>bytes</i>, as the paragraph above assumes, only since
-    /// issue #977. Before it, only a complete line restarted the window, so after the
-    /// <c>APIVersion?</c> reply it measured the document's whole transfer time instead. Over
-    /// WiFi that was more than 250 ms in 5 of 27 bench reads (327 to 664 ms), and the read
-    /// returned no document and released the device while the rest of it was still arriving.
-    /// </remarks>
-    private static readonly TimeSpan CapabilityDocumentCompletionTimeout = TimeSpan.FromMilliseconds(250);
-
-    /// <summary>
     /// Reads the device's capability document (<c>CONFigure:CAPabilities:JSON?</c>) and
     /// overlays it onto <see cref="DeviceMetadata.Capabilities"/>.
     /// </summary>
@@ -3343,75 +3410,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
-    public virtual async Task<CapabilityDocument?> ReadCapabilityDocumentAsync(
-        CancellationToken cancellationToken = default)
-    {
-        EnsureConnected();
-
-        if (!Supports(DeviceFeature.CapabilityDocument))
-        {
-            SafeLog(() => _logger.LogDebug(
-                "[ReadCapabilityDocumentAsync] Skipped: the device does not report support for the capability document."));
-            return null;
-        }
-
-        var readStoredStreamingRate = Supports(DeviceFeature.StoredSampleRateQuery);
-
-        // Both queries go out in one text exchange. Each exchange costs far more than either
-        // reply does — its settle window and completion window alone are hundreds of
-        // milliseconds — so a second exchange would roughly double what this adds to the
-        // connect sequence, to fetch a document that measures 8 KB in ~25 ms. The version
-        // is still checked before the document is *trusted*, which is what the gate is for;
-        // asking for both up front only means a device on an unreadable schema transferred a
-        // document that is then discarded. The stored-rate query joins them for the same
-        // reason, and goes last: StoredStreamingRateReply finds its answer by its position
-        // after the document.
-        var lines = await ExecuteTextCommandAsync(
-            async token =>
-            {
-                Send(ScpiMessageProducer.GetCapabilitiesApiVersion);
-                await Task.Delay(TimeSpan.FromMilliseconds(CapabilityQuerySpacingMs), _timeProvider, token).ConfigureAwait(false);
-                Send(ScpiMessageProducer.GetCapabilitiesJson);
-
-                if (readStoredStreamingRate)
-                {
-                    await Task.Delay(TimeSpan.FromMilliseconds(CapabilityQuerySpacingMs), _timeProvider, token).ConfigureAwait(false);
-                    Send(ScpiMessageProducer.GetStoredSampleRate);
-                }
-            },
-            responseTimeout: CapabilityDocumentResponseTimeout,
-            completionTimeout: CapabilityDocumentCompletionTimeout,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        // One parse anchors everything else: the version is looked for before this line and the
-        // stored rate is the line after it.
-        var documentIndex = StoredStreamingRateReply.FindCapabilityDocument(lines, out var parsedDocument);
-        var document = TryApplyCapabilityDocument(lines, documentIndex, parsedDocument);
-
-        // After the document, so the rate is checked against the sampling ceiling the document
-        // may just have set. Whether a rate has been configured at all is only taken from a
-        // document that was trusted; an untrusted one leaves it unknown. The firmware reports
-        // actual_rate_millihz as 0 until a start configures a rate (Streaming_IsRateConfigured,
-        // v3.9.0), which is what tells the 1 Hz boot placeholder apart from a 1 Hz somebody
-        // started at: START? answers 1 for both.
-        if (readStoredStreamingRate)
-        {
-            if (StoredStreamingRateReply.TryParse(lines, documentIndex, out var storedRateHz))
-            {
-                var rateConfigured = document?.Streaming?.Timing?.ActualRateMillihertz is { } actualRateMillihertz
-                    ? actualRateMillihertz != 0
-                    : (bool?)null;
-                OnStoredStreamingRateRead(storedRateHz, rateConfigured);
-            }
-            else
-            {
-                SafeLog(() => _logger.LogDebug(
-                    "[ReadCapabilityDocumentAsync] The device did not report a usable stored streaming rate; keeping the current rate."));
-            }
-        }
-
-        return document;
-    }
+    public virtual Task<CapabilityDocument?> ReadCapabilityDocumentAsync(
+        CancellationToken cancellationToken = default) =>
+        _capabilityReader.ReadCapabilityDocumentAsync(cancellationToken);
 
     /// <summary>
     /// Receives the streaming rate the device reported it has stored
@@ -3426,112 +3427,58 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     {
     }
 
-    /// <summary>
-    /// Asks the device for the most it can stream as it is configured right now — interface,
-    /// format and enabled channels — without applying anything else the capability document says.
-    /// </summary>
-    /// <remarks>
-    /// The firmware computes <c>current_max_rate_hz</c> for the interface a stream has been routed
-    /// to, so after routing it to the SD card this is the ceiling an SD log start is checked
-    /// against. The document is deliberately not applied: the routing is temporary, and a cap
-    /// that described the SD card would go on governing live starts after the log ends.
-    /// </remarks>
-    /// <param name="cancellationToken">A cancellation token to observe.</param>
-    /// <returns>The device's current maximum rate in Hz, or <c>null</c> when the reply held no usable document.</returns>
-    internal async Task<int?> ReadCurrentMaximumStreamingRateAsync(CancellationToken cancellationToken)
-    {
-        var lines = await ExecuteTextCommandAsync(
-            _ =>
-            {
-                Send(ScpiMessageProducer.GetCapabilitiesJson);
-                return Task.CompletedTask;
-            },
-            responseTimeout: CapabilityDocumentResponseTimeout,
-            completionTimeout: CapabilityDocumentCompletionTimeout,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        return CapabilityDocumentParser.TryParseLines(lines, out var document)
-            ? document.Streaming?.CurrentMaximumSampleRateHz
-            : null;
-    }
+    /// <inheritdoc cref="CapabilityDocumentReader.ReadCurrentMaximumStreamingRateAsync"/>
+    internal Task<int?> ReadCurrentMaximumStreamingRateAsync(CancellationToken cancellationToken) =>
+        _capabilityReader.ReadCurrentMaximumStreamingRateAsync(cancellationToken);
 
     /// <summary>
-    /// Vets the capability exchange's lines and, when they hold a document this parser can
-    /// trust, applies it.
+    /// The capability-document exchange and the decision to trust its answer, extracted so this
+    /// class delegates rather than hosts them (issue #480).
     /// </summary>
-    /// <param name="lines">The lines of the capability exchange.</param>
-    /// <param name="documentIndex">The index of the document's line in <paramref name="lines"/>, or <c>-1</c>.</param>
-    /// <param name="document">The document parsed from that line, or <c>null</c> when no line parsed.</param>
-    /// <returns>The applied document, or <c>null</c> when nothing was applied.</returns>
-    private CapabilityDocument? TryApplyCapabilityDocument(
-        IReadOnlyList<string> lines,
-        int documentIndex,
-        CapabilityDocument? document)
-    {
-        // The version is only looked for before the document, which is where its query puts it.
-        // On firmware 3.9.0+ the stored-rate reply follows the document and is a bare integer
-        // too, so a version reply that never arrived would otherwise be stood in for by the rate
-        // — and a device storing 2 Hz would vouch for a schema-2 document nothing checked.
-        var versionLines = documentIndex >= 0 ? lines.Take(documentIndex) : lines;
+    private readonly CapabilityDocumentReader _capabilityReader;
 
-        if (!CapabilityDocumentParser.TryParseApiVersion(versionLines, out var apiVersion))
-        {
-            SafeLog(() => _logger.LogDebug(
-                "[ReadCapabilityDocumentAsync] The device did not report a capability schema version; keeping board-derived capabilities."));
-            return null;
-        }
+    #region ICapabilityDocumentHost — the reader's view of this device
 
-        if (apiVersion < MinimumCapabilityDocumentApiVersion || apiVersion > MaximumCapabilityDocumentApiVersion)
-        {
-            SafeLog(() => _logger.LogDebug(
-                "[ReadCapabilityDocumentAsync] Capability schema version {ApiVersion} is outside the supported range {MinVersion}..{MaxVersion}; keeping board-derived capabilities.",
-                apiVersion,
-                MinimumCapabilityDocumentApiVersion,
-                MaximumCapabilityDocumentApiVersion));
-            return null;
-        }
+    /// <inheritdoc />
+    ILogger ICapabilityDocumentHost.Logger => _logger;
 
-        if (document == null)
-        {
-            SafeLog(() => _logger.LogDebug(
-                "[ReadCapabilityDocumentAsync] The capability document did not parse; keeping board-derived capabilities."));
-            return null;
-        }
+    /// <inheritdoc />
+    TimeProvider ICapabilityDocumentHost.TimeProvider => _timeProvider;
 
-        // The document body carries the same schema version the query reports — the firmware
-        // emits both from one macro. If they disagree, the two halves of this exchange did not
-        // come from one coherent response (a stale or interleaved line), so the version that
-        // was vetted above is not the version of the document in hand. Fail closed rather than
-        // apply a document nothing actually vouched for.
-        if (document.SchemaVersion != apiVersion)
-        {
-            SafeLog(() => _logger.LogDebug(
-                "[ReadCapabilityDocumentAsync] The document reports schema version {DocumentVersion} but the device reported {ApiVersion}; keeping board-derived capabilities.",
-                document.SchemaVersion,
-                apiVersion));
-            return null;
-        }
+    /// <inheritdoc />
+    void ICapabilityDocumentHost.EnsureConnected() => EnsureConnected();
 
-        UpdateMetadata(metadata => metadata.WithCapabilityDocument(document));
+    /// <inheritdoc />
+    bool ICapabilityDocumentHost.Supports(DeviceFeature feature) => Supports(feature);
 
-        // The document is also the only description of the device's DAC channels, so this is
-        // the moment they can be modelled (#499).
-        SyncAnalogOutputChannelsFromCapabilities();
+    /// <inheritdoc />
+    void ICapabilityDocumentHost.ThrowIfInitializationOvertaken() => ThrowIfInitializationOvertaken();
 
-        // The document is the only place the device says what its analog readings are measured
-        // in, so this is where a channel learns its unit (#501). Never overwrites a scaling a
-        // caller configured, which matters because this method is re-run on every capability
-        // refresh.
-        var unitsApplied = CapabilityChannelUnits.Apply(GetChannelsSnapshot(), document);
-        if (unitsApplied > 0)
-        {
-            SafeLog(() => _logger.LogDebug(
-                "[ReadCapabilityDocumentAsync] Applied the document's unit to {ChannelCount} analog channel(s).",
-                unitsApplied));
-        }
+    /// <inheritdoc />
+    void ICapabilityDocumentHost.Send<T>(IOutboundMessage<T> message) => Send(message);
 
-        return document;
-    }
+    /// <inheritdoc />
+    Task<IReadOnlyList<string>> ICapabilityDocumentHost.ExecuteTextCommandAsync(
+        Func<CancellationToken, Task> setupActionAsync,
+        TimeSpan responseTimeout,
+        TimeSpan completionTimeout,
+        CancellationToken cancellationToken) =>
+        ExecuteTextCommandAsync(setupActionAsync, responseTimeout, completionTimeout, cancellationToken);
+
+    /// <inheritdoc />
+    void ICapabilityDocumentHost.UpdateMetadata(Func<DeviceMetadata, DeviceMetadata> change) => UpdateMetadata(change);
+
+    /// <inheritdoc />
+    int ICapabilityDocumentHost.SyncAnalogOutputChannelsFromCapabilities() => SyncAnalogOutputChannelsFromCapabilities();
+
+    /// <inheritdoc />
+    IReadOnlyList<IChannel> ICapabilityDocumentHost.GetChannelsSnapshot() => GetChannelsSnapshot();
+
+    /// <inheritdoc />
+    void ICapabilityDocumentHost.OnStoredStreamingRateRead(int rateHz, bool? rateConfigured) =>
+        OnStoredStreamingRateRead(rateHz, rateConfigured);
+
+    #endregion
 
     /// <summary>
     /// Raises the <see cref="MessageReceived"/> event when a message is received from the device.
@@ -3544,8 +3491,42 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <param name="message">The message received from the device.</param>
     protected virtual void OnMessageReceived(DaqifiOutMessage message)
     {
-        MessageReceived?.Invoke(this, new MessageReceivedEventArgs(message));
+        var handler = MessageReceived;
+        if (handler == null)
+        {
+            return;
+        }
+
+        EventRaiser.Raise(
+            handler, this, new MessageReceivedEventArgs(message), nameof(MessageReceived), ReportDispatchError);
     }
+
+    /// <summary>
+    /// Calls <see cref="OnMessageReceived"/>, containing what an override throws of its own.
+    /// </summary>
+    /// <remarks>
+    /// An override is reported exactly as a subscriber is and, like one, cannot cost the frame the
+    /// decoding that follows this call.
+    /// </remarks>
+    /// <param name="message">The message received from the device.</param>
+    private void DispatchMessageReceived(DaqifiOutMessage message)
+    {
+        try
+        {
+            OnMessageReceived(message);
+        }
+        catch (Exception ex)
+        {
+            ReportDispatchError(this, nameof(OnMessageReceived), ex);
+        }
+    }
+
+    /// <summary>
+    /// Reports a consumer that threw while a message was being dispatched to it, under the source
+    /// the message consumer itself reports such a failure with.
+    /// </summary>
+    private static void ReportDispatchError(DaqifiDevice device, string eventName, Exception error) =>
+        device.RaiseDeviceError(DeviceErrorSource.MessageConsumer, error);
 
     /// <summary>
     /// Handles transport status changes and updates the device state accordingly.
@@ -3561,24 +3542,104 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             return;
         }
 
-        // Transport disconnected — only report Lost for unexpected drops,
-        // not during an intentional Disconnect() call
-        if (!DeviceLifecycleTable.IsLive(_state))
+        HandleConnectionLost(e.Connection);
+    }
+
+    /// <summary>
+    /// Makes checking for a live session, snapshotting it and moving it to
+    /// <see cref="DeviceState.Lost"/> one step, so a drop seen by both the transport's event and the
+    /// check at the end of a connect is handled by one of them. Never held across a subscriber.
+    /// </summary>
+    private readonly Lock _connectionLostLock = new();
+
+    /// <summary>
+    /// Moves the live session to <see cref="DeviceState.Lost"/> and starts a reconnect if the policy
+    /// allows one. Does nothing when no session is live, or when the loss is not this session's.
+    /// </summary>
+    /// <param name="connection">The connection that was lost, or <c>null</c> when the transport did not say.</param>
+    private void HandleConnectionLost(object? connection)
+    {
+        int epochAtDrop;
+        StateChangeQueue.Change change;
+        lock (_connectionLostLock)
         {
-            return;
+            while (true)
+            {
+                long version;
+                object? current;
+                lock (_lifecycleTransitionLock)
+                {
+                    // Only report Lost for unexpected drops, not during an intentional Disconnect() call
+                    if (!DeviceLifecycleTable.IsLive(_state))
+                    {
+                        return;
+                    }
+
+                    version = _lifecycleVersion;
+                    current = _connection;
+                }
+
+                // A report can be held up on its way here until a reconnect has replaced the
+                // connection it is about, and must not take the new one down.
+                if (IsAboutAnotherConnection(connection, current))
+                {
+                    return;
+                }
+
+                // Snapshots the session BEFORE anything observes the drop: raising Lost runs consumer
+                // handlers synchronously on this thread, and a handler is free to tear the device down
+                // from inside it. ReconnectSupervisor.PrepareForDrop carries the full reasoning.
+                _reconnect.PrepareForDrop();
+
+                lock (_lifecycleTransitionLock)
+                {
+                    // The device moved on while this looked at it. Look again: an initialization that
+                    // started has still lost its connection, and a teardown or a connect has not.
+                    if (_lifecycleVersion != version)
+                    {
+                        continue;
+                    }
+
+                    // The session's own epoch, not the supervisor's current one: that may already be
+                    // the epoch of a caller waiting to disconnect or connect, whose call decides what
+                    // happens next.
+                    epochAtDrop = _settledEpoch;
+                    change = CommitChange(DeviceState.Lost);
+                    break;
+                }
+            }
         }
 
-        // Reads the session epoch and snapshots the session, both BEFORE anything observes the
-        // drop: raising Lost runs consumer handlers synchronously on this thread, and a handler
-        // is free to tear the device down from inside it. ReconnectSupervisor.PrepareForDrop
-        // carries the full reasoning.
-        var epochAtDrop = _reconnect.PrepareForDrop();
+        Announce(change);
 
-        // Refused when a teardown started in the moment since the check above: then this is not
-        // an unexpected drop after all.
-        if (TryTransition(DeviceState.Lost))
+        // Behind the announcement, which waits for a connect in progress on this flow to end.
+        _lifecycleGate.RunOnceReleased(() => _reconnect.BeginIfEnabled(epochAtDrop));
+    }
+
+    /// <summary>Whether a reported loss is about a connection the live session is not on.</summary>
+    /// <param name="lost">The connection the report names, or <c>null</c>.</param>
+    /// <param name="current">The connection the live session is on, or <c>null</c> when it is not known.</param>
+    private bool IsAboutAnotherConnection(object? lost, object? current)
+    {
+        if (lost != null && current != null)
         {
-            _reconnect.BeginIfEnabled(epochAtDrop);
+            return !ReferenceEquals(lost, current);
+        }
+
+        // A transport from outside this library cannot say which connection it lost. While it reads
+        // open the live one is not it, provided the transport reads closed before it reports.
+        return (lost != null || _transportClosesBeforeReporting) && _transport is { IsConnected: true };
+    }
+
+    /// <summary>
+    /// Records that nobody is waiting on <paramref name="epoch"/> any more: the call that took it
+    /// has built its session, or has failed and left whatever session there was.
+    /// </summary>
+    private void SettleEpoch(int epoch)
+    {
+        lock (_lifecycleTransitionLock)
+        {
+            _settledEpoch = Math.Max(_settledEpoch, epoch);
         }
     }
 
@@ -3680,8 +3741,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     public void CancelReconnect() => _reconnect.Cancel();
 
     /// <summary>
-    /// Raises one of the reconnect events, isolating the loop from a subscriber that throws —
-    /// the same guarantee <see cref="RaiseDeviceError"/> and <c>SendFailed</c> give.
+    /// Raises one of the reconnect events, isolating the loop and the other subscribers from one
+    /// that throws — the same guarantee <see cref="RaiseDeviceError"/> and <c>SendFailed</c> give.
     /// </summary>
     /// <remarks>
     /// Stays on the device rather than moving into <see cref="ReconnectSupervisor"/> because the
@@ -3692,22 +3753,14 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         EventHandler<TArgs>? handler,
         TArgs args,
         string eventName)
-        where TArgs : EventArgs
-    {
-        if (handler == null)
-        {
-            return;
-        }
+        where TArgs : EventArgs =>
+        EventRaiser.Raise(handler, this, args, eventName, LogSubscriberError);
 
-        try
-        {
-            handler(this, args);
-        }
-        catch (Exception ex)
-        {
-            SafeLog(() => _logger.LogWarning(ex, "[{EventName}] subscriber threw", eventName));
-        }
-    }
+    /// <summary>
+    /// Logs a subscriber that threw, for the events whose failures go no further than the log.
+    /// </summary>
+    private static void LogSubscriberError(DaqifiDevice device, string eventName, Exception error) =>
+        SafeLog(() => device._logger.LogWarning(error, "[{EventName}] subscriber threw", eventName));
 
     /// <summary>
     /// When overridden in a derived class, records the session state that a reconnect should
@@ -3782,7 +3835,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // Issues #1110 and #1196. The board has to identify itself before setup because
         // initialization stops a running stream, sets the power state and the stream format, and
         // rewrites the metadata and channels — none of which belongs on a board that turns out to
-        // be a different one. SYSInfoPB? only reads, in any power state.
+        // be a different one. SYSInfoPB? and *IDN? only read, in any power state.
         //
         // The handler sees status frames only and touches nothing but this wait.
         // InitializeAsync builds its own handler. Cleared only if still ours, so a handler
@@ -3801,6 +3854,15 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             _protocolHandler = probe;
         }
 
+        void ThrowIfOvertaken()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (initializationTicket is { } ticket && !OwnsInitialization(ticket))
+            {
+                throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
+            }
+        }
+
         try
         {
             var clock = _timeProvider;
@@ -3808,11 +3870,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
             while (true)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (initializationTicket is { } ticket && !OwnsInitialization(ticket))
-                {
-                    throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
-                }
+                ThrowIfOvertaken();
 
                 var remaining = timeout - clock.GetElapsedTime(startedAt);
                 if (remaining <= TimeSpan.Zero)
@@ -3830,7 +3888,18 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                     return await reported.Task.ConfigureAwait(false);
                 }
 
-                cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfOvertaken();
+
+                // Firmware 3.10.0 refuses SYSInfoPB? while the board streams or records, and on the
+                // connection that carries the stream it does so in silence. It answers *IDN? in
+                // every state (issue #1233). Asked only now, so an idle board, which has answered
+                // by here, is sent nothing more than before, and only with time left for the reply.
+                remaining = timeout - clock.GetElapsedTime(startedAt);
+                if (remaining >= IdentificationResponseTimeout
+                    && await ReadIdentificationAsync(remaining, cancellationToken).ConfigureAwait(false) is { } identity)
+                {
+                    return identity;
+                }
             }
 
             if (reported.Task.IsCompleted)
@@ -3839,7 +3908,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             }
 
             throw new TimeoutException(
-                $"Device '{Name}' sent no status within {timeout.TotalSeconds:0.###} s, "
+                $"Device '{Name}' did not say which board it is within {timeout.TotalSeconds:0.###} s, "
                 + "so it could not be identified.");
         }
         finally
@@ -3848,12 +3917,62 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         }
     }
 
+    /// <summary>
+    /// The longest <see cref="ReadIdentificationAsync"/> waits for a first line. The reply takes
+    /// milliseconds. A board that streams on this connection keeps lines coming, and one exchange
+    /// then ends after five times this, or when the identity check runs out of time.
+    /// </summary>
+    private static readonly TimeSpan IdentificationResponseTimeout = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// Asks the board <c>*IDN?</c> once. The identity has a serial number and no MAC address.
+    /// </summary>
+    /// <param name="remaining">
+    /// What is left of the time for the identity check. A reply after it does not count: the caller
+    /// takes control of the board on a match, and must not do that once the check has timed out.
+    /// </param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <returns>The identity, or <c>null</c> when no readable reply came in time.</returns>
+    private async Task<DeviceIdentity?> ReadIdentificationAsync(TimeSpan remaining, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<string> lines;
+        using var deadline = new CancellationTokenSource(remaining, _timeProvider);
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+
+        // Ends on the reply. Without this, a board that streams on this connection would hold the
+        // exchange open to its limit, because its frames read as lines that never stop.
+        using (EndExchangesOn(FinalReply.Identification))
+        {
+            try
+            {
+                lines = await ExecuteTextCommandAsync(
+                    () => Send(ScpiMessageProducer.GetDeviceIdentity),
+                    responseTimeout: IdentificationResponseTimeout,
+                    cancellationToken: either.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return null;
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (deadline.IsCancellationRequested)
+        {
+            return null;
+        }
+
+        return lines.Select(IdentificationReply.TryRead).FirstOrDefault(reply => reply != null) is { } identity
+            ? DeviceIdentity.FromStatus(identity)
+            : null;
+    }
+
     /// <inheritdoc />
     bool? IReconnectHost.IsEndpointPresent() =>
         _transport is SerialStreamTransport serial ? serial.TryObserveReturningPort() : null;
 
     /// <inheritdoc />
-    void IReconnectHost.ConnectCore() => ConnectCore();
+    void IReconnectHost.ConnectCore(int sessionEpoch) => ConnectCore(sessionEpoch);
 
     /// <inheritdoc />
     void IReconnectHost.DisconnectCore(DeviceState finalState) => DisconnectCore(finalState);
@@ -3905,8 +4024,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             e.IsTimeout));
 
         // A throwing subscriber must not be allowed to take down the producer's
-        // background thread, so this goes through the same SafeLog guard as the logger above.
-        SafeLog(() => SendFailed?.Invoke(this, e));
+        // background thread, nor keep the failure from the other subscribers.
+        EventRaiser.Raise(SendFailed, this, e, nameof(SendFailed), onSubscriberThrew: null);
     }
 
     /// <summary>
@@ -3938,17 +4057,32 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// raisers use.
     /// </remarks>
     protected void RaiseDeviceError(DeviceErrorSource source, Exception error, byte[]? rawData = null)
+        => PrepareDeviceError(source, error, rawData)?.Invoke();
+
+    /// <summary>
+    /// The part of <see cref="RaiseDeviceError"/> that decides whether there is a report and who
+    /// gets it. Runs no consumer code, so a caller can do it in one step with the check that the
+    /// failure still belongs to what is running, and send the report after that.
+    /// </summary>
+    /// <returns>Logs and raises the report; <c>null</c> when the throttle collapsed it.</returns>
+    private protected Action? PrepareDeviceError(DeviceErrorSource source, Exception error, byte[]? rawData = null)
     {
-        if (error == null)
+        if (error == null || !_errorThrottle.ShouldRaise(source, error, out var suppressedCount))
         {
-            return;
+            return null;
         }
 
-        if (!_errorThrottle.ShouldRaise(source, error, out var suppressedCount))
-        {
-            return;
-        }
+        var handler = ErrorOccurred;
+        return () => SendDeviceError(handler, source, error, suppressedCount, rawData);
+    }
 
+    private void SendDeviceError(
+        EventHandler<DeviceErrorEventArgs>? handler,
+        DeviceErrorSource source,
+        Exception error,
+        int suppressedCount,
+        byte[]? rawData)
+    {
         SafeLog(() => _logger.LogWarning(
             error,
             "[{Source}] Device '{DeviceName}' background failure ({SuppressedCount} like failure(s) suppressed since the last report).",
@@ -3956,15 +4090,19 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             Name,
             suppressedCount));
 
-        var handler = ErrorOccurred;
         if (handler == null)
         {
             return;
         }
 
-        // Same guard as the logger above: a subscriber that throws must not take down the
-        // reader loop or the decode path this was raised from.
-        SafeLog(() => handler(this, new DeviceErrorEventArgs(source, error, suppressedCount, rawData)));
+        // A subscriber that throws must not take down the reader loop or the decode path this was
+        // raised from. Ignored rather than reported: the report would come straight back here.
+        EventRaiser.Raise(
+            handler,
+            this,
+            new DeviceErrorEventArgs(source, error, suppressedCount, rawData),
+            nameof(ErrorOccurred),
+            onSubscriberThrew: null);
     }
 
     /// <summary>
@@ -4224,6 +4362,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             }
         }
 
+        // The producer is read before the check below that the ticket still holds, which makes it
+        // the one of this initialization's connection.
+        var flow = new InitializationFlow(ticket, _messageProducer);
+
         try
         {
             // Raised here rather than where the state was written: a handler may disconnect from
@@ -4233,6 +4375,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             {
                 throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
             }
+
+            _initializationFlow.Value = flow;
 
             // Snapshot into a local, once. The setup block and the derived-class hook further
             // down are then handed the same decision explicitly, so it cannot be
@@ -4269,15 +4413,16 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // An observing session leaves the stream alone (#385).
             if (!preserveActiveStream)
             {
-                _protocolHandler = null;
+                WriteWhileInitializing(() => _protocolHandler = null);
                 await WaitForStreamToStopAsync(cancellationToken).ConfigureAwait(false);
             }
 
             // Set up protocol handler for status messages
-            _protocolHandler = new ProtobufProtocolHandler(
+            var protocolHandler = new ProtobufProtocolHandler(
                 statusMessageHandler: CreateStatusMessageHandler(),
                 streamMessageHandler: OnStreamMessageReceived
             );
+            WriteWhileInitializing(() => _protocolHandler = protocolHandler);
 
             // The reader has routed inbound messages here since CompleteConnect, so creating
             // the handler is all it takes for frames to reach it from this point on.
@@ -4295,7 +4440,13 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // the entries belong to the session actually driving the device.
             if (!preserveActiveStream)
             {
-                await DrainErrorQueueAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+                await OnInitializationStreamStoppedAsync(cancellationToken).ConfigureAwait(false);
+
+                // Each exchange here asks one question, so its reply is all there is to wait for.
+                using (EndExchangesOn(FinalReply.ErrorQueueEntry))
+                {
+                    await DrainErrorQueueAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+                }
             }
 
             // Send the text-mode SCPI setup commands via ExecuteTextCommandAsync so that
@@ -4304,11 +4455,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // and protobuf again afterward, ready to receive the SYSInfoPB? response.
             IReadOnlyList<string> initLines;
 
-            // The short circuit is scoped to this one exchange, not to InitializeAsync as a
-            // whole: the capability-document read and everything after it stay on their
-            // completion windows. EnableTerminatorShortCircuit explains why this is the one
-            // exchange that may finish early on its terminator (issue #667 item 4).
-            using (EnableTerminatorShortCircuit())
+            // Scoped to this one exchange, not to InitializeAsync as a whole: the
+            // capability-document read and everything after it stay on their completion windows
+            // (issue #667 item 4).
+            using (EndExchangesOn(FinalReply.ErrorQueueEntry))
             {
                 // The async setup overload, so the settle delays between commands are awaited
                 // rather than blocking the thread-pool thread in Thread.Sleep for 300ms
@@ -4387,6 +4537,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 cancellationToken: cancellationToken).ConfigureAwait(false);
             }
 
+            ThrowIfInitializationOvertaken();
+
             // The device's verdict on the setup commands comes from its error queue: the reply
             // to the SYSTem:ERRor? terminator above, read by its shape wherever it sits. The
             // **ERROR line the firmware volunteers today is only a fallback for when no reply
@@ -4409,8 +4561,19 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             if (refusalLine != null)
             {
                 var trimmedErrorLine = refusalLine.Trim();
+                var message = $"Device returned a SCPI error during initialization: {trimmedErrorLine}";
+
+                // Firmware 3.10.0 refuses SYSTem:ECHO and SYSInfoPB? alike while a session is live
+                // (issue #1233). Nothing it does answer then says which channels the board has, so
+                // there is no point in going on: the wait for the channels would only time out.
+                if (preserveActiveStream && trimmedErrorLine.Contains("-221", StringComparison.Ordinal))
+                {
+                    message += ". The device is streaming or recording, and its firmware does not describe the "
+                        + "device to another connection until that ends, so it cannot be observed.";
+                }
+
                 throw new ScpiInitializationErrorException(
-                    $"Device returned a SCPI error during initialization: {trimmedErrorLine}",
+                    message,
                     initLines,
                     trimmedErrorLine);
             }
@@ -4423,6 +4586,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 effectiveChannelPopulationTimeout,
                 cancellationToken).ConfigureAwait(false);
 
+            // The next connection's status ends that wait too.
+            ThrowIfInitializationOvertaken();
+
             // Ask the device to describe itself, now that it has reported its board and
             // firmware version — Supports(CapabilityDocument) fails closed on an unknown
             // firmware version, so an earlier read would skip on every device. This is its own
@@ -4432,6 +4598,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // one. It runs before OnDeviceInitializingAsync so derived-class initialization
             // already sees the device's own capabilities.
             await TryReadCapabilityDocumentAsync(cancellationToken).ConfigureAwait(false);
+            ThrowIfInitializationOvertaken();
 
             // Run any derived-class initialization (e.g. routing the stream to USB) as part of
             // this try/catch so a failure there leaves the device in a consistent terminal state
@@ -4447,6 +4614,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // invariant is enforced here, at the one transition that matters, rather than relying
             // on every path and every override to check for itself.
             cancellationToken.ThrowIfCancellationRequested();
+
+            flow.Ended = true;
 
             // Refused when the session this initialized is gone: disconnected, lost or replaced
             // while the sequence ran. Reporting success would hand back a device that is not ready.
@@ -4466,6 +4635,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // non-error state so upstream logic that treats InitializationFailed as a hardware or
             // connection failure isn't misled into reporting a phantom failure. Refused, and
             // rightly, when the session has already gone.
+            flow.Ended = true;
             TryCommitTransition(DeviceState.Connected, out change, ticket);
             completion.TrySetCanceled(canceled.CancellationToken);
             Announce(change);
@@ -4475,6 +4645,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         {
             // Refused, and rightly, when the session has already gone: a drop or a disconnect is
             // then the truth about the device, not this failure.
+            flow.Ended = true;
             TryCommitTransition(DeviceState.InitializationFailed, out change, ticket);
             completion.TrySetException(failure);
 
@@ -4539,6 +4710,18 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private protected virtual void OnSendingInitializationCommands()
     {
     }
+
+    /// <summary>
+    /// Does what has to follow the stop <see cref="InitializeAsync"/> begins with, once the frames of
+    /// the stopped stream have ended. The base implementation does nothing.
+    /// </summary>
+    /// <remarks>
+    /// Runs before the error queue is emptied, so a command the device may refuse belongs here and
+    /// not in <see cref="OnSendingInitializationCommands"/>: a refusal cannot fail the connect. Like
+    /// that one, it is not called for an observing initialization.
+    /// </remarks>
+    private protected virtual Task OnInitializationStreamStoppedAsync(CancellationToken cancellationToken) =>
+        Task.CompletedTask;
 
     /// <summary>
     /// Runs the capability-document read during initialization, absorbing any failure.
@@ -4739,6 +4922,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
         while (true)
         {
+            // Nothing is worth waiting for on a connection that has ended.
+            ThrowIfInitializationOvertaken();
+
             // Asked before the frame time is read: the reader hands a read's frames on before it
             // reads again, so an empty read seen here comes after every frame time it left.
             var readerSawQuiet = readsWhenQuiet is { } reads && reader!.HasFinishedEmptyReadStartedAfter(reads);
@@ -4822,7 +5008,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         var populatedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         // What was rejected, for the failure message. Locals rather than fields: they belong to
-        // this one wait, and both the watcher and the event handler below run on the consumer
+        // this one wait, and both of the callbacks below run on the consumer
         // thread, in that order, within the same call that delivers a status message. They are
         // read once more, at the deadline, from the waiting thread and without a barrier of
         // their own: a stale read there can only cost the more precise failure message, which
@@ -4842,12 +5028,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             }
         }
 
-        void OnChannelsPopulated(object? sender, ChannelsPopulatedEventArgs e)
+        void OnPopulated(int analogCount, int digitalCount)
         {
             // Only complete on a status that actually reported channels. A status with zero
             // channels would otherwise satisfy the wait with an empty device — the exact
             // outcome this method exists to prevent.
-            if (e.AnalogChannelCount + e.DigitalChannelCount == 0)
+            if (analogCount + digitalCount == 0)
             {
                 return;
             }
@@ -4864,12 +5050,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             if (!identifiesDevice)
             {
                 rejectedCount++;
-                rejectedAnalogCount = e.AnalogChannelCount;
-                rejectedDigitalCount = e.DigitalChannelCount;
+                rejectedAnalogCount = analogCount;
+                rejectedDigitalCount = digitalCount;
                 SafeLog(() => _logger.LogWarning(
                     "[InitializeAsync] Ignoring a status message with {AnalogCount} analog and {DigitalCount} digital channel(s) that does not identify the device ({Missing}).",
-                    e.AnalogChannelCount,
-                    e.DigitalChannelCount,
+                    analogCount,
+                    digitalCount,
                     rejectedMissing));
                 return;
             }
@@ -4877,11 +5063,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             populatedTcs.TrySetResult(true);
         }
 
-        // Subscribe before sending so a fast response cannot fire the event in the
-        // window between Send() and subscription.
-        Action<DaqifiOutMessage> watcher = OnStatusMessage;
-        _initialStatusWatcher = watcher;
-        ChannelsPopulated += OnChannelsPopulated;
+        // Installed before sending so a fast response cannot slip through the window between
+        // Send() and the wait.
+        var wait = new ChannelPopulationWait(OnStatusMessage, OnPopulated);
+        WriteWhileInitializing(() => _channelPopulationWait = wait);
         try
         {
             // On the device's clock (issue #637). This wait is bounded by the caller's
@@ -4894,9 +5079,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // now that the setup exchange has put the reader back on protobuf.
             Send(ScpiMessageProducer.GetDeviceInfo);
 
-            // If the response arrived synchronously (e.g. the consumer thread fired the
-            // event before we reached the wait loop), short-circuit. We gate on the
-            // completion source rather than _channels.Count so we only react to a status
+            // If the response arrived synchronously (e.g. the consumer thread populated the
+            // channels before we reached the wait loop), short-circuit. We gate on the
+            // completion source rather than Channels.Count so we only react to a status
             // received after this init began — a prior session may have left stale
             // channels behind (Disconnect does not clear them), and a fresh SYSInfoPB?
             // response always repopulates them regardless.
@@ -4910,6 +5095,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 var remaining = timeout - clock.GetElapsedTime(startedAt);
                 if (remaining <= TimeSpan.Zero)
                 {
+                    ThrowIfInitializationOvertaken();
+
                     // Out of time. A device that answered with a status Core could not use is a
                     // different failure from one that answered nothing, and the caller can only
                     // act on it if it is told which happened — so say so here rather than fall
@@ -4949,13 +5136,14 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfInitializationOvertaken();
 
                 // Re-request device info: serial/CDC devices can miss the first request
                 // while the port is still settling.
                 Send(ScpiMessageProducer.GetDeviceInfo);
             }
 
-            // The event may have fired right at the timeout boundary.
+            // The channels may have been populated right at the timeout boundary.
             if (populatedTcs.Task.IsCompleted)
             {
                 return;
@@ -4965,11 +5153,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         }
         finally
         {
-            ChannelsPopulated -= OnChannelsPopulated;
-
-            // Only our own: a wait that outlived its connection must not take away the watcher
+            // Only our own: a wait that outlived its connection must not take away the callbacks
             // of the initialization running on the next one (issue #943).
-            Interlocked.CompareExchange(ref _initialStatusWatcher, null, watcher);
+            Interlocked.CompareExchange(ref _channelPopulationWait, null, wait);
         }
     }
 
@@ -4995,6 +5181,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         var keptLines = new List<string>();
         var (identity, _) = await AskOneQuestionAsync(
             ScpiMessageProducer.GetDeviceIdentity, "*IDN?", keptLines, cancellationToken).ConfigureAwait(false);
+        ThrowIfInitializationOvertaken();
 
         var message =
             $"Device '{Name}' reported channels but never identified itself within {timeout.TotalSeconds:0.#}s. "
@@ -5049,6 +5236,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
         var (identity, identityLineCount) = await AskOneQuestionAsync(
             ScpiMessageProducer.GetDeviceIdentity, "*IDN?", keptLines, cancellationToken).ConfigureAwait(false);
+        ThrowIfInitializationOvertaken();
 
         if (identity == null && identityLineCount == 0)
         {
@@ -5062,6 +5250,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // answered: the value is the whole explanation when it is not this connection.
         var (interfaceReply, _) = await AskOneQuestionAsync(
             ScpiMessageProducer.GetStreamInterface, "STReam:INTerface", keptLines, cancellationToken).ConfigureAwait(false);
+        ThrowIfInitializationOvertaken();
 
         int? streamInterface = int.TryParse(interfaceReply, out var parsed) ? parsed : null;
 
@@ -5237,7 +5426,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // firmware version -- are not on the ChannelsPopulated event, and Metadata cannot
         // answer for them: a status update keeps what an earlier status already set, so a
         // status carrying no identity at all would inherit the identity of the one before it.
-        _initialStatusWatcher?.Invoke(message);
+        _channelPopulationWait?.OnStatus(message);
 
         if (message.DeviceSn != 0)
         {
@@ -5277,41 +5466,23 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         RaiseClassifiedEvent(StatusMessageReceived, message, nameof(StatusMessageReceived));
 
         // Raise event for external consumers
-        OnMessageReceived(message);
+        DispatchMessageReceived(message);
     }
 
     /// <summary>
     /// Invokes a classified message event, isolating each subscriber from the others' exceptions.
     /// </summary>
     /// <remarks>
-    /// <para>
     /// <see cref="OnStatusMessageReceived"/> and <see cref="OnStreamMessageReceived"/> still have
     /// work to do after raising their classified event (the undifferentiated <see cref="MessageReceived"/>
     /// event, and for <see cref="DaqifiStreamingDevice"/> the per-channel sample decode) — an exception
-    /// escaping a classified-event subscriber must not skip that remaining work for the frame.
-    /// </para>
-    /// <para>
-    /// A plain <c>try { handler(this, args); }</c> around the whole multicast delegate only isolates
-    /// the device from the subscriber list as a whole — .NET invokes a multicast delegate's
-    /// invocation list in order and stops at the first exception, so a throwing subscriber
-    /// silently starves every subscriber added after it for the life of the connection (issue #560).
-    /// Walking <see cref="Delegate.GetInvocationList"/> and wrapping each entry isolates subscribers
-    /// from each other too — strictly more robust, since it can only run more handlers, never fewer.
-    /// </para>
-    /// <para>
-    /// This is on the per-frame path, and <see cref="Delegate.GetInvocationList"/> allocates an
-    /// array per call regardless of subscriber count — at 100 Hz with several channels that is a
-    /// real allocation rate. Measured against the by-far-common case of a single subscriber (see
-    /// <c>DeviceStateChangedIsolationTests</c>-style allocation tests elsewhere in this repo, e.g.
-    /// <c>AcquisitionStatisticsTests</c>), it costs one small array per classified frame. That is
-    /// accepted here in exchange for correctness: a cached invocation list refreshed on subscribe/
-    /// unsubscribe would avoid it, but adds real complexity for a cost that has not shown up as a
-    /// problem in practice. Revisit if profiling ever says otherwise.
-    /// </para>
+    /// escaping a classified-event subscriber must not skip that remaining work for the frame, nor
+    /// starve the subscribers added after it (issue #560). On the per-frame path, so the arguments
+    /// are the only allocation, and only while the event has a subscriber.
     /// </remarks>
     /// <param name="handler">The event delegate to invoke, or <c>null</c> if unsubscribed.</param>
     /// <param name="message">The message to pass to subscribers.</param>
-    /// <param name="eventName">The event name, for the trace log if a subscriber throws.</param>
+    /// <param name="eventName">The event name, for the log if a subscriber throws.</param>
     private void RaiseClassifiedEvent(EventHandler<MessageReceivedEventArgs>? handler, DaqifiOutMessage message, string eventName)
     {
         if (handler == null)
@@ -5319,30 +5490,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             return;
         }
 
-        var args = new MessageReceivedEventArgs(message);
-        foreach (var subscriber in handler.GetInvocationList())
-        {
-            InvokeClassifiedSubscriber((EventHandler<MessageReceivedEventArgs>)subscriber, args, eventName);
-        }
-    }
-
-    /// <summary>
-    /// Invokes a single classified-event subscriber, containing any exception it throws so it
-    /// cannot stop sibling subscribers (or the device) from seeing the frame.
-    /// </summary>
-    /// <param name="subscriber">The single subscriber delegate to invoke.</param>
-    /// <param name="args">The event arguments to pass to the subscriber.</param>
-    /// <param name="eventName">The event name, for the trace log if the subscriber throws.</param>
-    private void InvokeClassifiedSubscriber(EventHandler<MessageReceivedEventArgs> subscriber, MessageReceivedEventArgs args, string eventName)
-    {
-        try
-        {
-            subscriber(this, args);
-        }
-        catch (Exception ex)
-        {
-            SafeLog(() => _logger.LogWarning(ex, "[{EventName}] classified-event subscriber threw", eventName));
-        }
+        EventRaiser.Raise(handler, this, new MessageReceivedEventArgs(message), eventName, LogSubscriberError);
     }
 
     /// <summary>
@@ -5389,9 +5537,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </summary>
     /// <param name="message">The protobuf status message containing channel configuration.</param>
     /// <remarks>
-    /// This method creates channel instances based on the channel counts and calibration
-    /// parameters in the status message. Existing channels are cleared before repopulating
-    /// to handle device reconnection scenarios.
+    /// This method populates the channels from the channel counts and calibration parameters in
+    /// the status message. A channel the device still reports keeps its instance, updated in
+    /// place, so references a caller holds and the configuration on them survive a repeated status
+    /// or a reconnect; one it no longer reports is dropped. Analog outputs, which a status never
+    /// describes, are left alone.
     ///
     /// For analog channels, calibration parameters (CalM, CalB, InternalScaleM, PortRange)
     /// are extracted from the message. If there's a mismatch between the declared channel
@@ -5400,7 +5550,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// (field 22, <c>analog_in_port_enabled</c>) when the message carries one, so it reflects
     /// the device's own view rather than only what Core previously commanded.
     ///
-    /// For digital channels, only the channel count is used to create instances.
+    /// For digital channels, the PWM capability comes from the channel number, and
+    /// <c>Direction</c> from the device-reported direction mask (field 37,
+    /// <c>digital_port_dir</c>) when the message carries one.
     /// </remarks>
     public virtual void PopulateChannelsFromStatus(DaqifiOutMessage message)
     {
@@ -5415,98 +5567,27 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             TimestampFrequencyHz = message.TimestampFreq;
         }
 
-        int analogCount;
-        int digitalCount;
-        IChannel[] channelsSnapshot;
-
-        // Repopulate under the channels lock so a caller folding over a snapshot on
-        // another thread (the device-level channel-management API) never observes a
-        // half-cleared or torn list. The mapping itself runs inside the lock exactly as it
-        // did before the extraction — it reads the current channels to reuse them in place.
-        lock (_channelsLock)
-        {
-            var updatedChannels = new List<IChannel>();
-
-            (analogCount, digitalCount) = _channelPopulator.Populate(message, _channels, updatedChannels);
-
-            // Analog-output (DAC) channels are described only by the capability document —
-            // the protobuf declares analog_out_port_num/_res/_range but the firmware never
-            // fills them in — so a status message says nothing about them and must not be read
-            // as "this device has none". Carry the modelled ones across untouched, in the same
-            // order, so the membership comparison below still sees no change.
-            //
-            // Their lifetime is the document's: metadata is updated from this same message
-            // before we get here, so a reconnect that lands this instance on a *different*
-            // known board has already dropped the document it read from the previous one, and
-            // the channels it described go with it rather than lingering as another board's
-            // DACs.
-            if (Metadata.CapabilityDocument is not null)
-            {
-                CarryForwardAnalogOutputChannels(_channels, updatedChannels);
-            }
-
-            // Only a change of *membership* needs handling here. A status that re-asserts a
-            // different enabled mask on channels the device already had has moved the version
-            // already, through those channels' own notifications — they were still subscribed
-            // while Populate ran, which is why the comparison and the swap happen after it.
-            //
-            // Compared by reference rather than by (type, number): the populator builds a fresh
-            // instance whenever it cannot reuse one, and a cache holding the instance it
-            // replaced would go on delivering samples to a channel the device no longer has.
-            // Identical by reference and in order means the list it just built is the list the
-            // device already holds, so there is nothing to swap, re-subscribe or invalidate.
-            if (MembershipChanged(_channels, updatedChannels))
-            {
-                foreach (var channel in _channels)
-                {
-                    if (channel is IChannelEnablementNotifier notifier)
-                    {
-                        notifier.EnablementChanged -= OnChannelEnablementChanged;
-                    }
-                }
-
-                _channels.Clear();
-                _channels.AddRange(updatedChannels);
-
-                foreach (var channel in _channels)
-                {
-                    if (channel is IChannelEnablementNotifier notifier)
-                    {
-                        notifier.EnablementChanged += OnChannelEnablementChanged;
-                    }
-                }
-
-                // No per-channel notification covers the set itself changing.
-                Interlocked.Increment(ref _channelStateVersion);
-            }
-
-            channelsSnapshot = _channels.ToArray();
-        }
+        var (channelsSnapshot, analogCount, digitalCount) = _channels.Populate(message);
 
         // Raise the ChannelsPopulated event with a snapshot to prevent mutations affecting
         // handlers — and outside the lock so a handler that calls back into a channel method
         // (which takes the same lock) cannot deadlock.
-        ChannelsPopulated?.Invoke(this, new ChannelsPopulatedEventArgs(
-            Array.AsReadOnly(channelsSnapshot),
-            analogCount,
-            digitalCount));
+        //
+        // The initialization waiting for these channels is told last, so whatever the handlers do
+        // with them is done by the time InitializeAsync returns. Read first, because a handler may
+        // start another initialization, whose wait this status does not answer.
+        var wait = _channelPopulationWait;
+        RaiseChannelsPopulated(channelsSnapshot, analogCount, digitalCount);
+        wait?.OnPopulated(analogCount, digitalCount);
     }
 
-    /// <summary>
-    /// Appends the analog-output channels already modelled on this device to a freshly-built
-    /// channel list, preserving their instances and their order.
-    /// </summary>
-    private static void CarryForwardAnalogOutputChannels(
-        IReadOnlyList<IChannel> existing, List<IChannel> destination)
-    {
-        foreach (var channel in existing)
-        {
-            if (channel.Type == ChannelType.AnalogOutput)
-            {
-                destination.Add(channel);
-            }
-        }
-    }
+    private void RaiseChannelsPopulated(IChannel[] channels, int analogCount, int digitalCount) =>
+        EventRaiser.Raise(
+            ChannelsPopulated,
+            this,
+            new ChannelsPopulatedEventArgs(Array.AsReadOnly(channels), analogCount, digitalCount),
+            nameof(ChannelsPopulated),
+            ReportDispatchError);
 
     /// <summary>
     /// Brings the device's analog-output (DAC) channels into line with the capability document
@@ -5528,165 +5609,16 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <returns>The number of analog-output channels the device now has.</returns>
     public int SyncAnalogOutputChannelsFromCapabilities()
     {
-        var document = Metadata.CapabilityDocument;
-        if (document is null || document.Channels.Count == 0)
-        {
-            return 0;
-        }
-
-        IChannel[]? channelsSnapshot = null;
-        var analogCount = 0;
-        var digitalCount = 0;
-        int outputCount;
-
-        lock (_channelsLock)
-        {
-            var existingOutputs = new Dictionary<int, AnalogOutputChannel>();
-            var retained = new List<IChannel>(_channels.Count);
-
-            foreach (var channel in _channels)
-            {
-                if (channel is AnalogOutputChannel output)
-                {
-                    existingOutputs[output.ChannelNumber] = output;
-                }
-                else
-                {
-                    retained.Add(channel);
-
-                    if (channel.Type == ChannelType.Analog)
-                    {
-                        analogCount++;
-                    }
-                    else if (channel.Type == ChannelType.Digital)
-                    {
-                        digitalCount++;
-                    }
-                }
-            }
-
-            var rebuiltOutputs = new List<IChannel>();
-            var seenNumbers = new HashSet<int>();
-
-            foreach (var descriptor in document.Channels)
-            {
-                if (descriptor.Kind != CapabilityChannelKind.AnalogOutput)
-                {
-                    continue;
-                }
-
-                if (descriptor.Id < 0)
-                {
-                    var negativeId = descriptor.Id;
-                    SafeLog(() => _logger.LogWarning(
-                        "[SyncAnalogOutputChannels] Device '{DeviceName}' described an analog output with a negative id ({ChannelId}); ignoring it.",
-                        Name, negativeId));
-                    continue;
-                }
-
-                if (!seenNumbers.Add(descriptor.Id))
-                {
-                    var duplicateId = descriptor.Id;
-                    SafeLog(() => _logger.LogWarning(
-                        "[SyncAnalogOutputChannels] Device '{DeviceName}' described analog output {ChannelId} more than once; keeping the first description.",
-                        Name, duplicateId));
-                    continue;
-                }
-
-                var (resolutionBits, minimumVoltage, maximumVoltage, rangeIsAssumed) =
-                    ResolveAnalogOutputDescriptor(descriptor);
-
-                if (existingOutputs.TryGetValue(descriptor.Id, out var existing))
-                {
-                    existing.UpdateFromCapabilities(resolutionBits, minimumVoltage, maximumVoltage, rangeIsAssumed);
-                    rebuiltOutputs.Add(existing);
-                }
-                else
-                {
-                    rebuiltOutputs.Add(new AnalogOutputChannel(
-                        descriptor.Id, resolutionBits, minimumVoltage, maximumVoltage, rangeIsAssumed));
-                }
-            }
-
-            outputCount = rebuiltOutputs.Count;
-
-            // Only disturb the collection when the set of output channels actually changed; a
-            // re-read describing the same DACs updates them in place and raises nothing.
-            var compositionChanged =
-                outputCount != existingOutputs.Count ||
-                !seenNumbers.SetEquals(existingOutputs.Keys);
-
-            if (compositionChanged)
-            {
-                retained.AddRange(rebuiltOutputs);
-                _channels.Clear();
-                _channels.AddRange(retained);
-                channelsSnapshot = _channels.ToArray();
-
-                // An analog output carries no enablement notification of its own, so the set
-                // changing is the only thing a cache keyed on the channel list can observe.
-                Interlocked.Increment(ref _channelStateVersion);
-            }
-        }
+        var (outputCount, channelsSnapshot, analogCount, digitalCount) = _channels.SyncAnalogOutputs();
 
         if (channelsSnapshot is not null)
         {
             // Outside the lock: a handler calling back into a channel method takes the same
             // lock. Mirrors PopulateChannelsFromStatus.
-            ChannelsPopulated?.Invoke(this, new ChannelsPopulatedEventArgs(
-                Array.AsReadOnly(channelsSnapshot), analogCount, digitalCount));
+            RaiseChannelsPopulated(channelsSnapshot, analogCount, digitalCount);
         }
 
         return outputCount;
-    }
-
-    /// <summary>
-    /// Derives the resolution and voltage range to model an analog-output channel with, falling
-    /// back to <see cref="AnalogOutputChannel"/>'s NQ3 defaults for anything the document does
-    /// not state or states implausibly.
-    /// </summary>
-    private (int ResolutionBits, double MinimumVoltage, double MaximumVoltage, bool RangeIsAssumed)
-        ResolveAnalogOutputDescriptor(CapabilityChannel descriptor)
-    {
-        var resolutionBits = descriptor.ResolutionBits ?? AnalogOutputChannel.DefaultResolutionBits;
-
-        if (resolutionBits is < AnalogOutputChannel.MinimumResolutionBits or > AnalogOutputChannel.MaximumResolutionBits)
-        {
-            var stated = resolutionBits;
-            SafeLog(() => _logger.LogWarning(
-                "[SyncAnalogOutputChannels] Device '{DeviceName}' reported an implausible DAC resolution ({Resolution} bits) for analog output {ChannelId}; assuming {AssumedResolution}.",
-                Name, stated, descriptor.Id, AnalogOutputChannel.DefaultResolutionBits));
-            resolutionBits = AnalogOutputChannel.DefaultResolutionBits;
-        }
-
-        var minimum = descriptor.RangeMinimum;
-        var maximum = descriptor.RangeMaximum;
-
-        var statedRangeIsUsable =
-            minimum.HasValue && maximum.HasValue &&
-            double.IsFinite(minimum.Value) && double.IsFinite(maximum.Value) &&
-            Math.Abs(minimum.Value) <= AnalogOutputChannel.MaximumRangeMagnitudeVolts &&
-            Math.Abs(maximum.Value) <= AnalogOutputChannel.MaximumRangeMagnitudeVolts &&
-            minimum.Value < maximum.Value;
-
-        if (statedRangeIsUsable)
-        {
-            return (resolutionBits, minimum!.Value, maximum!.Value, false);
-        }
-
-        if (minimum.HasValue || maximum.HasValue)
-        {
-            SafeLog(() => _logger.LogWarning(
-                "[SyncAnalogOutputChannels] Device '{DeviceName}' reported an unusable output range ({Minimum} to {Maximum}) for analog output {ChannelId}; assuming {AssumedMinimum} to {AssumedMaximum} V.",
-                Name, minimum, maximum, descriptor.Id,
-                AnalogOutputChannel.DefaultMinimumVoltage, AnalogOutputChannel.DefaultMaximumVoltage));
-        }
-
-        return (
-            resolutionBits,
-            AnalogOutputChannel.DefaultMinimumVoltage,
-            AnalogOutputChannel.DefaultMaximumVoltage,
-            true);
     }
 
     /// <summary>
@@ -5702,7 +5634,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         RaiseClassifiedEvent(StreamMessageReceived, message, nameof(StreamMessageReceived));
 
         // Raise event for external consumers
-        OnMessageReceived(message);
+        DispatchMessageReceived(message);
     }
 
     /// <summary>
@@ -5758,7 +5690,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </summary>
     /// <remarks>
     /// Calls the typed <see cref="ProtobufProtocolHandler.Handle"/> entry point so streaming
-    /// frames are not wrapped in a <c>GenericInboundMessage&lt;object&gt;</c> (issue #490).
+    /// frames are not wrapped a second time (issue #490).
     /// A line goes to the capture it carries rather than to whichever exchange is current, so a
     /// line framed for one exchange can never be counted as another's (issue #900).
     /// </remarks>

@@ -62,7 +62,7 @@ public class TcpStreamTransportDropDetectionTests
         Assert.IsType<TransportNotConnectedException>(drop.Error);
 
         // No Disconnect or Stop. The reader must retire on its own after the peer's FIN.
-        WaitUntil.That(() => !consumer.IsRunning, "reader kept polling a closed socket", TimeSpan.FromSeconds(2));
+        WaitUntil.That(() => !consumer.IsRunning, "reader kept polling a closed socket", TimeSpan.FromSeconds(15));
         Assert.IsType<EndOfStreamException>(Assert.Single(errors));
     }
 
@@ -89,10 +89,10 @@ public class TcpStreamTransportDropDetectionTests
         // Run the readability check on exactly that old, disposed handle.
         oldReader.Start();
         WaitUntil.That(() => !oldReader.IsRunning || !transport.IsConnected,
-            "old reader did not finish", TimeSpan.FromSeconds(2));
+            "old reader did not finish", TimeSpan.FromSeconds(15));
         Assert.True(transport.IsConnected);
         next.GetStream().Write("reply\r\n"u8);
-        Assert.True(delivered.Wait(TimeSpan.FromSeconds(5)), "replacement reader did not receive data");
+        Assert.True(delivered.Wait(TimeSpan.FromSeconds(15)), "replacement reader did not receive data");
     }
 
     [Fact]

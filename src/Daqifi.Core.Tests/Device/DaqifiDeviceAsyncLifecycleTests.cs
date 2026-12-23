@@ -153,24 +153,25 @@ public class DaqifiDeviceAsyncLifecycleTests
         await device.ConnectAsync();
 
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var heldExchange = device.HoldTextExchangeAsync(entered, responseTimeoutMs: 3000);
+        using var release = new ManualResetEventSlim();
+        var heldExchange = Task.Run(() => device.HoldTextExchangeAsync(entered, release));
         Assert.Same(entered.Task, await Task.WhenAny(entered.Task, Task.Delay(TimeSpan.FromSeconds(10))));
 
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
         var sw = Stopwatch.StartNew();
-        var disconnect = device.DisconnectAsync(cts.Token);
-        var finishedFirst = await Task.WhenAny(disconnect, heldExchange);
+        await device.DisconnectAsync(cts.Token);
         sw.Stop();
 
-        Assert.Same(disconnect, finishedFirst);
-        await disconnect;
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2),
+        Assert.False(heldExchange.IsCompleted, "The exchange ended by itself, so nothing was skipped.");
+        // Just under the 10 s the wait takes when nobody cancels it.
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(9),
             $"DisconnectAsync waited {sw.ElapsedMilliseconds}ms despite a cancelled token.");
         Assert.Equal(DeviceState.Disconnected, device.State);
 
         // Let the abandoned exchange unwind; it is expected to fail now that the device is gone.
+        release.Set();
         try
         {
             await heldExchange;
@@ -254,7 +255,9 @@ public class DaqifiDeviceAsyncLifecycleTests
 
         Assert.Equal(1, transport.DisconnectCount);
         Assert.Equal(1, transport.DisposeCount);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
+        // A Dispose() that waits for the teardown waits up to 30 s for the lifecycle lock, because
+        // the teardown is only released after it returns.
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(20),
             $"Dispose() spent {sw.ElapsedMilliseconds}ms; it should have returned at once as the loser.");
     }
 
@@ -569,14 +572,17 @@ public class DaqifiDeviceAsyncLifecycleTests
         : DaqifiDevice(name, transport)
     {
         /// <summary>
-        /// Runs a text exchange that holds the lock for roughly <paramref name="responseTimeoutMs"/>
-        /// (nothing ever replies on the mock stream), signalling <paramref name="entered"/> from
-        /// inside the lock.
+        /// Runs a text exchange that holds the lock until <paramref name="release"/> is set,
+        /// signalling <paramref name="entered"/> from inside the lock.
         /// </summary>
-        public Task HoldTextExchangeAsync(TaskCompletionSource entered, int responseTimeoutMs) =>
+        public Task HoldTextExchangeAsync(TaskCompletionSource entered, ManualResetEventSlim release) =>
             ExecuteTextCommandAsync(
-                () => entered.TrySetResult(),
-                responseTimeout: TimeSpan.FromMilliseconds(responseTimeoutMs),
+                () =>
+                {
+                    entered.TrySetResult();
+                    release.Wait(TimeSpan.FromSeconds(30));
+                },
+                responseTimeout: TimeSpan.FromMilliseconds(50),
                 completionTimeout: TimeSpan.FromMilliseconds(50));
     }
 
@@ -638,7 +644,7 @@ public class DaqifiDeviceAsyncLifecycleTests
 
         public async Task<bool> WaitForWrittenTextAsync(string expected)
         {
-            var deadline = DateTime.UtcNow.AddSeconds(5);
+            var deadline = DateTime.UtcNow.AddSeconds(15);
             while (DateTime.UtcNow < deadline)
             {
                 try
@@ -714,7 +720,7 @@ public class DaqifiDeviceAsyncLifecycleTests
 
         private static async Task<bool> WaitAsync(Task task)
         {
-            return ReferenceEquals(task, await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(5))));
+            return ReferenceEquals(task, await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(15))));
         }
     }
 }

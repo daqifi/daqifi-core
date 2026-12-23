@@ -630,17 +630,37 @@ public class DriveAndCaptureContractTests
     // One row was all that was asked for, and the stream took its time letting go. The edge's
     // timer fires in that gap. The rows are already settled — baseline only — so the edge must
     // not go out behind them and leave a step asserted that the capture never saw.
+    //
+    // The teardown is what makes the edge due, so the order does not depend on the first row
+    // settling within some delay: on a stalled runner it did not, and an edge that comes due while
+    // rows are still being taken is rightly driven.
     [Fact]
     public async Task AnEdgeDueWhileTheStreamIsBeingTornDown_IsNotDriven()
     {
         var (agent, device) = await ReadyDeviceAsync();
-        device.BeforeLiveStreamTeardown = () => Task.Delay(500);
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Continuations run inline on purpose: completing it from a pool thread carries the schedule
+        // through its decision, and through the write if it makes one, before SetResult returns. An
+        // edge that is going to be driven has been by the time the teardown is let go.
+        var timer = new TaskCompletionSource();
+        agent.StimulusWait = (_, _) =>
+        {
+            waiting.TrySetResult();
+            return timer.Task;
+        };
+        device.BeforeLiveStreamTeardown = async () =>
+        {
+            await waiting.Task.WaitAsync(Bound);
+            await Task.Run(timer.SetResult);
+        };
         using var pump = new SamplePump(device);
 
         var result = await agent.DriveAndCaptureAsync(
-            Id, Pin, high: true, delayMs: 100, pulseWidthMs: 0, NeverMs, maxRows: 1, CancellationToken.None)
+            Id, Pin, high: true, delayMs: NeverMs, pulseWidthMs: 0, NeverMs, maxRows: 1, CancellationToken.None)
             .WaitAsync(Bound);
 
+        Assert.True(timer.Task.IsCompleted, "the edge never came due, so nothing was tested");
         Assert.Equal(new[] { Output, Low }, device.Sent.Where(IsPinCommand));
         Assert.Null(result.EdgeIssuedAtMs);
         Assert.False(result.LastCommandedHigh);
@@ -715,7 +735,7 @@ public class DriveAndCaptureContractTests
         using var pump = new SamplePump(device);
 
         var result = await agent.DriveAndCaptureAsync(
-            Id, Pin, high: true, delayMs: 30_000, pulseWidthMs: 100, NeverMs, maxRows: 5, CancellationToken.None)
+            Id, Pin, high: true, delayMs: NeverMs, pulseWidthMs: 100, NeverMs, maxRows: 5, CancellationToken.None)
             .WaitAsync(Bound);
 
         Assert.Equal(new[] { Output, Low }, device.Sent.Where(IsPinCommand));

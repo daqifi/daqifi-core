@@ -32,9 +32,12 @@ public static class DaqifiPrompts
             Capture {durationMs} ms off analog channels {channels} on my DAQiFi and tell me if anything looks noisy.
 
             Discover the device and connect to it first, then enable exactly those analog channels, set a
-            sample rate that comfortably covers what you expect to see, and capture. Report per channel:
-            the mean, the peak-to-peak, and anything periodic you can identify (mains hum at 50/60 Hz is
-            the usual suspect). Compare measuredRateHz and deviceClockRateHz with the rate you asked for
+            sample rate that comfortably covers what you expect to see, and call capture_samples with
+            exportCsv so that the whole {durationMs} ms is captured. Report per channel, from the statistics
+            in the result and not from the rows: the mean, the peak-to-peak (maximum minus minimum) and the
+            standardDeviation, which is the noise. Then look in the csvPath file for anything periodic (mains
+            hum at 50/60 Hz is the usual suspect); if you cannot open files, capture again without exportCsv
+            and use the rows. Compare measuredRateHz and deviceClockRateHz with the rate you asked for
             before you trust a frequency you read out of the data.
             """;
 

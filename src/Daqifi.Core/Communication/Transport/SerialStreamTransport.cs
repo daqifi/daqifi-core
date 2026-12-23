@@ -1,5 +1,7 @@
 using System.IO.Ports;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using Daqifi.Core.Device.Internal;
 using static Daqifi.Core.Internal.DiagnosticGuard;
 
 namespace Daqifi.Core.Communication.Transport;
@@ -77,6 +79,8 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     /// </summary>
     public static readonly TimeSpan DefaultLivenessCheckInterval =
         TransportConnectionWatchdog.DefaultPresencePollInterval;
+
+    private static readonly ConditionalWeakTable<Stream, PendingReadStream> ReadStreams = new();
 
     private readonly string _portName;
     private readonly SerialTransportOptions _options;
@@ -162,10 +166,30 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     private const int OperationalWriteTimeoutMs = 2000;
 
     /// <summary>
+    /// How long a caller waits for the port to close. A healthy port closes in milliseconds, but the
+    /// close waits for the writes that are still queued. When the device restarted underneath the
+    /// open port, .NET never ends those writes on Unix, so the close never returned (#1322). On Windows
+    /// it waits for the driver to flush, also without a limit (#1228).
+    /// </summary>
+    internal static readonly TimeSpan CloseTimeout = TimeSpan.FromMilliseconds(OperationalWriteTimeoutMs);
+
+    /// <summary>
     /// Test seam: replaces the "is this port still enumerated?" probe so the liveness check can be
     /// exercised without unplugging real hardware. Never set in production.
     /// </summary>
     internal Func<string, bool>? PortPresenceProbe { get; set; }
+
+    /// <summary>
+    /// Test seam: replaces the modem status read in <see cref="HandleAnswers"/>, so a port that was replaced under the same name
+    /// can be reproduced without restarting a real device. Never set in production.
+    /// </summary>
+    internal Func<SerialPort, bool>? PortHandleProbe { get; set; }
+
+    /// <summary>
+    /// Test seam: replaces <see cref="SerialPort.Close"/> so a close that hangs in native code can be
+    /// reproduced without a wedged port. Never set in production.
+    /// </summary>
+    internal Action<SerialPort>? PortCloser { get; set; }
 
     /// <summary>
     /// Test seam: replaces <see cref="SerialPort.Open"/> so an open that hangs in native code can be
@@ -249,7 +273,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
             try
             {
-                return port.BaseStream;
+                return GetReadStream(port.BaseStream);
             }
             catch (InvalidOperationException ex)
             {
@@ -263,6 +287,19 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
             }
         }
     }
+
+    /// <summary>
+    /// The one stream that every reader of an open port shares. Not on Windows, where .NET's serial
+    /// read timeout is the driver's own and loses nothing.
+    /// </summary>
+    /// <remarks>
+    /// Tied to the port's own stream, not to the transport: a getter that was delayed across a
+    /// reconnect then gets the old connection's stream, and cannot replace the new one's.
+    /// </remarks>
+    internal static Stream GetReadStream(Stream baseStream) =>
+        OperatingSystem.IsWindows()
+            ? baseStream
+            : ReadStreams.GetValue(baseStream, static port => new PendingReadStream(port));
 
     /// <summary>
     /// Gets a value indicating whether the transport is connected.
@@ -303,6 +340,14 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     /// <summary>
     /// Occurs when the connection status changes.
     /// </summary>
+    /// <remarks>
+    /// A handler that throws when <see cref="TransportStatusEventArgs.IsConnected"/> is <c>true</c>
+    /// fails that connect: the connection is closed again, and unless a retry succeeds the exception
+    /// comes out of <see cref="ConnectAsync"/>. When it is <c>false</c> (a failed connect attempt, a
+    /// disconnect, or a dropped connection) the exception is only traced and the other handlers are
+    /// still called. It neither ends the retries, nor replaces the error of the connect, nor comes
+    /// out of <see cref="DisconnectAsync"/>.
+    /// </remarks>
     public event EventHandler<TransportStatusEventArgs>? StatusChanged;
 
     /// <inheritdoc />
@@ -392,7 +437,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
                     (dead, _serialPort) = (_serialPort, null);
                 }
 
-                dead?.Dispose();
+                ReleaseQuietly(dead);
 
                 await WaitForLastOpenAsync(options.ConnectionTimeout, attemptToken).ConfigureAwait(false);
 
@@ -467,10 +512,10 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
                     }
                 }
 
-                published?.Dispose();
+                ReleaseQuietly(published);
                 published = null;
             },
-            onStatusChanged: OnStatusChanged,
+            onStatusChanged: (isConnected, error) => OnStatusChanged(isConnected, error),
             cancellationToken,
             teardownToken,
             CreateTornDownException).ConfigureAwait(false);
@@ -663,17 +708,86 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
         try
         {
-            port.Close();
+            Release(port);
         }
         catch (Exception ex)
         {
-            OnStatusChanged(false, ex);
+            OnStatusChanged(false, ex, port);
             throw;
         }
         finally
         {
-            port.Dispose();
-            OnStatusChanged(false, null);
+            OnStatusChanged(false, null, port);
+        }
+    }
+
+    /// <summary>
+    /// Closes and disposes <paramref name="port"/>, waiting at most <see cref="CloseTimeout"/>. A close
+    /// that takes longer is left to finish on its own thread.
+    /// </summary>
+    /// <remarks>
+    /// The next connect does not wait for a close that was left behind: after a restart of the device it
+    /// may never finish, and it holds a port that no longer exists. If it does still hold the port that
+    /// is being opened, the platform refuses that open, and the connect reports the port as in use.
+    /// </remarks>
+    private void Release(SerialPort port)
+    {
+        // LongRunning: a close that never returns must not take a pool thread with it.
+        var close = Task.Factory.StartNew(
+            () =>
+            {
+                try
+                {
+                    if (PortCloser is { } closer)
+                    {
+                        closer(port);
+                    }
+                    else
+                    {
+                        port.Close();
+                    }
+                }
+                finally
+                {
+                    port.Dispose();
+                }
+            },
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+        if (Task.WaitAny([close], CloseTimeout) == 0)
+        {
+            close.GetAwaiter().GetResult();
+            return;
+        }
+
+        // Observed, so a failure of the abandoned close does not surface as an unobserved exception.
+        _ = close.ContinueWith(
+            static failed => _ = failed.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        SafeTrace(() =>
+            $"[{nameof(SerialStreamTransport)}] {_portName} did not close within {CloseTimeout.TotalSeconds:0.###}s; the close was left to finish in the background.");
+    }
+
+    /// <summary><see cref="Release"/> for a port whose connection is already over.</summary>
+    private void ReleaseQuietly(SerialPort? port)
+    {
+        if (port is null)
+        {
+            return;
+        }
+
+        try
+        {
+            Release(port);
+        }
+        catch (Exception)
+        {
+            // Nothing uses the port any more; failing to close its handle changes nothing.
         }
     }
 
@@ -707,7 +821,8 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
         try
         {
-            return ReferenceEquals(port.BaseStream, stream) ? session : null;
+            var portStream = stream is PendingReadStream pendingRead ? pendingRead.Inner : stream;
+            return ReferenceEquals(port.BaseStream, portStream) ? session : null;
         }
         catch (InvalidOperationException)
         {
@@ -779,15 +894,60 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
         _portPresenceConfirmed = true;
 
+        // The same baseline rule for the handle: a port whose driver has no modem status (a
+        // pseudo-terminal, for one) fails this check while healthy, so it is never asked again.
+        _handleCheckedPort = _watchdog.ArmedSession is SerialPort port && HandleAnswers(port) ? port : null;
+
         if (_options.LivenessCheckInterval <= TimeSpan.Zero)
         {
             return;
         }
 
         _watchdog.StartPresencePolling(
-            IsPortPresent,
-            $"Serial port {_portName} is no longer present; the device appears to have been disconnected.",
+            () => IsPortPresent() && !IsHandleDead(),
+            $"Serial port {_portName} is no longer present, or is no longer the port that was opened; the device appears to have been disconnected or restarted.",
             _options.LivenessCheckInterval);
+    }
+
+    /// <summary>The port whose open handle answered <see cref="HandleAnswers"/> after the connect.</summary>
+    private volatile SerialPort? _handleCheckedPort;
+
+    /// <summary>
+    /// Whether the open handle has stopped working although it did work after the connect. A device
+    /// that restarts is off USB for about a second and returns under the same name, which fits between
+    /// two presence polls. The name then looks as if nothing happened, but the handle belongs to the
+    /// old port and stays dead (#1322).
+    /// </summary>
+    private bool IsHandleDead() =>
+        _handleCheckedPort is { } port
+        && ReferenceEquals(port, _watchdog.ArmedSession)
+        && !HandleAnswers(port);
+
+    /// <summary>
+    /// Whether the driver returns the modem status over the open handle. The status itself does not
+    /// matter: the call moves no data, and does not wait for the device.
+    /// </summary>
+    /// <remarks>
+    /// A port that reads as closed counts as no answer. On Windows .NET marks the port closed by itself
+    /// when the device goes. A close by this transport disarms the watchdog first, so it is not mistaken
+    /// for that.
+    /// </remarks>
+    private bool HandleAnswers(SerialPort port)
+    {
+        try
+        {
+            if (PortHandleProbe is { } probe)
+            {
+                return probe(port);
+            }
+
+            _ = port.CDHolding;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -958,50 +1118,50 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
         try
         {
-            OnStatusChanged(false, error);
-        }
-        catch (Exception ex)
-        {
-            // A subscriber that throws must not cost us the port handle (issue #494). The reference
-            // has already been taken out of the field, so if this unwound past the dispose below,
-            // DisconnectAsync() and Dispose() would both find null and skip it too — the OS port would
-            // stay claimed for the life of the process and re-plugging the device would fail with
-            // "Access is denied". Not rethrown: the callers of this are a watchdog timer thread and
-            // the reader/writer loops, all of which already absorb it, so propagating only risks
-            // disturbing them. A DaqifiDevice surfaces its own StateChanged subscriber failures on
-            // ErrorOccurred; this transport carries no logger, so a consumer working against a bare
-            // transport gets the same best-effort trace DeviceFinderBase gives its event raises.
-            //
-            // The lambda is load-bearing, not decoration: `ex` came out of consumer code too, so
-            // rendering it is no safer than raising to it. Composing the line eagerly — SafeTrace($"...")
-            // — would let a throwing ToString() escape the very catch that is containing the
-            // subscriber, and the watchdog/reader thread would be disrupted anyway (issue #494,
-            // pinned by DropPathSubscriberIsolationTests).
-            SafeTrace(() =>
-                $"[{nameof(SerialStreamTransport)}] a {nameof(StatusChanged)} subscriber threw while a dropped connection was being reported: {ex}");
+            OnStatusChanged(false, error, session);
         }
         finally
         {
-            try
-            {
-                port?.Dispose();
-            }
-            catch (Exception)
-            {
-                // The device is already gone; failing to close its handle changes nothing.
-            }
+            // Whatever happens above, the port is released (issue #494): it is already out of its
+            // field, so no later DisconnectAsync() or Dispose() would find it.
+            ReleaseQuietly(port);
         }
     }
 
     /// <summary>
-    /// Raises the StatusChanged event.
+    /// Raises the StatusChanged event. Only a connect being announced can throw.
     /// </summary>
     /// <param name="isConnected">The current connection status.</param>
     /// <param name="error">Any error that occurred, if applicable.</param>
-    private void OnStatusChanged(bool isConnected, Exception? error)
+    /// <param name="connection">The connection that ended, when one did.</param>
+    private void OnStatusChanged(bool isConnected, Exception? error, object? connection = null)
     {
-        StatusChanged?.Invoke(this, new TransportStatusEventArgs(isConnected, ConnectionInfo, error));
+        if (StatusChanged is not { } handler)
+        {
+            return;
+        }
+
+        var status = new TransportStatusEventArgs(isConnected, ConnectionInfo, error) { Connection = connection };
+        if (isConnected)
+        {
+            handler(this, status);
+            return;
+        }
+
+        // One at a time: a DaqifiDevice learns that its link is gone, and starts its reconnect, from a
+        // subscriber of its own, so another one that throws must not keep it from that one (issue
+        // #1304). Nor may it replace the error a connect failed with, or end its retries (#1315).
+        EventRaiser.Raise(handler, this, status, nameof(StatusChanged), TraceDisconnectedSubscriberError);
     }
+
+    /// <summary>
+    /// Traces a subscriber that threw when told that there is no connection. The line is composed
+    /// inside the guard: the exception came out of consumer code too, so a throwing <c>ToString</c>
+    /// must not disturb the watchdog or reader thread this can run on (issue #494).
+    /// </summary>
+    private static void TraceDisconnectedSubscriberError(SerialStreamTransport transport, string eventName, Exception error) =>
+        SafeTrace(() =>
+            $"[{nameof(SerialStreamTransport)}] a {eventName} subscriber threw while the end of a connection or connect attempt was being reported: {error}");
 
     /// <summary>
     /// Throws ObjectDisposedException if this instance has been disposed.
@@ -1032,7 +1192,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
             }
 
             _watchdog.Dispose();
-            _serialPort?.Dispose();
+            ReleaseQuietly(_serialPort);
         }
     }
 }

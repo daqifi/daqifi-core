@@ -270,6 +270,49 @@ public class ChannelStateChangedTests
     }
 
     [Fact]
+    public async Task EnableChannels_WhileAnotherThreadIsRaisingChanges_ShowsNoHalfAppliedCommand()
+    {
+        // Review on #1316: that thread takes what is queued as soon as it is there, so it must not be
+        // able to get at the first channel's change while the next channel is still to be updated.
+        using var device = await StateDevice.CreateAsync();
+        var channels = new[] { device.Analog(1), device.Analog(2), device.Analog(3) };
+        var last = channels[2];
+        using var earlierIsRunning = new ManualResetEventSlim();
+        using var letEarlierGo = new ManualResetEventSlim();
+        var raised = new List<(IChannel? Channel, bool LastIsEnabled)>();
+        device.ChannelStateChanged += (_, e) =>
+        {
+            if (e.Change == ChannelStateChange.PwmFrequency)
+            {
+                earlierIsRunning.Set();
+                letEarlierGo.Wait(TimeSpan.FromSeconds(30));
+                return;
+            }
+
+            lock (raised)
+            {
+                raised.Add((e.Channel, last.IsEnabled));
+            }
+        };
+        var earlier = new Thread(() => device.SetPwmFrequency(2000)) { IsBackground = true };
+        earlier.Start();
+        Assert.True(earlierIsRunning.Wait(TimeSpan.FromSeconds(30)));
+
+        // The first two channels are updated, the last is not. The earlier thread raises whatever it
+        // can get at now, and is done.
+        var earlierFinished = false;
+        ((IChannelEnablementNotifier)channels[1]).EnablementChanged += () =>
+        {
+            letEarlierGo.Set();
+            earlierFinished = earlier.Join(TimeSpan.FromSeconds(30));
+        };
+        device.EnableChannels(channels);
+
+        Assert.True(earlierFinished);
+        Assert.Equal(channels.Select(channel => ((IChannel?)channel, true)), raised);
+    }
+
+    [Fact]
     public async Task ACommandFarBackInALongBacklog_IsRaisedWhenALaterFlushSendsIt()
     {
         // Review on #1165: one operation sends at most 64 held-back messages as it ends. The rest

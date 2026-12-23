@@ -29,7 +29,9 @@ public enum DeviceErrorSource
 
     /// <summary>
     /// Per-frame decoding of a streaming data frame into channel samples
-    /// (<see cref="DaqifiStreamingDevice"/>). The frame is dropped; the stream keeps running.
+    /// (<see cref="DaqifiStreamingDevice"/>), or a <see cref="Daqifi.Core.Channel.IChannel.SampleReceived"/> handler
+    /// that threw on one. A frame that cannot be decoded is dropped, and one a handler threw on still
+    /// reaches every other subscriber; the stream keeps running.
     /// </summary>
     StreamDecode = 2,
 

@@ -43,8 +43,9 @@ public enum DeviceFeature
     /// mutex (the Harmony SPI driver arbitrates transactions) and route the SD reply to the
     /// requesting interface (first released in v3.7.0). On every release up to and including
     /// v3.9.1, though, a WiFi listing can be cut short and leave the board refusing TCP
-    /// connections until its power state is cycled (firmware <c>#1380</c>/<c>#881</c>), so
-    /// Core requires firmware <b>newer than v3.9.1</b>; requires SD and WiFi hardware. Over USB
+    /// connections until its power state is cycled (firmware <c>#1380</c>/<c>#881</c>), and
+    /// v3.10.0 is not confirmed to be free of it, so Core requires firmware <b>newer than v3.10.0</b>; requires SD
+    /// and WiFi hardware. Over USB
     /// these operations are available on all SD-capable firmware and are not gated — a UI can
     /// call <see cref="IDevice.Supports"/> with this feature to tell the user to connect by USB
     /// before it tries.
@@ -138,5 +139,15 @@ public enum DeviceFeature
     /// introduced by firmware <c>#1217</c>/<c>#1228</c> and first released in <b>v3.9.0</b>;
     /// requires SD hardware.
     /// </summary>
-    SdCardCrcProtection = 11
+    SdCardCrcProtection = 11,
+
+    /// <summary>
+    /// Stopping a file the device is sending (<c>SYSTem:STORage:SD:ABORt</c>). Firmware-gated:
+    /// first released in <b>v3.5.0</b>; requires SD hardware.
+    /// </summary>
+    /// <remarks>
+    /// Core sends it over USB when a download ends before the file does, such as on a cancellation.
+    /// Without it the device sends the file to its end, and the next operation waits for that.
+    /// </remarks>
+    SdTransferAbort = 12
 }

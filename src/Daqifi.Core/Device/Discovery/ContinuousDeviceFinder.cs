@@ -1,3 +1,4 @@
+using Daqifi.Core.Device.Internal;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -613,17 +614,17 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
         // applying them in order never sees an update for a device it has not been told about.
         foreach (var device in newlyDiscovered)
         {
-            SafeRaise(() => DeviceDiscovered?.Invoke(this, new DeviceDiscoveredEventArgs(device)));
+            SafeRaise(DeviceDiscovered, new DeviceDiscoveredEventArgs(device), nameof(DeviceDiscovered));
         }
 
         foreach (var change in updated)
         {
-            SafeRaise(() => DeviceUpdated?.Invoke(this, new DeviceUpdatedEventArgs(change.Previous, change.Current)));
+            SafeRaise(DeviceUpdated, new DeviceUpdatedEventArgs(change.Previous, change.Current), nameof(DeviceUpdated));
         }
 
         foreach (var device in lost)
         {
-            SafeRaise(() => DeviceLost?.Invoke(this, new DeviceLostEventArgs(device)));
+            SafeRaise(DeviceLost, new DeviceLostEventArgs(device), nameof(DeviceLost));
         }
 
         return new DiscoveryPassChanges(
@@ -1091,37 +1092,24 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// Invokes an event-raising action, routing any subscriber exception to
-    /// <see cref="ScanError"/> so a single faulty handler can neither suppress sibling
-    /// notifications nor terminate the scan loop.
+    /// Raises an event of the live set, routing any subscriber exception to <see cref="ScanError"/>
+    /// so a single faulty handler can neither suppress sibling notifications nor terminate the scan
+    /// loop.
     /// </summary>
-    private void SafeRaise(Action raise)
-    {
-        try
-        {
-            raise();
-        }
-        catch (Exception ex)
-        {
-            SafeScanError(ex);
-        }
-    }
+    private void SafeRaise<TArgs>(EventHandler<TArgs>? handler, TArgs args, string eventName) =>
+        EventRaiser.Raise(handler, this, args, eventName, static (finder, _, error) => finder.SafeScanError(error));
 
     /// <summary>
     /// Raises <see cref="ScanError"/>, swallowing any exception thrown by a
     /// <see cref="ScanError"/> subscriber — error reporting must never terminate the loop.
     /// </summary>
-    private void SafeScanError(Exception exception)
-    {
-        try
-        {
-            ScanError?.Invoke(this, new ContinuousDiscoveryErrorEventArgs(exception));
-        }
-        catch
-        {
-            // Intentionally swallowed: a throwing ScanError handler must not break the loop.
-        }
-    }
+    private void SafeScanError(Exception exception) =>
+        EventRaiser.Raise(
+            ScanError,
+            this,
+            new ContinuousDiscoveryErrorEventArgs(exception),
+            nameof(ScanError),
+            onSubscriberThrew: null);
 
     #endregion
 

@@ -316,7 +316,7 @@ public class TransportConnectionWatchdogTests
         watchdog.StartPresencePolling(() => false, "port gone", interval);
 
         var bound = interval * (TransportConnectionWatchdog.PresenceMissThreshold + 1);
-        Assert.True(signalled.Wait(bound + TimeSpan.FromSeconds(5)));
+        Assert.True(signalled.Wait(bound + TimeSpan.FromSeconds(15)));
     }
 
     [Fact]
@@ -379,14 +379,14 @@ public class TransportConnectionWatchdogTests
             "old port gone",
             TimeSpan.FromHours(1));
         var oldPoll = Task.Run(watchdog.PollPresence);
-        Assert.True(oldProbeEntered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(oldProbeEntered.Wait(TimeSpan.FromSeconds(15)));
 
         // The reconnect: re-armed and polling the new port before the old probe answers.
         watchdog.Disarm();
         watchdog.Arm(newSession);
         watchdog.StartPresencePolling(() => false, "new port gone", TimeSpan.FromHours(1));
         releaseOldProbe.Set();
-        await oldPoll.WaitAsync(TimeSpan.FromSeconds(5));
+        await oldPoll.WaitAsync(TimeSpan.FromSeconds(15));
 
         // One miss on the new port.
         watchdog.PollPresence();

@@ -1,8 +1,10 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 using Daqifi.Core.Device.SdCard;
+using Daqifi.Core.Export;
 using Xunit;
 
 namespace Daqifi.Core.Tests.Device.SdCard;
@@ -11,10 +13,11 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 /// Pins which unit the CSV parser reads an analog value as, and what it converts it to
 /// (issue #848).
 /// <para>
-/// Firmware writes one of three value forms and the file does not name the one it used
-/// (daqifi/daqifi-nyquist-firmware#1179): raw ADC codes as whole numbers in raw mode, millivolts
-/// as whole numbers at <c>CONF:VOLTage:PRECision 0</c>, and volts with a decimal point at any
-/// higher precision. So the rule is: a decimal point means volts, and
+/// Firmware writes one of three value forms: raw ADC codes as whole numbers in raw mode,
+/// millivolts as whole numbers at <c>CONF:VOLTage:PRECision 0</c>, and volts with a decimal point
+/// at any higher precision. From 3.10.0 the header names the one it used
+/// (daqifi/daqifi-nyquist-firmware#1179), and that name decides (issue #1251). An older file does
+/// not name it, so there the rule is: a decimal point means volts, and
 /// <see cref="SdCardParseOptions.IntegerValueUnits"/> says what a whole number means.
 /// </para>
 /// <para>
@@ -264,11 +267,11 @@ public sealed class SdCardCsvValueUnitTests
     }
 
     [Fact]
-    public async Task ParseAsync_RowHoldsOnlyNonFiniteValues_TakesTheCallersWholeNumberDefault()
+    public async Task ParseAsync_RowHoldsOnlyNonFiniteValues_TakesTheUnitOfTheRowBeforeIt()
     {
         // Arrange — no value in the row states a unit, so there is nothing to read the unit
-        // from. The caller's default is the only answer available, and it costs nothing:
-        // no conversion changes a NaN.
+        // from, and the log does not change its unit there: the caller's default is for whole
+        // numbers, which this log has none of.
         await using var stream = Csv(
             "ain0_ts,ain0_val,ain1_ts,ain1_val",
             "1000,0.100,1000,0.200",
@@ -282,7 +285,7 @@ public sealed class SdCardCsvValueUnitTests
 
         // Assert
         Assert.Equal(2, samples.Count);
-        Assert.Equal(SdCardAnalogValueUnit.Millivolts, samples[1].SourceAnalogValueUnit);
+        Assert.Equal(SdCardAnalogValueUnit.Volts, samples[1].SourceAnalogValueUnit);
         Assert.All(samples[1].AnalogValues, v => Assert.True(double.IsNaN(v)));
     }
 
@@ -325,6 +328,99 @@ public sealed class SdCardCsvValueUnitTests
     }
 
     // -------------------------------------------------------------------------
+    // Firmware 3.10.0 and newer: the "# Units:" line states the unit (issue #1251)
+    // -------------------------------------------------------------------------
+
+    [Theory]
+    // The issue's repro: 1220 mV came out as 1220 / 4095 * 10 = 2.979 V with this override.
+    [InlineData("mV", "1220", true, SdCardAnalogValueUnit.Millivolts, 1.22)]
+    [InlineData("mV", "1220", false, SdCardAnalogValueUnit.Millivolts, 1.22)]
+    [InlineData("V", "1.2200", true, SdCardAnalogValueUnit.Volts, 1.22)]
+    [InlineData("V", "-1.220000", false, SdCardAnalogValueUnit.Volts, -1.22)]
+    [InlineData("raw", "2048", true, SdCardAnalogValueUnit.RawAdcCodes, 2048.0 / 4095.0 * 10.0)]
+    [InlineData("raw", "2048", false, SdCardAnalogValueUnit.RawAdcCodes, 2048.0)]
+    public async Task ParseAsync_StatedUnit_ReadsTheSameVoltsFromCsvAndJson(
+        string units, string value, bool withOverride, SdCardAnalogValueUnit expectedUnit, double expectedValue)
+    {
+        var options = Options(withOverride, channelCount: 1, integerValueUnits: null);
+        await using var csv = CsvWithUnits(units, "ain0_ts,ain0_val", $"1000,{value}");
+        await using var json = SdCardTestJsonFileBuilder.BuildRawJsonFile(
+            $"{{\"meta\":{{\"dev\":\"Nyquist 1\",\"sn\":\"7E2815916200E898\",\"tick_hz\":{TickRate},\"units\":\"{units}\"}}}}",
+            $"{{\n\"ts\":1000,\n\"ai\":[\n{{\"ch\":0, \"val\":{value}}}\n]\n}}");
+
+        var fromCsv = Assert.Single(await ParseAsync(csv, options));
+        var fromJson = Assert.Single(await DrainAsync(await new SdCardJsonFileParser().ParseAsync(json, "log.json", options)));
+
+        Assert.Equal(expectedUnit, fromCsv.SourceAnalogValueUnit);
+        Assert.Equal(expectedValue, fromCsv.AnalogValues[0], 9);
+        Assert.Equal(fromJson.SourceAnalogValueUnit, fromCsv.SourceAnalogValueUnit);
+        Assert.Equal(fromJson.AnalogValues, fromCsv.AnalogValues);
+    }
+
+    [Theory]
+    // The caller's answer for whole numbers is for a log that states no unit. Here it is wrong.
+    [InlineData("mV", SdCardIntegerValueUnits.RawAdcCodes, "2048", SdCardAnalogValueUnit.Millivolts, 2.048)]
+    [InlineData("raw", SdCardIntegerValueUnits.Millivolts, "2048", SdCardAnalogValueUnit.RawAdcCodes, 2048.0 / 4095.0 * 10.0)]
+    // A spreadsheet that saves the file again drops the zeros of 2.0000. The header still says volts.
+    [InlineData("V", SdCardIntegerValueUnits.Millivolts, "2", SdCardAnalogValueUnit.Volts, 2.0)]
+    public async Task ParseAsync_StatedUnit_WinsOverTheOptionAndTheNumberForm(
+        string units,
+        SdCardIntegerValueUnits option,
+        string value,
+        SdCardAnalogValueUnit expectedUnit,
+        double expectedValue)
+    {
+        await using var stream = CsvWithUnits(units, "ain0_ts,ain0_val", $"1000,{value}");
+
+        var sample = Assert.Single(await ParseAsync(stream, Options(withOverride: true, channelCount: 1, option)));
+
+        Assert.Equal(expectedUnit, sample.SourceAnalogValueUnit);
+        Assert.Equal(expectedValue, sample.AnalogValues[0], 9);
+    }
+
+    [Theory]
+    [InlineData("uV")]
+    [InlineData("MV")]
+    [InlineData("")]
+    public async Task ParseAsync_UnknownStatedUnit_FailsInsteadOfGuessing(string units)
+    {
+        await using var stream = CsvWithUnits(units, "ain0_ts,ain0_val", "1000,1.2207");
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(
+            () => ParseAsync(stream, Options(withOverride: true, channelCount: 1, integerValueUnits: null)));
+
+        Assert.Contains($"'{units}'", error.Message);
+    }
+
+    [Fact]
+    public async Task ParseAsync_LogCutInsideTheUnitsLine_IsALogWithNoSamples()
+    {
+        // The unit name is cut off, but there is no reading it could be wrong about.
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes("# Device: Nyquist 1\n# Units: m"));
+
+        Assert.Empty(await ParseAsync(stream, Options(withOverride: true, channelCount: 1, integerValueUnits: null)));
+    }
+
+    [Theory]
+    // The device calibrated volts and millivolts itself, so the column is volts with no configuration.
+    [InlineData("mV", "1220", "(V)", "1.22")]
+    [InlineData("V", "1.2200", "(V)", "1.22")]
+    [InlineData("raw", "1220", "(unscaled)", "1220")]
+    public async Task Export_StatedUnit_NamesTheUnitOfTheValuesItWrites(
+        string units, string value, string expectedLabel, string expectedCell)
+    {
+        await using var stream = CsvWithUnits(units, "ain0_ts,ain0_val", $"1000,{value}");
+        var session = await new SdCardCsvFileParser().ParseAsync(stream, "log_20261222_120000.csv");
+        await using var writer = new StringWriter();
+
+        await new CsvExporter().ExportAsync(session.AsSampleSource(), writer, new CsvExportOptions());
+
+        var lines = writer.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Contains($":AI0 {expectedLabel},", lines[0]);
+        Assert.Equal(expectedCell, lines[1].Split(',')[1]);
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
 
@@ -332,12 +428,20 @@ public sealed class SdCardCsvValueUnitTests
     /// Builds a firmware-shaped CSV file whose value tokens are written exactly as given, so
     /// each fixture controls the lexical form the rule reads.
     /// </summary>
-    private static MemoryStream Csv(string columnHeader, params string[] dataRows)
+    private static MemoryStream Csv(string columnHeader, params string[] dataRows) =>
+        Build(unitsLine: "", columnHeader, dataRows);
+
+    /// <summary>The same file as firmware 3.10.0 writes it, with the unit stated.</summary>
+    private static MemoryStream CsvWithUnits(string units, string columnHeader, params string[] dataRows) =>
+        Build($"# Units: {units}\n", columnHeader, dataRows);
+
+    private static MemoryStream Build(string unitsLine, string columnHeader, string[] dataRows)
     {
         var sb = new StringBuilder();
         sb.Append("# Device: Nyquist 1\n");
         sb.Append("# Serial Number: 7E2815916200E898\n");
         sb.Append($"# Timestamp Tick Rate: {TickRate} Hz\n");
+        sb.Append(unitsLine);
         sb.Append(columnHeader).Append('\n');
         foreach (var row in dataRows)
         {
@@ -391,7 +495,11 @@ public sealed class SdCardCsvValueUnitTests
     private static async Task<List<SdCardLogEntry>> ParseAsync(Stream stream, SdCardParseOptions options)
     {
         var parser = new SdCardCsvFileParser();
-        var session = await parser.ParseAsync(stream, "log_20261031_080550.csv", options);
+        return await DrainAsync(await parser.ParseAsync(stream, "log_20261031_080550.csv", options));
+    }
+
+    private static async Task<List<SdCardLogEntry>> DrainAsync(SdCardLogSession session)
+    {
         var samples = new List<SdCardLogEntry>();
         await foreach (var sample in session.Samples)
         {

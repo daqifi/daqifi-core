@@ -11,8 +11,10 @@ using Microsoft.Extensions.Logging;
 using Daqifi.Core.Device.Network;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Firmware;
+using Daqifi.Core.Internal;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -184,13 +186,14 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <para>
     /// Raised on the message-consumer thread, the thread that raises
     /// <see cref="IChannel.SampleReceived"/>, with no lock held. A frame that raises nothing:
-    /// one withheld in full (see <see cref="StreamFrameDiscarded"/>), one whose decode
-    /// failed (see <see cref="DecodeFailureCount"/>), one with no analog or digital payload,
+    /// one withheld in full (see <see cref="StreamFrameDiscarded"/>), one that could not be
+    /// decoded (see <see cref="DecodeFailureCount"/>), one with no analog or digital payload,
     /// any frame that arrives while the device is not streaming, and a frame whose streaming
     /// session ended while it was being delivered: a handler that stops streaming, or stops and
     /// starts again, from inside a callback for that frame gets nothing more of it, its remaining
     /// <see cref="IChannel.SampleReceived"/> included. A frame whose enabled channels
-    /// had no value in it is still raised, with no samples.
+    /// had no value in it is still raised, with no samples, and one on which a
+    /// <see cref="IChannel.SampleReceived"/> handler threw is still raised, with all of them.
     /// </para>
     /// <para>
     /// Each subscriber is called on its own. An exception it throws is caught and traced, and
@@ -267,10 +270,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public long DiscardedStreamFrameCount => _frameDecoder.DiscardedStreamFrameCount;
 
     /// <summary>
-    /// Gets the number of streaming frames whose decode threw and was discarded since the
-    /// current streaming session began.
+    /// Gets the number of streaming frames that went wrong since the current streaming session
+    /// began: the frame could not be decoded, or an <see cref="IChannel.SampleReceived"/> handler
+    /// threw on it.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// A frame counts once, however many handlers threw on it. One that could not be decoded is
+    /// discarded. One on which a handler threw is not: every other subscriber gets all its samples.
+    /// </para>
     /// <para>
     /// Per-frame decoding is deliberately best-effort — a single malformed frame must never tear
     /// down the stream — but that isolation used to be completely silent (issue #378): a decode
@@ -279,8 +287,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// signal; <see cref="DaqifiDevice.ErrorOccurred"/> carries the exception behind it.
     /// </para>
     /// <para>
-    /// Reset by <see cref="StartStreaming"/>, so it describes the current session. A healthy
-    /// stream leaves it at zero.
+    /// Reset by <see cref="StartStreaming"/>, so it describes the current session: a frame that was
+    /// still being delivered when a new session began counts for neither, and is not reported. A
+    /// healthy stream leaves it at zero.
     /// </para>
     /// </remarks>
     public long DecodeFailureCount => _frameDecoder.DecodeFailureCount;
@@ -476,6 +485,137 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     /// <summary>
+    /// How long a connect waits for a card that is busy to be switched off. It then goes on; a live
+    /// stream is refused until the card is off.
+    /// </summary>
+    private static readonly TimeSpan SdLoggingOffConnectLimit = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>How long a start waits for the same.</summary>
+    private static readonly TimeSpan SdLoggingOffStartLimit = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long to wait before a busy card is asked again.</summary>
+    private static readonly TimeSpan SdLoggingOffRetryDelay = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// Switches SD logging off on a USB connect, so the board does not keep the state of a session
+    /// that ended during an SD recording or an SD download.
+    /// </summary>
+    /// <remarks>
+    /// With SD logging on, the next live stream is written over the last recording, or refused by
+    /// firmware from 3.10.0 on; see <see cref="StreamingSessionController"/>. A board that records to
+    /// its card with no computer loses nothing more by this: the stop before it has ended the
+    /// recording already.
+    /// </remarks>
+    private protected override async Task OnInitializationStreamStoppedAsync(CancellationToken cancellationToken)
+    {
+        // The state is the last thing asked for, and either value of it is the answer. Firmware that
+        // refuses the question sends no such line, and the exchange waits out its window as before.
+        using (EndExchangesOn(FinalReply.SdState))
+        {
+            await SwitchSdLoggingOffAndConfirmAsync(SdLoggingOffConnectLimit, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Switches SD logging off and asks the device whether it is, again and again while it is not,
+    /// unless that is known already. Not for a device that is streaming.
+    /// </summary>
+    /// <remarks>
+    /// The firmware refuses to switch the card off while it sends a file, and the only thing that
+    /// says so where Core can act on it is the state it reports afterwards. Firmware that does not
+    /// know the question (before 3.5.0) is taken at its word that it knows no such state.
+    /// </remarks>
+    /// <param name="limit">How long to go on asking.</param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    private async Task SwitchSdLoggingOffAndConfirmAsync(TimeSpan limit, CancellationToken cancellationToken)
+    {
+        var startedAt = Clock.GetTimestamp();
+        while (_session.SdCardDoubt is { } doubt)
+        {
+            var lines = await ExecuteTextCommandAsync(
+                () =>
+                {
+                    Send(ScpiMessageProducer.DisableStorageSd);
+                    Send(ScpiMessageProducer.GetStorageSdEnabled);
+                },
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            var answer = lines.LastOrDefault(line => line.Trim() is "0" or "1")?.Trim();
+            var unknownToDevice = answer == null && lines.Any(line =>
+                ScpiResponseClassifier.TryExtractErrorCode(line, out var code) && code == UndefinedHeaderErrorCode);
+            if (answer == "0" || unknownToDevice)
+            {
+                _session.EndSdCardDoubt(doubt);
+                return;
+            }
+
+            if (Clock.GetElapsedTime(startedAt) >= limit)
+            {
+                break;
+            }
+
+            await Task.Delay(SdLoggingOffRetryDelay, Clock, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The SCPI error of a command the firmware could not carry out, for whatever reason.</summary>
+    private const int ExecutionErrorCode = -200;
+
+    /// <summary>The SCPI error of a command the firmware does not have.</summary>
+    private const int UndefinedHeaderErrorCode = -113;
+
+    /// <summary>
+    /// Does <see cref="SwitchSdLoggingOffAndConfirmAsync"/> ahead of a start, and leaves the error
+    /// queue without the refusals, also of what came before it, which the start would otherwise be
+    /// blamed for. One operation, so
+    /// that a start another caller sends meanwhile goes out once the answer is there.
+    /// </summary>
+    private Task SwitchSdLoggingOffBeforeStartAsync(CancellationToken cancellationToken) =>
+        _session.SdCardDoubt == null
+            ? Task.CompletedTask
+            : RunExclusiveAsync(
+                async token =>
+                {
+                    if (!_session.CanSettleSdCardDoubt())
+                    {
+                        // Settled, or an SD log started, while this waited for its turn. No start goes
+                        // out while this holds the device, so what is true here stays true. A question
+                        // would read the samples of a stream as its answer.
+                        return;
+                    }
+
+                    await SwitchSdLoggingOffAndConfirmAsync(SdLoggingOffStartLimit, token).ConfigureAwait(false);
+                    await DrainErrorQueueAsync(cancellationToken: token).ConfigureAwait(false);
+                },
+                cancellationToken);
+
+    void IStreamingSessionHost.ReportSdCardInDoubt(Exception refusal, bool startWasHeldBack)
+    {
+        if (startWasHeldBack)
+        {
+            // Nobody is waiting for that start any more.
+            RaiseDeviceError(DeviceErrorSource.Unknown, refusal);
+        }
+
+        // So that the next start finds it settled. A synchronous start cannot ask the device. Not as
+        // part of the operation a held-back start is replayed from, which is about to end.
+        _ = CallerContextFree.Run(async () =>
+        {
+            try
+            {
+                await SwitchSdLoggingOffBeforeStartAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                SafeTrace(() => $"[{nameof(StartStreaming)}] Could not switch SD logging off: {ex.Message}");
+            }
+        });
+    }
+
+    Task IStreamingSessionHost.SwitchSdLoggingOffBeforeStartAsync(CancellationToken cancellationToken) =>
+        SwitchSdLoggingOffBeforeStartAsync(cancellationToken);
+
+    /// <summary>
     /// Starts streaming data from the device at the configured frequency, lowered first to what
     /// the enabled channel set can sustain (<see cref="CurrentMaximumSampleRateHz"/>).
     /// </summary>
@@ -484,7 +624,25 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <see cref="StartStreamingAsync"/>, which re-reads them for the channel set about to
     /// stream and then reads the device's verdict on the start; this overload sends no text
     /// command and so can do neither.
+    /// <para>
+    /// SD logging is switched off first (<c>SYSTem:STORage:SD:ENAble 0</c>). Over USB, firmware
+    /// before 3.10.0 would otherwise write the stream over the last recording on the card. Firmware
+    /// from 3.10.0 on would refuse the start, over USB while that recording exists and over WiFi
+    /// always. To stream to USB and to the card, select
+    /// <see cref="StreamInterface.All"/> before this call; then nothing is switched off.
+    /// </para>
+    /// <para>
+    /// The device refuses that while the card is busy. Over WiFi, firmware from 3.10.0 on then
+    /// refuses the start too, which only <see cref="StartStreamingAsync"/> reports. Over USB, after a
+    /// download that did not complete, and on a connection that
+    /// <see cref="DaqifiDevice.InitializeAsync"/> has not set up, it is not known whether it is.
+    /// This overload then throws <see cref="SdCardBusyException"/>, and Core
+    /// asks the device; <see cref="StartStreamingAsync"/> asks first and then starts.
+    /// </para>
     /// </remarks>
+    /// <exception cref="SdCardBusyException">
+    /// Thrown over USB when it is not known that SD logging is off. Nothing was started.
+    /// </exception>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="Daqifi.Core.Communication.Consumers.ConsumerThreadNotExitedException">
     /// Thrown when an earlier SD file download left the device's message reader stopped and it
@@ -532,9 +690,18 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// Thrown when the device's message reader is stopped and cannot start again; see
     /// <see cref="StartStreaming"/>.
     /// </exception>
+    /// <exception cref="SdCardBusyException">
+    /// Thrown over USB when the device would not switch SD logging off within five seconds, because
+    /// its card is busy. Nothing was started.
+    /// </exception>
     public async Task StartStreamingAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        if (!IsStreaming)
+        {
+            await SwitchSdLoggingOffBeforeStartAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         await RefreshSampleRateCapAsync(cancellationToken).ConfigureAwait(false);
 
@@ -569,7 +736,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // start never reached the device goes out in place of either (issue #975).
         if (session.StartNotSent is { } notSent)
         {
-            if (notSent is not (ConsumerThreadNotExitedException or DeviceNotConnectedException))
+            if (notSent is not (ConsumerThreadNotExitedException or DeviceNotConnectedException or SdCardBusyException))
             {
                 throw DeviceCommandFailedException.NotSent(
                     ScpiMessageProducer.StartStreaming(SampleRateHz).Data.Trim(), notSent);
@@ -745,16 +912,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         var command = ScpiMessageProducer.StartStreaming(SampleRateHz).Data.Trim();
 
-        if (startSent && await ReadStartRefusalAsync(cancellationToken).ConfigureAwait(false) is { } refusal)
-        {
-            // The device is not streaming, whatever the flag says, so put the session back before
-            // the exception leaves: a device reported as streaming while it sits idle also makes
-            // the next StartStreaming() a silent no-op.
-            MarkStartRefusedOrThrowIfSessionEnded(session);
+        var (refusal, isOfTheStart) = startSent
+            ? await ReadStartRefusalAsync(cancellationToken).ConfigureAwait(false)
+            : (null, false);
 
-            throw ScpiResponseClassifier.TryParseSystemErrorReplyCode(refusal, out var code) && code != 0
-                ? new DeviceCommandFailedException(command, code, refusal)
-                : new DeviceCommandFailedException(command, refusal);
+        if (refusal != null && isOfTheStart)
+        {
+            ThrowRefused(refusal);
         }
 
         var (isStreaming, reply) = await QueryStreamingStateAsync(
@@ -774,6 +938,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             throw DeviceCommandFailedException.Unconfirmed(command, reply);
         }
 
+        if (refusal != null)
+        {
+            ThrowRefused(refusal);
+        }
+
         // An SD log the device has ended by itself still owns the card's bus on this side;
         // StopSdCardLoggingAsync is what hands that back.
         if (session.Kind != StreamingSessionKind.SdCardLog)
@@ -783,6 +952,19 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         throw DeviceCommandFailedException.Contradicted(
             command, "reports that it is not streaming", reply!);
+
+        [DoesNotReturn]
+        void ThrowRefused(string error)
+        {
+            // The device is not streaming, whatever the flag says, so put the session back before
+            // the exception leaves: a device reported as streaming while it sits idle also makes
+            // the next StartStreaming() a silent no-op.
+            MarkStartRefusedOrThrowIfSessionEnded(session);
+
+            throw ScpiResponseClassifier.TryParseSystemErrorReplyCode(error, out var code) && code != 0
+                ? new DeviceCommandFailedException(command, code, error)
+                : new DeviceCommandFailedException(command, error);
+        }
     }
 
     /// <summary>
@@ -821,14 +1003,28 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <summary>
     /// Reads the device's error queue for a refusal of the start that has just been sent.
     /// </summary>
-    /// <returns>The refusal, or <c>null</c> when the queue holds none or could not be read.</returns>
-    private async Task<string?> ReadStartRefusalAsync(CancellationToken cancellationToken)
+    /// <remarks>
+    /// Over WiFi, SD logging is switched off ahead of the start without waiting for the answer. A
+    /// card that is busy for a moment refuses that with the same code a start can be refused with,
+    /// and the start can still be taken. When both are refused there are two errors; when there is
+    /// one, only the device can say whether it was the start's.
+    /// </remarks>
+    /// <returns>
+    /// The refusal, or <c>null</c> when the queue holds none or could not be read; and whether it is
+    /// certain to be the start's.
+    /// </returns>
+    private async Task<(string? Refusal, bool IsOfTheStart)> ReadStartRefusalAsync(CancellationToken cancellationToken)
     {
         try
         {
-            return LastScpiErrorReply(
-                await DrainErrorQueueAsync(StartConfirmationErrorQueueReads, cancellationToken)
-                    .ConfigureAwait(false));
+            var errors = await DrainErrorQueueAsync(StartConfirmationErrorQueueReads, cancellationToken)
+                .ConfigureAwait(false);
+            var canBeTheSwitchOffs = !IsUsbConnection
+                && errors.Count == 1
+                && ScpiResponseClassifier.TryParseSystemErrorReplyCode(errors[0], out var code)
+                && code == ExecutionErrorCode;
+
+            return (LastScpiErrorReply(errors), !canBeTheSwitchOffs);
         }
         catch (OperationCanceledException)
         {
@@ -841,7 +1037,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             SafeTrace(() =>
                 $"[{nameof(StartStreamingAsync)}] The device sent no stream frame and its error "
                 + $"queue could not be read: {ex.Message}");
-            return null;
+            return (null, false);
         }
     }
 
@@ -1346,26 +1542,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// still already includes the frame being reported.
     /// </remarks>
     /// <param name="e">The discard to report.</param>
-    private void RaiseStreamFrameDiscarded(StreamFrameDiscardedEventArgs e)
-    {
-        var handler = StreamFrameDiscarded;
-        if (handler == null)
-        {
-            return;
-        }
-
-        try
-        {
-            handler(this, e);
-        }
-        catch (Exception ex)
-        {
-            // Compose inside the guard. `ex` came from a subscriber, so rendering it is no safer
-            // than raising to it: an eager SafeTrace($"...{ex}") lets a throwing ToString escape
-            // this catch. Same reason as SerialStreamTransport.HandleConnectionLost.
-            SafeTrace(() => $"[{nameof(StreamFrameDiscarded)}] Subscriber threw: {ex}");
-        }
-    }
+    private void RaiseStreamFrameDiscarded(StreamFrameDiscardedEventArgs e) =>
+        EventRaiser.Raise(StreamFrameDiscarded, this, e, nameof(StreamFrameDiscarded), TraceSubscriberError);
 
     /// <summary>
     /// Raises <see cref="GapDetected"/>, isolating the decode pipeline from a subscriber
@@ -1373,66 +1551,32 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// per-frame catch in <see cref="StreamFrameDecoder.EmitStreamFrame"/> would then drop). Mirrors
     /// <c>DaqifiDevice.RaiseClassifiedEvent</c>.
     /// </summary>
-    private void RaiseGapDetected(TimestampGapEventArgs args)
-    {
-        var handler = GapDetected;
-        if (handler == null)
-        {
-            return;
-        }
-
-        try
-        {
-            handler(this, args);
-        }
-        catch (Exception ex)
-        {
-            // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
-            SafeTrace(() => $"[{nameof(GapDetected)}] Subscriber threw: {ex}");
-        }
-    }
+    private void RaiseGapDetected(TimestampGapEventArgs args) =>
+        EventRaiser.Raise(GapDetected, this, args, nameof(GapDetected), TraceSubscriberError);
 
     /// <summary>
     /// Raises <see cref="StreamFrameDecoded"/>, calling each subscriber on its own so one that
     /// throws costs neither the others nor the frames that follow (issue #560).
     /// </summary>
     /// <param name="args">The decoded frame to report.</param>
-    private void RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs args)
-    {
-        foreach (var subscriber in Delegate.EnumerateInvocationList(StreamFrameDecoded))
-        {
-            try
-            {
-                subscriber(this, args);
-            }
-            catch (Exception ex)
-            {
-                // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
-                SafeTrace(() => $"[{nameof(StreamFrameDecoded)}] Subscriber threw: {ex}");
-            }
-        }
-    }
+    private void RaiseStreamFrameDecoded(StreamFrameDecodedEventArgs args) =>
+        EventRaiser.Raise(StreamFrameDecoded, this, args, nameof(StreamFrameDecoded), TraceSubscriberError);
 
     /// <summary>
     /// Raises <see cref="ChannelStateChanged"/>, calling each subscriber on its own so one that
     /// throws costs neither the others nor the command that caused the change.
     /// </summary>
     /// <param name="args">The change to report.</param>
-    private void RaiseChannelStateChanged(ChannelStateChangedEventArgs args)
-    {
-        foreach (var subscriber in Delegate.EnumerateInvocationList(ChannelStateChanged))
-        {
-            try
-            {
-                subscriber(this, args);
-            }
-            catch (Exception ex)
-            {
-                // Same as RaiseStreamFrameDiscarded: format inside the guard so ToString cannot escape.
-                SafeTrace(() => $"[{nameof(ChannelStateChanged)}] Subscriber threw: {ex}");
-            }
-        }
-    }
+    private void RaiseChannelStateChanged(ChannelStateChangedEventArgs args) =>
+        EventRaiser.Raise(ChannelStateChanged, this, args, nameof(ChannelStateChanged), TraceSubscriberError);
+
+    /// <summary>
+    /// Traces a subscriber that threw. The line is composed inside the guard: the exception came
+    /// from a subscriber, so rendering it is no safer than raising to it, and a throwing
+    /// <c>ToString</c> must not escape. Same reason as <c>SerialStreamTransport.HandleConnectionLost</c>.
+    /// </summary>
+    private static void TraceSubscriberError(DaqifiStreamingDevice device, string eventName, Exception error) =>
+        SafeTrace(() => $"[{eventName}] Subscriber threw: {error}");
 
     /// <inheritdoc />
     public void EnableChannel(IChannel channel) => _channelControl.EnableChannel(channel);
@@ -1956,10 +2100,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// is part of this device's public surface, so subscribers must keep seeing this device as
     /// the <c>sender</c>, and a subclass override must keep intercepting it.
     /// </remarks>
-    private protected virtual void OnLowSdSpaceWarning(LowSdSpaceWarningEventArgs e)
-    {
-        LowSdSpaceWarning?.Invoke(this, e);
-    }
+    private protected virtual void OnLowSdSpaceWarning(LowSdSpaceWarningEventArgs e) =>
+        EventRaiser.Raise(LowSdSpaceWarning, this, e, nameof(LowSdSpaceWarning), TraceSubscriberError);
 
     /// <summary>
     /// Overall wall-clock budget for one
@@ -1978,6 +2120,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </summary>
     /// <remarks>Virtual only as a test seam — a 20-second window is not unit-testable.</remarks>
     internal virtual TimeSpan SdCardTransferIdleTimeout => SdCardFileReceiver.DefaultIdleTimeout;
+
+    /// <summary>
+    /// Whether a <c>ReadAsync</c> on the transport's stream cannot be cancelled once it has
+    /// started. True for a serial port on Windows, where it ends only when the device sends a byte
+    /// (issue #1220).
+    /// </summary>
+    /// <remarks>Virtual only as a test seam — no test has a Windows serial port.</remarks>
+    internal virtual bool AsyncReadsIgnoreCancellation =>
+        OperatingSystem.IsWindows() && Transport is SerialStreamTransport;
 
     /// <summary>
     /// How long to wait after switching the shared SPI bus between the LAN and the SD card, so
@@ -2285,6 +2436,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     bool ISdCardOperationHost.IsUsbConnection => IsUsbConnection;
 
+    bool ISdCardOperationHost.AsyncReadsIgnoreCancellation => AsyncReadsIgnoreCancellation;
+
     bool ISdCardOperationHost.IsLoggingToSdCard => IsLoggingToSdCard;
 
     void ISdCardOperationHost.StartSdCardLogStream(int rateHz) => _session.StartSdCardLogStream(rateHz);
@@ -2355,6 +2508,26 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         Action? beforeEachQuery)
         => DrainErrorQueueUntilEmptyAsync(maximumIterations, firstResponseTimeout, cancellationToken, beforeEachQuery);
 
+    bool ISdCardOperationHost.IsDisconnecting => State == DeviceState.Disconnecting;
+
+    async Task ISdCardOperationHost.CloseUnusableLinkAsync(string reason)
+    {
+        try
+        {
+            // The transport reports this as it does a drop, which ends the session, makes the device
+            // Lost and starts an automatic reconnect if there is one.
+            if (Transport is { } transport)
+            {
+                await transport.DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            // After the close: a handler can connect again, and that connection must stay.
+            RaiseDeviceError(DeviceErrorSource.MessageConsumer, new IOException(reason));
+        }
+    }
+
     Task ISdCardOperationHost.RunAbandonableExclusiveAsync(
         Func<CancellationToken, Task> operation,
         CancellationToken abandonedSignal,
@@ -2378,8 +2551,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     void IDeviceOperationHost.RaiseRawStreamFrame(DaqifiOutMessage message)
         => base.OnStreamMessageReceived(message);
 
-    void IDeviceOperationHost.RaiseStreamDecodeFailure(Exception error)
-        => RaiseDeviceError(DeviceErrorSource.StreamDecode, error);
+    Action? IDeviceOperationHost.PrepareStreamDecodeFailure(Exception error)
+        => PrepareDeviceError(DeviceErrorSource.StreamDecode, error);
 
     #endregion
 
@@ -2394,6 +2567,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     void IStreamingSessionHost.EnsureMessageReaderRunning() => EnsureMessageReaderRunning(nameof(StartStreaming));
 
     bool IStreamingSessionHost.PreserveActiveStream => PreserveActiveStream;
+
+    bool IStreamingSessionHost.IsUsbConnection => IsUsbConnection;
 
     void IStreamingSessionHost.Send<T>(IOutboundMessage<T> message) => Send(message);
 

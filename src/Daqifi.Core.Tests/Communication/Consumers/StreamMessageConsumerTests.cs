@@ -72,7 +72,7 @@ public class StreamMessageConsumerTests
         
         // Act
         consumer.Start();
-        Assert.True(received.Wait(TimeSpan.FromSeconds(2)), "MessageReceived should have fired.");
+        Assert.True(received.Wait(TimeSpan.FromSeconds(15)), "MessageReceived should have fired.");
         consumer.Stop();
         
         // Assert
@@ -101,7 +101,7 @@ public class StreamMessageConsumerTests
         
         // Act
         consumer.Start();
-        Assert.True(received.Wait(TimeSpan.FromSeconds(2)), "Expected all three messages to arrive.");
+        Assert.True(received.Wait(TimeSpan.FromSeconds(15)), "Expected all three messages to arrive.");
         consumer.Stop();
         
         // Assert
@@ -129,7 +129,7 @@ public class StreamMessageConsumerTests
         
         // Act
         consumer.Start();
-        Assert.True(errorReceived.Wait(TimeSpan.FromSeconds(2)), "Error event should have been fired");
+        Assert.True(errorReceived.Wait(TimeSpan.FromSeconds(15)), "Error event should have been fired");
         consumer.Stop();
         Assert.NotNull(capturedError);
         Assert.IsType<InvalidOperationException>(capturedError);

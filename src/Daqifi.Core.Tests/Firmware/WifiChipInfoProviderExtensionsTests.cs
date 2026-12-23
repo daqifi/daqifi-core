@@ -283,8 +283,8 @@ public class WifiChipInfoProviderExtensionsTests
         var options = new WifiChipInfoRetryOptions
         {
             MaximumAttempts = 1,
-            RetryDelay = TimeSpan.FromSeconds(10),
-            TotalTimeout = TimeSpan.FromSeconds(30),
+            RetryDelay = TimeSpan.FromSeconds(30),
+            TotalTimeout = TimeSpan.FromSeconds(60),
         };
 
         var stopwatch = Stopwatch.StartNew();
@@ -293,7 +293,7 @@ public class WifiChipInfoProviderExtensionsTests
 
         Assert.False(result.Succeeded);
         Assert.True(
-            stopwatch.Elapsed < TimeSpan.FromSeconds(3),
+            stopwatch.Elapsed < TimeSpan.FromSeconds(15),
             $"A single-attempt probe waited {stopwatch.Elapsed} — the trailing retry delay was applied.");
     }
 
@@ -366,8 +366,8 @@ public class WifiChipInfoProviderExtensionsTests
     {
         // An infinite *pause* inside a bounded retry has no meaning, and with an equally unbounded
         // budget nothing would ever release it — the probe would hang on the caller's thread
-        // forever. The guard token bounds a regression here to 10s instead of wedging the suite.
-        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        // forever. The guard token bounds a regression here to 30s instead of wedging the suite.
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var device = new ScriptedWifiChipInfoDevice(new InvalidOperationException("broken"));
         var options = new WifiChipInfoRetryOptions
         {
@@ -383,7 +383,7 @@ public class WifiChipInfoProviderExtensionsTests
         Assert.False(result.Succeeded);
         Assert.Equal(2, device.GetWifiChipInfoCallCount);
         Assert.True(
-            stopwatch.Elapsed < TimeSpan.FromSeconds(5),
+            stopwatch.Elapsed < TimeSpan.FromSeconds(15),
             $"An infinite retry delay stalled the probe for {stopwatch.Elapsed}.");
     }
 

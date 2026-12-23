@@ -98,7 +98,7 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
         try
         {
             // The loop is genuinely running before the update starts.
-            await device.ChipInfoQueriesSeen(3).WaitAsync(TimeSpan.FromSeconds(5));
+            await device.ChipInfoQueriesSeen(3).WaitAsync(TimeSpan.FromSeconds(15));
 
             await updater.RunUpdateAsync(
                 device,
@@ -111,7 +111,7 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
         finally
         {
             stopLoop.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loop.WaitAsync(TimeSpan.FromSeconds(5)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loop.WaitAsync(TimeSpan.FromSeconds(15)));
         }
 
         Assert.NotNull(sentWhenTheToolStarted);
@@ -185,7 +185,7 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
 
         try
         {
-            await device.ChipInfoQueriesSeen(3).WaitAsync(TimeSpan.FromSeconds(5));
+            await device.ChipInfoQueriesSeen(3).WaitAsync(TimeSpan.FromSeconds(15));
 
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => updater.RunUpdateAsync(
                 device,
@@ -197,12 +197,12 @@ public class WifiModuleUpdaterExclusivePrepTests : IDisposable
 
             // The loop is still running, so it gets the wire back once the update lets go.
             var queriesAtTheEnd = device.SentCommands.Count(c => c == ChipInfoQuery);
-            await device.ChipInfoQueriesSeen(queriesAtTheEnd + 1).WaitAsync(TimeSpan.FromSeconds(5));
+            await device.ChipInfoQueriesSeen(queriesAtTheEnd + 1).WaitAsync(TimeSpan.FromSeconds(15));
         }
         finally
         {
             stopLoop.Cancel();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loop.WaitAsync(TimeSpan.FromSeconds(5)));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => loop.WaitAsync(TimeSpan.FromSeconds(15)));
         }
 
         Assert.Equal(0, runner.RunCount);

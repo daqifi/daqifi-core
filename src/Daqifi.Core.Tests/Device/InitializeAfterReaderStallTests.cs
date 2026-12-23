@@ -365,7 +365,7 @@ public class InitializeAfterReaderStallTests
             {
                 _shutdown.Cancel();
                 _errorQueried.Set();
-                _streamer.Join(TimeSpan.FromSeconds(5));
+                _streamer.Join(TimeSpan.FromSeconds(15));
             }
 
             base.Dispose(disposing);

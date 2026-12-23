@@ -252,13 +252,15 @@ internal interface IDeviceOperationHost
     void RaiseRawStreamFrame(DaqifiOutMessage message);
 
     /// <summary>
-    /// Reports a frame whose decode threw through the device's
+    /// Prepares the report of what went wrong on a frame, through the device's
     /// <see cref="DaqifiDevice.ErrorOccurred"/> surface as
     /// <see cref="DeviceErrorSource.StreamDecode"/> (issue #378).
     /// </summary>
     /// <remarks>
-    /// Observation only — the frame is dropped either way, and the device's throttling decides
-    /// whether the event is actually raised.
+    /// Observation only: the report changes nothing about the frame. The device's throttling
+    /// decides whether there is one, and it goes to the subscribers there are now, not to ones
+    /// added before it is sent. Runs no consumer code itself, so it can be called under a lock.
     /// </remarks>
-    void RaiseStreamDecodeFailure(Exception error);
+    /// <returns>Sends the report; <c>null</c> when the throttling collapsed it.</returns>
+    Action? PrepareStreamDecodeFailure(Exception error);
 }
