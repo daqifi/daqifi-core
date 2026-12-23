@@ -244,8 +244,12 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink,
     /// Occurs when the connection status changes.
     /// </summary>
     /// <remarks>
-    /// A handler that throws while a connect is being announced fails that connect. One that throws
-    /// while a dropped connection is being reported is traced, and the other handlers are still called.
+    /// A handler that throws when <see cref="TransportStatusEventArgs.IsConnected"/> is <c>true</c>
+    /// fails that connect: the connection is closed again, and unless a retry succeeds the exception
+    /// comes out of <see cref="ConnectAsync"/>. When it is <c>false</c> (a failed connect attempt, a
+    /// disconnect, or a dropped connection) the exception is only traced and the other handlers are
+    /// still called. It neither ends the retries, nor replaces the error of the connect, nor comes
+    /// out of <see cref="DisconnectAsync"/>.
     /// </remarks>
     public event EventHandler<TransportStatusEventArgs>? StatusChanged;
 
@@ -592,15 +596,7 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink,
 
         try
         {
-            // One at a time: a DaqifiDevice learns of the drop, and starts its reconnect, from a
-            // subscriber of its own, so another one that throws must not keep it from that one
-            // (issue #1304).
-            EventRaiser.Raise(
-                StatusChanged,
-                this,
-                CreateStatus(isConnected: false, error, session),
-                nameof(StatusChanged),
-                TraceDropSubscriberError);
+            OnStatusChanged(false, error, session);
         }
         finally
         {
@@ -619,29 +615,39 @@ public sealed class TcpStreamTransport : IStreamTransport, ITransportHealthSink,
     }
 
     /// <summary>
-    /// Raises the StatusChanged event.
+    /// Raises the StatusChanged event. Only a connect being announced can throw.
     /// </summary>
     /// <param name="isConnected">The current connection status.</param>
     /// <param name="error">Any error that occurred, if applicable.</param>
     /// <param name="connection">The connection that ended, when one did.</param>
     private void OnStatusChanged(bool isConnected, Exception? error, object? connection = null)
     {
-        StatusChanged?.Invoke(
-            this,
-            CreateStatus(isConnected, error, connection));
+        if (StatusChanged is not { } handler)
+        {
+            return;
+        }
+
+        var status = new TransportStatusEventArgs(isConnected, ConnectionInfo, error) { Connection = connection };
+        if (isConnected)
+        {
+            handler(this, status);
+            return;
+        }
+
+        // One at a time: a DaqifiDevice learns that its link is gone, and starts its reconnect, from a
+        // subscriber of its own, so another one that throws must not keep it from that one (issue
+        // #1304). Nor may it replace the error a connect failed with, or end its retries (#1315).
+        EventRaiser.Raise(handler, this, status, nameof(StatusChanged), TraceDisconnectedSubscriberError);
     }
 
-    private TransportStatusEventArgs CreateStatus(bool isConnected, Exception? error, object? connection) =>
-        new(isConnected, ConnectionInfo, error) { Connection = connection };
-
     /// <summary>
-    /// Traces a subscriber that threw while a drop was reported. The line is composed inside the
-    /// guard: the exception came out of consumer code too, so a throwing <c>ToString</c> must not
-    /// disturb the watchdog or reader thread this runs on (issue #494).
+    /// Traces a subscriber that threw when told that there is no connection. The line is composed
+    /// inside the guard: the exception came out of consumer code too, so a throwing <c>ToString</c>
+    /// must not disturb the watchdog or reader thread this can run on (issue #494).
     /// </summary>
-    private static void TraceDropSubscriberError(TcpStreamTransport transport, string eventName, Exception error) =>
+    private static void TraceDisconnectedSubscriberError(TcpStreamTransport transport, string eventName, Exception error) =>
         SafeTrace(() =>
-            $"[{nameof(TcpStreamTransport)}] a {eventName} subscriber threw while a dropped connection was being reported: {error}");
+            $"[{nameof(TcpStreamTransport)}] a {eventName} subscriber threw while the end of a connection or connect attempt was being reported: {error}");
 
     /// <summary>
     /// Throws ObjectDisposedException if this instance has been disposed.
