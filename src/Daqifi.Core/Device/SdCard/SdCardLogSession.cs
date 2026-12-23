@@ -72,12 +72,14 @@ public sealed class SdCardLogSession
     /// file while reporting a successful export (issue #902).
     /// </para>
     /// <para>
-    /// Only the protobuf path has to measure this. A CSV or JSON log names its columns in its
-    /// own header, so <see cref="DeviceConfig"/> already states the width and this stays
-    /// <c>0</c>.
+    /// The protobuf path has to measure this. A CSV log names its columns in its header, so there it
+    /// is the number of analog columns, even when the first entries are missing a channel, and
+    /// <c>0</c> only when no entry of the log carries values. It stays <c>0</c> for a JSON
+    /// log, where <see cref="DeviceConfig"/> states the width, and for a CSV log with no column
+    /// header, where nothing does.
     /// </para>
     /// <para>
-    /// It is the widest entry seen while the configuration scan ran, so it is bounded by
+    /// For a protobuf log it is the widest entry seen while the configuration scan ran, so it is bounded by
     /// <see cref="SdCardParseOptions.ConfigurationScanMessageLimit"/> rather than by the file's
     /// length. A log whose first values appear beyond that window still exports short, and
     /// <see cref="Daqifi.Core.Export.SdCardLogSampleSource.DroppedAnalogColumns"/> is
@@ -85,8 +87,8 @@ public sealed class SdCardLogSession
     /// </para>
     /// <para>
     /// An entry can be missing a channel. When the file names its channels, this is at least their
-    /// number; otherwise the scan reads on past entries that say they are short, to a full one. If
-    /// it finds none, this is the fewest channels those entries allow (issue #1255).
+    /// number; otherwise the scan of a protobuf log reads on past entries that say they are short, to
+    /// a full one. If it finds none, this is the fewest channels those entries allow (issue #1255).
     /// <see cref="SdCardParseOptions.AnalogChannelNumbers"/> never changes it, so it can be used to
     /// check that a list fits the log.
     /// </para>

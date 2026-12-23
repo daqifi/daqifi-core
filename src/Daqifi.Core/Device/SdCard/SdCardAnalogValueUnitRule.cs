@@ -30,8 +30,8 @@ namespace Daqifi.Core.Device.SdCard;
 /// be wrong by a factor of 1000. So a non-finite value is excluded from the counts the rule
 /// decides on, and a row whose finite values all agree resolves to their form rather than being
 /// refused because one channel read non-finite (closes #883). A row with no finite value at all
-/// falls back to the caller's whole-number default, which changes nothing: no conversion in this
-/// file alters a NaN or an infinity.
+/// falls back to the caller's whole-number default here. The CSV parser asks that only of a log with no
+/// finite value anywhere; otherwise it gives such a row the unit of a row that has one.
 /// </para>
 /// </remarks>
 internal static class SdCardAnalogValueUnitRule
