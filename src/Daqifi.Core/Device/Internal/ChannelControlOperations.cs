@@ -195,6 +195,7 @@ internal sealed class ChannelControlOperations
         () => ReadEnabled(type),
         enabled => _host.WithChannelsLock(() =>
         {
+            var changes = new List<Action>();
             foreach (var channel in _host.SnapshotChannels())
             {
                 if (channel.Type == type)
@@ -204,10 +205,13 @@ internal sealed class ChannelControlOperations
                     var after = channel.IsEnabled;
                     if (before != after)
                     {
-                        NoteChange(ChannelStateChangedEventArgs.ForEnabled(channel, after));
+                        var change = ChannelStateChangedEventArgs.ForEnabled(channel, after);
+                        changes.Add(() => _host.RaiseChannelStateChanged(change));
                     }
                 }
             }
+
+            NoteChanges(changes);
         }),
         // Judged when the command goes out, in the order commands reach the device: one held
         // back behind an operation can land after a start or a stop that operation sent. The
@@ -216,11 +220,14 @@ internal sealed class ChannelControlOperations
         recorded: RaiseStateChanges);
 
     /// <summary>
-    /// The changes recorded and not yet raised as <see cref="DaqifiStreamingDevice.ChannelStateChanged"/>,
-    /// in the order they were recorded. Added to under the lock of the state that changed, raised
-    /// by <see cref="RaiseStateChanges"/> with no lock held.
+    /// What raises each change recorded and not yet raised, as
+    /// <see cref="DaqifiStreamingDevice.ChannelStateChanged"/> or, for the voltage of an analog
+    /// output, as its <see cref="IChannel.SampleReceived"/>, in the order they were recorded. One
+    /// entry holds all that one command changed (<see cref="NoteChanges"/>). Added
+    /// to under the lock of the state that changed, run by <see cref="RaiseStateChanges"/> with no
+    /// lock held.
     /// </summary>
-    private readonly ConcurrentQueue<ChannelStateChangedEventArgs> _stateChanges = new();
+    private readonly ConcurrentQueue<Action> _stateChanges = new();
 
     /// <summary>1 while a thread is raising <see cref="_stateChanges"/>; 0 otherwise.</summary>
     private int _raisingStateChanges;
@@ -231,7 +238,21 @@ internal sealed class ChannelControlOperations
     /// </summary>
     private void NoteChange(ChannelStateChangedEventArgs change)
     {
-        _stateChanges.Enqueue(change);
+        _stateChanges.Enqueue(() => _host.RaiseChannelStateChanged(change));
+    }
+
+    /// <summary>
+    /// Queues every change of one command as one, once the last of them has been recorded. Another
+    /// thread can already be raising, and takes what is queued at once: queued one by one, the first
+    /// change could reach a handler while the later channels still have their old state.
+    /// </summary>
+    /// <param name="raises">What raises each change, in channel order.</param>
+    private void NoteChanges(List<Action> raises)
+    {
+        if (raises.Count > 0)
+        {
+            _stateChanges.Enqueue(() => raises.ForEach(static raise => raise()));
+        }
     }
 
     /// <summary>
@@ -268,9 +289,9 @@ internal sealed class ChannelControlOperations
 
             try
             {
-                while (_stateChanges.TryDequeue(out var change))
+                while (_stateChanges.TryDequeue(out var raise))
                 {
-                    _host.RaiseChannelStateChanged(change);
+                    raise();
                 }
             }
             finally
@@ -742,17 +763,30 @@ internal sealed class ChannelControlOperations
 
         // One step with the latch bookkeeping, so a value staged by a concurrent call after this
         // latch went out is not marked as latched by it (see _commandGate).
-        lock (_commandGate)
+        using (EnterCommandGate())
         {
             // The device latches every staged channel at once, so every modelled channel with a
-            // pending value then reflects what the hardware is driving.
+            // pending value then reflects what the hardware is driving. The subscribers run after
+            // that, so none sees some outputs updated and others not, and one that throws cannot
+            // leave the rest behind (#1314).
             new TrackedCommand(() =>
             {
                 var latchedAt = DateTime.Now;
-                foreach (var channel in _host.SnapshotChannels())
+                _host.WithChannelsLock(() =>
                 {
-                    (channel as AnalogOutputChannel)?.Latch(latchedAt);
-                }
+                    var changes = new List<Action>();
+                    foreach (var channel in _host.SnapshotChannels())
+                    {
+                        if (channel is AnalogOutputChannel output && output.Latch(latchedAt) is { } change)
+                        {
+                            changes.Add(() => output.RaiseSampleReceived(change));
+                        }
+                    }
+
+                    NoteChanges(changes);
+                });
+
+                RaiseStateChanges();
             }).Send(_host, ScpiMessageProducer.UpdateDacOutputs);
         }
     }
@@ -820,7 +854,12 @@ internal sealed class ChannelControlOperations
                 && double.IsFinite(volts),
             out var readbackVolts))
         {
-            output.SetOutputVoltage(readbackVolts, DateTime.Now);
+            _host.WithChannelsLock(() =>
+            {
+                var change = output.SetOutputVoltage(readbackVolts, DateTime.Now);
+                NoteChanges([() => output.RaiseSampleReceived(change)]);
+            });
+            RaiseStateChanges();
             return readbackVolts;
         }
 

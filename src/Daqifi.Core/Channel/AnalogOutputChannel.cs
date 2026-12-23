@@ -1,3 +1,6 @@
+using Daqifi.Core.Device.Internal;
+using Daqifi.Core.Internal;
+
 namespace Daqifi.Core.Channel;
 
 /// <summary>
@@ -218,11 +221,14 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
     }
 
     /// <summary>
-    /// Promotes the staged voltage (if any) to the driven value, raising
-    /// <see cref="SampleReceived"/> so a consumer sees the change the same way it sees an input
-    /// sample. Returns whether anything was pending.
+    /// Promotes the staged voltage (if any) to the driven value. Returns what the caller has to
+    /// pass to <see cref="RaiseSampleReceived"/>, or <see langword="null"/> if nothing was pending.
     /// </summary>
-    internal bool Latch(DateTime timestamp)
+    /// <remarks>
+    /// Raising is left to the caller because one latch changes every staged output, and the
+    /// subscribers must not run until all of them have been updated (#1314).
+    /// </remarks>
+    internal SampleReceivedEventArgs? Latch(DateTime timestamp)
     {
         double staged;
 
@@ -230,35 +236,48 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
         {
             if (_pendingVoltage is null)
             {
-                return false;
+                return null;
             }
 
             staged = _pendingVoltage.Value;
             _pendingVoltage = null;
         }
 
-        SetActiveSample(new DataSample(timestamp, staged));
-        return true;
+        return SetActiveSample(new DataSample(timestamp, staged));
     }
 
     /// <summary>
     /// Records a voltage as the value now driven on this channel, bypassing the staging step.
-    /// Used by the device readback, which reports what the hardware currently holds.
+    /// Used by the device readback, which reports what the hardware currently holds. Returns what
+    /// the caller has to pass to <see cref="RaiseSampleReceived"/>.
     /// </summary>
-    internal void SetOutputVoltage(double voltage, DateTime timestamp)
+    internal SampleReceivedEventArgs SetOutputVoltage(double voltage, DateTime timestamp)
         => SetActiveSample(new DataSample(timestamp, voltage));
 
     /// <summary>
-    /// Sets the value driven on this channel and raises <see cref="SampleReceived"/>. This is a
-    /// record of what the host commanded, not a hardware measurement; the device has no DAC
-    /// readback path.
+    /// Reports a recorded voltage through <see cref="SampleReceived"/>, so a consumer sees the change
+    /// the same way it sees an input sample. A subscriber that throws is traced and the others still
+    /// run: the voltage is on the pin either way, so the command that put it there has not failed.
+    /// </summary>
+    internal void RaiseSampleReceived(SampleReceivedEventArgs args)
+        => EventRaiser.Raise(
+            SampleReceived,
+            this,
+            args,
+            nameof(SampleReceived),
+            static (channel, eventName, error) =>
+                DiagnosticGuard.SafeTrace(() => $"[{channel.Name}] {eventName} subscriber threw: {error}"));
+
+    /// <summary>
+    /// Sets the value driven on this channel. This is a record of what the host commanded, not a
+    /// hardware measurement; the device has no DAC readback path.
     /// </summary>
     /// <param name="sample">The sample to record.</param>
     /// <exception cref="ArgumentNullException"><paramref name="sample"/> is <see langword="null"/>.</exception>
-    private void SetActiveSample(IDataSample sample)
+    private SampleReceivedEventArgs SetActiveSample(IDataSample sample)
     {
         Internal.ActiveSampleAssignment.StoreUnderLock(_lock, sample, ref _activeSample);
-        SampleReceived?.Invoke(this, new SampleReceivedEventArgs(this, sample));
+        return new SampleReceivedEventArgs(this, sample);
     }
 
     /// <summary>Returns the channel name.</summary>

@@ -171,6 +171,49 @@ public class ChannelCommandDroppedTests
         Assert.Equal([2.5], samples);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALatchThatIsNotSent_LeavesTheOutputStaged(bool heldBackAndDropped)
+    {
+        using var device = await HeldDevice.CreateAsync();
+        var samples = 0;
+        device.Output.SampleReceived += (_, _) => samples++;
+        device.StageAnalogOutput(device.Output, 2.5);
+
+        if (heldBackAndDropped)
+        {
+            await device.WhileHeldAsync(() =>
+            {
+                device.LatchAnalogOutputs();
+                device.DropWhatIsHeldBack();
+            });
+        }
+        else
+        {
+            device.FailNextSend = true;
+            Assert.Throws<IOException>(device.LatchAnalogOutputs);
+        }
+
+        Assert.Equal(2.5, device.Output.PendingVoltage);
+        Assert.Null(device.Output.OutputVoltage);
+        Assert.Equal(0, samples);
+    }
+
+    [Fact]
+    public async Task ALatchHeldBack_WithAHandlerThatThrows_StillReachesTheOtherHandlers()
+    {
+        using var device = await HeldDevice.CreateAsync();
+        var samples = new List<double>();
+        device.Output.SampleReceived += (_, _) => throw new InvalidOperationException("broken handler");
+        device.Output.SampleReceived += (_, e) => samples.Add(e.Sample.Value);
+
+        await device.WhileHeldAsync(() => device.SetAnalogOutput(device.Output, 2.5));
+
+        Assert.Equal(2.5, device.Output.OutputVoltage);
+        Assert.Equal([2.5], samples);
+    }
+
     [Fact]
     public async Task EnableWhileStreaming_IsRefused_SoFramesKeepTheirChannels()
     {

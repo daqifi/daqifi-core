@@ -99,7 +99,7 @@ public class AnalogOutputChannelTests
         var at = new DateTime(2026, 8, 13, 12, 0, 0, DateTimeKind.Local);
 
         channel.Stage(3.25);
-        var latched = channel.Latch(at);
+        var latched = Latch(channel, at);
 
         Assert.True(latched);
         Assert.Equal(3.25, channel.OutputVoltage);
@@ -113,10 +113,10 @@ public class AnalogOutputChannelTests
     {
         var channel = new AnalogOutputChannel(0);
         channel.Stage(1.0);
-        channel.Latch(DateTime.Now);
+        Latch(channel, DateTime.Now);
 
         var samples = Subscribe(channel);
-        var latched = channel.Latch(DateTime.Now);
+        var latched = Latch(channel, DateTime.Now);
 
         Assert.False(latched);
         Assert.Equal(1.0, channel.OutputVoltage);
@@ -131,7 +131,7 @@ public class AnalogOutputChannelTests
 
         channel.Stage(1.0);
         channel.Stage(2.0);
-        channel.Latch(DateTime.Now);
+        Latch(channel, DateTime.Now);
 
         Assert.Equal(new[] { 2.0 }, samples);
         Assert.Equal(2.0, channel.OutputVoltage);
@@ -143,7 +143,7 @@ public class AnalogOutputChannelTests
         var channel = new AnalogOutputChannel(0);
         var samples = Subscribe(channel);
 
-        channel.SetOutputVoltage(7.5, DateTime.Now);
+        channel.RaiseSampleReceived(channel.SetOutputVoltage(7.5, DateTime.Now));
 
         Assert.Equal(7.5, channel.OutputVoltage);
         Assert.Null(channel.PendingVoltage);
@@ -172,6 +172,19 @@ public class AnalogOutputChannelTests
 
         var ex = Assert.Throws<ArgumentNullException>(() => channel.Name = null!);
         Assert.Equal("value", ex.ParamName);
+    }
+
+    /// <summary>Latches the channel and announces the change, as the device does.</summary>
+    /// <returns>Whether anything was staged.</returns>
+    private static bool Latch(AnalogOutputChannel channel, DateTime timestamp)
+    {
+        if (channel.Latch(timestamp) is not { } change)
+        {
+            return false;
+        }
+
+        channel.RaiseSampleReceived(change);
+        return true;
     }
 
     /// <summary>
