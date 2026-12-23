@@ -60,6 +60,10 @@ public class WifiDeviceFinder : DeviceFinderBase
 
     #region Private Fields
 
+    // UDP is not acknowledged, so one lost packet would hide a healthy board for the whole pass. These
+    // are the gaps between successive queries: a pass asks at about 0 s, 1 s and 2 s while it listens.
+    private static readonly TimeSpan[] RepeatGaps = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1)];
+
     private readonly int _discoveryPort;
     private readonly byte[] _queryCommandBytes;
 
@@ -75,6 +79,11 @@ public class WifiDeviceFinder : DeviceFinderBase
     /// Test seam: the UDP port the unicast query goes to, in place of the discovery port.
     /// </summary>
     internal int? UnicastPort { get; init; }
+
+    /// <summary>
+    /// Test seam: the clock that times the repeated queries. The pass timeout does not use it.
+    /// </summary>
+    internal TimeProvider TimeProvider { get; init; } = TimeProvider.System;
 
     #endregion
 
@@ -272,8 +281,8 @@ public class WifiDeviceFinder : DeviceFinderBase
 
     /// <summary>
     /// Broadcasts the discovery query on every eligible interface, sends it to each of
-    /// <see cref="UnicastTargets"/>, and collects replies until the pass ends. Listening has no
-    /// natural end, so every pass ends with its token.
+    /// <see cref="UnicastTargets"/>, repeats it about 1 s and 2 s later, and collects replies until
+    /// the pass ends. Listening has no natural end, so every pass ends with its token.
     /// </summary>
     /// <inheritdoc />
     protected override async Task<IReadOnlyList<IDeviceInfo>> RunPassAsync(CancellationToken passToken)
@@ -294,7 +303,7 @@ public class WifiDeviceFinder : DeviceFinderBase
         // Bind a separate UdpClient per NIC so the OS routes each broadcast out the intended adapter
         // and replies arrive on the socket whose bound IP is the actual local interface — avoiding
         // misrouting on hosts where virtual NICs (WSL2 mirrored, Hyper-V) share a subnet with the real one.
-        var perNicClients = new List<(UdpClient Client, IPAddress LocalAddress)>();
+        var perNicClients = new List<(UdpClient Client, NetworkInterfaceInfo Interface)>();
         var unicastClients = new List<(UdpClient Client, IPAddress? LocalAddress)>();
         Exception? setupFailure = null;
         Exception? unicastSetupFailure = null;
@@ -332,7 +341,7 @@ public class WifiDeviceFinder : DeviceFinderBase
                         udp.Client.Bind(new IPEndPoint(interfaceInfo.LocalAddress, 0));
                     }
                     await udp.SendAsync(_queryCommandBytes, interfaceInfo.BroadcastEndpoint, passToken).ConfigureAwait(false);
-                    perNicClients.Add((udp, interfaceInfo.LocalAddress));
+                    perNicClients.Add((udp, interfaceInfo));
                     added = true;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -393,13 +402,15 @@ public class WifiDeviceFinder : DeviceFinderBase
             }
 
             var receiveTasks = perNicClients
-                .Select(c => ReceiveLoopAsync(c.Client, c.LocalAddress, discoveredDevices, passToken))
+                .Select(c => RepeatAndReceiveAsync(
+                    c.Client, c.Interface.BroadcastEndpoint, c.Interface.LocalAddress, discoveredDevices, passToken))
                 .ToArray();
 
             // A unicast socket that stops early (its address answered with an ICMP error, say) is an
             // address that did not answer. That is a healthy answer, so its failure is not kept.
             var unicastTasks = unicastClients
-                .Select(c => ReceiveLoopAsync(c.Client, c.LocalAddress, discoveredDevices, passToken))
+                .Select(c => RepeatAndReceiveAsync(
+                    c.Client, destination: null, c.LocalAddress, discoveredDevices, passToken))
                 .ToArray();
 
             var receiveFailures = await Task.WhenAll(receiveTasks).ConfigureAwait(false);
@@ -429,6 +440,59 @@ public class WifiDeviceFinder : DeviceFinderBase
         }
 
         return discoveredDevices;
+    }
+
+    /// <summary>
+    /// Receives on a single socket, and repeats the query on it for as long as it receives.
+    /// </summary>
+    /// <param name="udp">The socket, which has already sent the first query.</param>
+    /// <param name="destination">Where to send the query, or null for a connected socket.</param>
+    /// <param name="localAddress">The socket's local address.</param>
+    /// <param name="discoveredDevices">Accumulator for this pass.</param>
+    /// <param name="passToken">Fires when the pass must end.</param>
+    /// <returns>What <see cref="ReceiveLoopAsync"/> returned.</returns>
+    private async Task<Exception?> RepeatAndReceiveAsync(
+        UdpClient udp,
+        IPEndPoint? destination,
+        IPAddress? localAddress,
+        List<IDeviceInfo> discoveredDevices,
+        CancellationToken passToken)
+    {
+        using var repeatCts = CancellationTokenSource.CreateLinkedTokenSource(passToken);
+        var repeats = RepeatQueryAsync(udp, destination, repeatCts.Token);
+
+        var failure = await ReceiveLoopAsync(udp, localAddress, discoveredDevices, passToken).ConfigureAwait(false);
+
+        // A socket that stopped receiving cannot hear an answer. Awaited, so that no send is left
+        // running on a socket the pass is about to dispose.
+        await repeatCts.CancelAsync().ConfigureAwait(false);
+        await repeats.ConfigureAwait(false);
+        return failure;
+    }
+
+    /// <summary>
+    /// Sends the query again after each of <see cref="RepeatGaps"/>. Never throws.
+    /// </summary>
+    private async Task RepeatQueryAsync(UdpClient udp, IPEndPoint? destination, CancellationToken cancellationToken)
+    {
+        foreach (var gap in RepeatGaps)
+        {
+            try
+            {
+                await Task.Delay(gap, TimeProvider, cancellationToken).ConfigureAwait(false);
+                await udp.SendAsync(_queryCommandBytes, destination, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception)
+            {
+                // The socket still listens for an answer to an earlier query, and the receive loop
+                // reports a socket that has died. A connected socket can also report here that its
+                // address refused the previous query.
+            }
+        }
     }
 
     /// <summary>
