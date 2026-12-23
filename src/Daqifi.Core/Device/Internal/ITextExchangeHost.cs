@@ -215,8 +215,9 @@ internal interface ITextExchangeHost
     /// completion window exactly as it did before this seam existed.
     /// </para>
     /// <para>
-    /// Called on the exchange's own thread while it holds no gate, but once per newly arrived
-    /// line: it must stay cheap and must not take any lock the exchange holds.
+    /// Called on the exchange's own thread while it holds no gate, never twice for the same line:
+    /// the host counts the replies it is shown. It must stay cheap and must not take any lock the
+    /// exchange holds.
     /// </para>
     /// </remarks>
     /// <param name="line">A line collected after this exchange's commands began going out.</param>

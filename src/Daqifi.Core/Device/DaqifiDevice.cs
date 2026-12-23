@@ -1996,6 +1996,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
             if (_messageProducer == null)
             {
+                _replyLedger = new ReplyLedger();
                 _messageProducer = new MessageProducer<string>(stream, healthSink: healthSink);
                 _pumpStream = stream;
                 _messageProducer.SendFailed += OnMessageSendFailed;
@@ -2545,15 +2546,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // and dropped, turning a caller's bug into a silently missing command.
         ArgumentNullException.ThrowIfNull(message);
 
-        // Remember what a running exchange sent last, so the engine can recognise the reply that
-        // ends it (issue #667 item 4). Guarded by the in-exchange flag, which is AsyncLocal: a
-        // send from any other flow — including one being parked by TryDeferSend just below —
-        // reads false there and so cannot overwrite the running exchange's last command.
-        if (_isInsideTextExchange.Value && message is IOutboundMessage<string> textCommand)
-        {
-            _lastExchangeTextCommand = textCommand.Data;
-        }
-
         // An initialization's command goes to its own connection's producer whatever happens from
         // here on, and also when it is held back and replayed later (issue #1246).
         var producer = RunningInitialization?.Producer;
@@ -2586,17 +2578,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     internal bool SendsAreHeldBack => _operations.WouldDeferSend;
 
     /// <summary>
-    /// The last text command a running text exchange enqueued, or <c>null</c> outside one and
-    /// before the first send of each.
+    /// What the current connection has been asked and has not answered. Replaced with the producer: an
+    /// initialization finds the line quiet before its first question (see
+    /// <see cref="WaitForStreamToStopAsync"/>), so nothing the previous connection owed is still coming.
     /// </summary>
-    /// <remarks>
-    /// Written only by the exchange's own flow (see <see cref="Send{T}"/>) and read only by
-    /// <see cref="ITextExchangeHost.IsExchangeTerminatorReply"/> on that same flow, but the two
-    /// sit either side of the awaits the setup action may contain, so the read can land on a
-    /// different thread-pool thread than the write. <c>volatile</c> for that hop; no lock,
-    /// because the seam that reads it is documented as taking none.
-    /// </remarks>
-    private volatile string? _lastExchangeTextCommand;
+    private volatile ReplyLedger _replyLedger = new();
 
     /// <summary>
     /// Serializes writes on the producer-less path, where <see cref="Send{T}"/> writes to the
@@ -2641,6 +2627,14 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // limited to a user-initiated Disconnect() — every auto-reconnect attempt goes through
         // DisconnectCore(Retrying) and nulls the field the same way (issue #497).
         var producer = boundProducer ?? _messageProducer;
+
+        // Here rather than in Send, so a command that was held back counts when it goes out. After
+        // the producer is read, so that a question written to a new connection is never recorded
+        // against the one before it.
+        if (message is IOutboundMessage<string> textCommand)
+        {
+            _replyLedger.RecordSent(textCommand.Data);
+        }
 
         // Use the queued message producer when available and the message is string-based;
         // this is the common path (SCPI text commands).
@@ -3126,116 +3120,81 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     bool ITextExchangeHost.IsInsideTextExchange
     {
         get => _isInsideTextExchange.Value;
-        set
-        {
-            // The engine raises this flag exactly once at the start of each exchange and each
-            // raw capture, which is also the moment command tracking has to start over: without
-            // the reset, an exchange whose setup action sends nothing at all would inherit the
-            // previous exchange's last command and could be ended by a reply to a query it
-            // never sent.
-            if (value)
-            {
-                _lastExchangeTextCommand = null;
-            }
-
-            _isInsideTextExchange.Value = value;
-        }
+        set => _isInsideTextExchange.Value = value;
     }
 
     /// <inheritdoc />
     /// <remarks>
     /// <para>
-    /// <c>*IDN?</c> terminates the identity check of <see cref="ReadIdentificationAsync"/>: that is
-    /// all the exchange asks, and a late reply to an earlier one says the same thing.
+    /// Replies are recorded for every exchange, also one that waits out its window: a later exchange
+    /// can only trust its own reply if the earlier ones are accounted for.
     /// </para>
     /// <para>
-    /// Every other exchange has one query that ends it: <c>SYSTem:ERRor?</c>. Three call sites send it last for
-    /// exactly this purpose — the connect-time init (#667 item 2), the SD directory listing
-    /// (#396) and the confirming administration commands — but only the init exchange opts into
-    /// finishing early on it, via <see cref="EnableTerminatorShortCircuit"/>. The other two are
-    /// deliberately left on their completion windows; see that method for why.
-    /// </para>
-    /// <para>
-    /// The other two halves are load-bearing too. The command check keeps an exchange that never
-    /// asked from being ended by an error reply the device volunteered on its own, and the shape
-    /// check is the bare <c>-200,"Execution error"</c> form the query answers with — deliberately
-    /// not <see cref="ScpiResponseClassifier.IsScpiErrorLine"/>, which matches the
-    /// <c>**ERROR:</c> form a device volunteers alongside a command's output and would fire on a
-    /// complaint that is not this exchange's terminator at all.
+    /// The error-queue shape is the bare <c>-200,"Execution error"</c> the query answers with,
+    /// deliberately not <see cref="ScpiResponseClassifier.IsScpiErrorLine"/>, which matches the
+    /// <c>**ERROR:</c> form a device volunteers alongside a command's output.
     /// </para>
     /// </remarks>
     bool ITextExchangeHost.IsExchangeTerminatorReply(string line)
     {
-        if (!_terminatorShortCircuitEnabled.Value)
+        var finalReply = _finalReply.Value;
+        if (ScpiResponseClassifier.IsSystemErrorReplyLine(line))
         {
-            return false;
+            return _replyLedger.SettleErrorQueueReply() && finalReply == FinalReply.ErrorQueueEntry;
         }
 
-        var lastCommand = _lastExchangeTextCommand;
-        if (string.Equals(lastCommand, ScpiMessageProducer.GetDeviceIdentity.Data, StringComparison.Ordinal))
+        if (line.Trim() is "0" or "1")
         {
-            return IdentificationReply.TryRead(line) != null;
+            return _replyLedger.SettleSdStateReply() && finalReply == FinalReply.SdState;
         }
 
-        return string.Equals(lastCommand, ScpiMessageProducer.GetSystemError.Data, StringComparison.Ordinal)
-               && ScpiResponseClassifier.IsSystemErrorReplyLine(line);
+        // A late reply to an earlier *IDN? says the same thing, so this one is not counted.
+        return finalReply == FinalReply.Identification && IdentificationReply.TryRead(line) != null;
     }
 
     /// <summary>
-    /// Whether the exchange running on this flow may finish as soon as its terminator reply
-    /// arrives, rather than waiting out its completion window.
+    /// The reply that ends the exchanges running on this flow, or <see cref="FinalReply.None"/> when
+    /// they wait out their completion windows.
     /// </summary>
     /// <remarks>
-    /// <see cref="AsyncLocal{T}"/> so the opt-in reaches the engine and its wait loop — which run
-    /// as callees of the flow that sets it — without leaking to an exchange another thread is
-    /// running at the same time. The direction matters: an AsyncLocal write flows forward to
-    /// callees but never back to the caller, and callees are exactly who has to see this. That is
-    /// the opposite of <see cref="_lastExchangeTextCommand"/>, which is written by a callee (a
-    /// <see cref="Send{T}"/> inside the setup action) and so cannot be one.
+    /// <see cref="AsyncLocal{T}"/> so that it reaches the engine through
+    /// <see cref="DrainErrorQueueAsync"/>, which a subclass can override and so cannot take it as a
+    /// parameter, without leaking to an exchange another flow is running at the same time.
     /// </remarks>
-    private readonly AsyncLocal<bool> _terminatorShortCircuitEnabled = new();
+    private readonly AsyncLocal<FinalReply> _finalReply = new();
 
     /// <summary>
-    /// Lets the exchange started on this flow end as soon as its <c>SYSTem:ERRor?</c> reply
-    /// arrives. Dispose the returned scope to put it back.
+    /// Lets the exchanges started on this flow end as soon as <paramref name="finalReply"/> arrives.
+    /// Dispose the returned scope to put it back.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Opt-in rather than always-on because the terminator cannot be proven to be <i>ours</i>. A
-    /// reply to an earlier, timed-out exchange that the device only emits once this exchange has
-    /// begun sending passes every boundary the engine has, and finishing on it truncates the
-    /// response. Where the response is a directory listing, the caller then caches a partial or
-    /// empty one and answers "is my file on the card?" from it — silently, because a listing cut
-    /// short before its end-of-listing marker reads as <c>Unterminated</c>, which is explicitly
-    /// not an error. That is the failure #396 exists to prevent, and it is not worth a second
-    /// off a listing.
+    /// For an exchange whose last question has exactly one reply, and whose caller reads nothing after
+    /// it. The connect uses it to switch SD logging off, to empty the error queue and for the setup
+    /// commands; the identity check uses it for <c>*IDN?</c>.
     /// </para>
     /// <para>
-    /// The connect-time init exchange is the one place that hazard does not apply. It is the
-    /// first exchange on a freshly opened transport, so there is no earlier exchange of this
-    /// session to have left a reply in flight; a previous session's leftovers are what the
-    /// consumer settle and the stale-line boundary already cover; and its retry only runs once a
-    /// reply has been read, so the retry cannot inherit one either.
+    /// These are not the first exchanges on their connection, so an earlier one may have timed out with
+    /// its reply still to come. <see cref="ReplyLedger"/> keeps such a reply from ending a later
+    /// exchange: while one may be on its way, exchanges wait out their windows.
     /// </para>
     /// <para>
-    /// Widening this to the SD listing or the confirming commands needs the terminator tied to
-    /// the query that asked for it — a correlation SCPI does not offer — or a caller that can
-    /// detect a truncated response and re-run it on the full window. Neither is in scope here.
+    /// The SD directory listing and the confirming administration commands also finish with
+    /// <c>SYSTem:ERRor?</c>, and deliberately do not use this. A listing cut short is not reported as an
+    /// error: the caller would cache a partial or empty one and answer "is my file on the card?" from it
+    /// (issue #396).
     /// </para>
     /// </remarks>
-    internal IDisposable EnableTerminatorShortCircuit()
+    internal IDisposable EndExchangesOn(FinalReply finalReply)
     {
-        _terminatorShortCircuitEnabled.Value = true;
-        return new TerminatorShortCircuitScope(this);
+        var scope = new FinalReplyScope(this, _finalReply.Value);
+        _finalReply.Value = finalReply;
+        return scope;
     }
 
-    private sealed class TerminatorShortCircuitScope : IDisposable
+    private sealed class FinalReplyScope(DaqifiDevice device, FinalReply previous) : IDisposable
     {
-        private readonly DaqifiDevice _device;
-
-        internal TerminatorShortCircuitScope(DaqifiDevice device) => _device = device;
-
-        public void Dispose() => _device._terminatorShortCircuitEnabled.Value = false;
+        public void Dispose() => device._finalReply.Value = previous;
     }
 
     /// <inheritdoc />
@@ -4207,7 +4166,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
         // Ends on the reply. Without this, a board that streams on this connection would hold the
         // exchange open to its limit, because its frames read as lines that never stop.
-        using (EnableTerminatorShortCircuit())
+        using (EndExchangesOn(FinalReply.Identification))
         {
             try
             {
@@ -4693,7 +4652,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             if (!preserveActiveStream)
             {
                 await OnInitializationStreamStoppedAsync(cancellationToken).ConfigureAwait(false);
-                await DrainErrorQueueAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+
+                // Each exchange here asks one question, so its reply is all there is to wait for.
+                using (EndExchangesOn(FinalReply.ErrorQueueEntry))
+                {
+                    await DrainErrorQueueAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+                }
             }
 
             // Send the text-mode SCPI setup commands via ExecuteTextCommandAsync so that
@@ -4702,11 +4666,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // and protobuf again afterward, ready to receive the SYSInfoPB? response.
             IReadOnlyList<string> initLines;
 
-            // The short circuit is scoped to this one exchange, not to InitializeAsync as a
-            // whole: the capability-document read and everything after it stay on their
-            // completion windows. EnableTerminatorShortCircuit explains why this is the one
-            // exchange that may finish early on its terminator (issue #667 item 4).
-            using (EnableTerminatorShortCircuit())
+            // Scoped to this one exchange, not to InitializeAsync as a whole: the
+            // capability-document read and everything after it stay on their completion windows
+            // (issue #667 item 4).
+            using (EndExchangesOn(FinalReply.ErrorQueueEntry))
             {
                 // The async setup overload, so the settle delays between commands are awaited
                 // rather than blocking the thread-pool thread in Thread.Sleep for 300ms

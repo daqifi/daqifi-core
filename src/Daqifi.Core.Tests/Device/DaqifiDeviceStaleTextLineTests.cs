@@ -2,6 +2,7 @@ using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
+using Daqifi.Core.Device.Internal;
 using Daqifi.Core.Tests.TestSupport;
 using Microsoft.Extensions.Time.Testing;
 using System.Diagnostics;
@@ -1060,7 +1061,7 @@ public class DaqifiDeviceStaleTextLineTests
             int completionTimeoutMs = 150,
             bool terminatorShortCircuit = false)
         {
-            using var scope = terminatorShortCircuit ? EnableTerminatorShortCircuit() : null;
+            using var scope = terminatorShortCircuit ? EndExchangesOn(FinalReply.ErrorQueueEntry) : null;
 
             return await ExecuteTextCommandAsync(
                 setupAction,
@@ -1146,7 +1147,7 @@ public class DaqifiDeviceStaleTextLineTests
             int completionTimeoutMs = 150,
             bool terminatorShortCircuit = false)
         {
-            using var scope = terminatorShortCircuit ? EnableTerminatorShortCircuit() : null;
+            using var scope = terminatorShortCircuit ? EndExchangesOn(FinalReply.ErrorQueueEntry) : null;
 
             return await ExecuteTextCommandAsync(
                 setupAction,
