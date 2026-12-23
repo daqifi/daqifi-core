@@ -55,7 +55,10 @@ public static class SdCardLogSessionExtensions
     /// which, so the two could not be read together (issue #903). The unit is
     /// <see cref="SampleValueUnits.Volts"/> when the parse had the device's resolution
     /// to convert the log's values with, and <see cref="SampleValueUnits.Unscaled"/>
-    /// when it did not.
+    /// when it did not. A JSON log the device wrote in volts or millivolts is in volts without a
+    /// resolution too (issue #1234). If such a log, or one in raw ADC codes, changes between the
+    /// two later on and there is no resolution, the export stops with an
+    /// <see cref="System.IO.InvalidDataException"/>: one column header cannot name both.
     /// </para>
     /// <para>
     /// It is the <i>parse</i> that decides that, not this call:
@@ -130,7 +133,13 @@ public static class SdCardLogSessionExtensions
         // parse used — rather than off the fallback, which is what keeps the label and the values
         // from disagreeing: a configuration handed to this call arrives too late to convert
         // anything.
-        var valueUnit = config?.FullScaleCount is > 0
+        var convertsRawCodes = config?.FullScaleCount is > 0;
+
+        // Volts and millivolts need no resolution, so a log that holds them is in volts anyway.
+        bool? deviceCalibrated = session.FirstAnalogValueUnit is { } unit
+            ? unit != SdCardAnalogValueUnit.RawAdcCodes
+            : null;
+        var valueUnit = convertsRawCodes || deviceCalibrated == true
             ? SampleValueUnits.Volts
             : SampleValueUnits.Unscaled;
 
@@ -146,7 +155,9 @@ public static class SdCardLogSessionExtensions
             serial,
             channelNumbers)
         {
-            ValueUnit = valueUnit
+            ValueUnit = valueUnit,
+            // With a resolution every value comes out in volts, whatever unit the file changes to.
+            RequiredDeviceCalibrated = convertsRawCodes ? null : deviceCalibrated
         };
 
         static string? Stated(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;

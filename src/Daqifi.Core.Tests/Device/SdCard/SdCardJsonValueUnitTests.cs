@@ -1,8 +1,10 @@
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using Daqifi.Core.Device.SdCard;
+using Daqifi.Core.Export;
 using Xunit;
 
 namespace Daqifi.Core.Tests.Device.SdCard;
@@ -177,6 +179,62 @@ public sealed class SdCardJsonValueUnitTests
     }
 
     // -------------------------------------------------------------------------
+    // The CSV export names the unit of the values it writes
+    // -------------------------------------------------------------------------
+
+    [Theory]
+    // The device calibrated these itself, so they are volts with or without a configuration.
+    [InlineData("mV", "1221", false, null, "(V)", "1.221")]
+    [InlineData("V", "1.2207", false, null, "(V)", "1.2207")]
+    [InlineData("V", "1.2207", true, null, "(V)", "1.2207")]
+    [InlineData(null, "1.2207", false, null, "(V)", "1.2207")]
+    [InlineData(null, "1221", false, SdCardIntegerValueUnits.Millivolts, "(V)", "1.221")]
+    // Raw codes that nothing converted.
+    [InlineData("raw", "1221", false, null, "(unscaled)", "1221")]
+    [InlineData(null, "1221", false, null, "(unscaled)", "1221")]
+    public async Task Export_NamesTheUnitOfTheValuesItWrites(
+        string? units,
+        string value,
+        bool withOverride,
+        SdCardIntegerValueUnits? option,
+        string expectedLabel,
+        string expectedCell)
+    {
+        var lines = await ExportAsync(
+            Options(withOverride, option),
+            units == null ? HeaderWithoutUnits : Header(units),
+            Sample(1000, value));
+
+        Assert.Contains($":AI0 {expectedLabel},", lines[0]);
+        Assert.Equal(expectedCell, lines[1].Split(',')[1]);
+    }
+
+    [Theory]
+    [InlineData("mV", "raw")]
+    [InlineData("raw", "mV")]
+    public async Task Export_LogChangesUnitWithNoConfiguration_Fails(string first, string second)
+    {
+        string[] file = [Header(first), Sample(1000, "1221"), Header(second), Sample(2000, "1221")];
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => ExportAsync(Options(false), file));
+
+        // With a configuration both parts come out in volts, so one column can hold them.
+        var lines = await ExportAsync(Options(true), file);
+        Assert.Contains(":AI0 (V),", lines[0]);
+        Assert.Equal(3, lines.Length);
+    }
+
+    [Fact]
+    public async Task Export_VoltsAndMillivoltsInOneLog_AreBothVolts()
+    {
+        var lines = await ExportAsync(
+            Options(false), Header("mV"), Sample(1000, "1221"), Header("V"), Sample(2000, "1.2207"));
+
+        Assert.Contains(":AI0 (V),", lines[0]);
+        Assert.Equal(new[] { "1.221", "1.2207" }, lines.Skip(1).Select(line => line.Split(',')[1]));
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
 
@@ -209,6 +267,15 @@ public sealed class SdCardJsonValueUnitTests
                 }
                 : null
         };
+
+    private static async Task<string[]> ExportAsync(SdCardParseOptions options, params string[] text)
+    {
+        await using var stream = SdCardTestJsonFileBuilder.BuildRawJsonFile(text);
+        var session = await SdCardLogFile.ParseAsync(stream, "log.json", options);
+        await using var writer = new StringWriter();
+        await new CsvExporter().ExportAsync(session.AsSampleSource(), writer, new CsvExportOptions());
+        return writer.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+    }
 
     private static async Task<List<SdCardLogEntry>> ParseAsync(SdCardParseOptions options, params string[] text)
     {

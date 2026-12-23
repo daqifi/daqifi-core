@@ -136,6 +136,12 @@ public sealed class SdCardLogSession
     public bool RawAdcCodesScaled { get; init; }
 
     /// <summary>
+    /// Gets the unit the file holds its first analog reading in, or <c>null</c> when the parse
+    /// does not know it before the samples are read. Only the JSON parser sets it.
+    /// </summary>
+    internal SdCardAnalogValueUnit? FirstAnalogValueUnit { get; init; }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="SdCardLogSession"/> class.
     /// </summary>
     /// <param name="fileName">The source file name.</param>

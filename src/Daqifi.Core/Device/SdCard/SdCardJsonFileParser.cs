@@ -42,10 +42,11 @@ namespace Daqifi.Core.Device.SdCard;
 /// what the values are: <c>"V"</c>, <c>"mV"</c> or <c>"raw"</c>. A log without it (firmware 3.9.1
 /// and older) is read with the CSV parser's rule: a decimal point means volts, and
 /// <see cref="SdCardParseOptions.IntegerValueUnits"/> says what a whole number means. Every entry
-/// reports the unit in <see cref="SdCardLogEntry.SourceAnalogValueUnit"/>. Enumerating
-/// <see cref="SdCardLogSession.Samples"/> throws <see cref="InvalidDataException"/> when the
-/// header states a unit this version does not know, or when a log that states none mixes the two
-/// number forms in one sample. See <see cref="SdCardAnalogValueUnitRule"/>.
+/// reports the unit in <see cref="SdCardLogEntry.SourceAnalogValueUnit"/>. A header that states
+/// a unit this version does not know, and a sample that mixes the two number forms in a log that
+/// states none, are refused with <see cref="InvalidDataException"/>: by the parse itself up to the
+/// first analog reading, and after it when <see cref="SdCardLogSession.Samples"/> is enumerated.
+/// See <see cref="SdCardAnalogValueUnitRule"/>.
 /// </para>
 /// </summary>
 internal sealed class SdCardJsonFileParser
@@ -134,7 +135,7 @@ internal sealed class SdCardJsonFileParser
         var fileCreatedDate = options.SessionStartTime
                               ?? SdCardFileListParser.TryParseDateFromLogFileName(fileName);
 
-        var header = await ReadHeaderAsync(openLines, ct).ConfigureAwait(false);
+        var header = await ReadHeaderAsync(openLines, options.IntegerValueUnits, ct).ConfigureAwait(false);
 
         if (!header.SawAnyObject)
         {
@@ -181,7 +182,8 @@ internal sealed class SdCardJsonFileParser
             TimestampFrequencyHz = timestampFrequency,
             TimestampFrequencySource = timestampSource,
             AnalogChannelNumbers = header.AnalogChannelNumbers ?? optionChannels,
-            RawAdcCodesScaled = config.FullScaleCount != 0
+            RawAdcCodesScaled = config.FullScaleCount != 0,
+            FirstAnalogValueUnit = header.FirstAnalogValueUnit
         };
     }
 
@@ -195,10 +197,12 @@ internal sealed class SdCardJsonFileParser
     /// The <c>"ch"</c> of each value in the first analog reading, or <c>null</c> when that
     /// reading names no channels.
     /// </param>
+    /// <param name="FirstAnalogValueUnit">The unit of the first analog reading, or <c>null</c> when there is none.</param>
     private sealed record JsonHeader(
         bool SawAnyObject,
         SdCardDeviceConfiguration Config,
-        IReadOnlyList<int>? AnalogChannelNumbers);
+        IReadOnlyList<int>? AnalogChannelNumbers,
+        SdCardAnalogValueUnit? FirstAnalogValueUnit);
 
     /// <summary>
     /// Reads the metadata header and the first object that carries samples, and stops there.
@@ -207,6 +211,7 @@ internal sealed class SdCardJsonFileParser
     /// </summary>
     private static async Task<JsonHeader> ReadHeaderAsync(
         Func<CancellationToken, IAsyncEnumerable<SdCardLogLine>> openLines,
+        SdCardIntegerValueUnits? integerValueUnits,
         CancellationToken ct)
     {
         string? deviceName = null;
@@ -218,6 +223,8 @@ internal sealed class SdCardJsonFileParser
         var timestampFrequency = 0u;
         var analogChannelCount = 0;
         IReadOnlyList<int>? analogChannelNumbers = null;
+        SdCardAnalogValueUnit? statedUnit = null;
+        SdCardAnalogValueUnit? firstAnalogValueUnit = null;
         var sawAnyObject = false;
 
         await foreach (var jsonObject in SdCardJsonObjectReader.ReadObjectsAsync(openLines, ct)
@@ -237,6 +244,7 @@ internal sealed class SdCardJsonFileParser
                 deviceName = parsed.Meta.DeviceName;
                 serialNumber = parsed.Meta.SerialNumber;
                 timestampFrequency = parsed.Meta.TickHz;
+                statedUnit = StatedUnit(parsed.Meta);
             }
 
             // A digital-only sample states no analog layout, so keep reading until a reading
@@ -248,6 +256,7 @@ internal sealed class SdCardJsonFileParser
                 {
                     analogChannelCount = sample.Analog.Values.Count;
                     analogChannelNumbers = sample.Analog.Channels;
+                    firstAnalogValueUnit = ResolveUnit(statedUnit, sample.Analog, integerValueUnits, jsonObject.Text);
                     break;
                 }
             }
@@ -269,8 +278,27 @@ internal sealed class SdCardJsonFileParser
             CalibrationValues = null
         };
 
-        return new JsonHeader(sawAnyObject, config, analogChannelNumbers);
+        return new JsonHeader(sawAnyObject, config, analogChannelNumbers, firstAnalogValueUnit);
     }
+
+    /// <summary>The unit a header states, or <c>null</c> when it states none.</summary>
+    private static SdCardAnalogValueUnit? StatedUnit(JsonMeta meta) =>
+        meta.Units is { } units ? SdCardAnalogValueUnitRule.FromStatedName(units) : null;
+
+    /// <summary>
+    /// The unit of one reading. What the file states wins. Without that, the form the numbers are
+    /// written in decides, as in a CSV log (issue #1234).
+    /// </summary>
+    private static SdCardAnalogValueUnit ResolveUnit(
+        SdCardAnalogValueUnit? statedUnit,
+        JsonAnalogReading reading,
+        SdCardIntegerValueUnits? integerValueUnits,
+        string objectText) =>
+        statedUnit ?? SdCardAnalogValueUnitRule.ResolveRowUnit(
+            reading.FiniteValueCount,
+            reading.DecimalFormCount,
+            integerValueUnits,
+            objectText);
 
     private static async IAsyncEnumerable<SdCardLogEntry> ParseJsonObjects(
         Func<CancellationToken, IAsyncEnumerable<SdCardLogLine>> openLines,
@@ -317,20 +345,12 @@ internal sealed class SdCardJsonFileParser
 
             if (parsed.Meta != null)
             {
-                statedUnit = parsed.Meta.Units is { } units
-                    ? SdCardAnalogValueUnitRule.FromStatedName(units)
-                    : null;
+                statedUnit = StatedUnit(parsed.Meta);
             }
 
             foreach (var sample in parsed.Samples)
             {
-                // What the file states wins. Without that, the form the numbers are written in
-                // decides, as in a CSV log (issue #1234).
-                var valueUnit = statedUnit ?? SdCardAnalogValueUnitRule.ResolveRowUnit(
-                    sample.Analog.FiniteValueCount,
-                    sample.Analog.DecimalFormCount,
-                    integerValueUnits,
-                    jsonObject.Text);
+                var valueUnit = ResolveUnit(statedUnit, sample.Analog, integerValueUnits, jsonObject.Text);
 
                 // Scale raw ADC values with each value's own channel calibration: the "ch" the
                 // file names, not the position in the array (issue #1088). Each reading names

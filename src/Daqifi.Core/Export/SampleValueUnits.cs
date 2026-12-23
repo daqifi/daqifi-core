@@ -26,8 +26,8 @@ public static class SampleValueUnits
     /// <remarks>
     /// It names what Core did rather than what the device meant, and that is deliberate: Core
     /// knows for certain that it applied no conversion, while what an unconverted whole number
-    /// means — an ADC code or a millivolt reading — is a per-entry fact that a log does not state
-    /// in its header (daqifi/daqifi-nyquist-firmware#1179). Read
+    /// means — an ADC code or a millivolt reading — is a per-entry fact that a log from firmware
+    /// 3.9.1 or older does not state (daqifi/daqifi-nyquist-firmware#1179). Read
     /// <see cref="Daqifi.Core.Device.SdCard.SdCardLogEntry.SourceAnalogValueUnit"/> for that. What
     /// matters in the exported file is that such a column can no longer be read as volts.
     /// </remarks>
