@@ -2,6 +2,7 @@ using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
+using Daqifi.Core.Device.Internal;
 using Daqifi.Core.Tests.TestSupport;
 using Google.Protobuf;
 using Microsoft.Extensions.Time.Testing;
@@ -125,7 +126,7 @@ public class ReconnectIdentityEndToEndTests
         await device.ConnectAsync();
 
         var initialization = device.InitializeAsync(TimeSpan.FromSeconds(2));
-        await PassToTheIdnQueryAsync(clock, transport);
+        await PassToTheIdnQueryAsync(clock, device, transport);
         await FakeClockPump.UntilAsync(clock, initialization, TimeSpan.FromMilliseconds(50));
         await AssertTimesOutAsync(initialization);
 
@@ -420,7 +421,7 @@ public class ReconnectIdentityEndToEndTests
 
         var timeout = TimeSpan.FromSeconds(1.6);
         var initialization = device.InitializeAsync(timeout);
-        await PassToTheIdnQueryAsync(clock, transport);
+        await PassToTheIdnQueryAsync(clock, device, transport);
         Assert.False(initialization.IsCompleted, "the check ended before its time was up.");
 
         // Without the deadline the exchange, which starts after 1 s, takes 2.5 s more, and this
@@ -442,10 +443,15 @@ public class ReconnectIdentityEndToEndTests
     /// Takes the clock to where the board has been asked <c>*IDN?</c>, which Core does only with
     /// enough of the timeout left. In real time a busy runner had used that up by then.
     /// </summary>
-    private static async Task PassToTheIdnQueryAsync(SteppedClock clock, SwappableBoardTransport transport)
+    private static async Task PassToTheIdnQueryAsync(
+        SteppedClock clock, BoardDevice device, SwappableBoardTransport transport)
     {
-        // The wait for a status, and the pause ahead of the send in each text exchange.
-        await clock.PassAsync(TimeSpan.FromSeconds(1));
+        // The wait for a status. It begins once the status query is queued. The writer has to be done
+        // with that query before the wait ends: the text exchange that follows first waits for the
+        // writer, on this same clock, and nothing here would let that wait pass.
+        await clock.PassAsync(TimeSpan.FromSeconds(1), onceAlso: () => device.WriterIsIdle);
+
+        // The pause ahead of the send in each text exchange.
         await clock.PassAsync(TimeSpan.FromMilliseconds(50));
         await WaitUntil.ThatAsync(() => transport.Commands.Contains("*IDN?"), "the board to be asked *IDN?", EventTimeout);
     }
@@ -471,9 +477,16 @@ public class ReconnectIdentityEndToEndTests
         /// Lets a wait of <paramref name="length"/> pass, once the code under test has begun it.
         /// Time that passed before it had begun would not count for it.
         /// </summary>
-        public async Task PassAsync(TimeSpan length)
+        /// <param name="length">The length of the wait.</param>
+        /// <param name="onceAlso">What has to hold, after the wait has begun, before it passes.</param>
+        public async Task PassAsync(TimeSpan length, Func<bool>? onceAlso = null)
         {
             await WaitUntil.ThatAsync(() => TryTake(length), $"a wait of {length} to begin", EventTimeout);
+            if (onceAlso is not null)
+            {
+                await WaitUntil.ThatAsync(onceAlso, $"what the wait of {length} depends on", EventTimeout);
+            }
+
             Advance(length);
         }
 
@@ -588,6 +601,10 @@ public class ReconnectIdentityEndToEndTests
     {
         public override Task<CapabilityDocument?> ReadCapabilityDocumentAsync(CancellationToken cancellationToken = default)
             => Task.FromResult<CapabilityDocument?>(null);
+
+        /// <summary>Whether everything sent so far has been written and the writer is done with it.</summary>
+        public bool WriterIsIdle =>
+            ((ITextExchangeHost)this).SampleOutboundWriter() is { HasWorkOutstanding: false };
     }
 
     /// <summary>
