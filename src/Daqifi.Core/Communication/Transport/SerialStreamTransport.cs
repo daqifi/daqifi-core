@@ -180,7 +180,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     internal Func<string, bool>? PortPresenceProbe { get; set; }
 
     /// <summary>
-    /// Test seam: replaces <see cref="IsHandleAlive"/>, so a port that was replaced under the same name
+    /// Test seam: replaces the modem status read in <see cref="HandleAnswers"/>, so a port that was replaced under the same name
     /// can be reproduced without restarting a real device. Never set in production.
     /// </summary>
     internal Func<SerialPort, bool>? PortHandleProbe { get; set; }
@@ -896,7 +896,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
 
         // The same baseline rule for the handle: a port whose driver has no modem status (a
         // pseudo-terminal, for one) fails this check while healthy, so it is never asked again.
-        _handleCheckedPort = _watchdog.ArmedSession is SerialPort port && TryProbeHandle(port) == true ? port : null;
+        _handleCheckedPort = _watchdog.ArmedSession is SerialPort port && HandleAnswers(port) ? port : null;
 
         if (_options.LivenessCheckInterval <= TimeSpan.Zero)
         {
@@ -909,7 +909,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
             _options.LivenessCheckInterval);
     }
 
-    /// <summary>The port whose open handle answered <see cref="TryProbeHandle"/> after the connect.</summary>
+    /// <summary>The port whose open handle answered <see cref="HandleAnswers"/> after the connect.</summary>
     private volatile SerialPort? _handleCheckedPort;
 
     /// <summary>
@@ -921,36 +921,30 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
     private bool IsHandleDead() =>
         _handleCheckedPort is { } port
         && ReferenceEquals(port, _watchdog.ArmedSession)
-        && TryProbeHandle(port) == false;
+        && !HandleAnswers(port);
 
     /// <summary>
-    /// Asks the driver for the modem status over the open handle. <c>false</c> when the driver refuses,
-    /// <c>null</c> when the port was closed here, which says nothing about the device.
+    /// Whether the driver returns the modem status over the open handle. The status itself does not
+    /// matter: the call moves no data, and does not wait for the device.
     /// </summary>
-    private bool? TryProbeHandle(SerialPort port)
+    /// <remarks>
+    /// A port that reads as closed counts as no answer. On Windows .NET marks the port closed by itself
+    /// when the device goes. A close by this transport disarms the watchdog first, so it is not mistaken
+    /// for that.
+    /// </remarks>
+    private bool HandleAnswers(SerialPort port)
     {
         try
         {
-            return (PortHandleProbe ?? IsHandleAlive)(port);
-        }
-        catch (InvalidOperationException)
-        {
-            return null;
-        }
-    }
+            if (PortHandleProbe is { } probe)
+            {
+                return probe(port);
+            }
 
-    /// <summary>
-    /// Default handle probe. The status itself does not matter, only that the driver returns one: it
-    /// moves no data, and does not wait for the device.
-    /// </summary>
-    private static bool IsHandleAlive(SerialPort port)
-    {
-        try
-        {
             _ = port.CDHolding;
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             return false;
         }

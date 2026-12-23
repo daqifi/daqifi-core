@@ -144,6 +144,24 @@ public class SerialStreamTransportDropDetectionTests
         Assert.False(transport.IsLivenessMonitorActive);
     }
 
+    [Fact]
+    public void WhenTheWatchedPortClosesByItself_TheDropIsReported()
+    {
+        // On Windows .NET marks the port closed when the device goes, and then the modem status throws.
+        // The name can be back by the next poll.
+        var opened = true;
+        using var transport = CreatePresentPort(port => opened || port.CDHolding);
+        var drops = CountDrops(transport);
+        transport.StartDropDetection();
+        opened = false; // The test port was never open, so its real modem status throws.
+
+        transport.PollLivenessForTesting();
+        Assert.Empty(drops);
+        transport.PollLivenessForTesting();
+
+        Assert.IsType<TransportNotConnectedException>(Assert.Single(drops));
+    }
+
     [Theory]
     [InlineData(false)] // A driver without modem status, such as a pseudo-terminal.
     [InlineData(true)] // A port that is closed here.
