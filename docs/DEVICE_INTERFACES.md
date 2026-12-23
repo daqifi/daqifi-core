@@ -302,6 +302,12 @@ logged and skipped, so the other transports still return. Deduplication reuses
 both WiFi and USB appears as two connection options; pass a custom `identitySelector` (e.g.
 by serial number) to collapse them.
 
+`DeviceDiscovered` is raised while the pass runs: a board that USB finds in 0.3 s is announced
+then, not when the WiFi listen window ends. `DiscoverAsync` still returns the whole list when the
+slowest transport ends. Each identity is announced once per pass, and one handler call of a pass
+runs at a time. If two finders report the same identity, the event carries the report that came
+first; the list keeps the one from the finder you listed first, so the two can differ.
+
 ### Naming a Discovered Device
 
 `IDeviceInfo.Name` is kept for compatibility, but its source depends on the finder: the part

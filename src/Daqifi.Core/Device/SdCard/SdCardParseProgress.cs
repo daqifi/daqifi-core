@@ -35,6 +35,12 @@ public sealed record SdCardParseProgress
     /// Reported by the CSV path. The final progress report of an enumeration carries the total
     /// for the whole file.
     /// </para>
+    /// <para>
+    /// Also reported by the binary path, for messages whose analog values were left out because
+    /// nothing says which channels they belong to: fewer values than enabled channels, and no
+    /// usable <c>analog_in_data_mask</c> (issue #1255). The digital state of such a message is
+    /// still returned.
+    /// </para>
     /// </remarks>
     public int RowsSkipped { get; init; }
 
