@@ -38,7 +38,8 @@ public sealed record SdCardParseProgress
     /// <para>
     /// In a CSV log <see cref="MessagesRead"/> counts these rows too. In a JSON log it counts
     /// samples, so it does not include them. A JSON object counts once when any reading in it
-    /// was lost, even if other readings in the same object could be read.
+    /// was lost, even if other readings in the same object could be read. It also counts when a
+    /// reading is still reported but its time or its channel could not be read.
     /// </para>
     /// </remarks>
     public int RowsSkipped { get; init; }

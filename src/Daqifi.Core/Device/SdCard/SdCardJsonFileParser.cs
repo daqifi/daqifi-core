@@ -526,8 +526,8 @@ internal sealed class SdCardJsonFileParser
     /// The digital state to carry into the next object, or <c>null</c> when none has been reported.
     /// </param>
     /// <param name="LostReading">
-    /// Whether the object states a reading that is not among <paramref name="Samples"/>, because
-    /// its value or its time cannot be read.
+    /// Whether the object states a reading that <paramref name="Samples"/> does not hold as the
+    /// device took it, because its value, its time or its channel cannot be read.
     /// </param>
     private sealed record JsonObjectContent(
         JsonMeta? Meta,
@@ -643,6 +643,9 @@ internal sealed class SdCardJsonFileParser
                         }
                         else
                         {
+                            // Whichever reading it times, analog or digital, is lost, even when
+                            // the object states another time that can be read.
+                            lostReading = true;
                             pendingTimestamp = null;
                         }
 
@@ -655,7 +658,7 @@ internal sealed class SdCardJsonFileParser
                         }
 
                         pendingAnalog = TryReadAnalogObjects(property.Value);
-                        lostReading |= pendingAnalog == null;
+                        lostReading |= pendingAnalog?.Channels == null;
                         break;
 
                     case "analog":
@@ -684,7 +687,11 @@ internal sealed class SdCardJsonFileParser
                             var hexString = property.Value.GetString();
                             baselineDigital = string.IsNullOrEmpty(hexString)
                                 ? 0u
-                                : ParseDigitalHexString(hexString);
+                                : ParseDigitalHexString(hexString, ref lostReading);
+                        }
+                        else
+                        {
+                            lostReading |= property.Value.ValueKind != JsonValueKind.Null;
                         }
 
                         break;
@@ -964,7 +971,7 @@ internal sealed class SdCardJsonFileParser
     /// <param name="baselineState">
     /// The state a sample takes when no reading in this object precedes it.
     /// </param>
-    /// <returns><c>false</c> when any entry could not be read and was skipped.</returns>
+    /// <returns><c>false</c> when the state or the time of any entry could not be read.</returns>
     /// <remarks>
     /// The firmware writes each entry's time as <c>StreamTrigStamp - sampleTime</c>
     /// (<c>JSON_Encoder.c</c>), so the entry was taken on tick <c>trigger - ts</c>, counted the
@@ -998,17 +1005,19 @@ internal sealed class SdCardJsonFileParser
 
             carriedState = state;
 
+            var offset = 0u;
+            if (!item.TryGetProperty("ts", out var ts)
+                || ts.ValueKind != JsonValueKind.Number
+                || !ts.TryGetUInt32(out offset))
+            {
+                readEveryEntry = false;
+            }
+
             if (trigger == null)
             {
                 baselineState = state;
                 continue;
             }
-
-            var offset = item.TryGetProperty("ts", out var ts)
-                         && ts.ValueKind == JsonValueKind.Number
-                         && ts.TryGetUInt32(out var stated)
-                ? stated
-                : 0u;
 
             readings.Add(new JsonDigitalReading(unchecked(trigger.Value - offset), state));
         }
@@ -1016,7 +1025,7 @@ internal sealed class SdCardJsonFileParser
         return readEveryEntry;
     }
 
-    private static uint ParseDigitalHexString(string hexString)
+    private static uint ParseDigitalHexString(string hexString, ref bool lostReading)
     {
         if (string.IsNullOrEmpty(hexString))
         {
@@ -1031,6 +1040,10 @@ internal sealed class SdCardJsonFileParser
             if (byte.TryParse(hexBytes[i], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var byteValue))
             {
                 result |= (uint)byteValue << (i * 8);  // Little-endian packing
+            }
+            else
+            {
+                lostReading = true;
             }
         }
 

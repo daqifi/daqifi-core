@@ -105,6 +105,51 @@ public class SdCardJsonLossReportingTests
     }
 
     [Theory]
+    // The digital reading's time or offset, with the analog reading's own time intact.
+    [InlineData("\"ts\":1000,\"di\"", "\"ts\":-1000,\"di\"", 1)]
+    [InlineData("\"ts\":7", "\"ts\":-7", 1)]
+    [InlineData("\"ts\":7", "\"t\":7", 1)]
+    // The mirror case.
+    [InlineData("\"ts\":1000,\"ai\"", "\"ts\":-1000,\"ai\"", 1)]
+    [InlineData("\"val\":1}", "\"val\":-1}", 1)]
+    // The value survives, but not the channel it belongs to.
+    [InlineData("\"ch\":3", "\"ch\":-3", 2)]
+    [InlineData("\"ch\":3", "\"c\":3", 2)]
+    public async Task ADamagedFieldInAMixedObject_CountsTheObjectAndKeepsTheOtherReading(
+        string intact,
+        string damaged,
+        int expectedSamples)
+    {
+        const string mixed =
+            "{\"ts\":1000,\"di\":[{\"ts\":7,\"mask\":65535,\"val\":1}],\"ts\":1000,\"ai\":[{\"ch\":3,\"val\":1.5}]}\n";
+        var broken = mixed.Replace(intact, damaged, StringComparison.Ordinal);
+        Assert.NotEqual(mixed, broken);
+
+        var (intactSamples, intactProgress) = await ParseAsync(Meta + mixed);
+        Assert.Equal(2, intactSamples);
+        AssertLoss(intactProgress, skipped: 0, truncated: false);
+
+        var (samples, progress) = await ParseAsync(Meta + broken);
+        Assert.Equal(expectedSamples, samples);
+        AssertLoss(progress, skipped: 1, truncated: false);
+    }
+
+    [Theory]
+    [InlineData("\"0Z\"", 1)]
+    [InlineData("\"01-\\u0000\"", 1)]
+    [InlineData("5", 1)]
+    [InlineData("\"01-02\"", 0)]
+    [InlineData("\"\"", 0)]
+    [InlineData("null", 0)]
+    public async Task ALegacyDigitalField_CountsOnlyWhenItCannotBeRead(string digital, int skipped)
+    {
+        var (samples, progress) = await ParseAsync($"{{\"ts\":100,\"analog\":[1.0],\"digital\":{digital}}}\n");
+
+        Assert.Equal(1, samples);
+        AssertLoss(progress, skipped, truncated: false);
+    }
+
+    [Theory]
     [InlineData("#", false)]
     [InlineData("#", true)]
     [InlineData("{", false)]
@@ -136,7 +181,9 @@ public class SdCardJsonLossReportingTests
             var (samples, progress) = await ParseAsync(Meta + Analog(1000) + broken + Analog(3000));
 
             var skipped = progress[^1].RowsSkipped;
-            Assert.True(3 - samples == skipped, $"byte {i}: {samples} samples, {skipped} skipped");
+            Assert.True(
+                skipped is 0 or 1 && 3 - samples <= skipped,
+                $"byte {i}: {samples} samples, {skipped} skipped");
             Assert.False(progress[^1].TruncatedFinalRow, $"byte {i}");
         }
     }
