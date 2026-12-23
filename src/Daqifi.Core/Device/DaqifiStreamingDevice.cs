@@ -506,8 +506,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// its card with no computer loses nothing more by this: the stop before it has ended the
     /// recording already.
     /// </remarks>
-    private protected override Task OnInitializationStreamStoppedAsync(CancellationToken cancellationToken) =>
-        SwitchSdLoggingOffAndConfirmAsync(SdLoggingOffConnectLimit, cancellationToken);
+    private protected override async Task OnInitializationStreamStoppedAsync(CancellationToken cancellationToken)
+    {
+        // The state is the last thing asked for, and either value of it is the answer. Firmware that
+        // refuses the question sends no such line, and the exchange waits out its window as before.
+        using (EndExchangesOn(FinalReply.SdState))
+        {
+            await SwitchSdLoggingOffAndConfirmAsync(SdLoggingOffConnectLimit, cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     /// <summary>
     /// Switches SD logging off and asks the device whether it is, again and again while it is not,
