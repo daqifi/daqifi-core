@@ -336,11 +336,12 @@ public class AnalogChannel : IAnalogChannel, IScaledChannel, IChannelEnablementN
     /// SampleReceived event.
     /// </summary>
     /// <param name="sample">The sample to set as active.</param>
+    /// <returns>The first exception a subscriber threw, or <see langword="null"/>. None escapes.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="sample"/> is <see langword="null"/>.</exception>
-    internal void SetActiveSample(IDataSample sample)
+    internal Exception? SetActiveSample(IDataSample sample)
     {
         Internal.ActiveSampleAssignment.StoreUnderLock(_lock, sample, ref _activeSample);
-        SampleReceived?.Invoke(this, new SampleReceivedEventArgs(this, sample));
+        return SampleReceived is { } handler ? Internal.SampleReceivedEvent.Raise(handler, this, sample) : null;
     }
 
     /// <summary>
