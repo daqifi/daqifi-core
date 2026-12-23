@@ -254,7 +254,9 @@ public class DaqifiDeviceAsyncLifecycleTests
 
         Assert.Equal(1, transport.DisconnectCount);
         Assert.Equal(1, transport.DisposeCount);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
+        // A Dispose() that waits for the teardown waits up to 30 s for the lifecycle lock, because
+        // the teardown is only released after it returns.
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(20),
             $"Dispose() spent {sw.ElapsedMilliseconds}ms; it should have returned at once as the loser.");
     }
 

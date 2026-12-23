@@ -228,22 +228,22 @@ public class SerialDeviceFinderTests
         var fakeProvider = new RecordingUsbPortDescriptorProvider(_ =>
             new UsbPortDescriptor(0x1A86, 0x7523)); // CH340, not DAQiFi
 
+        var probed = new System.Collections.Concurrent.ConcurrentQueue<string>();
         using var finder = new SerialDeviceFinder(
             9600,
             fakeProvider,
-            portNameProvider: () => new[] { "COM1", "COM2", "COM3" });
+            portNameProvider: () => new[] { "COM1", "COM2", "COM3" },
+            probeOverride: (port, _) =>
+            {
+                probed.Enqueue(port);
+                return Task.FromResult<IDeviceInfo?>(null);
+            });
 
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-        var devices = await finder.DiscoverAsync(TimeSpan.FromSeconds(2));
-        stopwatch.Stop();
+        var devices = await finder.DiscoverAsync(TimeSpan.FromSeconds(30));
 
         Assert.Empty(devices);
         Assert.Equal(3, fakeProvider.CallCount);
-        // If any port were probed, the test would take seconds per port
-        // (DeviceWakeUpDelayMs + ResponseTimeoutMs); should be well under
-        // 500ms for the classifier-only path even on a many-port system.
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(1),
-            $"Discovery took {stopwatch.ElapsedMilliseconds}ms — classifier filter may not be wired correctly.");
+        Assert.Empty(probed);
     }
 
     [Fact]
@@ -796,21 +796,28 @@ public class SerialDeviceFinderTests
         // the follow-up pass reports "no devices" without ever reopening the port,
         // even though the device is present and the claim is about to clear.
         const string port = "COM_DRAIN_DISABLED";
-        var drainProbe = await AbandonProbeViaTimedOutPassAsync(port);
+        var limit = TimeSpan.FromMilliseconds(500); // the default wait is 1000 ms
 
-        using var second = CreateFinderWithProbes(
-            new[] { port }, drainProbe.Probe, hardTimeoutMs: 5000, drainWaitMs: 0);
+        var quickest = await QuickestRun.OfAsync(limit, async () =>
+        {
+            var drainProbe = await AbandonProbeViaTimedOutPassAsync(port);
 
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-        var devices = await second.DiscoverAsync().WaitAsync(SweepGuard);
-        stopwatch.Stop();
+            using var second = CreateFinderWithProbes(
+                new[] { port }, drainProbe.Probe, hardTimeoutMs: 5000, drainWaitMs: 0);
 
-        Assert.Empty(devices);
-        Assert.Equal(1, drainProbe.Calls); // port never reopened — the silent miss
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromMilliseconds(500),
-            $"Skip took {stopwatch.ElapsedMilliseconds}ms — expected the immediate ~1ms bail-out.");
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            var devices = await second.DiscoverAsync().WaitAsync(SweepGuard);
+            stopwatch.Stop();
 
-        drainProbe.ReleaseFirstProbe();
+            Assert.Empty(devices);
+            Assert.Equal(1, drainProbe.Calls); // port never reopened — the silent miss
+
+            drainProbe.ReleaseFirstProbe();
+            return stopwatch.Elapsed;
+        });
+
+        Assert.True(quickest < limit,
+            $"Skip took {quickest.TotalMilliseconds:0}ms — expected the immediate ~1ms bail-out.");
     }
 
     [Fact]

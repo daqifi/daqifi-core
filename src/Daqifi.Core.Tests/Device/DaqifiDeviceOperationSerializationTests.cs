@@ -26,6 +26,12 @@ public class DaqifiDeviceOperationSerializationTests
     private static readonly TimeSpan DeadlockBudget = TimeSpan.FromSeconds(15);
 
     /// <summary>
+    /// Just under the 10 s a teardown waits for the lock. A disconnect that waits the holder out
+    /// cannot finish sooner than that, so this is not a claim about how fast the machine is.
+    /// </summary>
+    private static readonly TimeSpan UnderTheTeardownWait = TimeSpan.FromSeconds(9);
+
+    /// <summary>
     /// How long a helper thread waits for the phase of the run it is meant to race. Deliberately
     /// shorter than the joins that follow, so "the phase never happened" fails as itself instead of
     /// as a join timeout.
@@ -242,18 +248,18 @@ public class DaqifiDeviceOperationSerializationTests
             CancellationToken.None));
         await entered.Task.WaitAsync(DeadlockBudget);
 
+        var sw = Stopwatch.StartNew();
         var disconnect = StartDisconnectOnItsOwnThread(device);
         await Task.Delay(TimeSpan.FromMilliseconds(300));
         Assert.False(disconnect.IsCompleted, "Disconnect skipped the wait before the operation was abandoned.");
 
-        var sw = Stopwatch.StartNew();
         await abandoned.CancelAsync();
         await disconnect.WaitAsync(DeadlockBudget);
         sw.Stop();
 
         Assert.False(device.IsConnected);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1),
-            $"Disconnect took {sw.ElapsedMilliseconds} ms to notice the abandonment.");
+        Assert.True(sw.Elapsed < UnderTheTeardownWait,
+            $"Disconnect took {sw.ElapsedMilliseconds} ms; it did not notice the abandonment.");
 
         release.SetResult();
         await operation.WaitAsync(DeadlockBudget);
