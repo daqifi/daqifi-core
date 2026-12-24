@@ -386,9 +386,10 @@ public sealed record SdStorageReport(
 /// <param name="SampleCount">Log entries read out of the file.</param>
 /// <param name="CsvError">
 /// What went wrong in the CSV step while the download itself succeeded — an unparseable format, an
-/// empty log, or a CSV that was written but is missing columns. Reported rather than thrown so a
-/// download that can take minutes is not discarded along with the error. Worth reading even when
-/// <paramref name="CsvPath"/> is set: that combination means the CSV exists but is incomplete.
+/// empty log, or a CSV that was written but is missing columns or rows, or whose channels are not
+/// known. Reported rather than thrown so a download that can take minutes is not discarded along
+/// with the error. Worth reading even when <paramref name="CsvPath"/> is set: that combination means
+/// the CSV exists but cannot be used without what the text says.
 /// </param>
 public sealed record SdDownloadReport(
     string DeviceId,
