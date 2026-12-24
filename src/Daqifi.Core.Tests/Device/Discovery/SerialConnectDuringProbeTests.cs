@@ -112,7 +112,7 @@ public class SerialConnectDuringProbeTests
         WaitUntil.That(
             () => Environment.TickCount64 - givenUpBy > limit.TotalMilliseconds, "the clock to pass the limit");
 
-        var wait = SerialDeviceFinder.WaitForProbeToEndAsync(
+        var wait = SerialPortProbeClaims.WaitForProbeToEndAsync(
             PortName, limit, new FakeTimeProvider(), CancellationToken.None);
 
         Assert.True(wait.IsCompletedSuccessfully);
