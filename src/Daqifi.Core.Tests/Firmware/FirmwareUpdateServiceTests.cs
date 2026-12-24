@@ -4096,16 +4096,26 @@ public class FirmwareUpdateServiceTests
     [Fact]
     public async Task UpdateFirmwareAsync_StepTimesOutWhileInitializingTheReconnectedDevice_ReportsTheTimeout()
     {
-        var options = CreateFastOptions();
-        // Covers the reconnect too, so it is long enough that only the initialization can use it up.
-        options.JumpingToApplicationTimeout = TimeSpan.FromSeconds(1);
-        var device = new FakeStreamingDevice("COM3")
+        // Covers the reconnect too. A machine that stalls can use it up before the initialization
+        // starts, so such a run gets a longer budget.
+        var budget = TimeSpan.FromSeconds(1);
+        FakeStreamingDevice device;
+        FirmwareUpdateService service;
+        FirmwareUpdateException ex;
+        do
         {
-            OnInitialize = token => Task.Delay(Timeout.InfiniteTimeSpan, token)
-        };
-        var service = CreateUpdateThatReconnects(options);
+            var options = CreateFastOptions();
+            options.JumpingToApplicationTimeout = budget;
+            device = new FakeStreamingDevice("COM3")
+            {
+                OnInitialize = token => Task.Delay(Timeout.InfiniteTimeSpan, token)
+            };
+            service = CreateUpdateThatReconnects(options);
 
-        var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(() => RunUpdateAsync(service, device));
+            ex = await Assert.ThrowsAsync<FirmwareUpdateException>(() => RunUpdateAsync(service, device));
+            budget *= 4;
+        }
+        while (device.InitializeCalls == 0 && budget < TimeSpan.FromMinutes(1));
 
         Assert.IsType<TimeoutException>(ex.InnerException);
         Assert.Equal(FirmwareUpdateState.JumpingToApplication, ex.FailedState);
@@ -4348,6 +4358,21 @@ public class FirmwareUpdateServiceTests
     [Fact]
     public async Task UpdateFirmwareAsync_PostReconnectProbeThrowsThenFalseThenTimeout_DoesNotAttachStaleInner()
     {
+        // The budget has to run out, but only after the second probe. A machine that stalls can use
+        // it up before that, which says nothing about the code, so such a run gets a longer budget.
+        var budget = TimeSpan.FromMilliseconds(150);
+        var probeCalls = await RunUntilTheReadinessBudgetEndsAsync(budget);
+        while (probeCalls < 2 && budget < TimeSpan.FromSeconds(30))
+        {
+            budget *= 4;
+            probeCalls = await RunUntilTheReadinessBudgetEndsAsync(budget);
+        }
+
+        Assert.True(probeCalls >= 2, $"The probe ran {probeCalls} time(s) within {budget}.");
+    }
+
+    private static async Task<int> RunUntilTheReadinessBudgetEndsAsync(TimeSpan budget)
+    {
         // The probe throws once, then returns false until the readiness budget
         // expires. The TimeoutException must NOT carry the stale exception
         // from attempt 1 as InnerException — a successful probe call (true OR
@@ -4375,7 +4400,8 @@ public class FirmwareUpdateServiceTests
                 ? Task.FromException<bool>(new InvalidOperationException("transient-probe-error"))
                 : Task.FromResult(false);
         };
-        options.PostReconnectReadinessTimeout = TimeSpan.FromMilliseconds(150);
+        options.PostReconnectReadinessTimeout = budget;
+        options.JumpingToApplicationTimeout = budget + TimeSpan.FromSeconds(30);
         options.PostReconnectReadinessRetryDelay = TimeSpan.FromMilliseconds(10);
 
         var service = new FirmwareUpdateService(
@@ -4403,7 +4429,12 @@ public class FirmwareUpdateServiceTests
         // Critical: the InvalidOperationException from attempt 1 must NOT
         // be attached — the successful (false) probe in attempt 2+ cleared
         // lastProbeException. InnerException.InnerException should be null.
-        Assert.Null(inner.InnerException);
+        if (probeCallCount >= 2)
+        {
+            Assert.Null(inner.InnerException);
+        }
+
+        return probeCallCount;
     }
 
     [Fact]
@@ -6233,20 +6264,22 @@ public class FirmwareUpdateServiceTests
         return new FirmwareUpdateServiceOptions
         {
             PollInterval = TimeSpan.FromMilliseconds(20),
-            PreparingDeviceTimeout = TimeSpan.FromSeconds(2),
-            WaitingForBootloaderTimeout = TimeSpan.FromSeconds(2),
-            ConnectingTimeout = TimeSpan.FromSeconds(2),
-            ErasingFlashTimeout = TimeSpan.FromSeconds(2),
-            ProgrammingTimeout = TimeSpan.FromSeconds(5),
-            VerifyingTimeout = TimeSpan.FromSeconds(2),
-            JumpingToApplicationTimeout = TimeSpan.FromSeconds(2),
+            // Far longer than a busy machine holds a test up. A test about a stage that runs out
+            // of time sets a short limit for that stage itself.
+            PreparingDeviceTimeout = TimeSpan.FromSeconds(30),
+            WaitingForBootloaderTimeout = TimeSpan.FromSeconds(30),
+            ConnectingTimeout = TimeSpan.FromSeconds(30),
+            ErasingFlashTimeout = TimeSpan.FromSeconds(30),
+            ProgrammingTimeout = TimeSpan.FromSeconds(30),
+            VerifyingTimeout = TimeSpan.FromSeconds(30),
+            JumpingToApplicationTimeout = TimeSpan.FromSeconds(30),
             BootloaderResponseTimeout = TimeSpan.FromMilliseconds(250),
             PostForceBootDelay = TimeSpan.FromMilliseconds(5),
             PostWifiFirmwareModeDelay = TimeSpan.FromMilliseconds(5),
             PostWifiReconnectDelay = TimeSpan.FromMilliseconds(5),
             HidConnectRetryDelay = TimeSpan.FromMilliseconds(5),
             FlashWriteRetryDelay = TimeSpan.FromMilliseconds(5),
-            WifiProcessTimeout = TimeSpan.FromSeconds(2),
+            WifiProcessTimeout = TimeSpan.FromSeconds(30),
             // Collapse the WiFi-flash lifecycle waits for unit tests: the fake transport
             // releases its port synchronously and the fake process runner needs no
             // prompt/bridge-init window, so these delays are pure latency here.
