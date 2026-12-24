@@ -28,6 +28,7 @@ public class CaptureStatisticsTests
         Assert.Equal(0, statistics.NonFiniteSampleCount);
         Assert.Equal(1.0, statistics.Minimum);
         Assert.Equal(6.0, statistics.Maximum);
+        Assert.Equal((0, 3), (statistics.MinimumAtMs, statistics.MaximumAtMs));
         Assert.Equal(3.0, statistics.Mean!.Value, 12);
         Assert.Equal(Math.Sqrt(14.0 / 3), statistics.StandardDeviation!.Value, 12);
     }
@@ -230,14 +231,14 @@ public class CaptureStatisticsTests
         Assert.Equal(written.Sha256, other.Sha256);
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(written.CsvPath!))), written.Sha256);
         Assert.Contains(written.CaptureId!, written.CsvPath);
-        Assert.Equal(new StoredCapture(WireCaptureFile.Unchanged, written), await agent.GetCaptureAsync(written.CaptureId!));
+        Assert.Equal(new StoredCapture(written.CaptureId!, WireCaptureState.Complete, null, WireCaptureFile.Unchanged, written), await agent.GetCaptureAsync(written.CaptureId!));
 
         await File.AppendAllTextAsync(written.CsvPath!, "x");
         Assert.Equal(WireCaptureFile.Changed, (await agent.GetCaptureAsync(written.CaptureId!)).File);
 
         File.Delete(written.CsvPath!);
         File.Delete(other.CsvPath!);
-        Assert.Equal(new StoredCapture(WireCaptureFile.Missing, written), await agent.GetCaptureAsync(written.CaptureId!));
+        Assert.Equal(new StoredCapture(written.CaptureId!, WireCaptureState.Complete, null, WireCaptureFile.Missing, written), await agent.GetCaptureAsync(written.CaptureId!));
     }
 
     [Fact]
@@ -285,12 +286,13 @@ public class CaptureStatisticsTests
         sink.Add(LiveSampleCaptureTests.Sample(
             channel.Type, channel.Number, value, T0.AddMilliseconds(tick), deviceTimestamp));
 
-    private static CaptureResult Result(SampleRowSink sink)
+    internal static CaptureResult Result(SampleRowSink sink)
     {
         var rows = sink.Complete();
         var statistics = sink.Statistics();
         return new CaptureResult(
-            AgentHarness.DeviceId, 1000, true, 1000, rows.Count, sink.SampleCount, 0, 0, 0, 0, false,
+            AgentHarness.DeviceId, 1000, true, 1000, rows.Count, sink.SampleCount, 0, 0, 0, 0,
+            rows.Count > 1 ? (rows[^1].Timestamp - rows[0].Timestamp).TotalMilliseconds : 0, false,
             statistics, null, null, null, null, statistics.Select(s => s.Column).ToList(), rows);
     }
 

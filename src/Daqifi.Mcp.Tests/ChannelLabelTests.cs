@@ -159,7 +159,7 @@ public class ChannelLabelTests
     }
 
     /// <summary>Raises samples as the decoder does, with the channel's scaling, once the stream starts.</summary>
-    private static void Stream(FakeStreamingDevice device, int number, params double[] volts)
+    internal static void Stream(FakeStreamingDevice device, int number, params double[] volts)
     {
         var channel = device.GetChannelsSnapshot().OfType<AnalogChannel>().Single(c => c.ChannelNumber == number);
         device.OnSend = command =>

@@ -40,7 +40,11 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `set_sample_rate` | Set sample rate in Hz (`configure_analog_channels` reports the ceiling; over-cap requests are rejected). Refused while the device is streaming or logging; call `stop_sd_logging` first. |
 | `read_channel_values` | Latest value on every enabled channel, with the timestamp it was sampled at. |
 | `capture_samples` | A block of live data: statistics per channel, and one row per sample tick with one column per channel. `exportCsv` puts the rows in a file instead. |
-| `get_capture` | A capture that was written to a file, by its `captureId`, and whether the file is still unchanged. |
+| `start_capture` | Capture to a file in the background, for up to 24 hours. Returns a `captureId` at once. |
+| `stop_capture` | End a background capture early and keep its data. |
+| `get_capture` | A capture that goes to a file, by its `captureId`: state, statistics so far, and whether the file is still unchanged. |
+| `measure_capture` | Figures of any window of a capture file, with the times of the minimum and maximum; `slices` shows a trend. |
+| `find_capture_events` | Where a channel in a capture file was above or below a threshold: count, times, durations and extremes. |
 | `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
 | `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). The log ends when this server closes. A name that is already on the card is refused. |
 | `stop_sd_logging` | Stop SD logging. |
@@ -73,6 +77,23 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > `get_capture` returns the settings and statistics again, reads the file, and says whether it is
 > `unchanged`, `changed` or `missing`. The server knows the captures it wrote since it started. It
 > does not delete the files.
+>
+> **Watch for hours without waiting.** `start_capture` answers as soon as data arrives, and records to
+> its file for as long as you asked, up to 24 hours. `get_capture` shows the statistics so far, with the
+> times of the minimum and maximum, so a fault can be seen while the capture runs. The state at the end
+> is `complete`, `stopped` or `failed`. A capture is also `failed` when the data stopped before its end,
+> and `longestSilenceMs` is the longest time without a sample. A failed capture keeps the rows it had;
+> only when the file itself could not be finished, as on a full disk, can it not be queried. The capture holds the device: until it ends, the tools that need the device are refused
+> with the capture's ID. Disconnecting, or closing the server, stops it and finishes the file. A row of
+> four analog channels is about 115 bytes, so an hour at 1 kHz is about 400 MB in the temp directory. A
+> query reads all of it, so expect seconds for an hour and about a minute for a day.
+>
+> **Ask the file, do not read it.** `measure_capture` gives the statistics of any window, with the
+> times of the minimum and maximum, or of up to 100 equal slices of it. `find_capture_events` checks
+> every sample of a channel against a threshold and lists each time it was past it. All times are
+> milliseconds from the first row, by the device's clock. A query reads the whole file and refuses it
+> if its hash has changed. `largestGapMs` says whether data is missing: nothing is known about what
+> happened inside a gap.
 >
 > **Say what is wired to an input.** An input reads volts; what matters is often a current or a
 > temperature. `label_analog_channel` takes a name, a unit, and the sensor's gain and offset: for a
@@ -245,7 +266,7 @@ it could not read the replies through. A board that does not describe itself is 
 that says what to do, and is left alone. Firmware 3.10.0 does this while it streams or records.
 `disconnect_device` and closing the server send nothing to the board.
 
-**Live values are not available.** `read_channel_values` and `capture_samples` are refused: starting
+**Live values are not available.** `read_channel_values`, `capture_samples` and `start_capture` are refused: starting
 the stream is a change, and a stream that another program started cannot be read from here. For the
 same reason `get_device_status` does not report another program's stream or recording.
 
