@@ -2259,7 +2259,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// exclusive block; one that falls due during any of these waits for it to end. None is sent
     /// while streaming (the stream keeps the console alive), while frames arrive, or while the
     /// device is being initialized. A keep-alive that gets no answer is logged; two in a row on a
-    /// TCP transport mean the console is gone, and the session is reported as
+    /// TCP transport, with nothing received from the device between them, mean the console is gone,
+    /// and the session is reported as
     /// <see cref="DeviceState.Lost"/> the way a transport drop is, so <see cref="DaqifiDevice.ReconnectOptions"/>
     /// applies.
     /// </para>
@@ -2323,6 +2324,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     long IConsoleKeepAliveHost.LastSendTimestamp => LastSendTimestamp;
 
     long IConsoleKeepAliveHost.InboundFrameCount => Volatile.Read(ref _inboundFrameCount);
+
+    long IConsoleKeepAliveHost.InboundReadCount => InboundReadCount;
 
     /// <inheritdoc />
     /// <remarks>

@@ -2561,6 +2561,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     internal long LastSendTimestamp => Volatile.Read(ref _lastSendTimestamp);
 
     /// <summary>
+    /// A count that changes whenever the reader of this connection got data from the device: a
+    /// frame, an answer, anything. Read by the console keep-alive.
+    /// </summary>
+    internal long InboundReadCount => (_messageConsumer as StreamMessageConsumer<WireMessage>)?.ReadsWithData ?? 0;
+
+    /// <summary>
     /// Puts a message on its way to the device immediately — the body <see cref="Send{T}"/> runs
     /// once it knows nothing else owns the device, and the body a deferred send is replayed
     /// through afterwards.

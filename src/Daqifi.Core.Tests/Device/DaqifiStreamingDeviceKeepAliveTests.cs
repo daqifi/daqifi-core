@@ -1,6 +1,8 @@
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
+using Daqifi.Core.Device.Internal;
+using Daqifi.Core.Tests.Device.SdCard;
 using Daqifi.Core.Tests.TestSupport;
 using Microsoft.Extensions.Time.Testing;
 using System.Collections.Concurrent;
@@ -218,6 +220,19 @@ public class DaqifiStreamingDeviceKeepAliveTests
             Assert.Equal(DeviceState.Connected, device.State);
             Assert.True(device.ConsoleKeepAlive.IsRunning);
         }
+    }
+
+    [Fact]
+    public async Task WhatTheBoardSends_ChangesTheCountTheKeepAliveLooksAt()
+    {
+        var board = new SdBoardDouble { IsUsbConnection = false };
+        using var device = board.ConnectDevice();
+        IConsoleKeepAliveHost host = device;
+        var before = host.InboundReadCount;
+
+        board.SendSamples(value: 1, count: 1);
+
+        await WaitUntil.ThatAsync(() => host.InboundReadCount != before, "the frame to be read");
     }
 
     [Fact]

@@ -95,6 +95,9 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
     /// </summary>
     private long _lastEmptyRead;
 
+    /// <summary>See <see cref="ReadsWithData"/>. Written only by the reader thread.</summary>
+    private long _readsWithData;
+
     /// <summary>
     /// Initializes a new instance of the StreamMessageConsumer class.
     /// </summary>
@@ -145,6 +148,12 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
             }
         }
     }
+
+    /// <summary>
+    /// How many reads have come back with data so far. Only compared with itself, so it says whether
+    /// the other end sent anything between two looks, whatever it was.
+    /// </summary>
+    internal long ReadsWithData => Interlocked.Read(ref _readsWithData);
 
     /// <summary>
     /// How many reads the reader has begun so far. Pass it to
@@ -575,6 +584,8 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                         Thread.Sleep(NoDataBackoffMs); // No data available, wait briefly
                         continue;
                     }
+
+                    Interlocked.Increment(ref _readsWithData);
 
                     // A successful read clears any run of failures the transport has accumulated, so
                     // a stream that glitches and recovers is never mistaken for a disconnected device.
