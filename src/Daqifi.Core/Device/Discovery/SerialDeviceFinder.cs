@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Ports;
@@ -183,114 +182,8 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     private readonly Func<string, CancellationToken, Task<IDeviceInfo?>>? _probeOverride;
     private readonly ISerialPortHolderProvider _portHolderProvider;
     private readonly Func<string, bool?> _portAccessProbe;
-    // Process-wide per-port probe claims. A port is CLAIMED (atomically, via
-    // GetOrAdd) before its probe starts and released when the probe completes,
-    // so at most one probe can ever be in flight or abandoned per port across
-    // ALL finder instances — the desktop apps sweep every 2-3s and the MCP
-    // DaqifiAgent constructs a fresh finder per call, so without this a port
-    // whose SerialPort.Open() wedges in uncancellable native I/O would leak one
-    // blocked thread-pool thread per sweep/call (Qodo PR #295 review #1;
-    // step-3.5 audit x2: per-instance state lost the bound for per-call finders,
-    // and a non-atomic check-then-act lost it for concurrent instances).
-    //
-    // Lifecycle: claim -> probe -> (completes: released by owner) or (times out:
-    // claim marked abandoned; a continuation releases it the moment the stuck
-    // I/O finally completes — device replug usually errors the stale handle —
-    // and QuarantineRetryTtlMs bounds the worst case by letting ONE fresh
-    // attempt replace a still-stuck claim per TTL window, so a recovered port
-    // re-appears without a process restart at a bounded leak rate).
-    //
-    // A claim abandoned by a timed-out / cancelled pass is usually NOT wedged; it
-    // drains in ~57ms. Within AbandonedClaimDrainWaitMs a fresh pass waits for it
-    // rather than reporting the port absent — see ProbeSafelyAsync.
-    //
-    // STATIC on purpose: a wedged COM port is machine-global state, not finder
-    // state.
-    private static readonly ConcurrentDictionary<string, PortProbeClaim> PortClaims = new(
-        EqualityComparer<string>.Create(
-            static (a, b) => string.Equals(ClaimKey(a!), ClaimKey(b!), StringComparison.OrdinalIgnoreCase),
-            static name => StringComparer.OrdinalIgnoreCase.GetHashCode(ClaimKey(name))));
 
-    /// <summary>
-    /// One name for one port: a connect can spell it differently than the probe that holds it.
-    /// Windows COM names ignore case, and macOS lists each port as both <c>/dev/cu.X</c> and
-    /// <c>/dev/tty.X</c>.
-    /// </summary>
-    private static string ClaimKey(string portName)
-    {
-        const string dialInPrefix = "/dev/tty.";
-        return portName.StartsWith(dialInPrefix, StringComparison.Ordinal)
-            ? "/dev/cu." + portName[dialInPrefix.Length..]
-            : portName;
-    }
-
-    private sealed class PortProbeClaim
-    {
-        /// <summary>Set right after Task.Run; null means claimed-but-starting.</summary>
-        public volatile Task<IDeviceInfo?>? Probe;
-
-        // -1 = in flight; >= 0 = abandoned at this Environment.TickCount64.
-        private long _abandonedAtTicks = -1;
-        public long AbandonedAtTicks
-        {
-            get => Interlocked.Read(ref _abandonedAtTicks);
-            set => Interlocked.Exchange(ref _abandonedAtTicks, value);
-        }
-
-        /// <summary>Completes once the claim is released: no probe of it has the port open.</summary>
-        public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    }
-
-    private static void ReleaseClaimIfOwned(string portName, PortProbeClaim claim)
-    {
-        // Atomic remove-only-if-same-claim: a TTL retry may have replaced the
-        // entry with a newer claim that must survive this release.
-        ((ICollection<KeyValuePair<string, PortProbeClaim>>)PortClaims)
-            .Remove(new KeyValuePair<string, PortProbeClaim>(portName, claim));
-
-        // After the removal, so whoever wakes up on it does not find the same claim again.
-        claim.Released.TrySetResult();
-    }
-
-    /// <summary>
-    /// Waits until no probe in this process, of any finder, holds <paramref name="portName"/>, or
-    /// until <paramref name="limit"/> has passed. Returns at once when there is no probe.
-    /// </summary>
-    /// <remarks>
-    /// Never throws for a probe that does not end: the caller then opens the port, and the platform
-    /// decides. The time since a probe was abandoned counts towards the limit, so a wedged port
-    /// delays the connects right after the scan and not every later one (issue #294).
-    /// </remarks>
-    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
-    internal static async Task WaitForProbeToEndAsync(
-        string portName, TimeSpan limit, TimeProvider clock, CancellationToken cancellationToken)
-    {
-        var startedAt = clock.GetTimestamp();
-        var startedAtTicks = Environment.TickCount64;
-
-        // Again after each wait: another pass can have claimed the port in the meantime.
-        while (PortClaims.TryGetValue(portName, out var claim))
-        {
-            var abandonedAt = claim.AbandonedAtTicks;
-            var abandonedFor = abandonedAt >= 0 ? Math.Max(0, startedAtTicks - abandonedAt) : 0;
-            var remaining = limit - clock.GetElapsedTime(startedAt) - TimeSpan.FromMilliseconds(abandonedFor);
-            if (remaining <= TimeSpan.Zero)
-            {
-                return;
-            }
-
-            try
-            {
-                await claim.Released.Task.WaitAsync(remaining, clock, cancellationToken).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                return;
-            }
-        }
-    }
-
-    // One fresh probe per wedged port per this window (monotonic ms).
+    // One fresh probe per wedged port per this window (monotonic ms). See SerialPortProbeClaims.
     private const int DefaultQuarantineRetryTtlMs = 30_000;
 
     // Internal so tests can exercise the TTL retry without waiting 30s.
@@ -326,7 +219,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     /// </summary>
     internal static void ResetPortQuarantineForTests()
     {
-        PortClaims.Clear();
+        SerialPortProbeClaims.Clear();
         QuarantineRetryTtlMs = DefaultQuarantineRetryTtlMs;
     }
 
@@ -589,7 +482,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     private async Task<IDeviceInfo?> ProbeSafelyAsync(
         string portName, SemaphoreSlim probeGate, CancellationToken cancellationToken)
     {
-        PortProbeClaim? claim = null;
+        SerialPortProbeClaims.Claim? claim = null;
         var claimHandedToContinuation = false;
         try
         {
@@ -597,7 +490,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             // flight or abandoned per port process-wide, so one wedged port costs at
             // most ONE blocked thread per TTL window regardless of how many finder
             // instances sweep concurrently.
-            claim = new PortProbeClaim();
+            claim = new SerialPortProbeClaims.Claim();
             var claimed = false;
             var drainWaited = false;
             // Up to three attempts. Attempt 2 handles exactly one stale-completed
@@ -609,7 +502,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             // wait -> observe completed claim -> clear -> claim.
             for (var attempt = 0; attempt < 3 && !claimed; attempt++)
             {
-                var existing = PortClaims.GetOrAdd(portName, claim);
+                var existing = SerialPortProbeClaims.GetOrAdd(portName, claim);
                 if (ReferenceEquals(existing, claim))
                 {
                     claimed = true;
@@ -619,7 +512,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
                 if (existing.Probe is { IsCompleted: true })
                 {
                     // Stale completed claim — clear it and retry the claim once.
-                    ReleaseClaimIfOwned(portName, existing);
+                    SerialPortProbeClaims.Release(portName, existing);
                     continue;
                 }
 
@@ -628,7 +521,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
                 {
                     var abandonedForMs = Environment.TickCount64 - abandonedAt;
                     if (abandonedForMs >= QuarantineRetryTtlMs
-                        && PortClaims.TryUpdate(portName, claim, existing))
+                        && SerialPortProbeClaims.TryReplace(portName, existing, claim))
                     {
                         // TTL elapsed on a still-stuck claim — we won the retry.
                         claimed = true;
@@ -753,7 +646,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
                         t =>
                         {
                             _ = t.Exception;
-                            ReleaseClaimIfOwned(portName, abandonedClaim);
+                            SerialPortProbeClaims.Release(portName, abandonedClaim);
                         },
                         CancellationToken.None,
                         TaskContinuationOptions.ExecuteSynchronously,
@@ -789,10 +682,10 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             // Release our claim unless the abandonment continuation now owns it
             // (it releases when the stuck I/O eventually completes). Claims we
             // never won (ReferenceEquals miss) were never inserted under our
-            // identity, so ReleaseClaimIfOwned is a no-op for them.
+            // identity, so the release is a no-op for them.
             if (claim != null && !claimHandedToContinuation)
             {
-                ReleaseClaimIfOwned(portName, claim);
+                SerialPortProbeClaims.Release(portName, claim);
             }
         }
     }
@@ -811,7 +704,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     private Task<IDeviceInfo?> ProbeUnlessHeldAsync(
         string portName,
         Func<string, CancellationToken, Task<IDeviceInfo?>> probe,
-        PortProbeClaim claim,
+        SerialPortProbeClaims.Claim claim,
         CancellationToken cancellationToken)
     {
         // Captured before the lookup, as TryGetDeviceInfoAsync does, so a probe abandoned on the
