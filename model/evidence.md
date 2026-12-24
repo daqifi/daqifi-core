@@ -1,16 +1,16 @@
 # What the code does today
 
-This table compares the rules in [slices/](slices/) with `main` on 2026-12-24 (`1d1c1ac6`). It is not a part of
+This table compares the rules in [slices/](slices/) with `main` on 2026-12-24 (`3273688d`). It is not a part of
 a slice, so a new test or a fix changes only this file and never the text that a person approved.
 
 "Yes" needs a test. CI checks that each test named here exists. It cannot check that the test proves the rule.
 
 | Rule | Kept on `main`? | Test, or what is missing |
 | --- | --- | --- |
-| INV-STREAM-1 | No | A connect, each file operation and `StopStreaming` can stop the stream of another client. [daqifi-core#1379](https://github.com/daqifi/daqifi-core/pull/1379) and [daqifi-core#1377](https://github.com/daqifi/daqifi-core/pull/1377) (open) change the last two. The connect is an open question. |
+| INV-STREAM-1 | Partly | Kept for the SD card operations: `SdOtherClientRecordingTests.AnOperationOnTheCard_WhileAnotherClientHasTheBoard_IsRefusedAndTheirStreamGoesOn`. Not kept for a connect (an open question), a live start and `StopStreaming`. [daqifi-core#1377](https://github.com/daqifi/daqifi-core/pull/1377) (open) covers the start, and a stop before the first frame. Its stop still goes out when the owner is unknown, or when another client took the stream over after the first frame. |
 | INV-STREAM-2 | No | `main` does not ask. [daqifi-core#1377](https://github.com/daqifi/daqifi-core/pull/1377) (open) asks in `StartStreamingAsync`. |
 | INV-STREAM-3 | Partly | A start does not set the channels ([daqifi-core#1377](https://github.com/daqifi/daqifi-core/pull/1377), open), and nothing switches a test pattern off. It does take the stream away from the card: `SdRecordingProtectionTests.StartStreaming_OnABoardLeftWithSdLoggingOn_KeepsTheRecording`. A change during a stream is refused: `ChannelCommandDroppedTests.EnableWhileStreaming_IsRefused_SoFramesKeepTheirChannels` |
-| INV-STREAM-4 | Yes, for the async calls | `DaqifiStreamingDeviceConfirmationTests.Start_NoFrameAndNoAnswer_ThrowsAndLeavesTheSessionAsSent`, `DaqifiStreamingDeviceConfirmationTests.Stop_DeviceSaysItIsStillStreaming_ThrowsAndKeepsTheSession`, `DaqifiStreamingDeviceConfirmationTests.Stop_NoAnswer_ThrowsAndCanBeRepeated` |
+| INV-STREAM-4 | Yes, for the async calls. The stream that a reconnect starts again is not confirmed. | `DaqifiStreamingDeviceConfirmationTests.Start_NoFrameAndNoAnswer_ThrowsAndLeavesTheSessionAsSent`, `DaqifiStreamingDeviceConfirmationTests.Stop_DeviceSaysItIsStillStreaming_ThrowsAndKeepsTheSession`, `DaqifiStreamingDeviceConfirmationTests.Stop_NoAnswer_ThrowsAndCanBeRepeated` |
 | INV-STREAM-5 | Yes | `StreamStallEventsTests.FramesStopAndComeBack_RaisesStalledOnceAndThenResumedOnce`, `StreamStallEventsTests.StreamThatIsStoppedOrDisconnected_RaisesNothing` |
 | INV-RECON-1 | Yes | `DeviceReconnectTests.AHandlerThatDisconnectsOnReconnectAttempt_IsNotOverruledByThatAttempt`, `DeviceReconnectTests.AHandlerThatConnectsOnReconnectAttempt_KeepsItsConnection`, `DeviceReconnectTests.ACallerDisconnectJustBeforeTheLoopGivesUp_IsNotReplacedByFailed` |
 | INV-RECON-2 | Partly | Kept for a live stream: `DeviceReconnectTests.AfterADrop_TheSessionIsRebuiltWithNoConsumerInvolvement`, `DeviceReconnectTests.AfterADrop_NoOutputIsSetAgain`. Broken after a log: see finding 1. |
@@ -18,9 +18,9 @@ a slice, so a new test or a fix changes only this file and never the text that a
 | INV-RECON-4 | Yes | `DeviceReconnectTests.WhenEveryAttemptFails_ItGivesUpLoudly`, `DeviceReconnectTests.CancelReconnect_StopsTheLoopAndLeavesTheDeviceLost` |
 | INV-RECON-5 | Only with `RequireSameIdentity` | `ReconnectIdentityEndToEndTests.AnotherBoardOnThePort_IsOnlyAskedWhoItIs_AndIsRefused`. The option is off by default. |
 | INV-LOG-1 | Partly | Live start: `SdRecordingProtectionTests.StartStreaming_OnABoardLeftWithSdLoggingOn_KeepsTheRecording`. Log start in the MCP server: `SdCardToolContractTests.StartSdLogging_WithTheNameOfAFileOnTheCard_IsRefusedAndSaysWhatToDo`. Log start in Core: only when the firmware refuses the name, `SdRecordingProtectionTests.StartSdCardLoggingAsync_WhenTheBoardRefusesTheFileName_KeepsTheLastRecording`. |
-| INV-LOG-2 | Yes, for a log of this connection | `SdCardOperationsTests.SdOperations_DuringAnSdLog_ThrowBusyAndSendNothing`, `SdCardOperationsCollaboratorTests.ALogStartedWhileAFileOperationWaitsForTheDevice_IsNotEndedByThatOperation`. For another client: [daqifi-core#1379](https://github.com/daqifi/daqifi-core/pull/1379) (open). |
+| INV-LOG-2 | Yes | `SdCardOperationsTests.SdOperations_DuringAnSdLog_ThrowBusyAndSendNothing`, `SdCardOperationsCollaboratorTests.ALogStartedWhileAFileOperationWaitsForTheDevice_IsNotEndedByThatOperation`. For another client: `SdOtherClientRecordingTests.AnOperationOnTheCard_WhileAnotherClientHasTheBoard_IsRefusedAndTheirStreamGoesOn`. |
 | INV-LOG-3 | Yes | `SdCardOperationsTests.DownloadSdCardFileAsync_ShortTransferForListedFile_ThrowsInsteadOfReportingSuccess`, `SdCardFileReceiverTests.ReceiveAsync_StreamGoesQuietBeforeEof_ThrowsStalledWithNoDataReceived`, `SdCardFileReceiverTests.ReceiveAsync_TransferErrorMarker_ThrowsWithPartialContentWritten` |
-| INV-LOG-4 | Start yes, stop no | Start: `SdCardOperationsCollaboratorTests.StartSdCardLoggingAsync_DeviceQueuesAnErrorForTheStart_ThrowsAndEndsTheSession`. Stop: see finding 2. |
+| INV-LOG-4 | Start yes, stop no | Start: `SdCardOperationsCollaboratorTests.StartSdCardLoggingAsync_DeviceQueuesAnErrorForTheStart_ThrowsAndEndsTheSession`, `SdCardOperationsCollaboratorTests.StartSdCardLoggingAsync_QueueCannotBeRead_FailsUnconfirmedAndEndsTheSession`. Stop: see finding 2. |
 
 ## Findings
 

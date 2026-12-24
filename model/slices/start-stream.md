@@ -16,12 +16,20 @@ others. So the programs have to keep the peace, and Core is where they all meet 
 A frame holds values and no channel numbers. A program that is wrong about the channel set stores
 good values under the wrong names, and nothing reports it.
 
+A caller can ask for two different stops, and they must not be mixed:
+
+- **Release**: "end my stream". It never touches the stream of another client, so it needs to know the owner.
+- **Stop the board**: "end whatever runs". The caller accepts that this can end the work of another client.
+
+A start is refused before Core sends it, or by the answer of the board. In both cases nothing changed. A start
+or stop is unconfirmed when Core sent it and got no answer. Then the board can be in either state.
+
 ## Invariants
 
 - INV-STREAM-1 — Core never ends or changes the stream or log of another client, unless its caller asked for that.
 - INV-STREAM-2 — Before a live start, Core asks the board who owns the stream. The answers "another client" and "unknown" refuse the start.
 - INV-STREAM-3 — A live start sets everything on the board that decides what a sample means: channels, digital port, format and destination. None of these changes during the stream.
-- INV-STREAM-4 — Core reports a stream as started or stopped only when the board confirms it. With no answer, it reports that it does not know.
+- INV-STREAM-4 — Core reports a stream as started or stopped only when the board confirms it. With no answer after the command went out, the result is unconfirmed and the stream owner is unknown. It is never reported as refused or as stopped.
 - INV-STREAM-5 — When the frames of a live stream stop and this program did not stop it, Core reports the silence. It changes nothing on the board.
 
 ## Scenarios
@@ -32,15 +40,18 @@ good values under the wrong names, and nothing reports it.
 | Another client streams or logs | The program starts a stream | Stream Start Refused. The other client loses no sample. |
 | The board does not say who owns the stream | The program starts a stream | Stream Start Refused. Nothing changed, so the program can try again. |
 | Another client used other channels and stopped | The program starts a stream | Each value has the name of the channel that it comes from. |
-| Another client took the stream over | The program stops its own stream | The stream of the other client goes on. |
-| The board does not say who owns the stream | The program stops its stream | The board stops. A caller who asks for a stop gets one. |
-| Another client streams, and the caller wants the board | The program asks for a confirmed stop, then starts | Stream Stopped, then Stream Started. |
+| Another client took the stream over | The program releases its stream | The stream of the other client goes on. |
+| The board does not say who owns the stream, and another client can have taken it over | The program releases its stream | Core sends no stop, because it could end the recording of the other client. The call fails, says that the owner is unknown, and names the way to stop the board. |
+| The board does not say who owns the stream | The program asks to stop the board | Core sends the stop. |
+| Another client streams, and the caller wants the board | The program stops the board, then starts | Stream Stopped, then Stream Started. |
 | This program streams | The program enables a channel | Core refuses, and the channels stay as they are. |
 | This program streams | Another client stops the board, or the link goes mute | Stream Went Quiet. The program knows from when its data is missing. |
-| The board does not answer after a stop | The program stops its stream | The call fails and says that the state is unknown. |
+| Core sent the start, and no frame and no answer came | The program waits for the result | Stream Start Unconfirmed. The board can be streaming, so the program does not treat it as refused. It asks again or stops the board. |
+| Core sent the stop, and no answer came | The program waits for the result | Stream Stop Unconfirmed. The program does not say that the stream ended. It can repeat the stop. |
 
 ## Open Questions
 
 - [ ] Is a connect a request to end the stream or log of another client? Today it is: a connect always stops the board. Recommendation: keep that for a live stream. Refuse, with a way to continue, when the board writes a log. In both cases, tell the caller who owns the stream before the first command that changes the board, so that an app can ask its user.
 - [ ] A test tool can leave a test pattern on the board, and the board then sends invented values. Must a live start switch it off? Recommendation: yes, because it decides what a sample means (INV-STREAM-3).
+- [ ] May a release send a stop when the owner is unknown? Recommendation: no. Only a request to stop the board may do that. The price is that a stream of our own can go on when the board gives no answer, and the caller has to be told.
 - [ ] A synchronous `StartStreaming()` cannot ask the board. Must it stay without a check? Recommendation: yes, and say so in its documentation. Remove it in the next major version if nobody needs it.

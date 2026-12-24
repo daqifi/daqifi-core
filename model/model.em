@@ -11,17 +11,21 @@ storyline "Stream live" {
     oneof {
       event Stream Started @Board
       event Stream Start Refused @Board
+      event Stream Start Unconfirmed @Board
     }
   }
 
   slice "Stop Stream" {
     ui Stop Call @Program
     command Stop Stream note "slices/start-stream.md"
-    event Stream Stopped @Board
+    oneof {
+      event Stream Stopped @Board
+      event Stream Stop Unconfirmed @Board
+    }
   }
 
   slice "Show Stream Owner" {
-    view Stream Owner from "Stream Started", "Stream Start Refused", "Stream Stopped" note "slices/start-stream.md"
+    view Stream Owner from "Stream Started", "Stream Start Refused", "Stream Start Unconfirmed", "Stream Stopped", "Stream Stop Unconfirmed" note "slices/start-stream.md"
     ui Owner Report @Program
   }
 
@@ -71,17 +75,21 @@ storyline "Record to the card" after "Stream live" {
     oneof {
       event Log Started @Board
       event Log Start Refused @Board
+      event Log Start Unconfirmed @Board
     }
   }
 
   slice "Stop Log" {
     ui Stop Log Call @Program
     command Stop Log note "slices/start-log.md"
-    event Log Ended @Board
+    oneof {
+      event Log Ended @Board
+      event Log Stop Unconfirmed @Board
+    }
   }
 
   slice "Show Log Owner" {
-    view Stream Owner again from "Log Started", "Log Start Refused", "Log Ended"
+    view Stream Owner again from "Log Started", "Log Start Refused", "Log Start Unconfirmed", "Log Ended", "Log Stop Unconfirmed"
     ui Log Report @Program
   }
 
