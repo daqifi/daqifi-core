@@ -282,7 +282,6 @@ public sealed class LiveStreamSampleSource : ISampleSource
     {
         long? previousTicks = null;
         TimeSpan? localOffset = null;
-        DateTime sessionStart = default;
 
         await foreach (var live in _samples.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
@@ -296,9 +295,10 @@ public sealed class LiveStreamSampleSource : ISampleSource
             }
 
             // A stream that stops and starts again within the recording reads the clock of the host again.
-            if (live.Sample is DataSample { SessionStart: var start } && start != default && start != sessionStart)
+            // Converted for each sample: the starts of two sessions can compare equal in the hour that
+            // repeats when daylight-saving time ends.
+            if (live.Sample is DataSample { SessionStart: var start } && start != default)
             {
-                sessionStart = start;
                 localOffset = start - LocalToUtc(start);
             }
 
