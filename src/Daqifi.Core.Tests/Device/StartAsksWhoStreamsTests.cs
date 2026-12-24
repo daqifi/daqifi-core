@@ -237,7 +237,7 @@ public class StartAsksWhoStreamsTests
     }
 
     [Fact]
-    public async Task StopStreaming_WhileFramesComeIn_StopsWithoutAQuestion()
+    public async Task StopStreaming_AfterTheFirstFrame_StopsWithoutAQuestion()
     {
         var board = new SdBoardDouble();
         using var device = await ConnectWithAnalog0Async(board);
@@ -325,79 +325,5 @@ public class StartAsksWhoStreamsTests
             Assert.Equal(0b01u, board.AnalogMask);
             Assert.Equal(0, board.TakenOverStreams);
         }
-    }
-
-    [Fact]
-    public async Task StopStreaming_AfterAnotherClientTookTheStreamOver_LeavesItRunning()
-    {
-        var board = new SdBoardDouble { Firmware = "3.10.0" };
-        using var device = await ConnectWithAnalog0Async(board);
-        var samples = 0;
-        device.Channels.First(channel => channel.Type == ChannelType.Analog).SampleReceived +=
-            (_, _) => Interlocked.Increment(ref samples);
-        device.StartStreaming();
-        await board.Received("SYSTem:StartStreamData");
-        board.SendSamples(value: 88, count: 5);
-        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref samples) > 0, SdBoardDouble.Bound));
-        StreamForAnotherClient(board, StreamInterface.Wifi);
-        await Task.Delay(TimeSpan.FromMilliseconds(500));
-
-        device.StopStreaming();
-        device.Disconnect();
-
-        Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands);
-        Assert.True(board.IsStreaming);
-    }
-
-    /// <summary>
-    /// The frames that waited behind a slow subscriber come out late, however long ago the board sent
-    /// them. They say nothing about the stream that it runs now.
-    /// </summary>
-    [Theory]
-    [InlineData(true, 0, int.MaxValue)]
-    [InlineData(true, 4, int.MaxValue)]
-    [InlineData(true, 60, int.MaxValue)]
-    [InlineData(true, 0, 8)]
-    [InlineData(false, 0, int.MaxValue)]
-    [InlineData(false, 4, int.MaxValue)]
-    [InlineData(false, 60, int.MaxValue)]
-    [InlineData(false, 0, 8)]
-    public async Task StopStreaming_WhenABlockedCallbackLetsOldFramesOutAfterATakeOver_LeavesItRunning(
-        bool usb, int readTakesMs, int longestRead)
-    {
-        var board = new SdBoardDouble { IsUsbConnection = usb, Firmware = "3.10.0" };
-        using var device = await ConnectWithAnalog0Async(board);
-        device.StartStreaming();
-        await board.Received("SYSTem:StartStreamData");
-        using var blocked = new ManualResetEventSlim();
-        using var released = new ManualResetEventSlim();
-        var handled = 0;
-        device.StreamMessageReceived += (_, _) =>
-        {
-            blocked.Set();
-            released.Wait(SdBoardDouble.Bound);
-            Interlocked.Increment(ref handled);
-        };
-        var shown = SpinWait.SpinUntil(
-            () =>
-            {
-                board.SendSamples(value: 88, count: 1);
-                return blocked.Wait(20);
-            },
-            SdBoardDouble.Bound);
-        Assert.True(shown);
-        board.SendSamples(value: 88, count: 2);
-        StreamForAnotherClient(board, usb ? StreamInterface.Wifi : StreamInterface.Usb);
-
-        await Task.Delay(1050);
-        board.NextReadTakes = TimeSpan.FromMilliseconds(readTakesMs);
-        board.LongestRead = longestRead;
-        released.Set();
-        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref handled) >= 3, SdBoardDouble.Bound));
-        device.StopStreaming();
-        device.Disconnect();
-
-        Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands);
-        Assert.True(board.IsStreaming);
     }
 }

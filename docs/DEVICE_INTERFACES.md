@@ -593,9 +593,11 @@ send it to this connection, where the values are taken for those of other channe
 throws `DeviceCommandFailedException`, and you can try again. `StartStreaming()` cannot ask. Use it only
 where no other program can use the device.
 
-`StopStreaming()` sends the stop at once while frames come in. When none has come for 0.3 seconds, or none
-at all, or when the last ones waited behind a slow subscriber, it asks first, and sends no stop when the device streams or records for another client. A device
-that gives no answer is stopped. `StopStreamingAsync()` always stops the device.
+`StopStreaming()` sends the stop at once when a frame has come in since the start. Before that it asks,
+and sends no stop when the device streams or records for another client; a device that gives no answer is
+stopped. It does not notice a program that takes a running stream away: its stop then ends the stream of
+that program. A program that starts with `StartStreamingAsync()` does not take a running stream.
+`StopStreamingAsync()` always stops the device.
 
 The observing session is fully usable for status, metadata, and channel inspection, and reaches
 `DeviceState.Ready` exactly as a normal connection does. What it is **not** is configured to stream:

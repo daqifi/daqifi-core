@@ -14,7 +14,6 @@ using Daqifi.Core.Firmware;
 using Daqifi.Core.Internal;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
@@ -718,15 +717,19 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <see cref="StopSdCardLoggingAsync"/>: it sends the same commands in the same order, so the
     /// card is free and the device is configured for live streaming again.
     /// <para>
-    /// A live stream whose frames come in is stopped at once. When none has come for 0.3 seconds, or
-    /// none at all, or when the last ones waited behind a slow subscriber, the device can have refused the
-    /// start, or another client can have taken it over
-    /// since. The device is then asked where its stream goes, which this waits for: a few hundred
-    /// milliseconds, or up to 2.5 seconds when the device gives no answer. Only when it says that the
-    /// stream goes to another client or to the SD card, no stop is sent, and <see cref="IsStreaming"/>
-    /// becomes <c>false</c>. In each other case the stop is sent, also with no answer. It is sent
-    /// without a question while another operation has the device, and after the caller selected a stream
-    /// interface.
+    /// A live stream is stopped at once when a frame of it has come in. Before the first frame, the
+    /// device can have refused the start because of another client. The device is then asked where its
+    /// stream goes, which this waits for: a few hundred milliseconds, or up to 2.5 seconds when the
+    /// device gives no answer. Only when it says that the stream goes to another client or to the SD
+    /// card, no stop is sent, and <see cref="IsStreaming"/> becomes <c>false</c>. In each other case the
+    /// stop is sent, also with no answer. It is sent without a question while another operation has the
+    /// device, and after the caller selected a stream interface.
+    /// </para>
+    /// <para>
+    /// The device has one stream, and it obeys a stop from any connection. When another program has
+    /// started the stream again for itself after the first frame of this one, this call ends the stream
+    /// of that program. A program that starts with <see cref="StartStreamingAsync"/> does not take a
+    /// running stream over. To find out first, call <see cref="GetStreamOwnerAsync"/>.
     /// </para>
     /// </remarks>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
@@ -746,8 +749,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     /// <summary>
-    /// Whether nothing shows that <paramref name="session"/> is what the device runs, and the device can
-    /// be asked.
+    /// Whether no frame has shown yet that the device took the start of <paramref name="session"/>, and
+    /// the device can be asked.
     /// </summary>
     private bool StreamCanBeAnotherClients(StreamingSession session) =>
         session.Kind == StreamingSessionKind.LiveStream
@@ -756,14 +759,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         && Transport != null
         && IsConnected
         && !SendsAreHeldBack
-        && (_frameDecoder.AdmittedStreamFrameCount == 0
-            || Stopwatch.GetElapsedTime(Volatile.Read(ref _frameCameInAfter)) > FreshFrameLimit);
-
-    /// <summary>
-    /// How old the last frame can be for <see cref="StopStreaming"/> to take it for proof. An answer of
-    /// the device is as old when the stop goes out behind it: the exchange waits that long for its end.
-    /// </summary>
-    private static readonly TimeSpan FreshFrameLimit = TimeSpan.FromMilliseconds(300);
+        && _frameDecoder.AdmittedStreamFrameCount == 0;
 
     /// <summary>Asks the device whose stream it runs, and waits for the answer.</summary>
     /// <remarks>
@@ -1839,7 +1835,6 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // Frames arrive on the one reader thread, so a plain increment is enough; the keep-alive
         // only asks whether the count moved (issue #1105).
         _inboundFrameCount++;
-        Volatile.Write(ref _frameCameInAfter, InboundDataCameInAfter);
         _frameDecoder.ProcessFrame(message);
     }
 
@@ -2543,12 +2538,6 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     private ConsoleKeepAlive _consoleKeepAlive = null!;
     private TimeSpan _consoleKeepAliveInterval;
     private long _inboundFrameCount;
-
-    /// <summary>
-    /// The <see cref="DaqifiDevice.InboundDataCameInAfter"/> of the last frame. When it is long ago, the
-    /// frame can have waited behind a slow subscriber.
-    /// </summary>
-    private long _frameCameInAfter;
 
     /// <summary>
     /// Gets or sets how long the link must be quiet before the device sends a keep-alive query, so

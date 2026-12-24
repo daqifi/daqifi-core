@@ -448,15 +448,8 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     public override bool CanTimeout => true;
     public override int ReadTimeout { get; set; } = 50;
 
-    /// <summary>How long the next read that finds data takes to return it. The host can be busy then.</summary>
-    public TimeSpan NextReadTakes { get; set; }
-
-    /// <summary>The most a read returns. On macOS a full queue comes in pieces of about 1,020 bytes.</summary>
-    public int LongestRead { get; set; } = int.MaxValue;
-
     public override int Read(byte[] buffer, int offset, int count)
     {
-        count = Math.Min(count, LongestRead);
         lock (_gate)
         {
             if (_portIsClosed)
@@ -467,12 +460,6 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
             if (_toHost.Count == 0)
             {
                 Monitor.Wait(_gate, ReadTimeout);
-            }
-
-            if (_toHost.Count > 0 && NextReadTakes > TimeSpan.Zero)
-            {
-                Thread.Sleep(NextReadTakes);
-                NextReadTakes = TimeSpan.Zero;
             }
 
             var read = 0;
