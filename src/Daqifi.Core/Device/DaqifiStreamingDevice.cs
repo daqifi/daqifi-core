@@ -15,6 +15,7 @@ using Daqifi.Core.Internal;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -1180,6 +1181,137 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         return (null, error);
     }
 
+    /// <summary>How long one question of <see cref="GetStreamOwnerAsync"/> can take.</summary>
+    private static readonly TimeSpan StreamOwnerQuestionLimit = TimeSpan.FromSeconds(4);
+
+    /// <summary>How long the device has for the first line of its answer to one.</summary>
+    private static readonly TimeSpan StreamOwnerResponseTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Asks the device whether it streams, and finds out whether that is a stream of this connection
+    /// or of another program. Changes nothing on the device.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// While <see cref="IsStreaming"/> is <c>true</c> and frames come in, the device is not asked: the
+    /// frames are the answer, and a question would cost some of them. With no frame the device is
+    /// asked then too, because another program can have started the stream again for itself. In the
+    /// moment after the answer another program can still start a stream.
+    /// </para>
+    /// <para>
+    /// The operations on the SD card ask this before their stream stop. They are refused with
+    /// <see cref="SdCardInUseByOtherClientException"/> for <see cref="DeviceStreamOwner.OtherClient"/>,
+    /// and with <see cref="SdCardOperationException"/> for <see cref="DeviceStreamOwner.Unknown"/>.
+    /// </para>
+    /// </remarks>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <returns>Whose stream the device runs.</returns>
+    /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
+    public async Task<DeviceStreamOwner> GetStreamOwnerAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureConnected();
+        return await AskStreamOwnerAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <see cref="GetStreamOwnerAsync"/> without its checks. A seam: a subclass that answers text
+    /// exchanges from a script answers this one here.
+    /// </summary>
+    internal virtual async Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
+    {
+        // The flag alone is no proof. Another program can have started the one stream of the device
+        // again since, and then the frames go there.
+        if (IsStreaming && await FrameComesInAsync(StreamFrameBudgetMs, cancellationToken).ConfigureAwait(false))
+        {
+            return DeviceStreamOwner.ThisConnection;
+        }
+
+        var owner = DeviceStreamOwner.Unknown;
+        await RunExclusiveAsync(
+            async ct =>
+            {
+                using var limit = new CancellationTokenSource(StreamOwnerQuestionLimit, Clock);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
+                try
+                {
+                    owner = await AskStreamOwnerCoreAsync(linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    // Data that comes to this connection without a pause kept the exchange open.
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        // The frames of a stream that this object does not know of can hide the answer. They are the
+        // proof then. Their rate is not known, so this waits for the slowest.
+        return owner == DeviceStreamOwner.Unknown
+            && await FrameComesInAsync(MaxStartConfirmationMs, cancellationToken).ConfigureAwait(false)
+                ? DeviceStreamOwner.ThisConnection
+                : owner;
+    }
+
+    /// <summary>Waits until a stream frame comes in on this connection.</summary>
+    /// <returns><c>false</c> when none came within <paramref name="budgetMs"/>.</returns>
+    private async Task<bool> FrameComesInAsync(double budgetMs, CancellationToken cancellationToken)
+    {
+        var framesBefore = Volatile.Read(ref _inboundFrameCount);
+        var startedAt = Clock.GetTimestamp();
+        while (Volatile.Read(ref _inboundFrameCount) == framesBefore)
+        {
+            if (Clock.GetElapsedTime(startedAt).TotalMilliseconds >= budgetMs)
+            {
+                return false;
+            }
+
+            await Task.Delay(StartConfirmationPollInterval, Clock, cancellationToken).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    /// <summary>How long a frame of a stream at the current rate can take, with a margin.</summary>
+    private double StreamFrameBudgetMs => Math.Clamp(
+        4000.0 / Math.Max(1, SampleRateHz),
+        MinStartConfirmationMs,
+        MaxStartConfirmationMs);
+
+    private async Task<DeviceStreamOwner> AskStreamOwnerCoreAsync(CancellationToken cancellationToken)
+    {
+        var (isStreaming, _) = await QueryStreamingStateAsync(
+            StreamOwnerResponseTimeout, cancellationToken).ConfigureAwait(false);
+        if (isStreaming != true)
+        {
+            return isStreaming == null ? DeviceStreamOwner.Unknown : DeviceStreamOwner.None;
+        }
+
+        // While it streams, the device answers with the interface the stream goes to, also when the
+        // start left the choice to the device.
+        var lines = await ExecuteTextCommandAsync(
+            () => Send(ScpiMessageProducer.GetStreamInterface),
+            responseTimeout: StreamOwnerResponseTimeout,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        var destination = lines
+            .Select(line => int.TryParse(line.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+                ? (StreamInterface?)value
+                : null)
+            .LastOrDefault(value => value is >= StreamInterface.Usb and <= StreamInterface.All);
+
+        // USB takes one program, and the device takes one WiFi client. So data that goes to this
+        // link has no other receiver. A recording is this object's when it started one. Everything
+        // else is not this connection's to stop.
+        return destination switch
+        {
+            null => DeviceStreamOwner.Unknown,
+            StreamInterface.Usb when IsUsbConnection => DeviceStreamOwner.ThisConnection,
+            StreamInterface.Wifi when !IsUsbConnection => DeviceStreamOwner.ThisConnection,
+            StreamInterface.SdCard when IsLoggingToSdCard => DeviceStreamOwner.ThisConnection,
+            _ => DeviceStreamOwner.OtherClient,
+        };
+    }
+
     /// <summary>
     /// Waits until the device has sent a stream frame beyond the first
     /// <paramref name="framesBefore"/> of the session, or the confirmation budget for the current
@@ -1198,10 +1330,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         long framesBefore,
         CancellationToken cancellationToken)
     {
-        var budgetMs = Math.Clamp(
-            4000.0 / Math.Max(1, SampleRateHz),
-            MinStartConfirmationMs,
-            MaxStartConfirmationMs);
+        var budgetMs = StreamFrameBudgetMs;
 
         var startedAt = Clock.GetTimestamp();
 
@@ -2590,6 +2719,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         _session.LowerInheritedFrequency(
             await ReadCurrentMaximumStreamingRateAsync(cancellationToken).ConfigureAwait(false));
     }
+
+    Task<DeviceStreamOwner> ISdCardOperationHost.AskStreamOwnerAsync(CancellationToken cancellationToken)
+        => AskStreamOwnerAsync(cancellationToken);
 
     TimeSpan ISdCardOperationHost.SdCardDownloadTimeout => SdCardDownloadTimeout;
 

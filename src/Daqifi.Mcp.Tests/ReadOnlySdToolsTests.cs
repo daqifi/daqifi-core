@@ -53,7 +53,7 @@ public class ReadOnlySdToolsIdleBoardTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task TheCardIsRead_AndTheBoardAskedFirstOnlyInReadOnly(bool readOnly)
+    public async Task TheCardIsRead_AfterTheBoardWasAsked(bool readOnly)
     {
         await using var board = new LoopbackBoard { StreamingAnswer = "0" };
         var agent = board.NewAgent(readOnly);
@@ -66,10 +66,25 @@ public class ReadOnlySdToolsIdleBoardTests
             await tool.Call(agent);
 
             await agent.DisconnectAsync(LoopbackBoard.DeviceId);
-            Assert.Equal(
-                readOnly ? [LoopbackBoard.AskIfBusy, .. tool.Commands] : tool.Commands,
-                await board.NextSessionAsync());
+            Assert.Equal([LoopbackBoard.AskIfBusy, .. tool.Commands], await board.NextSessionAsync());
         }
+    }
+
+    // Without --read-only too: the list of files is not what somebody expects to end a test.
+    [Fact]
+    public async Task WhileAnotherProgramRecords_TheCardIsNotRead_AndTheErrorSaysWhatToDo()
+    {
+        await using var board = new LoopbackBoard { StreamingAnswer = "1" };
+        var agent = board.NewAgent(readOnly: false);
+        await agent.ConnectAsync(LoopbackBoard.DeviceId, CancellationToken.None);
+        board.ForgetCommands();
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => SdTool.List.Call(agent));
+        Assert.Contains("Another program is streaming or recording", ex.Message);
+        Assert.Contains("connect_device", ex.Message);
+
+        await agent.DisconnectAsync(LoopbackBoard.DeviceId);
+        Assert.Equal([LoopbackBoard.AskIfBusy, "SYSTem:STReam:INTerface?"], await board.NextSessionAsync());
     }
 }
 

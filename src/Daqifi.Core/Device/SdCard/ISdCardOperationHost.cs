@@ -73,6 +73,13 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     Task LowerInheritedStreamingFrequencyAsync(CancellationToken cancellationToken);
 
     /// <summary>
+    /// Asks the device whose stream it runs. Each operation on the card stops the stream first, and
+    /// the device obeys a stop from any connection.
+    /// </summary>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken);
+
+    /// <summary>
     /// How long one SD card download may go on with no more of its file arriving, read through the
     /// device so a subclass's override of it still applies.
     /// </summary>

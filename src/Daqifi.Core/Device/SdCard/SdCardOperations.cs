@@ -969,6 +969,8 @@ internal sealed class SdCardOperations
         cancellationToken.ThrowIfCancellationRequested();
 
         connection.EnsureCurrent();
+        await EnsureNoOtherClientStreamsAsync(connection, cancellationToken).ConfigureAwait(false);
+        connection.EnsureCurrent();
         var wasStreaming = PauseStreamingForSdOperation();
 
         try
@@ -1218,6 +1220,51 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
+    /// Refuses an operation while another client streams or records on the device, because the stop
+    /// that comes next would end that. Called right before <see cref="PauseStreamingForSdOperation"/>.
+    /// </summary>
+    /// <remarks>
+    /// A stream that comes to this connection, but that this object has no record of, does not refuse
+    /// it: that is the stale flag the stop is there for (issue #118). A device that gives no readable
+    /// answer does, because it can stream for another client.
+    /// </remarks>
+    /// <param name="connection">The connection the operation is bound to, when it has one.</param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <exception cref="SdCardInUseByOtherClientException">Another client streams or records.</exception>
+    /// <exception cref="SdCardOperationException">The device did not say whose stream it runs.</exception>
+    /// <exception cref="SdCardBusyException">A log or a format got the bus during the question.</exception>
+    private async Task EnsureNoOtherClientStreamsAsync(
+        SdOperationConnection? connection, CancellationToken cancellationToken)
+    {
+        DeviceStreamOwner owner;
+        try
+        {
+            owner = await _host.AskStreamOwnerAsync(connection?.Token ?? cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (connection?.IsLostConnection(ex) == true)
+        {
+            throw connection.Lost(ex);
+        }
+
+        if (owner == DeviceStreamOwner.OtherClient)
+        {
+            throw new SdCardInUseByOtherClientException();
+        }
+
+        if (owner == DeviceStreamOwner.Unknown)
+        {
+            throw new SdCardOperationException(
+                "The device did not say whether it streams or records for another program, and this SD card "
+                + "operation would end that. Nothing was changed. Try again. If this happens again, "
+                + "disconnect the device and connect it again.",
+                Array.Empty<string>());
+        }
+
+        // A log of this device can have started during the question, and the stop would end it.
+        ThrowIfBusHeld();
+    }
+
+    /// <summary>
     /// Silences streaming ahead of an SD-card operation and reports whether a live stream was
     /// actually running, so <see cref="RestoreStreamingIfNeeded"/> can put it back afterwards
     /// (#533). The stop half is unconditional even when the flag says nothing is streaming,
@@ -1330,6 +1377,8 @@ internal sealed class SdCardOperations
 
         cancellationToken.ThrowIfCancellationRequested();
 
+        connection.EnsureCurrent();
+        await EnsureNoOtherClientStreamsAsync(connection, cancellationToken).ConfigureAwait(false);
         connection.EnsureCurrent();
         var wasStreaming = PauseStreamingForSdOperation();
 
@@ -1637,6 +1686,12 @@ internal sealed class SdCardOperations
 
         using var fileOperation = EnterFileOperation();
 
+        // Only a stream of this object is stopped, further down. Another client can have taken it over.
+        if (_host.IsStreaming)
+        {
+            await EnsureNoOtherClientStreamsAsync(connection, cancellationToken).ConfigureAwait(false);
+        }
+
         SdCardCrcProtectionResult result = default;
         try
         {
@@ -1919,10 +1974,16 @@ internal sealed class SdCardOperations
         // SdCardLogFormat integer values map 1:1 to the SYSTem:STReam:FORmat SCPI argument
         var formatCommand = ScpiMessageProducer.SetStreamFormat((int)format);
 
+        await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
+
+        // Before the first command: the start itself, and the cleanup of one that fails, would end
+        // what another client streams or records. And before the gate: the question takes the device's
+        // operation lock, and a CRC protection change takes that lock before the gate.
+        await EnsureNoOtherClientStreamsAsync(connection: null, cancellationToken).ConfigureAwait(false);
+
         // Under the CRC protection gate: a change that is running has already checked for a log
         // and is about to send, or has sent, its defensive stream stop, which would end this one.
         // Waiting here lets it finish and confirm the card first.
-        await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
         await _sdProtectGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         bool wasLiveStreaming;
         try
@@ -2362,6 +2423,8 @@ internal sealed class SdCardOperations
         cancellationToken.ThrowIfCancellationRequested();
 
         connection.EnsureCurrent();
+        await EnsureNoOtherClientStreamsAsync(connection, cancellationToken).ConfigureAwait(false);
+        connection.EnsureCurrent();
         var wasStreaming = PauseStreamingForSdOperation();
 
         var linkIsFree = true;
@@ -2738,6 +2801,9 @@ internal sealed class SdCardOperations
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
 
         cancellationToken.ThrowIfCancellationRequested();
+
+        // Before the claim, so a refused format has nothing to hand back.
+        await EnsureNoOtherClientStreamsAsync(connection: null, cancellationToken).ConfigureAwait(false);
 
         // Claimed for the whole format, the gaps between status polls included: the text-exchange
         // lock is free during a poll delay, and a list or delete that got in there would switch
@@ -3350,6 +3416,8 @@ internal sealed class SdCardOperations
         // replacement board's SD, LAN and stream state are never touched (owner review on #1135).
         void EnsureOnStartingConnection() => ThrowIfDownloadConnectionReplaced(connection, fileName, received.Bytes);
 
+        EnsureOnStartingConnection();
+        await EnsureNoOtherClientStreamsAsync(connection: null, cancellationToken).ConfigureAwait(false);
         EnsureOnStartingConnection();
         var wasStreaming = PauseStreamingForSdOperation();
 

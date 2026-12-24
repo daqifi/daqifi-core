@@ -563,6 +563,10 @@ public class DaqifiStreamingDeviceStoredRateTests
 
         public override bool IsUsbConnection => UsbConnection;
 
+        // No other client: these tests are about the rate.
+        internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
+            => Task.FromResult(DeviceStreamOwner.None);
+
         public override void Send<T>(IOutboundMessage<T> message)
         {
             if (message is IOutboundMessage<string> stringMessage)

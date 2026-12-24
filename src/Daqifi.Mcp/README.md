@@ -236,7 +236,9 @@ same reason `get_device_status` does not report another program's stream or reco
 `download_sd_file` change no file, but the card can only be read by stopping whatever the board is
 streaming or recording. So with the flag each first asks the board (`SYSTem:StreamData?`), and is
 refused if it is busy or gives no readable answer. A stream or recording that another program starts
-in the moment after the answer is still ended. Over USB each also switches the board's WiFi off while
+in the moment after the answer is still ended. Without the flag these tools, `delete_sd_file` and
+`start_sd_logging` are also refused while another program streams or records; to end that from here,
+disconnect the device and connect it again. Over USB each also switches the board's WiFi off while
 it reads and on again afterwards. The download writes its two files into this machine's temp directory.
 
 `list_analog_outputs` and `get_analog_output` work and change nothing.

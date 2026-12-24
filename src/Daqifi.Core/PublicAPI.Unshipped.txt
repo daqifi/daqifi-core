@@ -4,3 +4,12 @@ Daqifi.Core.Device.DaqifiStreamingDevice.StreamStalled -> System.EventHandler<Da
 Daqifi.Core.Device.StreamSilenceEventArgs
 Daqifi.Core.Device.StreamSilenceEventArgs.SilentTime.get -> System.TimeSpan
 Daqifi.Core.Device.StreamSilenceEventArgs.StreamSilenceEventArgs(System.TimeSpan silentTime) -> void
+Daqifi.Core.Device.DaqifiDevice.WhenHeldBackSendsSettledAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Daqifi.Core.Device.DaqifiStreamingDevice.GetStreamOwnerAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.DeviceStreamOwner>!
+Daqifi.Core.Device.DeviceStreamOwner
+Daqifi.Core.Device.DeviceStreamOwner.None = 1 -> Daqifi.Core.Device.DeviceStreamOwner
+Daqifi.Core.Device.DeviceStreamOwner.OtherClient = 3 -> Daqifi.Core.Device.DeviceStreamOwner
+Daqifi.Core.Device.DeviceStreamOwner.ThisConnection = 2 -> Daqifi.Core.Device.DeviceStreamOwner
+Daqifi.Core.Device.DeviceStreamOwner.Unknown = 0 -> Daqifi.Core.Device.DeviceStreamOwner
+Daqifi.Core.Device.SdCard.SdCardInUseByOtherClientException
+Daqifi.Core.Device.SdCard.SdCardInUseByOtherClientException.SdCardInUseByOtherClientException() -> void
