@@ -70,7 +70,7 @@ three on the interface itself:
 
 | Member | What counts as confirmation |
 |--------|-----------------------------|
-| `StartStreamingAsync` | A stream frame arrived, or the device answered that it is streaming. |
+| `StartStreamingAsync` | A stream frame arrived, or the device answered that it is streaming. Asks first whose stream the device runs; see [Connecting stops any stream already running](#connecting-stops-any-stream-already-running). |
 | `StopStreamingAsync` | The device answered, after the stop, that it is not streaming. Sent even when `IsStreaming` is `false`. |
 | `RebootAsync` | The device went silent or dropped its link after the reboot, instead of answering the error-queue query sent behind it. The connection is closed by then. It does not wait for the device to come back. |
 
@@ -87,7 +87,8 @@ catch (DeviceCommandFailedException ex)
 
 A confirmation is a text exchange, so `StopStreamingAsync` takes a few hundred milliseconds (seconds when
 it ends an SD log, which the device closes first) and waits its turn behind another operation on the
-device. `StartStreamingAsync` only needs one when no frame arrives promptly.
+device. `StartStreamingAsync` needs one before the start, and a second one only when no frame arrives
+promptly.
 
 `RebootAsync` closes the connection once the command has been sent, even when it throws, unless the device
 answered. A device that answers is still there: a non-zero error code is its refusal, and `0,"No error"`
@@ -587,6 +588,19 @@ seconds without a question. A new connection asks at once. The frames of a live 
 stream before you use the card. To take the device over on purpose, call
 `StopStreamingAsync()`, which stops it whoever started the stream, and then do the operation again. To
 ask the same question yourself, use `GetStreamOwnerAsync()`, which only reads.
+
+**A live start asks first too, when it is `StartStreamingAsync()`.** The device takes a start during the
+stream of another client. It then runs that stream again with the channels of the other client, and can
+send it to this connection, where the values are taken for those of other channels. So
+`StartStreamingAsync()` throws `DeviceInUseByOtherClientException` and changes nothing. With no answer it
+throws `DeviceCommandFailedException`, and you can try again. `StartStreaming()` cannot ask. Use it only
+where no other program can use the device.
+
+`StopStreaming()` sends the stop at once when a frame has come in since the start. Before that it asks,
+and sends no stop when the device streams or records for another client; a device that gives no answer is
+stopped. It does not notice a program that takes a running stream away: its stop then ends the stream of
+that program. A program that starts with `StartStreamingAsync()` does not take a running stream.
+`StopStreamingAsync()` always stops the device.
 
 The observing session is fully usable for status, metadata, and channel inspection, and reaches
 `DeviceState.Ready` exactly as a normal connection does. What it is **not** is configured to stream:

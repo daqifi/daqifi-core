@@ -638,6 +638,10 @@ public class DaqifiStreamingDeviceRateCapTests
             return Task.FromResult<IReadOnlyList<string>>(popped);
         }
 
+        /// <summary>No other client uses this device.</summary>
+        internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(DeviceStreamOwner.None);
+
         /// <summary>The stops these tests make are incidental, so the device confirms each one.</summary>
         protected override Task<IReadOnlyList<string>> ExecuteTextCommandAsync(
             Action setupAction,

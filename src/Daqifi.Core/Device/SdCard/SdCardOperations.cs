@@ -1944,8 +1944,9 @@ internal sealed class SdCardOperations
     /// read to "No error", fails the start through the same cleanup as a failed send.
     /// </para>
     /// <para>
-    /// The digital port enable is set from Core's record of the digital channels before the start
-    /// (issue #1100), since the device otherwise keeps whatever an earlier session left.
+    /// The analog channels and the digital port enable are set from Core's record of the channels
+    /// before the start (issue #1100), since the device otherwise keeps whatever an earlier session,
+    /// or a second client, left.
     /// </para>
     /// </remarks>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
@@ -2039,10 +2040,15 @@ internal sealed class SdCardOperations
             _host.Send(formatCommand);
             await Task.Delay(SdLogStartCommandSpacing, Clock, cancellationToken).ConfigureAwait(false);
 
-            // The channels the log records, as Core holds them. The device records its digital
-            // port when the port enable is on, and keeps that enable from whatever session set it
-            // last, so it is set here from Core's own record (issue #1100). Not when the device
-            // has described no digital channel: there is nothing to set it from.
+            // The channels the log records, as Core holds them. A second client can have changed the
+            // analog ones, and the log would then have its channels under the names of these.
+            _host.SendEnabledAnalogChannels();
+            await Task.Delay(SdLogStartCommandSpacing, Clock, cancellationToken).ConfigureAwait(false);
+
+            // The device records its digital port when the port enable is on, and keeps that enable
+            // from whatever session set it last, so it is set here from Core's own record (issue
+            // #1100). Not when the device has described no digital channel: there is nothing to set
+            // it from.
             var (_, digitalChannels, hasDigitalChannels) = RecordedChannels();
             if (hasDigitalChannels)
             {

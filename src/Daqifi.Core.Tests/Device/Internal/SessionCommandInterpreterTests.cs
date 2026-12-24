@@ -1,3 +1,4 @@
+using Daqifi.Core.Communication;
 using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device.Internal;
 using Xunit;
@@ -168,16 +169,17 @@ public class SessionCommandInterpreterTests
     }
 
     [Theory]
-    [InlineData("SYSTem:STReam:INTerface 0", false)]
-    [InlineData("SYSTem:STReam:INTerface 1", false)]
-    [InlineData("SYSTem:STReam:INTerface 2", true)]
-    [InlineData("system:stream:interface 3", true)]
-    public void AStreamInterface_SaysWhetherItIncludesTheSdCard(string command, bool expected)
+    [InlineData("SYSTem:STReam:INTerface 0", StreamInterface.Usb)]
+    [InlineData("SYSTem:STReam:INTerface 1", StreamInterface.Wifi)]
+    [InlineData("SYSTem:STReam:INTerface 2", StreamInterface.SdCard)]
+    [InlineData("system:stream:interface 3", StreamInterface.All)]
+    [InlineData("SYSTem:STORage:SD:ENAble 0", null)]
+    public void AStreamInterface_IsReported(string command, StreamInterface? expected)
     {
         var effect = SessionCommandInterpreter.Interpret(command, MaximumSampleRateHz);
 
         Assert.Equal(SessionCommandEffectKind.SelectStreamInterface, effect.Kind);
-        Assert.Equal(expected, effect.StreamsToSdCard);
+        Assert.Equal(expected, effect.StreamInterface);
     }
 
     [Fact]

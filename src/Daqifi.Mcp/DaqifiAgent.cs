@@ -2429,6 +2429,13 @@ public sealed class DaqifiAgent
             RequireNotLoggingToSdCard(device, deviceId);
             var startStream = DecideStreamOwnership(device.IsStreaming, _options.ReadOnly);
             var enabled = RequireEnabledChannels(device, deviceId);
+
+            // Before a stimulus is armed, so that a refused capture drives no pin.
+            if (startStream)
+            {
+                await RequireNoOtherStreamAsync(device, deviceId, ct).ConfigureAwait(false);
+            }
+
             var setup = new LiveSetup(
                 enabled.Select(ChannelKey.For).ToList(), enabled.Select(ChannelLabel.For).ToList(), startStream);
             var sink = createSink(setup);
@@ -2547,6 +2554,34 @@ public sealed class DaqifiAgent
                 dropped,
                 sampleRateHz);
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Refuses a capture that would take over the stream or the recording of another program. The
+    /// board takes a start then, and its samples would be reported under the wrong channels.
+    /// </summary>
+    private static async Task RequireNoOtherStreamAsync(
+        DaqifiStreamingDevice device, string deviceId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await device.EnsureStartTakesNoStreamOverAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DeviceInUseByOtherClientException ex)
+        {
+            throw new InvalidOperationException(
+                $"Another program streams or records on device '{deviceId}', or it closed and left its stream "
+                + "running, and a live capture would end that. Nothing was changed. Ask the user. If no other "
+                + "program uses the device, or the user wants to end it from here, call disconnect_device and "
+                + "then connect_device: connecting stops it. Otherwise stop it in that program, then try again.", ex);
+        }
+        catch (DeviceCommandFailedException ex)
+        {
+            throw new InvalidOperationException(
+                $"Device '{deviceId}' did not say whether another program streams or records on it, so no "
+                + "capture was started. Nothing was changed. Try again. If this happens again, ask the user, then "
+                + "call disconnect_device and connect_device: connecting stops what is running.", ex);
+        }
     }
 
     /// <summary>

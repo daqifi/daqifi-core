@@ -997,6 +997,10 @@ public class DaqifiStreamingDeviceConfirmationTests
             SampleRateHz = 1000;
         }
 
+        /// <summary>No other program uses this device. The question has its own tests.</summary>
+        internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(DeviceStreamOwner.None);
+
         public List<string> Sent { get; } = new();
 
         public Queue<string[]> Replies { get; } = new();

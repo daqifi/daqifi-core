@@ -282,6 +282,10 @@ in the moment after the answer is still ended. Without the flag these tools, `de
 disconnect the device and connect it again. Over USB each also switches the board's WiFi off while
 it reads and on again afterwards. The download writes its two files into this machine's temp directory.
 
+**A live capture does not take the board from another program.** Before `read_channel_values`,
+`capture_samples` and `drive_and_capture` start the stream, they ask the board. They are refused while
+another program streams or records, or when the board gives no readable answer.
+
 `list_analog_outputs` and `get_analog_output` work and change nothing.
 
 ### Staying current

@@ -205,6 +205,8 @@ public class StreamingSessionFrequencySourceTests
 
         public bool IsUsbConnection => false;
 
+        public bool RefusesSettingsDuringStream => true;
+
         public Task SwitchSdLoggingOffBeforeStartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
         public void ReportSdCardInDoubt(Exception refusal, bool startWasHeldBack)
@@ -250,6 +252,10 @@ public class StreamingSessionFrequencySourceTests
         public bool IsEnableRequested(IChannel channel) => channel.IsEnabled;
 
         public ITrackedSend TrackAdcEnableMask(uint mask) => throw new NotSupportedException();
+
+        public void SendEnabledChannelsNow()
+        {
+        }
 
         public IReadOnlyList<IChannel> SnapshotChannels() => [];
 

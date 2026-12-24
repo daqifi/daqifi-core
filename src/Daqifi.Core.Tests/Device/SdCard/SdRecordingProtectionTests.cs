@@ -35,7 +35,13 @@ public class SdRecordingProtectionTests
         Assert.Equal(SdBoardDouble.Recording, board.Card);
         Assert.False(board.SdEnabled);
         Assert.Equal(StreamInterface.Usb, board.Interface);
-        Assert.Equal(["SYSTem:STORage:SD:ENAble 0", "SYSTem:StartStreamData 100"], board.Commands);
+        Assert.Equal(
+            [
+                "ENAble:VOLTage:DC 0",
+                "SYSTem:STORage:SD:ENAble 0",
+                "SYSTem:StartStreamData 100",
+            ],
+            board.Commands);
     }
 
     [Fact]
@@ -78,7 +84,12 @@ public class SdRecordingProtectionTests
 
         Assert.Equal(SdBoardDouble.Recording, board.Card);
         Assert.Equal(
-            ["SYSTem:STORage:SD:ENAble 1", "SYSTem:STORage:SD:ENAble 0", "SYSTem:StartStreamData 100"],
+            [
+                "SYSTem:STORage:SD:ENAble 1",
+                "ENAble:VOLTage:DC 0",
+                "SYSTem:STORage:SD:ENAble 0",
+                "SYSTem:StartStreamData 100",
+            ],
             board.Commands);
     }
 

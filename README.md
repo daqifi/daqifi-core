@@ -45,7 +45,7 @@ ai0.SampleReceived += (_, e) => Console.WriteLine($"{e.Sample.Timestamp}: {e.Sam
 // Enable channel 0, then stream at 100 Hz
 device.EnableChannel(ai0);
 device.SampleRateHz = 100;
-device.StartStreaming();
+await device.StartStreamingAsync();
 
 // Let samples arrive for a while before the device is disposed
 await Task.Delay(TimeSpan.FromSeconds(10));
@@ -218,7 +218,7 @@ using Daqifi.Core.Device;
 using var stats = new AcquisitionStatistics(device);
 
 device.SampleRateHz = 1000;
-device.StartStreaming();
+await device.StartStreamingAsync();
 await Task.Delay(TimeSpan.FromSeconds(5));
 device.StopStreaming();
 
@@ -248,7 +248,7 @@ grow with its length, and it hands back what reached the file and what did not.
 using Daqifi.Core.Export;
 
 device.SampleRateHz = 100;
-device.StartStreaming();
+await device.StartStreamingAsync();
 
 await using var writer = new StreamWriter("run.csv");
 var result = await device.RecordLiveSamplesToCsvAsync(writer, duration: TimeSpan.FromSeconds(30));
