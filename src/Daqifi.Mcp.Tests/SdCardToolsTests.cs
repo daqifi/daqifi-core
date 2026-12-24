@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Daqifi.Core.Device.SdCard;
 
@@ -249,6 +250,40 @@ public class SdCardCsvExportTests : IDisposable
         Assert.NotNull(warning);
         Assert.Contains("1 analog value(s)", warning);
         Assert.Contains("raw file", warning);
+    }
+
+    // The log holds clock ticks, not dates: the date is in the default file name only. For any
+    // other name Core counts from the moment of the parse, which is not when it was recorded.
+    [Theory]
+    [InlineData("test.csv")]
+    [InlineData("log_20260812_120000-1.csv")]
+    public async Task LogWithNoDateInItsName_GetsRelativeTimesAndSaysSo(string deviceFileName)
+    {
+        var path = WriteLog("daqifi_undated.csv", sampleCount: 3);
+
+        var (csvPath, _, samples, warning) = await DaqifiAgent.ExportCsvAsync(
+            path, deviceFileName, liveConfig: null, deviceName: null, CancellationToken.None);
+
+        Assert.Equal(3, samples);
+        var lines = File.ReadAllLines(csvPath);
+        Assert.StartsWith("Relative Time (s),", lines[0]);
+        Assert.Equal(new[] { 0.0, 1.0, 2.0 }, lines.Skip(1).Select(l => double.Parse(l.Split(',')[0], CultureInfo.InvariantCulture)));
+        Assert.NotNull(warning);
+        Assert.Contains("start time is not known", warning);
+    }
+
+    [Fact]
+    public async Task LogWithADateInItsName_KeepsItsAbsoluteTimes()
+    {
+        var path = WriteLog("daqifi_dated.csv", sampleCount: 1);
+
+        var (csvPath, _, _, warning) = await DaqifiAgent.ExportCsvAsync(
+            path, "P001/log_20260812_120000.csv", liveConfig: null, deviceName: null, CancellationToken.None);
+
+        var lines = File.ReadAllLines(csvPath);
+        Assert.StartsWith("Time,", lines[0]);
+        Assert.StartsWith("2026-08-12T12:00:00", lines[1]);
+        Assert.Null(warning);
     }
 
     // Regression: the firmware logs in CSV too, and Core's temp file keeps the device-side
