@@ -38,7 +38,9 @@ namespace Daqifi.Core.Device;
 /// host time between it and its predecessor still reads as a step back. The limit scales
 /// with the tick frequency: at 42 MHz one period is about 102.3 s (issue #1090; a fixed
 /// 10-second limit used to turn every real gap of more than 10 s across the wrap into a step
-/// back of a period minus the gap).
+/// back of a period minus the gap). A step back of more than a second is also compared with how
+/// far the device time is behind the host time since the session started, because the frames on both
+/// sides of a gap can arrive in one burst after a long stall of the transport.
 /// </para>
 /// <para>
 /// This class is thread-safe and can be used with multiple devices simultaneously.
@@ -70,6 +72,13 @@ public sealed class TimestampProcessor : ITimestampProcessor
     /// The number of ticks in one full period of the 32-bit device counter (2^32).
     /// </summary>
     private const double CounterPeriodTicks = 4_294_967_296.0;
+
+    /// <summary>
+    /// A step back longer than this is not taken for a frame that arrived out of order without a
+    /// look at the time since the session started. The transports deliver in order, so a real one
+    /// is a matter of milliseconds.
+    /// </summary>
+    private const double LongestUncheckedStepBackSeconds = 1.0;
 
     private readonly ConcurrentDictionary<string, DeviceTimestampState> _deviceStates = new();
     private readonly ConcurrentDictionary<string, uint> _deviceFrequencies = new();
@@ -194,6 +203,8 @@ public sealed class TimestampProcessor : ITimestampProcessor
             {
                 var now = DateTime.Now;
                 state.Anchor = now;
+                state.SessionStart = now;
+                state.HostSessionStart = _timeProvider.GetUtcNow();
                 state.FrequencyHz = frequencyHz;
                 state.PreviousSystemTimestamp = now;
                 state.PreviousDeviceTimestamp = deviceTimestamp;
@@ -221,8 +232,9 @@ public sealed class TimestampProcessor : ITimestampProcessor
                     .GetElapsedTime(state.PreviousHostTimestamp, hostTimestamp)
                     .TotalSeconds;
 
-                if (!IsForwardStepAcrossWrap(
-                        secondsBetweenMessages, CounterPeriodTicks * tickPeriod, hostElapsedSeconds))
+                var counterPeriodSeconds = CounterPeriodTicks * tickPeriod;
+                if (!IsForwardStepAcrossWrap(secondsBetweenMessages, counterPeriodSeconds, hostElapsedSeconds)
+                    && !IsGapInABurst(state, secondsBetweenMessages, counterPeriodSeconds))
                 {
                     // Out-of-order frame: go backwards in time.
                     clockCyclesBetweenMessages = previousDeviceTimestamp - deviceTimestamp;
@@ -309,12 +321,54 @@ public sealed class TimestampProcessor : ITimestampProcessor
     }
 
     /// <summary>
+    /// Decides whether a step that reads as a long step back, by the host time since the previous
+    /// frame, is a real gap across the wrap whose two sides arrived in one burst.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// While a transport is stalled, the board fills its buffers and then drops frames. When the
+    /// transport goes on, the frames from before and after that gap arrive together, so the host
+    /// time between them is about zero. The stall is in the host time since the session started:
+    /// the device time is behind it by the length of the stall. The same rule as for one step then
+    /// picks the reading that is closer to that lag.
+    /// </para>
+    /// <para>
+    /// The host time is the wall clock here. The monotonic clock stops on some systems while the
+    /// computer or the phone sleeps, which is one of the causes of such a stall. A step of the wall
+    /// clock itself does no harm: this is asked only for a frame that is otherwise more than
+    /// <see cref="LongestUncheckedStepBackSeconds"/> older than the one before it.
+    /// </para>
+    /// <para>
+    /// A gap of more than one counter period is still short by its whole periods: the counter does
+    /// not show them, and the lag alone does not say which step of the burst they belong to.
+    /// </para>
+    /// </remarks>
+    private bool IsGapInABurst(DeviceTimestampState state, double forwardSeconds, double counterPeriodSeconds)
+    {
+        if (counterPeriodSeconds - forwardSeconds <= LongestUncheckedStepBackSeconds)
+        {
+            return false;
+        }
+
+        var hostElapsed = _timeProvider.GetUtcNow() - state.HostSessionStart;
+        var deviceElapsed = state.PreviousSystemTimestamp - state.SessionStart;
+        return IsForwardStepAcrossWrap(
+            forwardSeconds, counterPeriodSeconds, (hostElapsed - deviceElapsed).TotalSeconds);
+    }
+
+    /// <summary>
     /// Internal state tracking for a single device.
     /// </summary>
     private sealed class DeviceTimestampState
     {
         public readonly Lock SyncLock = new();
         public DateTime Anchor;
+
+        /// <summary>The time given to the first frame. Unlike <see cref="Anchor"/>, it never moves.</summary>
+        public DateTime SessionStart;
+
+        /// <summary>The host's wall clock (UTC) when the first frame was processed.</summary>
+        public DateTimeOffset HostSessionStart;
         public uint FrequencyHz;
         // The product with TicksPerSecond exceeds 64 bits after about six hours at 42 MHz.
         public Int128 ElapsedCycles;
