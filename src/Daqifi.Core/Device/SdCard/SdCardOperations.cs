@@ -505,13 +505,13 @@ internal sealed class SdCardOperations
     /// <see cref="IsBusHeldByLog"/>, and for a format <see cref="FormatSdCardAsync"/>,
     /// <see cref="ResolveUnfinishedFormatAsync"/> and <see cref="ReleaseBusAfterFormat"/>.
     /// <para>
-    /// Remaining limit: the file operations check this at their guard and only record
-    /// <see cref="SdBusMode.SdBorrowed"/> when their bus switch goes out, so a log start that
-    /// arrives between the two is still admitted. And <see cref="SdBusMode.SdBorrowed"/> is
-    /// not something a start can be refused on: a borrow is not always handed back (a device
-    /// that drops mid-operation, an abandoned download, a caller's own
-    /// <see cref="PrepareSdInterface"/>), so refusing on it could refuse logging for
-    /// the rest of the connection.
+    /// A log start that arrives while a file operation is past its guard but not on the card is
+    /// admitted, and the operation then refuses before its next command to the card
+    /// (<see cref="ThrowIfBusHeld"/>). Remaining limit: the operation's stream stop goes out
+    /// ahead of that. And <see cref="SdBusMode.SdBorrowed"/> is not something a start can be
+    /// refused on: a borrow is not always handed back (a device that drops mid-operation, an
+    /// abandoned download, a caller's own <see cref="PrepareSdInterface"/>), so refusing on it
+    /// could refuse logging for the rest of the connection.
     /// </para>
     /// </remarks>
     private int _busMode = (int)SdBusMode.LanActive;
@@ -567,6 +567,20 @@ internal sealed class SdCardOperations
     /// </summary>
     private bool IsBusHeld() =>
         IsBusHeldByLog() || BusMode is SdBusMode.Formatting or SdBusMode.FormatUnfinished;
+
+    /// <summary>
+    /// The guard of a file operation again, for when it has the device to itself. A log start holds
+    /// the device from its claim to its end, but can run while the operation waits for the device or
+    /// between two of its exchanges, and the bus switch that comes next would end the recording.
+    /// </summary>
+    /// <exception cref="SdCardBusyException">A log or a format has the bus.</exception>
+    private void ThrowIfBusHeld()
+    {
+        if (IsBusHeld())
+        {
+            throw new SdCardBusyException(Array.Empty<string>());
+        }
+    }
 
     /// <summary>
     /// How many file operations (list, delete, download, storage query, CRC change) are between
@@ -1097,6 +1111,7 @@ internal sealed class SdCardOperations
             async ct =>
             {
                 connection.EnsureCurrent();
+                ThrowIfBusHeld();
                 queueWasEmpty = await ReadErrorQueueAsync(connection.EnsureCurrent, ct).ConfigureAwait(false) is { ReachedEmpty: true };
 
                 lines = await _host.ExecuteTextCommandAsync(
@@ -3339,6 +3354,8 @@ internal sealed class SdCardOperations
             // operation can start on the card in between either.
             async Task DownloadAndRestoreBusAsync(CancellationToken token)
             {
+                ThrowIfBusHeld();
+
                 try
                 {
                     await (readsOpenFailure ? DownloadReadingOpenFailureAsync(token) : DownloadAsync(token))
