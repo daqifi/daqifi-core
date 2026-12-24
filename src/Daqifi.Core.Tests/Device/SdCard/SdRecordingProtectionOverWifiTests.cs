@@ -1,6 +1,7 @@
 using Daqifi.Core.Communication;
 using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
+using System;
 using System.Linq;
 using System.Threading.Tasks;
 using Xunit;
@@ -125,13 +126,16 @@ public class SdRecordingProtectionOverWifiTests
             IsUsbConnection = false, Firmware = firmware, EndsFileAfterRefusal = true, SdEnabled = sdEnabled,
         };
         using var device = await board.ConnectInitializedDeviceAsync();
-        board.StreamingStateAnswers = 1;
+        // One ahead of the start, and one behind it.
+        board.StreamingStateAnswers = 2;
         board.BeginFile();
 
         await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
 
         // One answer is enough: each further question costs samples.
-        Assert.Single(board.Commands, "SYSTem:StreamData?");
+        Assert.Single(
+            board.Commands.SkipWhile(command => !command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal)),
+            "SYSTem:StreamData?");
         Assert.Equal(1, board.Refusals);
         Assert.True(device.IsStreaming);
         Assert.True(board.IsStreaming);
@@ -182,7 +186,8 @@ public class SdRecordingProtectionOverWifiTests
         var board = new SdBoardDouble { IsUsbConnection = false, Firmware = "3.9.1", EndsFileAfterRefusal = true };
         using var device = await board.ConnectInitializedDeviceAsync();
         board.SdEnabled = true;
-        board.StreamingStateAnswers = 0;
+        // The question ahead of the start is answered, and none behind it.
+        board.StreamingStateAnswers = 1;
         board.BeginFile();
 
         // Nobody said whether the error was the start's, so it is not reported as a refusal.

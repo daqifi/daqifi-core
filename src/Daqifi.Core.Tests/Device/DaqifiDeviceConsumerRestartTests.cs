@@ -754,7 +754,7 @@ public class DaqifiDeviceConsumerRestartTests
             "The marker must reach the wire.");
         var written = transport.Written
             .Split("\r\n", StringSplitOptions.RemoveEmptyEntries)
-            .Where(line => line.Contains("StreamData", StringComparison.Ordinal) || line == InOperation)
+            .Where(line => (line.Contains("StreamData", StringComparison.Ordinal) && !line.EndsWith('?')) || line == InOperation)
             .Select(line => line == InOperation ? line
                 : line.Contains("StartStreamData", StringComparison.Ordinal) ? "Start" : "Stop")
             .ToArray();
@@ -944,6 +944,10 @@ public class DaqifiDeviceConsumerRestartTests
             : base(name, transport)
         {
         }
+
+        /// <summary>No other program uses this device. The question has its own tests.</summary>
+        internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(DeviceStreamOwner.None);
 
         public ConcurrentQueue<string> SentCommands { get; } = new();
 

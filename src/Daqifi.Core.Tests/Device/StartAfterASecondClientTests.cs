@@ -104,11 +104,10 @@ public class StartAfterASecondClientTests
         using var device = await ConnectWithAnalog0AndDigital0Async(board);
         LogForASecondClient(board);
 
-        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+        var failure = await Assert.ThrowsAnyAsync<DeviceCommandFailedException>(
             () => device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound));
 
-        Assert.Contains("Another client is using the device", failure.Message, StringComparison.Ordinal);
-        Assert.Equal(-200, failure.ErrorCode);
+        Assert.IsType<DeviceInUseByOtherClientException>(failure);
         Assert.False(device.IsStreaming);
         Assert.Equal(0, board.QueuedErrors);
         AssertTheSecondClientStillLogs(board);
@@ -125,10 +124,10 @@ public class StartAfterASecondClientTests
         board.Interface = StreamInterface.Wifi;
         board.IsStreaming = true;
 
-        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+        var failure = await Assert.ThrowsAnyAsync<DeviceCommandFailedException>(
             () => device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound));
 
-        Assert.Contains("Another client is using the device", failure.Message, StringComparison.Ordinal);
+        Assert.IsType<DeviceInUseByOtherClientException>(failure);
         Assert.False(device.IsStreaming);
         Assert.True(board.IsStreaming);
         Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands);

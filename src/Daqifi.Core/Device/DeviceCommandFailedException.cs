@@ -115,7 +115,7 @@ public class DeviceCommandFailedException : DaqifiDeviceException
     /// Initializes a new instance with a message of its own, for a command whose confirmation is
     /// something other than the error queue.
     /// </summary>
-    private DeviceCommandFailedException(
+    private protected DeviceCommandFailedException(
         string command, string? deviceResponse, string message, Exception? innerException = null, int? errorCode = null)
         : base(message, ToLines(deviceResponse), innerException)
     {
@@ -148,18 +148,16 @@ public class DeviceCommandFailedException : DaqifiDeviceException
             + "The command did not take effect.");
 
     /// <summary>
-    /// The device refused a start, or a setting that goes ahead of it, and streams all the same.
+    /// The device did not say whose stream it runs, so a start was not sent.
     /// </summary>
     /// <param name="command">The start command.</param>
-    /// <param name="errorCode">The SCPI error code the device reported.</param>
-    /// <param name="deviceResponse">The raw line it said that in.</param>
-    internal static DeviceCommandFailedException InUseByAnotherClient(string command, int errorCode, string deviceResponse)
+    internal static DeviceCommandFailedException StreamOwnerUnknown(string command)
         => new(
             command,
-            deviceResponse,
-            $"Another client is using the device: it is streaming or recording, and it refused '{command}' or a "
-            + $"setting for it with SCPI error {errorCode} ({deviceResponse}). Stop the other client, then start again.",
-            errorCode: errorCode);
+            null,
+            $"The device did not say whether it streams or records for another program, and '{command}' could take "
+            + "that over. It was not sent, and nothing was changed. Try again. If this happens again, disconnect the "
+            + "device and connect it again.");
 
     /// <summary>
     /// The command never reached the device.

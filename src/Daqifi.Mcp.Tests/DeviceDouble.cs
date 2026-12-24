@@ -130,6 +130,10 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
         return device;
     }
 
+    /// <summary>No other program uses this device, and it could not answer the question.</summary>
+    internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken) =>
+        Task.FromResult(IsStreaming ? DeviceStreamOwner.ThisConnection : DeviceStreamOwner.None);
+
     /// <summary>
     /// Runs on the sending flow as each command goes out, before it is recorded. Lets a test ask
     /// something only that flow can answer — whether it holds the device's operation lock, say.

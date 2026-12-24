@@ -678,8 +678,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// No stop is sent. While another client streams or records, the device refuses these settings.
     /// It also refuses the start during an SD log. A start during a live stream restarts that stream
     /// with the channels of the other client and the rate of this one, so its samples can come to this
-    /// connection and are then taken for the enabled channels. So do not start while another client
-    /// streams. <see cref="StartStreamingAsync"/> reports a refusal; this overload does not.
+    /// connection and are then taken for the enabled channels, and the other client gets no more data.
+    /// This overload cannot ask for that. If another program can use the device too, call
+    /// <see cref="StartStreamingAsync"/>, which asks first and does not start then.
     /// </para>
     /// <para>
     /// SD logging is switched off first (<c>SYSTem:STORage:SD:ENAble 0</c>). Over USB, firmware
@@ -715,14 +716,85 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// During an SD card logging session this ends the session completely, the same as
     /// <see cref="StopSdCardLoggingAsync"/>: it sends the same commands in the same order, so the
     /// card is free and the device is configured for live streaming again.
+    /// <para>
+    /// A live stream whose frames come in is stopped at once. When none has come for two seconds, or
+    /// none at all, the device can have refused the start, or another client can have taken it over
+    /// since. The device is then asked where its stream goes, which this waits for: a few hundred
+    /// milliseconds, or up to 2.5 seconds when the device gives no answer. Only when it says that the
+    /// stream goes to another client or to the SD card, no stop is sent, and <see cref="IsStreaming"/>
+    /// becomes <c>false</c>. In each other case the stop is sent, also with no answer. It is sent
+    /// without a question while another operation has the device, and after the caller selected a stream
+    /// interface.
+    /// </para>
     /// </remarks>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
-    public void StopStreaming() => _session.StopStreaming();
+    public void StopStreaming()
+    {
+        var session = _session.Current;
+        if (StreamCanBeAnotherClients(session)
+            && AskStreamOwnerForStop() == DeviceStreamOwner.OtherClient
+            && _session.TryMarkStartRefused(session))
+        {
+            SafeTrace(() =>
+                $"[{nameof(StopStreaming)}] Sent no stop: the device streams or records for another client.");
+            return;
+        }
+
+        _session.StopStreaming();
+    }
+
+    /// <summary>
+    /// Whether nothing shows that <paramref name="session"/> is what the device runs, and the device can
+    /// be asked.
+    /// </summary>
+    private bool StreamCanBeAnotherClients(StreamingSession session) =>
+        session.Kind == StreamingSessionKind.LiveStream
+        && _session.IsRunning(session)
+        && _session.LiveStreamGoesToThisLink
+        && Transport != null
+        && IsConnected
+        && !SendsAreHeldBack
+        && (_frameDecoder.AdmittedStreamFrameCount == 0
+            || Clock.GetElapsedTime(Volatile.Read(ref _lastInboundFrameAt)).TotalMilliseconds > MaxStartConfirmationMs);
+
+    /// <summary>Asks the device whose stream it runs, and waits for the answer.</summary>
+    /// <remarks>
+    /// On the thread pool, so that a caller's synchronization context is not needed for the answer. With
+    /// the caller's execution context, so that a caller that has the device already can ask too.
+    /// </remarks>
+    private DeviceStreamOwner AskStreamOwnerForStop()
+    {
+        try
+        {
+            using var limit = new CancellationTokenSource(StopOwnerQuestionLimit);
+            var owner = DeviceStreamOwner.Unknown;
+            Task.Run(() => RunExclusiveAsync(
+                async ct => owner = await AskStreamOwnerCoreAsync(ct).ConfigureAwait(false),
+                limit.Token)).GetAwaiter().GetResult();
+            return owner;
+        }
+        catch (Exception ex)
+        {
+            // A stream of this object must always be stopped, so no answer does not hold the stop back.
+            SafeTrace(() => $"[{nameof(StopStreaming)}] Could not ask whose stream the device runs: {ex.Message}");
+            return DeviceStreamOwner.Unknown;
+        }
+    }
+
+    /// <summary>How long <see cref="StopStreaming"/> waits for the device to say whose stream it runs.</summary>
+    private static readonly TimeSpan StopOwnerQuestionLimit = TimeSpan.FromSeconds(2.5);
 
     /// <inheritdoc />
     /// <remarks>
     /// <para>
-    /// Three steps, and the first two are what keep the third from ever firing. The capability
+    /// The device is asked first whose stream it runs. When another client streams or records, this
+    /// throws <see cref="DeviceInUseByOtherClientException"/> and changes nothing; when the device gives
+    /// no answer, <see cref="DeviceCommandFailedException"/>, and the call can be repeated. A stream that
+    /// was left behind on this connection is stopped. Another client can still start in the short time
+    /// between the answer and the start. The start then takes that stream over.
+    /// </para>
+    /// <para>
+    /// Then three steps, and the first two are what keep the third from ever firing. The capability
     /// document is re-read so <see cref="CurrentMaximumSampleRateHz"/> describes the channel
     /// set about to stream rather than the one enabled at the last read;
     /// <see cref="StartStreaming"/> then lowers the rate to it. Only after that is the device
@@ -752,12 +824,17 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// Thrown over USB when the device would not switch SD logging off within five seconds, because
     /// its card is busy. Nothing was started.
     /// </exception>
+    /// <exception cref="DeviceInUseByOtherClientException">
+    /// Thrown when another client streams or records on the device. Nothing was changed.
+    /// </exception>
     public async Task StartStreamingAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         if (!IsStreaming)
         {
+            // Ahead of everything that changes the device.
+            await EnsureStartTakesNoStreamOverAsync(cancellationToken).ConfigureAwait(false);
             await SwitchSdLoggingOffBeforeStartAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -806,6 +883,39 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         if (confirmationFailure != null)
         {
             ExceptionDispatchInfo.Capture(confirmationFailure).Throw();
+        }
+    }
+
+    /// <summary>
+    /// Asks the device whose stream it runs, ahead of a live start.
+    /// </summary>
+    /// <remarks>
+    /// The device takes a start during a stream. It then runs that stream again with the channels it
+    /// had, and from USB it can move to WiFi: the other client gets no more data, and this one takes
+    /// the values for those of its own channels. A stream that already comes to this connection has no
+    /// other receiver, so it was left behind here, and is stopped. The answer to that stop comes after
+    /// its last frame, so none of them gets into the new session.
+    /// </remarks>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <exception cref="DeviceInUseByOtherClientException">Another client streams or records. Nothing was changed.</exception>
+    /// <exception cref="DeviceCommandFailedException">The device did not say whose stream it runs. Nothing was changed.</exception>
+    internal async Task EnsureStartTakesNoStreamOverAsync(CancellationToken cancellationToken)
+    {
+        EnsureConnected();
+        var owner = await AskStreamOwnerAsync(cancellationToken).ConfigureAwait(false);
+        if (owner == DeviceStreamOwner.OtherClient)
+        {
+            throw new DeviceInUseByOtherClientException(ScpiMessageProducer.StartStreaming(SampleRateHz).Data.Trim());
+        }
+
+        if (owner == DeviceStreamOwner.Unknown)
+        {
+            throw DeviceCommandFailedException.StreamOwnerUnknown(ScpiMessageProducer.StartStreaming(SampleRateHz).Data.Trim());
+        }
+
+        if (owner == DeviceStreamOwner.ThisConnection && !IsStreaming && !PreserveActiveStream)
+        {
+            await StopStreamingAsync(cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -1043,7 +1153,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             }
 
             MarkStartRefusedOrThrowIfSessionEnded(session);
-            throw DeviceCommandFailedException.InUseByAnotherClient(command, code, error);
+            throw new DeviceInUseByOtherClientException(command, code, error);
         }
 
         [DoesNotReturn]
@@ -1750,6 +1860,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // Frames arrive on the one reader thread, so a plain increment is enough; the keep-alive
         // only asks whether the count moved (issue #1105).
         _inboundFrameCount++;
+        Volatile.Write(ref _lastInboundFrameAt, Clock.GetTimestamp());
         _frameDecoder.ProcessFrame(message);
     }
 
@@ -2453,6 +2564,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     private ConsoleKeepAlive _consoleKeepAlive = null!;
     private TimeSpan _consoleKeepAliveInterval;
     private long _inboundFrameCount;
+    private long _lastInboundFrameAt;
 
     /// <summary>
     /// Gets or sets how long the link must be quiet before the device sends a keep-alive query, so

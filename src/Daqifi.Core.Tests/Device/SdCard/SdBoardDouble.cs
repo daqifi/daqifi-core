@@ -62,6 +62,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     public bool IsStreaming { get; set; }
     public StreamInterface Interface { get; set; } = StreamInterface.Usb;
 
+    /// <summary>The rate of the stream. A start sets it, also during the stream of another client.</summary>
+    public int StreamRateHz { get; set; }
+
+    /// <summary>How many times the board took a start while it streamed. It then runs that stream again.</summary>
+    public int TakenOverStreams { get; private set; }
+
     /// <summary>The analog inputs that a stream has, one bit for each. A second client can set it too.</summary>
     public uint AnalogMask { get; set; }
 
@@ -372,6 +378,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
                 return;
             }
 
+            if (IsStreaming)
+            {
+                TakenOverStreams++;
+            }
+
+            StreamRateHz = int.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
             IsStreaming = true;
             if (SdEnabled && !StartsOverWifi)
             {

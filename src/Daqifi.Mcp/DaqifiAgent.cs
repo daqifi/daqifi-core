@@ -2010,6 +2010,13 @@ public sealed class DaqifiAgent
             RequireNotLoggingToSdCard(device, deviceId);
             var startStream = DecideStreamOwnership(device.IsStreaming, _options.ReadOnly);
             var channels = RequireEnabledChannels(device, deviceId);
+
+            // Before a stimulus is armed, so that a refused capture drives no pin.
+            if (startStream)
+            {
+                await RequireNoOtherStreamAsync(device, deviceId, ct).ConfigureAwait(false);
+            }
+
             var sink = createSink(channels);
             var stimulus = armStimulus?.Invoke(channels);
 
@@ -2126,6 +2133,33 @@ public sealed class DaqifiAgent
                 startStream,
                 sampleRateHz);
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Refuses a capture that would take over the stream or the recording of another program. The
+    /// board takes a start then, and its samples would be reported under the wrong channels.
+    /// </summary>
+    private static async Task RequireNoOtherStreamAsync(
+        DaqifiStreamingDevice device, string deviceId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await device.EnsureStartTakesNoStreamOverAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DeviceInUseByOtherClientException ex)
+        {
+            throw new InvalidOperationException(
+                $"Another program is streaming or recording on device '{deviceId}', and a live capture would "
+                + "end that. Nothing was changed. Let it end, or stop it in the program that started it, then "
+                + "try again. Only if the user wants to end it from here, call disconnect_device and then "
+                + "connect_device: connecting stops it.", ex);
+        }
+        catch (DeviceCommandFailedException ex)
+        {
+            throw new InvalidOperationException(
+                $"Device '{deviceId}' did not say whether another program streams or records on it, so no "
+                + "capture was started. Nothing was changed. Try again.", ex);
+        }
     }
 
     /// <summary>

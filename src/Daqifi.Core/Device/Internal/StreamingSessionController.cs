@@ -259,6 +259,9 @@ internal sealed class StreamingSessionController
     /// </summary>
     internal bool CardSelectedForLiveStream => _liveStreamInterface is StreamInterface.SdCard or StreamInterface.All;
 
+    /// <summary>Whether a live stream goes to the link of this connection, because the caller selected nothing else.</summary>
+    internal bool LiveStreamGoesToThisLink => _liveStreamInterface == StreamInterface.Usb;
+
     /// <summary>
     /// Sets what Core reads the frames of a live stream by, ahead of its start.
     /// </summary>
