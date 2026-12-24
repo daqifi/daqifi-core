@@ -1140,10 +1140,16 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </summary>
     /// <remarks>
     /// <para>
-    /// While <see cref="IsStreaming"/> is <c>true</c> and frames go on to come in for more than a second,
-    /// the device is not asked: the frames are the answer, and a question would cost some of them.
-    /// Otherwise the device is asked, because another program can have started the stream again for
-    /// itself. In the moment after the answer another program can still start a stream.
+    /// Only the answer of the device counts. <see cref="IsStreaming"/> and frames that come in are no
+    /// proof, because another program can have started the stream again for itself since. Frames that
+    /// come in during the question are lost, and they can hide the answer: the result is then
+    /// <see cref="DeviceStreamOwner.Unknown"/>. In the moment after the answer another program can
+    /// still start a stream.
+    /// </para>
+    /// <para>
+    /// The device says which link its stream goes to, not which program started it. It takes one WiFi
+    /// client. On macOS and Linux two programs can have the same serial port open when one of them did
+    /// not ask for it alone; they are the same connection for the device.
     /// </para>
     /// <para>
     /// The operations on the SD card ask this before their stream stop. They are refused with
@@ -1168,13 +1174,6 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </summary>
     internal virtual async Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
     {
-        // The flag alone is no proof. Another program can have started the one stream of the device
-        // again since, and then the frames go there.
-        if (IsStreaming && await FrameComesInAsync(StreamFrameBudgetMs, cancellationToken).ConfigureAwait(false))
-        {
-            return DeviceStreamOwner.ThisConnection;
-        }
-
         var owner = DeviceStreamOwner.Unknown;
         await RunExclusiveAsync(
             async ct =>
@@ -1191,51 +1190,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                 }
             },
             cancellationToken).ConfigureAwait(false);
-
-        // The frames of a stream that this object does not know of can hide the answer. They are the
-        // proof then. Their rate is not known, so this waits for the slowest.
-        return owner == DeviceStreamOwner.Unknown
-            && await FrameComesInAsync(MaxStartConfirmationMs, cancellationToken).ConfigureAwait(false)
-                ? DeviceStreamOwner.ThisConnection
-                : owner;
+        return owner;
     }
-
-    /// <summary>
-    /// How long a frame can be on its way after the stream has gone to another connection. Over USB
-    /// the last one was measured within 25 ms (see <see cref="StoppedStreamSettleDelay"/>). Over WiFi
-    /// one that was lost is sent again later. Not measured there, so the limit is wide.
-    /// </summary>
-    private static readonly TimeSpan LateFrameLimit = TimeSpan.FromSeconds(1);
-
-    /// <summary>
-    /// Waits until a frame comes in on this connection that must be of the stream the device runs now.
-    /// A frame that comes in earlier than <see cref="LateFrameLimit"/> proves nothing.
-    /// </summary>
-    /// <returns><c>false</c> when none came within <paramref name="budgetMs"/> after that.</returns>
-    private async Task<bool> FrameComesInAsync(double budgetMs, CancellationToken cancellationToken)
-    {
-        await Task.Delay(LateFrameLimit, Clock, cancellationToken).ConfigureAwait(false);
-
-        var framesBefore = Volatile.Read(ref _inboundFrameCount);
-        var startedAt = Clock.GetTimestamp();
-        while (Volatile.Read(ref _inboundFrameCount) == framesBefore)
-        {
-            if (Clock.GetElapsedTime(startedAt).TotalMilliseconds >= budgetMs)
-            {
-                return false;
-            }
-
-            await Task.Delay(StartConfirmationPollInterval, Clock, cancellationToken).ConfigureAwait(false);
-        }
-
-        return true;
-    }
-
-    /// <summary>How long a frame of a stream at the current rate can take, with a margin.</summary>
-    private double StreamFrameBudgetMs => Math.Clamp(
-        4000.0 / Math.Max(1, SampleRateHz),
-        MinStartConfirmationMs,
-        MaxStartConfirmationMs);
 
     private async Task<DeviceStreamOwner> AskStreamOwnerCoreAsync(CancellationToken cancellationToken)
     {
@@ -1258,9 +1214,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                 : null)
             .LastOrDefault(value => value is >= StreamInterface.Usb and <= StreamInterface.All);
 
-        // USB takes one program, and the device takes one WiFi client. So data that goes to this
-        // link has no other receiver. A recording is this object's when it started one. Everything
-        // else is not this connection's to stop.
+        // Data that goes to this link has no other receiver. A recording is this object's when it
+        // started one. Everything else is not this connection's to stop.
         return destination switch
         {
             null => DeviceStreamOwner.Unknown,
@@ -1289,7 +1244,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         long framesBefore,
         CancellationToken cancellationToken)
     {
-        var budgetMs = StreamFrameBudgetMs;
+        var budgetMs = Math.Clamp(
+            4000.0 / Math.Max(1, SampleRateHz),
+            MinStartConfirmationMs,
+            MaxStartConfirmationMs);
 
         var startedAt = Clock.GetTimestamp();
 

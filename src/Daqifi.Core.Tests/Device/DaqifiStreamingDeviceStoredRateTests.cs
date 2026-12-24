@@ -565,7 +565,7 @@ public class DaqifiStreamingDeviceStoredRateTests
 
         // No other client: these tests are about the rate.
         internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
-            => Task.FromResult(DeviceStreamOwner.None);
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         public override void Send<T>(IOutboundMessage<T> message)
         {

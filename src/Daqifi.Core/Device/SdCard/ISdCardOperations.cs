@@ -14,7 +14,8 @@ namespace Daqifi.Core.Device.SdCard;
 /// changed or logged to. When another program streams or records on the device, these operations
 /// change nothing and throw <see cref="SdCardInUseByOtherClientException"/>, a
 /// <see cref="SdCardBusyException"/>. A device that does not say whose stream it runs is left alone
-/// too: they throw <see cref="SdCardOperationException"/> then, and can be tried again.
+/// too: they throw <see cref="SdCardOperationException"/> then, and work once
+/// the caller has stopped its own stream and tries again.
 /// </remarks>
 public interface ISdCardOperations
 {
