@@ -64,7 +64,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.ConnectAsync(deviceId, cancellationToken));
 
     [McpServerTool(Name = "disconnect_device", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Disconnect from a connected device and release it.")]
+    [Description("Disconnect from a connected device and release it. This does not stop an SD log: the board goes on recording until the next connect. To end the log, call stop_sd_logging first.")]
     public static Task<DisconnectResult> DisconnectDevice(
         DaqifiAgent agent,
         [Description("The deviceId to disconnect.")] string deviceId,
@@ -193,11 +193,11 @@ public static class DaqifiTools
         => GuardAsync(() => agent.SetSampleRateAsync(deviceId, sampleRateHz, cancellationToken));
 
     [McpServerTool(Name = "start_sd_logging", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Start on-device SD-card logging using the currently enabled channels and sample rate. Requires a USB/serial connection (the SD card and WiFi share a bus). Configure channels and sample rate first.")]
+    [Description("Start on-device SD-card logging using the currently enabled channels and sample rate. Requires a USB/serial connection (the SD card and WiFi share a bus). Configure channels and sample rate first. The log ends when this server closes, so tell the user to keep the assistant app open.")]
     public static Task<StartLoggingResult> StartSdLogging(
         DaqifiAgent agent,
         [Description("The deviceId to log on.")] string deviceId,
-        [Description("Optional log file name. If omitted, the device auto-generates log_<timestamp>.")] string? fileName = null,
+        [Description("Optional log file name. If omitted, the name is log_<timestamp>. A name that is already on the card is refused.")] string? fileName = null,
         [Description("Log format (default protobuf).")] WireSdLogFormat format = WireSdLogFormat.Protobuf,
         CancellationToken cancellationToken = default)
         => GuardAsync(() => agent.StartLoggingAsync(deviceId, fileName, format, cancellationToken));

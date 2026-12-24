@@ -59,8 +59,9 @@ public sealed record ConnectedDevices(IReadOnlyList<ConnectedDeviceInfo> Devices
 /// <summary>
 /// Result of disconnecting a device. <see cref="WasConnected"/> is <c>false</c> when there was no
 /// such connection to close, which is reported rather than thrown: either way it is not connected now.
+/// <see cref="Note"/> says what happens to an SD log that was running, or is null.
 /// </summary>
-public sealed record DisconnectResult(string DeviceId, bool WasConnected);
+public sealed record DisconnectResult(string DeviceId, bool WasConnected, string? Note);
 
 /// <summary>
 /// Summary of a currently-connected device. <see cref="AnalogOutputChannelCount"/> counts DAC
@@ -349,13 +350,14 @@ public sealed record AnalogOutputReading(string DeviceId, int Channel, double Vo
 /// </summary>
 public sealed record SampleRateResult(string DeviceId, int SampleRateHz);
 
-/// <summary>Result of starting SD-card logging.</summary>
+/// <summary>Result of starting SD-card logging. <see cref="Note"/> says when the log ends.</summary>
 public sealed record StartLoggingResult(
     string DeviceId,
     string FileName,
     WireSdLogFormat Format,
     int SampleRateHz,
-    IReadOnlyList<int> EnabledAnalogChannels);
+    IReadOnlyList<int> EnabledAnalogChannels,
+    string Note);
 
 /// <summary>
 /// Result of stopping SD-card logging: the same <c>loggingToSdCard</c> flag

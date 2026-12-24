@@ -52,7 +52,8 @@ public static class DaqifiPrompts
 
             SD logging needs the USB/serial connection, not WiFi — the card and the radio share a bus — so
             connect over USB. Check the card has room before you start, and tell me the log file name the
-            device is writing to, because I will need it to download the log later.
+            device is writing to, because I will need it to download the log later. Tell me also that the
+            log ends when I close this app.
             """;
 
     [McpServerPrompt(Name = "read_voltage_now", Title = "Read a voltage now")]

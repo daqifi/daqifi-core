@@ -631,10 +631,9 @@ public class SdCardDownloadChannelTests : IDisposable
 
         if (failedStart)
         {
-            device.SdFailure = new TimeoutException("no answer");
+            device.SdStartFailure = new TimeoutException("no answer");
             await Assert.ThrowsAsync<TimeoutException>(() => agent.StartLoggingAsync(
                 AgentHarness.DeviceId, "run.bin", WireSdLogFormat.Protobuf, CancellationToken.None));
-            device.SdFailure = null;
         }
         else
         {
@@ -646,6 +645,24 @@ public class SdCardDownloadChannelTests : IDisposable
 
         Assert.NotNull(report.CsvError);
         Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    // A second start under the name of the log that is running is refused, and that log goes on.
+    [Fact]
+    public async Task ChannelsOfARunningLog_AreStillKnownAfterASecondStartWasRefused()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, new[] { 1, 3 });
+        await agent.StartLoggingAsync(
+            AgentHarness.DeviceId, "run.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => agent.StartLoggingAsync(
+            AgentHarness.DeviceId, "run.bin", WireSdLogFormat.Protobuf, CancellationToken.None));
+        await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var report = await DownloadAsync(agent, device, "run.bin", WriteBinLog([10, 100]));
+
+        Assert.DoesNotContain("does not say which analog channels", report.CsvError ?? "");
+        Assert.Contains("stop_sd_logging", ex.Message);
     }
 
     // Another program can record over the name. A file with more values per entry than channels

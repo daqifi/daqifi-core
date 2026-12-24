@@ -448,11 +448,18 @@
         },
         "wasConnected": {
           "type": "boolean"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "deviceId",
-        "wasConnected"
+        "wasConnected",
+        "note"
       ]
     }
   },
@@ -2064,6 +2071,9 @@
           "items": {
             "type": "integer"
           }
+        },
+        "note": {
+          "type": "string"
         }
       },
       "required": [
@@ -2071,7 +2081,8 @@
         "fileName",
         "format",
         "sampleRateHz",
-        "enabledAnalogChannels"
+        "enabledAnalogChannels",
+        "note"
       ]
     }
   },
