@@ -2,13 +2,16 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Text;
 using Daqifi.Core.Channel;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
 using Daqifi.Core.Device.Discovery;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Export;
 using Daqifi.Mcp.Tools;
+using Google.Protobuf;
 using Microsoft.Extensions.Logging;
 
 namespace Daqifi.Mcp;
@@ -1301,10 +1304,7 @@ public sealed class DaqifiAgent
         string? deviceName,
         CancellationToken cancellationToken)
     {
-        // Format comes from the DEVICE-side name, not the local one: the local file is a temp file
-        // Core minted, and deriving the format from it would make the parse depend on a name the
-        // caller never chose.
-        var format = SdCardLogFile.DetectFormat(deviceFileName);
+        var format = DetectFormat(localPath, deviceFileName);
 
         var parseOptions = new SdCardParseOptions { ConfigurationOverride = liveConfig };
 
@@ -1407,6 +1407,61 @@ public sealed class DaqifiAgent
     private static void TryDelete(string path)
     {
         try { File.Delete(path); } catch { /* best effort; a leftover temp file is not worth failing over */ }
+    }
+
+    /// <summary>
+    /// Reads the format of a downloaded log from its first bytes. A log can be started with any name
+    /// and any format, and a protobuf log that is read as CSV can give rows nobody recorded. The
+    /// device-side name decides only what the bytes leave open.
+    /// </summary>
+    private static SdCardLogFormat DetectFormat(string localPath, string deviceFileName)
+    {
+        using var stream = File.OpenRead(localPath);
+        var buffer = new byte[64];
+        var start = buffer.AsSpan(0, stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false));
+        if (start.IsEmpty)
+        {
+            return SdCardLogFile.DetectFormat(deviceFileName);
+        }
+
+        var nameIsKnown = SdCardLogFile.TryDetectFormat(deviceFileName, out var named);
+
+        // A text log has no control characters but tabs and line ends. The first message of a protobuf
+        // log always has some, in its field tags.
+        var isText = true;
+        foreach (var value in start)
+        {
+            isText &= value >= 0x20 || value is (byte)'\t' or (byte)'\n' or (byte)'\r';
+        }
+
+        if (isText)
+        {
+            var text = Encoding.UTF8.GetString(start).TrimStart();
+            return text.StartsWith('{') ? SdCardLogFormat.Json
+                : text.StartsWith('#') ? SdCardLogFormat.Csv
+                // A part of a split log can start in the middle of a JSON object.
+                : nameIsKnown && named == SdCardLogFormat.Json ? SdCardLogFormat.Json
+                : SdCardLogFormat.Csv;
+        }
+
+        if (nameIsKnown && named == SdCardLogFormat.Protobuf)
+        {
+            return named;
+        }
+
+        try
+        {
+            stream.Position = 0;
+            DaqifiOutMessage.Parser.ParseDelimitedFrom(stream);
+            return SdCardLogFormat.Protobuf;
+        }
+        catch (InvalidProtocolBufferException ex)
+        {
+            throw new InvalidOperationException(
+                $"The format of '{deviceFileName}' is not known, so no CSV was written: the file does not start with text, " +
+                "as a CSV or JSON log does, nor with a protobuf message. The raw file is still available at the returned path.",
+                ex);
+        }
     }
 
     /// <summary>

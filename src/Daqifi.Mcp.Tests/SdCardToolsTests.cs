@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.SdCard;
+using Google.Protobuf;
 
 namespace Daqifi.Mcp.Tests;
 
@@ -303,25 +305,90 @@ public class SdCardCsvExportTests : IDisposable
         Assert.Equal(sourceBytes, File.ReadAllBytes(path));
     }
 
-    // The local file is a temp name Core minted; only the device-side name says what the format
-    // is. Detecting from the local path would make the parse depend on a name nobody chose.
-    [Fact]
-    public async Task FormatComesFromTheDeviceSideName_NotTheLocalTempName()
+    /// <summary>Writes a protobuf SD log with one message for each array of ADC codes.</summary>
+    private string WriteProtobufLog(params int[][] frames)
     {
         var path = Path.Combine(_directory, "daqifi_deadbeef.tmp");
-        File.Copy(WriteLog("source.csv", sampleCount: 2), path);
+        using var file = File.Create(path);
+        new DaqifiOutMessage { AnalogInPortNum = 5, TimestampFreq = 1000 }.WriteDelimitedTo(file);
+        for (var i = 0; i < frames.Length; i++)
+        {
+            var message = new DaqifiOutMessage { MsgTimeStamp = (uint)(1000 + (i * 10)) };
+            message.AnalogInData.AddRange(frames[i]);
+            message.WriteDelimitedTo(file);
+        }
+
+        return path;
+    }
+
+    // A log can be started with any name and any format. As protobuf bytes the codes 5, 24, 22, 25, 5
+    // are "\n0,2\n", which the CSV parser takes for a row.
+    [Theory]
+    [InlineData("run1.bin")]
+    [InlineData("run1.csv")]
+    [InlineData("run1.json")]
+    [InlineData("run1")]
+    public async Task ProtobufLog_IsReadAsProtobufWhateverItsName(string deviceFileName)
+    {
+        var path = WriteProtobufLog([1000, 2000, 3000, 1500, 2500], [5, 24, 22, 25, 5], [1001, 2001, 3001, 1501, 2501]);
 
         var (csvPath, _, samples, _) = await DaqifiAgent.ExportCsvAsync(
-            path, "log_20260812_120000.csv", liveConfig: null, deviceName: null, CancellationToken.None);
+            path, deviceFileName, liveConfig: null, deviceName: null, CancellationToken.None);
+
+        Assert.Equal(3, samples);
+        Assert.Equal(new[] { "1000", "5", "1001" }, File.ReadAllLines(csvPath).Skip(1).Select(l => l.Split(',')[1]));
+    }
+
+    [Theory]
+    [InlineData("log_20260812_120000.csv")]
+    [InlineData("run1.bin")]
+    [InlineData("run1.json")]
+    [InlineData("run1")]
+    public async Task CsvLog_IsReadAsCsvWhateverItsName(string deviceFileName)
+    {
+        var path = WriteLog("daqifi_deadbeef.tmp", sampleCount: 2);
+
+        var (_, _, samples, _) = await DaqifiAgent.ExportCsvAsync(
+            path, deviceFileName, liveConfig: null, deviceName: null, CancellationToken.None);
 
         Assert.Equal(2, samples);
-        Assert.True(File.Exists(csvPath));
+    }
+
+    [Theory]
+    [InlineData("run1.json", "")]
+    [InlineData("run1.bin", "")]
+    [InlineData("run1.csv", "")]
+    [InlineData("run1-1.json", "\"ts\":900}\n")] // a part that starts in the middle of an object
+    public async Task JsonLog_IsReadAsJsonWhateverItsName(string deviceFileName, string start)
+    {
+        var path = Path.Combine(_directory, "daqifi_deadbeef.tmp");
+        File.WriteAllText(path, start + "{\"ts\":1000,\"ai\":[{\"ch\":0,\"val\":10}]}\n{\"ts\":2000,\"ai\":[{\"ch\":0,\"val\":11}]}\n");
+
+        var (_, _, samples, _) = await DaqifiAgent.ExportCsvAsync(
+            path, deviceFileName, liveConfig: null, deviceName: null, CancellationToken.None);
+
+        Assert.Equal(2, samples);
     }
 
     [Fact]
+    public async Task FileThatIsNeitherTextNorProtobuf_IsNotReadByItsName()
+    {
+        var path = Path.Combine(_directory, "daqifi_deadbeef.tmp");
+        File.WriteAllBytes(path, [0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, .. "\n0,2\n"u8]);
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DaqifiAgent.ExportCsvAsync(path, "run1.csv", liveConfig: null, deviceName: null, CancellationToken.None));
+
+        Assert.Contains("format of 'run1.csv' is not known", ex.Message);
+        Assert.Equal(new[] { path }, Directory.GetFiles(_directory));
+    }
+
+    // An empty file says nothing, so its name decides.
+    [Fact]
     public async Task UnsupportedExtension_FailsWithoutWritingAnything()
     {
-        var path = WriteLog("daqifi_abc123.bin", sampleCount: 2);
+        var path = Path.Combine(_directory, "daqifi_abc123.bin");
+        File.WriteAllBytes(path, []);
         var before = Directory.GetFiles(_directory);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(
