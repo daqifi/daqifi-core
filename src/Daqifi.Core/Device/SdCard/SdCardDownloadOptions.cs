@@ -10,8 +10,9 @@ namespace Daqifi.Core.Device.SdCard;
 /// <para>
 /// A download has two time limits. The <b>idle timeout</b> (<see cref="IdleTimeout"/>) is how long
 /// the transfer may go without a single byte arriving; its default is 20 s. The <b>overall
-/// deadline</b> is 30 minutes for the whole download, every retry included, and is not
-/// configurable. Either one ends the download with <see cref="SdCardTransferStalledException"/>.
+/// deadline</b> is 30 minutes, every retry included, and is not configurable. It starts again each
+/// time bytes of the file arrive, so a large file can take longer. Either one ends the download with
+/// <see cref="SdCardTransferStalledException"/>.
 /// </para>
 /// <para>
 /// Immutable: set what you need in the initializer, or change a copy with a <c>with</c>

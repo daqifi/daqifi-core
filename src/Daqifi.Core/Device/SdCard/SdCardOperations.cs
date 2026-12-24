@@ -3275,7 +3275,7 @@ internal sealed class SdCardOperations
 
         using var fileOperation = EnterFileOperation();
 
-        var received = new ReceivedByteCounter(progress);
+        var received = new ReceivedByteCounter(progress, Clock);
 
         // Run ahead of every command this download sends, the defensive stop through to the
         // stream restore, including each one inside the bus switch and the helpers' retries: a
@@ -3326,7 +3326,7 @@ internal sealed class SdCardOperations
                     token),
                 budget,
                 fileName,
-                () => received.Bytes,
+                received,
                 connection,
                 cancellationToken,
                 onWorkerAbandoned: () => workerAbandoned = true,
@@ -3561,7 +3561,8 @@ internal sealed class SdCardOperations
                 stream,
                 zeroLengthReadMeansClosed: !_host.IsUsbConnection,
                 idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout,
-                asyncReadsIgnoreCancellation: _host.AsyncReadsIgnoreCancellation);
+                asyncReadsIgnoreCancellation: _host.AsyncReadsIgnoreCancellation,
+                timeProvider: Clock);
 
             async Task ReceiveSdFileAsync(int attempt, CancellationToken token)
             {
@@ -3613,9 +3614,9 @@ internal sealed class SdCardOperations
                     {
                         try
                         {
-                            // Each attempt gets what is left of the overall budget, never a
-                            // fresh full one: retries must not be able to push the total past
-                            // the deadline the caller was promised.
+                            // Each attempt gets what is left of the budget, never a fresh full
+                            // one: retries must not be able to push the wait for the file past
+                            // the deadline the caller was promised. Only its bytes move that.
                             bytesReceived = await receiver.ReceiveAsync(
                                 destinationStream,
                                 fileName,
@@ -4124,19 +4125,28 @@ internal sealed class SdCardOperations
 
 
     /// <summary>
-    /// Passes transfer progress on to the caller's reporter and remembers the last count, so a
-    /// transfer that had to be abandoned can still say how much of the file arrived. Written by
-    /// the transfer's thread and read by the one that gave up on it.
+    /// Passes transfer progress on to the caller's reporter and remembers the last count and when it
+    /// came, so a transfer that had to be abandoned can still say how much of the file arrived, and
+    /// one that still gets bytes is not abandoned. Written by the transfer's thread and read by the
+    /// one that gives up on it.
     /// </summary>
-    private sealed class ReceivedByteCounter(IProgress<SdCardTransferProgress>? inner) : IProgress<SdCardTransferProgress>
+    private sealed class ReceivedByteCounter(
+        IProgress<SdCardTransferProgress>? inner, TimeProvider clock) : IProgress<SdCardTransferProgress>
     {
         private long _bytes;
+        private long _quietSince;
 
         internal long Bytes => Volatile.Read(ref _bytes);
+
+        /// <summary>The time since the last report, or since <see cref="StartWaiting"/>.</summary>
+        internal TimeSpan QuietFor => clock.GetElapsedTime(Volatile.Read(ref _quietSince));
+
+        internal void StartWaiting() => Volatile.Write(ref _quietSince, clock.GetTimestamp());
 
         public void Report(SdCardTransferProgress value)
         {
             Volatile.Write(ref _bytes, value.BytesReceived);
+            StartWaiting();
             inner?.Report(value);
         }
     }
@@ -4152,8 +4162,8 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// The instant the download is given up on regardless of what it is doing. It sits just
-    /// past the cooperative <paramref name="budget"/> so that a transfer which IS observing
+    /// How long after its last bytes a download is given up on regardless of what it is doing. It is
+    /// just past the cooperative <paramref name="budget"/> so that a transfer which IS observing
     /// its token still fails through the receiver's own timeout — which reports how many
     /// bytes arrived — and the hard deadline only decides the case where it is not.
     /// </summary>
@@ -4186,7 +4196,10 @@ internal sealed class SdCardOperations
     /// </param>
     /// <param name="budget">The cooperative budget; the hard deadline is <see cref="HardDeadlineFor"/> of it.</param>
     /// <param name="fileName">Used only in the <see cref="SdCardTransferStalledException"/>.</param>
-    /// <param name="bytesReceived">How much of the file has arrived so far, for the same exception.</param>
+    /// <param name="received">
+    /// How much of the file has arrived so far, for the same exception, and when: the deadline counts
+    /// from the last bytes, so a large file that still arrives is not cut off.
+    /// </param>
     /// <param name="connection">
     /// The connection generation the download read at its start. One that has already moved on
     /// counts as a connection that ended, like one that is down.
@@ -4209,7 +4222,7 @@ internal sealed class SdCardOperations
         Func<CancellationToken, CancellationToken, Task> operation,
         TimeSpan budget,
         string fileName,
-        Func<long> bytesReceived,
+        ReceivedByteCounter received,
         int connection,
         CancellationToken cancellationToken,
         Action onWorkerAbandoned,
@@ -4271,10 +4284,10 @@ internal sealed class SdCardOperations
 
         var hardDeadline = HardDeadlineFor(budget);
 
-        // hardDeadlineCts runs on its own timer, independent of the Task.Delay race below, so
-        // it still reaches the worker if the worker only returns long after the race was
-        // decided. linkedCts is what the worker observes: caller cancellation OR the deadline.
-        var hardDeadlineCts = new CancellationTokenSource(hardDeadline, Clock);
+        // Cancelled on the abandon path below, so it still reaches the worker if the worker only
+        // returns long after the race was decided. linkedCts is what the worker observes: caller
+        // cancellation OR the deadline.
+        var hardDeadlineCts = new CancellationTokenSource();
         var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, hardDeadlineCts.Token);
 
         // Stops the racing delay the moment the outcome is decided — without it, a download
@@ -4284,6 +4297,8 @@ internal sealed class SdCardOperations
         // Cancelled only on the abandon path below, never by the deadline timer or the caller
         // alone: a worker that is still unwinding on its own keeps the teardown courtesy wait.
         var abandonedCts = new CancellationTokenSource();
+
+        received.StartWaiting();
 
         // LongRunning (a dedicated thread, not a pooled one): the transfer's synchronous
         // prefix — the consumer stop-and-join, PrepareSdInterface's blocking writes — otherwise
@@ -4299,11 +4314,23 @@ internal sealed class SdCardOperations
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default).Unwrap();
 
+        // Completes when no bytes have arrived for the whole deadline. Rounded up to the timer's
+        // millisecond, so that less than one is still waited for and not polled.
+        async Task WaitForHardDeadlineAsync()
+        {
+            TimeSpan left;
+            while ((left = hardDeadline - received.QuietFor) > TimeSpan.Zero)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(left.TotalMilliseconds)), Clock, raceCts.Token)
+                    .ConfigureAwait(false);
+            }
+        }
+
         try
         {
             // The worker first: when it has already finished, its own outcome wins even if the
             // connection ended at the same moment.
-            var deadlineTask = Task.Delay(hardDeadline, Clock, raceCts.Token);
+            var deadlineTask = WaitForHardDeadlineAsync();
             var winner = await Task.WhenAny(workerTask, deadlineTask, connectionEnded.Task, failedBeforeTheEnd)
                 .ConfigureAwait(false);
 
@@ -4345,11 +4372,9 @@ internal sealed class SdCardOperations
                 // the transport close that ends its parked read comes after that wait (#1097).
                 abandonedCts.Cancel();
 
-                // Cancel explicitly instead of relying on the deadline timer having fired: the
-                // delay above and hardDeadlineCts are two separate timers of the same duration,
-                // so the delay can win by a hair and leave a late-returning worker running one
-                // more state-changing step after the caller already threw. Idempotent. It is
-                // also what stops the worker when the connection ended, which no timer reports.
+                // Without this a late-returning worker could run one more state-changing step
+                // after the caller already threw. It is also what stops the worker when the
+                // connection ended.
                 hardDeadlineCts.Cancel();
 
                 // The worker may be parked in native serial I/O that no token can interrupt, so
@@ -4383,8 +4408,8 @@ internal sealed class SdCardOperations
                 // A connection that ended is the truer answer than the deadline: nothing more of
                 // the file could arrive, and the caller needs to reconnect either way.
                 throw connectionEnded.Task.IsCompleted
-                    ? SdCardTransferStalledException.ForLostConnection(fileName, bytesReceived())
-                    : SdCardTransferStalledException.ForAbandonedTransfer(fileName, bytesReceived(), hardDeadline);
+                    ? SdCardTransferStalledException.ForLostConnection(fileName, received.Bytes)
+                    : SdCardTransferStalledException.ForAbandonedTransfer(fileName, received.Bytes, hardDeadline);
             }
 
             // Propagate success or the transfer's own exception unchanged.

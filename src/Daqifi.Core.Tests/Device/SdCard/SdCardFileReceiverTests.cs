@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Device.SdCard;
+using Microsoft.Extensions.Time.Testing;
 using Xunit;
 
 namespace Daqifi.Core.Tests.Device.SdCard;
@@ -1418,6 +1419,23 @@ public class SdCardFileReceiverTests
     }
 
     [Fact]
+    public async Task ReceiveAsync_DataPastTheListedSize_DoesNotMoveTheDeadline()
+    {
+        // The deadline moves on with the bytes of the file. A device that sends without an end, such
+        // as one that streams samples, is stopped at the deadline after the size the file has.
+        var clock = new FakeTimeProvider();
+        using var destination = new MemoryStream();
+        var receiver = new SdCardFileReceiver(new EndlessStream(clock), bufferSize: 1000, timeProvider: clock,
+            zeroLengthReadMeansClosed: false);
+
+        var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(() => receiver.ReceiveAsync(
+            destination, "endless.bin", timeout: TimeSpan.FromMinutes(30), listedFileSizeBytes: 60_000));
+
+        Assert.Equal(SdCardTransferStallReason.TransferTimeout, ex.Reason);
+        Assert.InRange(ex.BytesReceived, 85_000, 95_000);
+    }
+
+    [Fact]
     public async Task ReceiveAsync_TransportGoesSilentWithoutReturningZero_StallsOnTheIdleWindow()
     {
         // A socket never reports silence: NetworkStream.ReadAsync ignores Socket.ReceiveTimeout, so
@@ -2104,6 +2122,28 @@ public class SdCardFileReceiverTests
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    /// <summary>
+    /// A device that sends one buffer for each minute of the clock and does not stop. The link fails
+    /// after 500 of them, so a receiver with no limit ends the test too.
+    /// </summary>
+    private sealed class EndlessStream(FakeTimeProvider clock) : MemoryStream
+    {
+        private int _reads;
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (++_reads > 500)
+            {
+                throw new IOException("Nothing stopped the transfer.");
+            }
+
+            clock.Advance(TimeSpan.FromMinutes(1));
+            cancellationToken.ThrowIfCancellationRequested();
+            buffer.AsSpan(offset, count).Fill((byte)'x');
+            return Task.FromResult(count);
+        }
     }
 
     /// <summary>

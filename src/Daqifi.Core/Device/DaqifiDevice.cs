@@ -1453,8 +1453,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// before it starts discarding the oldest of them.
     /// </summary>
     /// <remarks>
-    /// Exclusive operations can be very long — an SD card download is allowed thirty minutes and
-    /// a firmware update longer — so an uncapped backlog grows with the sender's rate for as
+    /// Exclusive operations can be very long — an SD card download can take hours and
+    /// a firmware update many minutes — so an uncapped backlog grows with the sender's rate for as
     /// long as the operation runs, and then fires every one of those stale commands at the
     /// device in a burst when it ends. The cap is far above any backlog an ordinary text query
     /// can build (those are measured in milliseconds), so it only ever engages on the long
@@ -2418,7 +2418,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <para>
     /// That held-back backlog is capped at <see cref="DefaultMaximumDeferredSends"/> messages, and
     /// overflows by discarding the <b>oldest</b> of them — so sending continuously through a
-    /// long exclusive operation (an SD card download may run for thirty minutes) costs bounded
+    /// long exclusive operation (an SD card download can run for hours) costs bounded
     /// memory and replays a bounded burst afterwards, keeping the most recent commands rather
     /// than the most stale. Discards are counted by <see cref="DroppedDeferredSendCount"/>.
     /// Nothing is dropped while the device is idle, and nothing is dropped for a backlog under
@@ -2656,8 +2656,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// text exchange, so a text query from another thread waits for the capture and a
     /// <see cref="Send{T}"/> from another thread is deferred and replayed afterwards (#493).
     /// Reentrant on the flow that already holds the lock. Captures can be long — an SD
-    /// download's budget is 30 minutes — so pass a cancellation token if the caller cannot wait
-    /// that long for the lock.
+    /// download of a large file can take hours — so pass a cancellation token if the caller
+    /// cannot wait that long for the lock.
     /// </remarks>
     /// <param name="rawAction">
     /// An async function that receives the transport stream and performs raw I/O.

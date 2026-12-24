@@ -70,8 +70,8 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     Task LowerInheritedStreamingFrequencyAsync(CancellationToken cancellationToken);
 
     /// <summary>
-    /// Overall wall-clock budget for one SD card download, read through the device so a
-    /// subclass's override of it still applies.
+    /// How long one SD card download may go on with no more of its file arriving, read through the
+    /// device so a subclass's override of it still applies.
     /// </summary>
     TimeSpan SdCardDownloadTimeout { get; }
 

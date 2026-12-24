@@ -177,6 +177,7 @@ internal sealed class SdCardFileReceiver
     private readonly bool _zeroLengthReadMeansClosed;
     private readonly bool _asyncReadsIgnoreCancellation;
     private readonly TimeSpan? _idleTimeout;
+    private readonly TimeProvider _timeProvider;
 
     /// <summary>
     /// The last exception a transfer read of the source stream failed with, when that failure is
@@ -593,6 +594,9 @@ internal sealed class SdCardFileReceiver
     /// once it has started: a serial port on Windows. It is then read with short blocking reads
     /// instead; see <see cref="ReadSourceAsync"/>.
     /// </param>
+    /// <param name="timeProvider">
+    /// The clock the transfer deadline runs on. Defaults to the system clock.
+    /// </param>
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown when <paramref name="bufferSize"/> is not positive, or when
     /// <paramref name="idleTimeout"/> is neither positive nor
@@ -603,7 +607,8 @@ internal sealed class SdCardFileReceiver
         bool zeroLengthReadMeansClosed,
         TimeSpan? idleTimeout = null,
         int bufferSize = DefaultBufferSize,
-        bool asyncReadsIgnoreCancellation = false)
+        bool asyncReadsIgnoreCancellation = false,
+        TimeProvider? timeProvider = null)
     {
         _sourceStream = sourceStream ?? throw new ArgumentNullException(nameof(sourceStream));
 
@@ -624,6 +629,7 @@ internal sealed class SdCardFileReceiver
         _bufferSize = bufferSize;
         _zeroLengthReadMeansClosed = zeroLengthReadMeansClosed;
         _asyncReadsIgnoreCancellation = asyncReadsIgnoreCancellation;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _idleTimeout = effectiveIdleTimeout == Timeout.InfiniteTimeSpan
             ? null
             : effectiveIdleTimeout;
@@ -639,8 +645,8 @@ internal sealed class SdCardFileReceiver
     /// <param name="fileName">The file name, used for progress reporting.</param>
     /// <param name="progress">Optional progress reporter.</param>
     /// <param name="timeout">
-    /// Maximum time to wait for the complete file transfer.
-    /// If the timeout elapses before the EOF marker is received, a
+    /// Maximum time to wait for the next bytes of the file, up to its listed size. It starts again
+    /// each time some arrive. If it elapses before the EOF marker is received, a
     /// <see cref="SdCardTransferStalledException"/> is thrown.
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
@@ -723,7 +729,7 @@ internal sealed class SdCardFileReceiver
         }
 
         var effectiveTimeout = timeout ?? TimeSpan.FromMinutes(30);
-        using var timeoutCts = new CancellationTokenSource(effectiveTimeout);
+        using var timeoutCts = new CancellationTokenSource(effectiveTimeout, _timeProvider);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken, timeoutCts.Token);
         var token = linkedCts.Token;
@@ -763,6 +769,10 @@ internal sealed class SdCardFileReceiver
 
         // What echo repeats when it is on: the GET exactly as it went out.
         var expectedEcho = ExpectedEcho(fileName);
+
+        // How many bytes of content may move the deadline: those the file has, or as many as a FAT32
+        // card can hold in one file. So data that never ends does not move it for ever.
+        var mostFileBytes = listedFileSizeBytes ?? uint.MaxValue;
 
         // Set when the reply opened with the no-card line. The transfer then ends at the first
         // quiet moment instead of after the inactivity window, since the device sends nothing
@@ -1164,6 +1174,12 @@ internal sealed class SdCardFileReceiver
                         heldContent.HoldUntilReleased = false;
                         await heldContent.ReleaseHeldBytesAsync(token).ConfigureAwait(false);
                     }
+                }
+
+                // The deadline is for a transfer that is stuck, not for a large file.
+                if (totalBytesReceived <= mostFileBytes)
+                {
+                    timeoutCts.CancelAfter(effectiveTimeout);
                 }
 
                 progress?.Report(new SdCardTransferProgress { BytesReceived = totalBytesReceived, FileName = fileName });
