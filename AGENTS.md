@@ -54,6 +54,8 @@ Before you write another fake board, look at these: `src/Daqifi.Core.Tests/Devic
 
 **The compiler does not check these.**
 
+- `Communication`, `Channel` and `Internal` are the lower layers. They never use `Device`, `Firmware` or
+  `Export`; code that both sides need goes down, not up.
 - One operation at a time talks to a board. A sequence that must not be split runs in `RunExclusiveAsync`,
   which holds the one operation lock (`src/Daqifi.Core/Device/Internal/OperationSerializer.cs`). Don't add
   a second lock for the same purpose.
