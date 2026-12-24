@@ -231,14 +231,14 @@ public class CaptureStatisticsTests
         Assert.Equal(written.Sha256, other.Sha256);
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(written.CsvPath!))), written.Sha256);
         Assert.Contains(written.CaptureId!, written.CsvPath);
-        Assert.Equal(new StoredCapture(WireCaptureFile.Unchanged, written), await agent.GetCaptureAsync(written.CaptureId!));
+        Assert.Equal(new StoredCapture(written.CaptureId!, WireCaptureState.Complete, null, WireCaptureFile.Unchanged, null, written), await agent.GetCaptureAsync(written.CaptureId!));
 
         await File.AppendAllTextAsync(written.CsvPath!, "x");
         Assert.Equal(WireCaptureFile.Changed, (await agent.GetCaptureAsync(written.CaptureId!)).File);
 
         File.Delete(written.CsvPath!);
         File.Delete(other.CsvPath!);
-        Assert.Equal(new StoredCapture(WireCaptureFile.Missing, written), await agent.GetCaptureAsync(written.CaptureId!));
+        Assert.Equal(new StoredCapture(written.CaptureId!, WireCaptureState.Complete, null, WireCaptureFile.Missing, null, written), await agent.GetCaptureAsync(written.CaptureId!));
     }
 
     [Fact]

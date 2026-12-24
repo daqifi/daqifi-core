@@ -68,10 +68,13 @@ public sealed class DaqifiAgent
         new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The captures this server wrote to a file, by <see cref="CaptureResult.CaptureId"/>. Their rows
+    /// The finished captures this server wrote to a file, by <see cref="CaptureResult.CaptureId"/>. Their rows
     /// are in the file, not here.
     /// </summary>
-    private readonly ConcurrentDictionary<string, CaptureResult> _captures = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, StoredCapture> _captures = new(StringComparer.Ordinal);
+
+    /// <summary>The capture that <c>start_capture</c> has running on each device, by device id.</summary>
+    private readonly ConcurrentDictionary<string, BackgroundCapture> _running = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Which digital channels have had a PWM duty cycle actually commanded through
@@ -149,6 +152,25 @@ public sealed class DaqifiAgent
     /// <c>download_sd_file</c>) rather than a tool result.
     /// </summary>
     internal const int MaxCaptureRows = 10_000;
+
+    /// <summary>
+    /// Ceiling on a <c>start_capture</c> window. Nobody waits for the call and it can be stopped, so
+    /// this only bounds a capture that everybody forgot: at 1 kHz on four channels, a day is 10 GB.
+    /// </summary>
+    internal const int MaxBackgroundCaptureDurationMs = 24 * 60 * 60 * 1000;
+
+    /// <summary>
+    /// Samples a capture can fall behind before Core drops the oldest. Core's default of 4096 is a quarter
+    /// of a second of 16 channels at 1 kHz, and a busy machine or a slow disk pauses longer than that. This
+    /// is 16 s of it, and at most some tens of megabytes, only while the capture is behind.
+    /// </summary>
+    private const int LiveBufferSamples = 256 * 1024;
+
+    /// <summary>How long <c>start_capture</c> waits for data before it answers without any.</summary>
+    private static readonly TimeSpan FirstSampleTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long letting go of a device waits for the capture on it to finish its file.</summary>
+    private static readonly TimeSpan CaptureStopTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// Write buffer for the CSV a download exports. An exported CSV is several times the size of
@@ -418,6 +440,8 @@ public sealed class DaqifiAgent
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            await StopCaptureOnAsync(deviceId).ConfigureAwait(false);
+
             // Remove owns the teardown: disconnect then dispose.
             return new DisconnectResult(deviceId, WasConnected: _registry.Remove(deviceId));
         }
@@ -432,10 +456,10 @@ public sealed class DaqifiAgent
 
     // ----------------------------------------------------------- introspection
 
-    public DeviceStatus GetStatus(string deviceId) => DeviceStatus.From(deviceId, Require(deviceId));
+    public DeviceStatus GetStatus(string deviceId) => DeviceStatus.From(deviceId, RequireConnected(deviceId));
 
     public ChannelListing ListChannels(string deviceId) =>
-        new(deviceId, Snapshot(Require(deviceId)).Select(ChannelInfo.From).ToList());
+        new(deviceId, Snapshot(RequireConnected(deviceId)).Select(ChannelInfo.From).ToList());
 
     // ----------------------------------------------------------- configuration
 
@@ -746,7 +770,7 @@ public sealed class DaqifiAgent
     /// to drive one anyway is explained.
     /// </remarks>
     public AnalogOutputListing ListAnalogOutputs(string deviceId) =>
-        new(deviceId, AnalogOutputs(Require(deviceId)).Select(AnalogOutputState.From).ToList());
+        new(deviceId, AnalogOutputs(RequireConnected(deviceId)).Select(AnalogOutputState.From).ToList());
 
     /// <summary>
     /// Writes a voltage to an analog-output (DAC) channel: staged, then latched immediately unless
@@ -1111,6 +1135,7 @@ public sealed class DaqifiAgent
             .ConfigureAwait(false);
 
         await RequireNoSessionToEndAsync(device, deviceId, cancellationToken).ConfigureAwait(false);
+        Require(deviceId); // again: start_capture can have taken the device during the listing
 
         SdCardDownloadResult download;
         try
@@ -1201,6 +1226,7 @@ public sealed class DaqifiAgent
             throw rewritten;
         }
 
+        Require(deviceId); // again: start_capture can have taken the device during the listing
         try
         {
             await sd.DeleteSdCardFileAsync(name, cancellationToken).ConfigureAwait(false);
@@ -1725,11 +1751,12 @@ public sealed class DaqifiAgent
     {
         var run = await RunLiveCaptureAsync(
             deviceId,
-            channels => new LatestValueSink(channels),
+            Require(deviceId),
+            setup => new LatestValueSink(setup.Channels),
             ClampLiveWindow(timeoutMs, MinReadTimeoutMs, MaxReadTimeoutMs),
             cancellationToken).ConfigureAwait(false);
 
-        var readings = run.Channels.Select((key, i) =>
+        var readings = run.Setup.Channels.Select((key, i) =>
         {
             var sample = run.Sink.Latest(key);
             return new ChannelReading(
@@ -1740,14 +1767,14 @@ public sealed class DaqifiAgent
                 sample?.Timestamp,
                 sample?.DeviceTimestamp,
                 sample?.RawValue,
-                run.Labels[i].Name,
-                run.Labels[i].Unit);
+                run.Setup.Labels[i].Name,
+                run.Setup.Labels[i].Unit);
         }).ToList();
 
         return new ChannelReadings(
             deviceId,
             run.SampleRateHz,
-            run.StartedStream,
+            run.Setup.StartedStream,
             run.Sink.ReportedChannelCount,
             Milliseconds(run.Outcome.Elapsed),
             run.DroppedSampleCount,
@@ -1769,11 +1796,12 @@ public sealed class DaqifiAgent
 
         var run = await RunLiveCaptureAsync(
             deviceId,
-            channels => new SampleRowSink(channels, rowBudget),
+            Require(deviceId),
+            setup => new SampleRowSink(setup.Channels, rowBudget),
             ClampLiveWindow(durationMs, MinCaptureDurationMs, MaxCaptureDurationMs),
             cancellationToken).ConfigureAwait(false);
 
-        var result = ToCaptureResult(deviceId, run);
+        var result = ToCaptureResult(deviceId, run, run.Sink.Complete());
         return exportCsv ? await MoveRowsToCsvAsync(result, cancellationToken).ConfigureAwait(false) : result;
     }
 
@@ -1789,14 +1817,15 @@ public sealed class DaqifiAgent
             return capture with { CsvError = "No samples arrived, so no CSV was written." };
         }
 
-        // Short, because an agent has to repeat it. The file is created and never overwritten, so an
-        // id that was used before fails instead of naming two captures.
-        var id = $"cap-{Guid.NewGuid().ToString("N")[..12]}";
-        var path = Path.Combine(Path.GetTempPath(), $"daqifi_{id}.csv");
+        var id = NewCaptureId();
+        var path = CapturePath(id);
         try
         {
             var sha256 = await WriteCaptureCsvAsync(path, capture, cancellationToken).ConfigureAwait(false);
-            return _captures[id] = capture with { CaptureId = id, Sha256 = sha256, CsvPath = path, Rows = [] };
+            var kept = capture with { CaptureId = id, Sha256 = sha256, CsvPath = path, Rows = [] };
+            _captures[id] = new StoredCapture(
+                id, WireCaptureState.Complete, Error: null, File: null, LongestSilenceMs: null, kept);
+            return kept;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -1807,34 +1836,182 @@ public sealed class DaqifiAgent
     }
 
     /// <summary>
-    /// What a kept capture reported, and whether its file still has the hash it was written with.
+    /// A capture's id. Short, because an agent has to repeat it. Its file is created and never
+    /// overwritten, so an id that was used before fails instead of naming two captures.
+    /// </summary>
+    private static string NewCaptureId() => $"cap-{Guid.NewGuid().ToString("N")[..12]}";
+
+    internal static string CapturePath(string captureId) =>
+        Path.Combine(Path.GetTempPath(), $"daqifi_{captureId}.csv");
+
+    /// <summary>
+    /// Starts a capture that goes on after this call, and waits until data arrives. The device is
+    /// held for all of <paramref name="durationMs"/>, as every capture holds it; the tools that need
+    /// it are refused meanwhile instead of left to wait (see <see cref="Require"/>).
+    /// </summary>
+    public async Task<StoredCapture> StartCaptureAsync(
+        string deviceId, int durationMs, CancellationToken cancellationToken = default)
+    {
+        var device = Require(deviceId);
+        var capture = new BackgroundCapture(
+            NewCaptureId(), deviceId, device, ClampLiveWindow(durationMs, MinCaptureDurationMs, MaxBackgroundCaptureDurationMs));
+        if (!_running.TryAdd(deviceId, capture))
+        {
+            throw Busy(_running.GetValueOrDefault(deviceId), deviceId);
+        }
+
+        // Not on this flow: the capture outlives the call.
+        capture.Finished = Task.Run(() => RunInBackgroundAsync(capture, device), CancellationToken.None);
+        try
+        {
+            await Task.WhenAny(capture.FirstSample, capture.Finished)
+                .WaitAsync(FirstSampleTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // A silent device: the capture goes on, and its row count of 0 says so.
+        }
+        catch (OperationCanceledException)
+        {
+            // Nobody got the id, so nobody could stop it.
+            capture.Stop();
+            throw;
+        }
+
+        var started = Find(capture.Id);
+        return started is { State: WireCaptureState.Failed, Capture: null or { RowCount: 0 } }
+            ? throw new InvalidOperationException(started.Error)
+            : started;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="capture"/> to its end and keeps what it has, also when it fails part-way:
+    /// the rows before an unplug are real, and the state says that they are not all of them.
+    /// </summary>
+    private async Task RunInBackgroundAsync(BackgroundCapture capture, DaqifiStreamingDevice device)
+    {
+        string? error = null;
+        try
+        {
+            var run = await RunLiveCaptureAsync(
+                capture.DeviceId, device, capture.Begin, capture.Window, CancellationToken.None,
+                endEarly: capture.StopRequested).ConfigureAwait(false);
+            if (run.Outcome.StreamEnded)
+            {
+                error = "The device's stream ended before the capture did.";
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            _logger.LogWarning(ex, "Capture {CaptureId} on '{DeviceId}' failed.", capture.Id, capture.DeviceId);
+        }
+
+        var stopped = capture.StopRequested.IsCancellationRequested;
+        var ending = capture.End();
+        error ??= ending;
+        var state = error is not null ? WireCaptureState.Failed
+            : stopped ? WireCaptureState.Stopped
+            : WireCaptureState.Complete;
+
+        // Kept before it stops running, so that get_capture finds it in one place or the other.
+        _captures[capture.Id] = new StoredCapture(
+            capture.Id, state, error, File: null, capture.LongestSilenceMs, capture.Snapshot());
+        _running.TryRemove(capture.DeviceId, out _);
+    }
+
+    /// <summary>Ends a running capture early. One that has ended already is returned as it is.</summary>
+    public async Task<StoredCapture> StopCaptureAsync(string captureId, CancellationToken cancellationToken = default)
+    {
+        if (_running.Values.FirstOrDefault(c => c.Id == captureId) is { } running)
+        {
+            running.Stop();
+            await running.Finished.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            // Not read back from the file: its hash was taken as it was written, a moment ago.
+            var stored = Find(captureId);
+            return stored with { File = stored.Capture?.Sha256 is null ? null : WireCaptureFile.Unchanged };
+        }
+
+        return await GetCaptureAsync(captureId, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Ends the capture on a device that is about to be let go, so its file is complete. Bounded: one
+    /// that still waits for another call to let go of the device ends when the device goes.
+    /// </summary>
+    private async Task StopCaptureOnAsync(string deviceId)
+    {
+        if (_running.TryGetValue(deviceId, out var running))
+        {
+            running.Stop();
+            await Task.WhenAny(running.Finished, Task.Delay(CaptureStopTimeout)).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// What a capture reported, or has so far, and whether its file still has the hash it was
+    /// written with.
     /// </summary>
     public async Task<StoredCapture> GetCaptureAsync(string captureId, CancellationToken cancellationToken = default)
     {
-        var capture = RequireCapture(captureId);
+        var stored = Find(captureId);
+        if (stored.Capture is not { Sha256: { } sha256, CsvPath: { } path })
+        {
+            return stored;
+        }
+
         try
         {
-            var file = File.OpenRead(capture.CsvPath!);
+            var file = File.OpenRead(path);
             await using (file.ConfigureAwait(false))
             {
                 var hash = Convert.ToHexStringLower(
                     await SHA256.HashDataAsync(file, cancellationToken).ConfigureAwait(false));
-                return new StoredCapture(
-                    hash == capture.Sha256 ? WireCaptureFile.Unchanged : WireCaptureFile.Changed, capture);
+                return stored with { File = hash == sha256 ? WireCaptureFile.Unchanged : WireCaptureFile.Changed };
             }
         }
         catch (FileNotFoundException)
         {
-            return new StoredCapture(WireCaptureFile.Missing, capture);
+            return stored with { File = WireCaptureFile.Missing };
         }
     }
 
-    private CaptureResult RequireCapture(string captureId) =>
-        _captures.TryGetValue(captureId, out var capture)
-            ? capture
-            : throw new InvalidOperationException(
-                $"No capture '{captureId}'. This server knows the captures it wrote to a file since it started: "
-                + (_captures.IsEmpty ? "none yet; use capture_samples with exportCsv." : $"{string.Join(", ", _captures.Keys.Order())}."));
+    private StoredCapture Find(string captureId)
+    {
+        if (_running.Values.FirstOrDefault(c => c.Id == captureId) is { } running)
+        {
+            return new StoredCapture(
+                captureId, WireCaptureState.Running, Error: null, File: null, running.LongestSilenceMs, running.Snapshot());
+        }
+
+        if (_captures.TryGetValue(captureId, out var stored))
+        {
+            return stored;
+        }
+
+        var known = _captures.Keys.Concat(_running.Values.Select(c => c.Id)).Order().ToList();
+        throw new InvalidOperationException(
+            $"No capture '{captureId}'. This server knows the captures it wrote to a file since it started: "
+            + (known.Count == 0
+                ? "none yet; use start_capture, or capture_samples with exportCsv."
+                : $"{string.Join(", ", known)}."));
+    }
+
+    /// <summary>A capture that has a finished file to query.</summary>
+    private CaptureResult RequireCapture(string captureId) => Find(captureId) switch
+    {
+        { State: WireCaptureState.Running } => throw new InvalidOperationException(
+            $"Capture '{captureId}' is still running, so its file is not finished. Its statistics so far are in "
+            + "get_capture; call stop_capture to query it now."),
+        { Capture: { Sha256: not null } capture } => capture,
+        { Capture: var capture, Error: var error } => throw new InvalidOperationException(
+            $"Capture '{captureId}' has no complete file to query. {error ?? capture?.CsvError}"),
+    };
+
+    private static InvalidOperationException Busy(BackgroundCapture? running, string deviceId) => new(
+        $"Capture '{running?.Id}' is running on '{deviceId}' and holds the device until it ends. "
+        + "Call stop_capture to end it now and keep its data; get_capture shows what it has so far.");
 
     /// <summary>The figures of a window of a kept capture. See <see cref="CaptureQueries"/>.</summary>
     public Task<CaptureMeasurement> MeasureCaptureAsync(
@@ -1860,54 +2037,32 @@ public sealed class DaqifiAgent
     }
 
     /// <summary>
-    /// Writes one line per row. Not Core's <see cref="CsvExporter"/>, which merges rows that share a
-    /// timestamp and would drop samples the rows keep apart (see <see cref="SampleRowSink"/>).
-    /// A file that could not be finished is deleted. Internal for testing.
+    /// Writes a capture's rows to a file. One that could not be finished is deleted. Internal for testing.
     /// </summary>
-    /// <returns>The SHA-256 of the file, taken from the bytes on their way to it.</returns>
-    internal static async Task<string> WriteCaptureCsvAsync(
-        string path, CaptureResult capture, CancellationToken cancellationToken)
-    {
-        // Outside the try: a file that was there already is somebody else's, and not to be deleted.
-        var fileStream = new FileStream(
-            path, FileMode.CreateNew, FileAccess.Write, FileShare.Read,
-            bufferSize: CsvWriteBufferBytes, useAsync: true);
-        try
+    /// <returns>The SHA-256 of the file.</returns>
+    internal static Task<string> WriteCaptureCsvAsync(
+        string path, CaptureResult capture, CancellationToken cancellationToken) => Task.Run(
+        () =>
         {
-            using var sha256 = SHA256.Create();
-            await using (fileStream.ConfigureAwait(false))
+            using var file = new CaptureFile(path, capture.Statistics.Select(s => (s.Column, s.Unit)));
+            try
             {
-                var writer = new StreamWriter(new CryptoStream(fileStream, sha256, CryptoStreamMode.Write));
-                await using (writer.ConfigureAwait(false))
+                foreach (var row in capture.Rows)
                 {
-                    var headers = capture.Statistics.Select(
-                        s => CsvCell(s.Unit is null ? s.Column : $"{s.Column} ({s.Unit})"));
-                    await writer.WriteLineAsync($"Time,DeviceTimestampTicks,{string.Join(',', headers)}")
-                        .ConfigureAwait(false);
-
-                    foreach (var row in capture.Rows)
-                    {
-                        var cells = row.Values.Select(v => v?.ToString(CultureInfo.InvariantCulture));
-                        var line = string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"{row.Timestamp:O},{row.DeviceTimestampTicks},{string.Join(',', cells)}");
-                        await writer.WriteLineAsync(line.AsMemory(), cancellationToken).ConfigureAwait(false);
-                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    file.Write(row);
                 }
+
+                return file.Finish();
             }
-
-            return Convert.ToHexStringLower(sha256.Hash!);
-        }
-        catch
-        {
-            TryDelete(path);
-            throw;
-        }
-    }
-
-    /// <summary>A header as one CSV cell. The unit in it is a caller's text.</summary>
-    private static string CsvCell(string text) =>
-        text.AsSpan().IndexOfAny(",\"\r\n") < 0 ? text : $"\"{text.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
+            catch
+            {
+                file.Dispose();
+                TryDelete(path);
+                throw;
+            }
+        },
+        cancellationToken);
 
     /// <summary>
     /// Captures a block of live data and drives a digital channel part-way through it, so an edge
@@ -1951,7 +2106,8 @@ public sealed class DaqifiAgent
         DigitalStimulus? stimulus = null;
         var run = await RunLiveCaptureAsync(
             deviceId,
-            channels => new SampleRowSink(channels, rowBudget),
+            device,
+            setup => new SampleRowSink(setup.Channels, rowBudget),
             window,
             cancellationToken,
             channels => stimulus = ArmDigitalStimulus(
@@ -1967,7 +2123,7 @@ public sealed class DaqifiAgent
             stimulus!.EdgeIssuedAtMs,
             stimulus.ReleaseIssuedAtMs,
             stimulus.IsAsserted ? high : !high,
-            ToCaptureResult(deviceId, run));
+            ToCaptureResult(deviceId, run, run.Sink.Complete()));
     }
 
     /// <summary>
@@ -2025,32 +2181,28 @@ public sealed class DaqifiAgent
         return new DigitalStimulus(level => streaming.SetDioValue(channel, level), high, delay, pulseWidth, wait);
     }
 
-    private static CaptureResult ToCaptureResult(string deviceId, LiveRun<SampleRowSink> run)
-    {
-        var rows = run.Sink.Complete();
-        var span = rows.Count > 1 ? rows[^1].Timestamp - rows[0].Timestamp : TimeSpan.Zero;
-
-        return new CaptureResult(
+    /// <summary>The result of a run whose sink has all its rows, or has them so far.</summary>
+    internal static CaptureResult ToCaptureResult(
+        string deviceId, LiveRun<SampleRowSink> run, IReadOnlyList<CaptureRow> rows) => new(
             deviceId,
             run.SampleRateHz,
-            run.StartedStream,
+            run.Setup.StartedStream,
             Milliseconds(run.Outcome.Elapsed),
-            rows.Count,
+            run.Sink.RowCount,
             run.Sink.SampleCount,
             run.DroppedSampleCount,
             run.Sink.UnexpectedSampleCount,
-            RateHz(rows.Count, run.Outcome.DataElapsed),
-            RateHz(rows.Count, span),
-            span.TotalMilliseconds,
+            RateHz(run.Sink.RowCount, run.Outcome.DataElapsed),
+            RateHz(run.Sink.RowCount, run.Sink.RowSpan),
+            run.Sink.RowSpan.TotalMilliseconds,
             run.Sink.RowBudgetFilled,
-            run.Sink.Statistics(run.Labels),
+            run.Sink.Statistics(run.Setup.Labels),
             CaptureId: null,
             Sha256: null,
             CsvPath: null,
             CsvError: null,
-            run.Channels.Select(c => c.Label).ToList(),
+            run.Setup.Channels.Select(c => c.Label).ToList(),
             rows);
-    }
 
     /// <summary>A duration as the whole milliseconds every duration on the wire is given in.</summary>
     private static long Milliseconds(TimeSpan duration) => (long)Math.Round(duration.TotalMilliseconds);
@@ -2064,14 +2216,16 @@ public sealed class DaqifiAgent
         rowCount > 1 && span > TimeSpan.Zero ? Math.Round((rowCount - 1) / span.TotalSeconds, 1) : 0;
 
     /// <summary>Everything one live-data tool call comes back with, all of it decided under the device's lock.</summary>
-    private readonly record struct LiveRun<TSink>(
+    internal readonly record struct LiveRun<TSink>(
         TSink Sink,
-        IReadOnlyList<ChannelKey> Channels,
-        IReadOnlyList<ChannelLabel> Labels,
+        LiveSetup Setup,
         LiveCaptureOutcome Outcome,
         long DroppedSampleCount,
-        bool StartedStream,
         int SampleRateHz);
+
+    /// <summary>What a live-data run settled before its first sample, and keeps to its end.</summary>
+    internal readonly record struct LiveSetup(
+        IReadOnlyList<ChannelKey> Channels, IReadOnlyList<ChannelLabel> Labels, bool StartedStream);
 
     /// <summary>
     /// Runs one live-data tool call: takes the device exclusively, decides whether this call has to
@@ -2100,13 +2254,14 @@ public sealed class DaqifiAgent
     /// </remarks>
     private async Task<LiveRun<TSink>> RunLiveCaptureAsync<TSink>(
         string deviceId,
-        Func<IReadOnlyList<ChannelKey>, TSink> createSink,
+        DaqifiStreamingDevice device,
+        Func<LiveSetup, TSink> createSink,
         TimeSpan window,
         CancellationToken cancellationToken,
-        Func<IReadOnlyList<ChannelKey>, DigitalStimulus>? armStimulus = null)
+        Func<IReadOnlyList<ChannelKey>, DigitalStimulus>? armStimulus = null,
+        CancellationToken endEarly = default)
         where TSink : ILiveSampleSink
     {
-        var device = Require(deviceId);
         ILiveSampleSource live = device;
 
         return await device.RunExclusiveAsync(async ct =>
@@ -2114,10 +2269,10 @@ public sealed class DaqifiAgent
             RequireNotLoggingToSdCard(device, deviceId);
             var startStream = DecideStreamOwnership(device.IsStreaming, _options.ReadOnly);
             var enabled = RequireEnabledChannels(device, deviceId);
-            var channels = enabled.Select(ChannelKey.For).ToList();
-            var labels = enabled.Select(ChannelLabel.For).ToList();
-            var sink = createSink(channels);
-            var stimulus = armStimulus?.Invoke(channels);
+            var setup = new LiveSetup(
+                enabled.Select(ChannelKey.For).ToList(), enabled.Select(ChannelLabel.For).ToList(), startStream);
+            var sink = createSink(setup);
+            var stimulus = armStimulus?.Invoke(setup.Channels);
 
             // What a failed stimulus write stops the capture with. Its own token, so that ending
             // can never be mistaken for the window elapsing — which would return a capture that
@@ -2142,12 +2297,13 @@ public sealed class DaqifiAgent
                 stimulus?.Start(onFailure: stimulusFailed!.Cancel);
 
                 outcome = await LiveSampleCapture.DrainAsync(
-                    live.StreamSamplesAsync(),
+                    live.StreamSamplesAsync(LiveBufferSamples),
                     stimulus is null ? sink : new FirstSampleTap(sink, stimulus.OnFirstSample),
                     window,
                     startStream ? device.StartStreaming : null,
                     stimulusFailed?.Token ?? ct,
-                    stimulus is null ? null : stimulus.Disarm).ConfigureAwait(false);
+                    stimulus is null ? null : stimulus.Disarm,
+                    endEarly).ConfigureAwait(false);
 
                 dropped = live.DroppedLiveSampleCount - droppedBefore;
                 sampleRateHz = device.SampleRateHz;
@@ -2220,11 +2376,9 @@ public sealed class DaqifiAgent
 
             return new LiveRun<TSink>(
                 sink,
-                channels,
-                labels,
+                setup,
                 outcome,
                 dropped,
-                startStream,
                 sampleRateHz);
         }, cancellationToken).ConfigureAwait(false);
     }
@@ -2319,6 +2473,7 @@ public sealed class DaqifiAgent
             {
                 try
                 {
+                    await StopCaptureOnAsync(registration.Key).ConfigureAwait(false);
                     ISdCardOperations sd = registration.Device;
                     if (sd.IsLoggingToSdCard)
                     {
@@ -2379,7 +2534,18 @@ public sealed class DaqifiAgent
         }
     }
 
+    /// <summary>
+    /// A connected device that no background capture holds. Refused here rather than left to queue
+    /// for the device: that capture can have hours to go.
+    /// </summary>
     private DaqifiStreamingDevice Require(string deviceId)
+    {
+        var device = RequireConnected(deviceId);
+        return _running.TryGetValue(deviceId, out var running) ? throw Busy(running, deviceId) : device;
+    }
+
+    /// <summary>A connected device, for a call that only reads what this server knows of it.</summary>
+    private DaqifiStreamingDevice RequireConnected(string deviceId)
     {
         if (!_registry.TryGet(deviceId, out var registration))
         {

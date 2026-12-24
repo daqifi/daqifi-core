@@ -58,7 +58,9 @@ internal interface ILiveSampleSink
 /// under-report the device by that wait, which on a short capture is most of it. Zero when fewer
 /// than two samples arrived.
 /// </param>
-internal readonly record struct LiveCaptureOutcome(long SampleCount, TimeSpan Elapsed, TimeSpan DataElapsed);
+/// <param name="StreamEnded">Whether the stream ended by itself, as it does when the device is disconnected.</param>
+internal readonly record struct LiveCaptureOutcome(
+    long SampleCount, TimeSpan Elapsed, TimeSpan DataElapsed, bool StreamEnded = false);
 
 /// <summary>
 /// Drives the device's live sample stream into a sink for a bounded window — the shared engine
@@ -100,13 +102,18 @@ internal static class LiveSampleCapture
     /// torn itself down already; this still runs, just not first.) May run on a timer thread, so
     /// it has to be quick and must not throw.
     /// </param>
+    /// <param name="endEarly">
+    /// Ends the window when it fires. Unlike <paramref name="cancellationToken"/> that is no failure:
+    /// the capture keeps what it has.
+    /// </param>
     internal static async Task<LiveCaptureOutcome> DrainAsync(
         IAsyncEnumerable<LiveSample> samples,
         ILiveSampleSink sink,
         TimeSpan window,
         Action? onSubscribed,
         CancellationToken cancellationToken,
-        Action? onSamplingEnded = null)
+        Action? onSamplingEnded = null,
+        CancellationToken endEarly = default)
     {
         var stopwatch = Stopwatch.StartNew();
 
@@ -136,10 +143,12 @@ internal static class LiveSampleCapture
         long sampleCount = 0;
         TimeSpan firstSampleAt = TimeSpan.Zero;
         TimeSpan lastSampleAt = TimeSpan.Zero;
+        var streamEnded = true;
 
         await using var enumerator = samples.GetAsyncEnumerator(windowCts.Token);
         using var onWindowElapsed = windowTimer.Token.Register(Stop);
         using var onCallerCancelled = cancellationToken.Register(Stop);
+        using var onEndEarly = endEarly.Register(Stop);
 
         var pending = enumerator.MoveNextAsync();
 
@@ -179,6 +188,7 @@ internal static class LiveSampleCapture
 
                 if (!sink.Add(enumerator.Current) || sink.IsComplete)
                 {
+                    streamEnded = false;
                     break;
                 }
 
@@ -188,6 +198,7 @@ internal static class LiveSampleCapture
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // The capture window elapsed.
+            streamEnded = false;
         }
         finally
         {
@@ -196,7 +207,7 @@ internal static class LiveSampleCapture
             SamplingEnded();
         }
 
-        return new LiveCaptureOutcome(sampleCount, stopwatch.Elapsed, lastSampleAt - firstSampleAt);
+        return new LiveCaptureOutcome(sampleCount, stopwatch.Elapsed, lastSampleAt - firstSampleAt, streamEnded);
     }
 }
 
@@ -324,14 +335,19 @@ internal sealed class SampleRowSink : ILiveSampleSink
     private readonly Dictionary<ChannelKey, int> _columnIndex;
     private readonly int _maxRows;
     private readonly List<CaptureRow> _rows;
+    private readonly Action<CaptureRow> _keep;
     private readonly RunningStatistics[] _statistics;
 
     private double?[]? _open;
     private DateTime? _firstTimestamp;
+    private DateTime _lastRowTimestamp;
     private DateTime _openTimestamp;
     private uint? _openDeviceTimestamp;
 
-    internal SampleRowSink(IReadOnlyList<ChannelKey> columns, int maxRows)
+    /// <param name="columns">The channels, in column order.</param>
+    /// <param name="maxRows">How many rows end the capture.</param>
+    /// <param name="keep">Takes each finished row; the sink holds them when null.</param>
+    internal SampleRowSink(IReadOnlyList<ChannelKey> columns, int maxRows, Action<CaptureRow>? keep = null)
     {
         _columns = columns;
         _columnIndex = new Dictionary<ChannelKey, int>(columns.Count);
@@ -341,13 +357,20 @@ internal sealed class SampleRowSink : ILiveSampleSink
         }
 
         _maxRows = maxRows;
-        _rows = new List<CaptureRow>(Math.Min(maxRows, 1024));
+        _rows = new List<CaptureRow>(keep is null ? Math.Min(maxRows, 1024) : 0);
+        _keep = keep ?? _rows.Add;
         _statistics = columns.Select(_ => new RunningStatistics()).ToArray();
     }
 
     public long UnexpectedSampleCount { get; private set; }
 
-    public bool IsComplete => _rows.Count >= _maxRows;
+    public bool IsComplete => RowCount >= _maxRows;
+
+    /// <summary>Rows finished so far, held here or not.</summary>
+    internal int RowCount { get; private set; }
+
+    /// <summary>From the first row to the last, by the timestamps on them.</summary>
+    internal TimeSpan RowSpan => RowCount > 1 ? _lastRowTimestamp - _firstTimestamp!.Value : TimeSpan.Zero;
 
     /// <summary>
     /// Whether the row budget filled while the capture was <b>still running</b> — the honest answer
@@ -451,8 +474,10 @@ internal sealed class SampleRowSink : ILiveSampleSink
             }
         }
 
-        _rows.Add(new CaptureRow(_openTimestamp, _openDeviceTimestamp, _open));
+        _keep(new CaptureRow(_openTimestamp, _openDeviceTimestamp, _open));
         _open = null;
+        _lastRowTimestamp = _openTimestamp;
+        RowCount++;
 
         if (duringCapture && IsComplete)
         {
