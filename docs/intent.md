@@ -37,6 +37,7 @@ Do not use "session" alone in a rule. In the code it can mean a connection or a 
 | Stream Started | The board confirmed a live stream that this program asked for. |
 | Stream Start Refused | The board or Core refused a live start. Nothing changed. |
 | Stream Stopped | The board confirmed that it does not stream. |
+| Stream Went Quiet | Frames of a live stream no longer arrive, and this program did not stop it. |
 | Log Started | The board confirmed a log. |
 | Log Start Refused | No log started, because of the name, the card or the stream owner. |
 | Log Ended | The board confirmed that it closed the file of the log. |

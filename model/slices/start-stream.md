@@ -4,7 +4,7 @@ pattern: state-change
 swimlane: Program → Board
 status: draft
 version: 1
-covers: stop-stream, show-stream-owner
+covers: stop-stream, notice-silence, show-stream-owner
 ---
 
 # Start and stop the one stream of a board
@@ -22,6 +22,7 @@ good values under the wrong names, and nothing reports it.
 - INV-STREAM-2 — Before a live start, Core asks the board who owns the stream. The answers "another client" and "unknown" refuse the start.
 - INV-STREAM-3 — A live start sets everything on the board that decides what a sample means: channels, digital port, format and destination. None of these changes during the stream.
 - INV-STREAM-4 — Core reports a stream as started or stopped only when the board confirms it. With no answer, it reports that it does not know.
+- INV-STREAM-5 — When the frames of a live stream stop and this program did not stop it, Core reports the silence. It changes nothing on the board.
 
 ## Scenarios
 
@@ -35,9 +36,11 @@ good values under the wrong names, and nothing reports it.
 | The board does not say who owns the stream | The program stops its stream | The board stops. A caller who asks for a stop gets one. |
 | Another client streams, and the caller wants the board | The program asks for a confirmed stop, then starts | Stream Stopped, then Stream Started. |
 | This program streams | The program enables a channel | Core refuses, and the channels stay as they are. |
+| This program streams | Another client stops the board, or the link goes mute | Stream Went Quiet. The program knows from when its data is missing. |
 | The board does not answer after a stop | The program stops its stream | The call fails and says that the state is unknown. |
 
 ## Open Questions
 
 - [ ] Is a connect a request to end the stream or log of another client? Today it is: a connect always stops the board. Recommendation: keep that for a live stream. Refuse, with a way to continue, when the board writes a log.
+- [ ] A test tool can leave a test pattern on the board, and the board then sends invented values. Must a live start switch it off? Recommendation: yes, because it decides what a sample means (INV-STREAM-3).
 - [ ] A synchronous `StartStreaming()` cannot ask the board. Must it stay without a check? Recommendation: yes, and say so in its documentation. Remove it in the next major version if nobody needs it.

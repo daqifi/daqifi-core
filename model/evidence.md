@@ -9,8 +9,9 @@ a slice, so a new test or a fix changes only this file and never the text that a
 | --- | --- | --- |
 | INV-STREAM-1 | No | A connect, each file operation and `StopStreaming` can stop the stream of another client. [daqifi-core#1379](https://github.com/daqifi/daqifi-core/pull/1379) and [daqifi-core#1377](https://github.com/daqifi/daqifi-core/pull/1377) (open) change the last two. The connect is an open question. |
 | INV-STREAM-2 | No | `main` does not ask. [daqifi-core#1377](https://github.com/daqifi/daqifi-core/pull/1377) (open) asks in `StartStreamingAsync`. |
-| INV-STREAM-3 | Partly | A start does not set the channels ([daqifi-core#1377](https://github.com/daqifi/daqifi-core/pull/1377), open). It does take the stream away from the card: `SdRecordingProtectionTests.StartStreaming_OnABoardLeftWithSdLoggingOn_KeepsTheRecording`. A change during a stream is refused: `ChannelCommandDroppedTests.EnableWhileStreaming_IsRefused_SoFramesKeepTheirChannels` |
+| INV-STREAM-3 | Partly | A start does not set the channels ([daqifi-core#1377](https://github.com/daqifi/daqifi-core/pull/1377), open), and nothing switches a test pattern off. It does take the stream away from the card: `SdRecordingProtectionTests.StartStreaming_OnABoardLeftWithSdLoggingOn_KeepsTheRecording`. A change during a stream is refused: `ChannelCommandDroppedTests.EnableWhileStreaming_IsRefused_SoFramesKeepTheirChannels` |
 | INV-STREAM-4 | Yes, for the async calls | `DaqifiStreamingDeviceConfirmationTests.Start_NoFrameAndNoAnswer_ThrowsAndLeavesTheSessionAsSent`, `DaqifiStreamingDeviceConfirmationTests.Stop_DeviceSaysItIsStillStreaming_ThrowsAndKeepsTheSession`, `DaqifiStreamingDeviceConfirmationTests.Stop_NoAnswer_ThrowsAndCanBeRepeated` |
+| INV-STREAM-5 | Yes | `StreamStallEventsTests.FramesStopAndComeBack_RaisesStalledOnceAndThenResumedOnce`, `StreamStallEventsTests.StreamThatIsStoppedOrDisconnected_RaisesNothing` |
 | INV-RECON-1 | Yes | `DeviceReconnectTests.AHandlerThatDisconnectsOnReconnectAttempt_IsNotOverruledByThatAttempt`, `DeviceReconnectTests.AHandlerThatConnectsOnReconnectAttempt_KeepsItsConnection`, `DeviceReconnectTests.ACallerDisconnectJustBeforeTheLoopGivesUp_IsNotReplacedByFailed` |
 | INV-RECON-2 | Partly | Kept for a live stream: `DeviceReconnectTests.AfterADrop_TheSessionIsRebuiltWithNoConsumerInvolvement`, `DeviceReconnectTests.AfterADrop_NoOutputIsSetAgain`. Broken after a log: see finding 1. |
 | INV-RECON-3 | No | See finding 1. |
@@ -29,7 +30,7 @@ Each finding is a difference between a proposed rule and the code. None is fixed
    board when the link is back, which ends the log. Then it starts a live stream in its place and reports
    `StreamingResumed`. `SdCardOperationsTests.AutomaticReconnect_AfterAnSdLog_DoesNotRestoreTheLog` holds this
    behavior in place, and [DEVICE_INTERFACES.md](../docs/DEVICE_INTERFACES.md) says that the log is left to the
-   device. The firmware source (3.10.0) lets a log go on when the USB link drops. Not tried on a board.
+   device. The firmware source (3.10.0) lets a log go on when the USB link drops, if the board still has power. Not tried on a board.
 2. **`StopSdCardLoggingAsync` returns before the board confirms the stop.** `StopStreamingAsync` waits for the
    same answer. The MCP tool `stop_sd_logging` reports what Core remembers, not what the board says.
 3. **Automatic reconnect takes the board from another client.** It stops the board without a question, also when

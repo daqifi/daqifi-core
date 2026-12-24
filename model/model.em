@@ -24,6 +24,17 @@ storyline "Stream live" {
     view Stream Owner from "Stream Started", "Stream Start Refused", "Stream Stopped" note "slices/start-stream.md"
     ui Owner Report @Program
   }
+
+  slice "Notice Silence" {
+    translation Silence Watch
+    command Report Silence note "slices/start-stream.md"
+    event Stream Went Quiet @Board
+  }
+
+  slice "Show Silence" {
+    view Stream Owner again from "Stream Went Quiet"
+    ui Silence Report @Program
+  }
 }
 
 storyline "Keep the connection" {
