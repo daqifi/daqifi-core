@@ -266,6 +266,9 @@ Naming a board is required whenever more than one is in bootloader mode. An upda
 neither a device path nor a location key stops with `AmbiguousBootloaderTargetException` — which
 lists the candidate device paths — rather than erase whichever board enumerated first
 ([#837](https://github.com/daqifi/daqifi-core/issues/837)). A single bootloader needs no target.
+A bootloader that was present before the updated board rebooted is another board, so an update with no
+target never takes it. If Core cannot read which bootloaders are present, the update stops before the
+reboot.
 
 > **Verification status:** the serial ⇄ HID-bootloader stability claim above is this feature's
 > core design assumption ([#285](https://github.com/daqifi/daqifi-core/issues/285)), but it has
