@@ -810,8 +810,8 @@ public static class ScpiMessageProducer
     /// <param name="channel">The analog output channel number.</param>
     /// <remarks>
     /// The DAC7718 has no hardware readback, so the device answers with the voltage it was last
-    /// told to drive, formatted to its configured voltage precision. Analog output is available on
-    /// NQ3 hardware only.
+    /// told to drive, formatted to its configured voltage precision: in volts with a decimal point,
+    /// or in whole millivolts at precision 0. Analog output is available on NQ3 hardware only.
     /// Command: SOURce:VOLTage:LEVel? channel
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="channel"/> is negative.</exception>

@@ -537,6 +537,27 @@ public class DaqifiStreamingDeviceAnalogOutputTests
         Assert.Equal(2.5, OutputChannels(device)[0].OutputVoltage);
     }
 
+    // At voltage precision 0 the firmware answers in whole millivolts. It prints a decimal point at
+    // every other precision, so a whole number is never volts.
+    [Theory]
+    [InlineData("5000", 5.0)]
+    [InlineData("5", 0.005)]
+    [InlineData(" -1250 ", -1.25)]
+    [InlineData("0", 0.0)]
+    [InlineData("5.0", 5.0)]
+    public async Task GetAnalogOutputAsync_WholeNumber_IsMillivolts(string answer, double expected)
+    {
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        device.SyncAnalogOutputChannelsFromCapabilities();
+        device.CannedTextResponse.Add(answer);
+        device.CannedTextResponse.Add("0,\"No error\"");
+
+        var volts = await device.GetAnalogOutputAsync(Output(device, 1));
+
+        Assert.Equal(expected, volts, precision: 9);
+        Assert.Equal(expected, Output(device, 1).OutputVoltage!.Value, precision: 9);
+    }
+
     [Fact]
     public async Task GetAnalogOutputAsync_WhenAHandlerThrows_StillReturnsTheVoltage()
     {
