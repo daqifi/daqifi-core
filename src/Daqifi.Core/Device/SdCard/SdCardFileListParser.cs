@@ -63,15 +63,18 @@ internal static class SdCardFileListParser
                 continue;
             }
 
-            // Firmware emits "<path> <size>" per entry. Keep the path as the first token and
-            // retain the size — it is what lets a download tell a legitimately empty file from
+            // Firmware emits "<path> <size>" per entry, with no quotes around a path that has
+            // spaces in it, so the path ends at the last space when a size follows it. An entry
+            // with no size there is one the firmware does not write: its path is the first token.
+            // Retain the size — it is what lets a download tell a legitimately empty file from
             // a wedged SD subsystem serving nothing (see SdCardEmptyTransferException).
             long? sizeInBytes = null;
-            var tokenEnd = path.IndexOfAny(new[] { ' ', '\t' });
+            var separators = new[] { ' ', '\t' };
+            var tokenEnd = path.LastIndexOfAny(separators);
             if (tokenEnd > 0)
             {
                 sizeInBytes = TryParseSize(path.Substring(tokenEnd + 1));
-                path = path.Substring(0, tokenEnd);
+                path = path.Substring(0, sizeInBytes.HasValue ? tokenEnd : path.IndexOfAny(separators));
             }
 
             // A log directory set with a trailing slash is listed as "Lab//exp.csv".

@@ -201,17 +201,19 @@ public partial class SdCardOperationsTests
         Assert.StartsWith("**ERROR", ex.LastScpiError);
     }
 
-    [Fact]
-    public async Task DeleteSdCardFileAsync_QueueOnlyRefusalWithTheFileStillListed_ThrowsAndResendsTheDeleteOnce()
+    [Theory]
+    [InlineData("data.bin")]
+    [InlineData("engine test.csv")]
+    public async Task DeleteSdCardFileAsync_QueueOnlyRefusalWithTheFileStillListed_ThrowsAndResendsTheDeleteOnce(string fileName)
     {
         // Before #1145 a refusal that only the queue reported read as a successful delete.
         var device = new RetryableSdCardStreamingDevice("TestDevice");
-        var refused = new List<string> { "Daqifi/data.bin 1024", "__END_OF_LIST__ OK", QueueExecutionError };
+        var refused = new List<string> { $"Daqifi/{fileName} 1024", "__END_OF_LIST__ OK", QueueExecutionError };
         device.ResponseSequence.Enqueue(refused);
         device.ResponseSequence.Enqueue(new List<string>(refused));
         device.Connect();
 
-        var ex = await Assert.ThrowsAsync<SdCardOperationException>(() => device.DeleteSdCardFileAsync("data.bin"));
+        var ex = await Assert.ThrowsAsync<SdCardOperationException>(() => device.DeleteSdCardFileAsync(fileName));
 
         Assert.Equal(2, device.ExecuteTextCommandCallCount);
         Assert.Contains("delete operation failed", ex.Message);
