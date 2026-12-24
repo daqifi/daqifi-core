@@ -1260,7 +1260,7 @@ device.DisableChannel(ai0);
 // Turn everything off.
 device.DisableAllChannels();
 
-// Analog output (NQ3 only); the staged value is applied immediately. The channels come from the
+// Analog output (NQ3 only); the voltage is applied immediately. The channels come from the
 // device's capability document, so a device without a DAC has none.
 var dac0 = channels.OfType<IAnalogOutputChannel>().FirstOrDefault(c => c.ChannelNumber == 0);
 if (dac0 is not null)

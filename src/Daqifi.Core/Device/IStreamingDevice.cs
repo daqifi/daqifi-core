@@ -363,10 +363,8 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// (<see cref="Daqifi.Core.Channel.IAnalogOutputChannel.IsInRange"/>).
     /// </param>
     /// <remarks>
-    /// Analog output is available on NQ3 hardware only. Each call stages the level and then latches it
-    /// immediately, so it is not suitable for synchronized multi-channel updates — use
-    /// <see cref="StageAnalogOutput"/> and
-    /// <see cref="LatchAnalogOutputs"/> for that.
+    /// Analog output is available on NQ3 hardware only. A voltage staged on another channel
+    /// (<see cref="StageAnalogOutput"/>) is applied too, as with <see cref="LatchAnalogOutputs"/>.
     /// <para>
     /// The new voltage is raised as the channel's <see cref="Daqifi.Core.Channel.IChannel.SampleReceived"/>,
     /// as described for <see cref="LatchAnalogOutputs"/>.
@@ -379,15 +377,15 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
 
     /// <summary>
     /// Stages an analog output (DAC) voltage without applying it. The value takes effect on the
-    /// next <see cref="LatchAnalogOutputs"/>, so several channels can be made to change together.
+    /// next <see cref="LatchAnalogOutputs"/>, so several channels can be changed with one call.
     /// </summary>
     /// <param name="channel">The analog output. Must belong to this device's <c>Channels</c> collection.</param>
     /// <param name="voltage">
     /// The output voltage, in volts. Must be within the channel's range.
     /// </param>
     /// <remarks>
-    /// This is the device's own two-step protocol made explicit:
-    /// <see cref="SetAnalogOutput"/> is exactly a stage followed by a latch. Until the latch,
+    /// Nothing is sent to the device: it has no staged state, and drives the pin as soon as it gets
+    /// a voltage. The staged value is held in this library. Until the latch,
     /// <see cref="Daqifi.Core.Channel.IAnalogOutputChannel.PendingVoltage"/> reports the staged
     /// value and <see cref="Daqifi.Core.Channel.IAnalogOutputChannel.OutputVoltage"/> still
     /// reports what the pin is driving. Analog output is available on NQ3 hardware only.
@@ -399,12 +397,16 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     void StageAnalogOutput(IAnalogOutputChannel channel, double voltage);
 
     /// <summary>
-    /// Applies every analog output (DAC) voltage staged since the last latch, so the staged
-    /// channels change together.
+    /// Applies every analog output (DAC) voltage staged since the last latch.
     /// </summary>
     /// <remarks>
+    /// The staged voltages are sent one after the other, in the order of the device's channels, and
+    /// the device drives each pin when it gets that channel's voltage. The outputs therefore change
+    /// shortly after each other, not at the same instant.
+    /// <para>
     /// Latching with nothing staged is harmless — the device re-applies what it already holds.
     /// Analog output is available on NQ3 hardware only.
+    /// </para>
     /// <para>
     /// Once every staged channel has been updated, each raises
     /// <see cref="Daqifi.Core.Channel.IChannel.SampleReceived"/> with its new voltage, one at a time

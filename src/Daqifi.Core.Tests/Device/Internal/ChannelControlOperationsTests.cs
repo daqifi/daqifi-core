@@ -1212,7 +1212,7 @@ public class ChannelControlOperationsTests
     }
 
     [Fact]
-    public async Task StageAnalogOutput_TwoCallsAtOnce_RecordsTheVoltageSentLast()
+    public async Task SetAnalogOutput_TwoCallsAtOnce_RecordsTheVoltageSentLast()
     {
         var output = new AnalogOutputChannel(0, minimumVoltage: 0.0, maximumVoltage: 5.0);
         var host = new FakeHost(output);
@@ -1220,11 +1220,11 @@ public class ChannelControlOperationsTests
 
         await RunWithFirstSendHeldAsync(
             host, holdAfterTheCommandIsSent: true,
-            () => ops.StageAnalogOutput(output, 1.5),
-            () => ops.StageAnalogOutput(output, 2.5));
+            () => ops.SetAnalogOutput(output, 1.5),
+            () => ops.SetAnalogOutput(output, 2.5));
 
-        Assert.Equal("send:SOURce:VOLTage:LEVel 0,2.5", host.Calls[^1]);
-        Assert.Equal(2.5, output.PendingVoltage);
+        Assert.Equal("send:SOURce:VOLTage:LEVel 0,2.5", host.Calls.Last(c => c.Contains("LEVel")));
+        Assert.Equal(2.5, output.OutputVoltage);
     }
 
     /// <summary>

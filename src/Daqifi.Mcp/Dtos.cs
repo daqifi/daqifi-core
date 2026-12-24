@@ -304,8 +304,8 @@ public sealed record AnalogOutputResult(
 
 /// <summary>
 /// Result of latching the staged analog outputs: every modelled analog-output channel afterwards,
-/// so a caller that staged several sees them all take effect together. <see cref="Outputs"/> is
-/// empty when the device described no analog outputs — the latch command was still sent.
+/// so a caller that staged several sees them all. <see cref="Outputs"/> is empty when the
+/// device described no analog outputs — the latch command was still sent.
 /// </summary>
 public sealed record AnalogOutputLatchResult(string DeviceId, IReadOnlyList<AnalogOutputState> Outputs);
 

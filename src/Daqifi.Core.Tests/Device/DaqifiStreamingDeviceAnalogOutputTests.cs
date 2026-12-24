@@ -356,7 +356,9 @@ public class DaqifiStreamingDeviceAnalogOutputTests
 
         device.StageAnalogOutput(Output(device, 0), 1.5);
 
-        Assert.Equal(new[] { "SOURce:VOLTage:LEVel 0,1.5" }, device.SentCommands);
+        // The device has no staged state: SOURce:VOLTage:LEVel moves the pin when it arrives. So
+        // nothing may be sent before the latch.
+        Assert.Empty(device.SentCommands);
         var output = OutputChannels(device)[0];
         Assert.Equal(1.5, output.PendingVoltage);
         Assert.Null(output.OutputVoltage);
@@ -369,9 +371,11 @@ public class DaqifiStreamingDeviceAnalogOutputTests
         device.SyncAnalogOutputChannelsFromCapabilities();
 
         device.StageAnalogOutput(Output(device, 0), 1.5);
+        device.StageAnalogOutput(Output(device, 1), 3.0);
         device.StageAnalogOutput(Output(device, 1), -1.5);
         device.LatchAnalogOutputs();
 
+        // Only the last value staged for a channel reaches the device.
         Assert.Equal(
             new[] { "SOURce:VOLTage:LEVel 0,1.5", "SOURce:VOLTage:LEVel 1,-1.5", "CONFigure:DAC:UPDATE" },
             device.SentCommands);
@@ -379,6 +383,38 @@ public class DaqifiStreamingDeviceAnalogOutputTests
         Assert.Equal(1.5, outputs[0].OutputVoltage);
         Assert.Equal(-1.5, outputs[1].OutputVoltage);
         Assert.All(outputs, c => Assert.Null(c.PendingVoltage));
+    }
+
+    [Fact]
+    public void LatchAnalogOutputs_Twice_SendsEachStagedValueOnce()
+    {
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        device.SyncAnalogOutputChannelsFromCapabilities();
+        device.StageAnalogOutput(Output(device, 0), 1.5);
+        device.LatchAnalogOutputs();
+        device.SentCommands.Clear();
+
+        device.LatchAnalogOutputs();
+
+        Assert.Equal(new[] { "CONFigure:DAC:UPDATE" }, device.SentCommands);
+    }
+
+    [Fact]
+    public void SetAnalogOutput_ReplacesAStagedValueAndAppliesTheOtherStagedChannels()
+    {
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        device.SyncAnalogOutputChannelsFromCapabilities();
+        device.StageAnalogOutput(Output(device, 0), 1.5);
+        device.StageAnalogOutput(Output(device, 1), -1.5);
+
+        device.SetAnalogOutput(Output(device, 0), 2.5);
+
+        Assert.Equal(
+            new[] { "SOURce:VOLTage:LEVel 0,2.5", "SOURce:VOLTage:LEVel 1,-1.5", "CONFigure:DAC:UPDATE" },
+            device.SentCommands);
+        Assert.Equal(2.5, Output(device, 0).OutputVoltage);
+        Assert.Equal(-1.5, Output(device, 1).OutputVoltage);
+        Assert.All(OutputChannels(device), c => Assert.Null(c.PendingVoltage));
     }
 
     [Fact]
@@ -437,7 +473,7 @@ public class DaqifiStreamingDeviceAnalogOutputTests
         var otherThreadGotThrough = false;
         Output(device, 0).SampleReceived += (_, _) =>
         {
-            var other = new Thread(() => device.StageAnalogOutput(Output(device, 1), 2.0)) { IsBackground = true };
+            var other = new Thread(() => device.SetAnalogOutput(Output(device, 1), 2.0)) { IsBackground = true };
             other.Start();
             // Only a command that is blocked takes this long.
             otherThreadGotThrough = other.Join(TimeSpan.FromSeconds(10));
@@ -446,7 +482,7 @@ public class DaqifiStreamingDeviceAnalogOutputTests
         device.SetAnalogOutput(Output(device, 0), 1.5);
 
         Assert.True(otherThreadGotThrough);
-        Assert.Equal(2.0, Output(device, 1).PendingVoltage);
+        Assert.Equal(2.0, Output(device, 1).OutputVoltage);
     }
 
     [Fact]

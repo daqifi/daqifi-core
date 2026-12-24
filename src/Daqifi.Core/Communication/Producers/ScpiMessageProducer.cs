@@ -773,15 +773,14 @@ public static class ScpiMessageProducer
     }
 
     /// <summary>
-    /// Creates a command message to stage an analog output (DAC) voltage on a channel.
+    /// Creates a command message to set an analog output (DAC) voltage on a channel.
     /// </summary>
     /// <param name="channel">The analog output channel number.</param>
     /// <param name="voltage">The output voltage, in volts.</param>
     /// <remarks>
-    /// Analog output is available on NQ3 hardware only. The staged value is applied on
-    /// the next <see cref="UpdateDacOutputs"/>, allowing multiple channels to be updated
-    /// together. The voltage is formatted with an invariant decimal point so the command
-    /// is locale-independent.
+    /// Analog output is available on NQ3 hardware only. The device drives the pin as soon as it gets
+    /// this command; it does not wait for <see cref="UpdateDacOutputs"/>. The voltage is
+    /// formatted with an invariant decimal point so the command is locale-independent.
     /// Command: SOURce:VOLTage:LEVel channel,voltage
     /// </remarks>
     public static IOutboundMessage<string> SetAnalogOutputVoltage(int channel, double voltage)
@@ -794,11 +793,11 @@ public static class ScpiMessageProducer
     }
 
     /// <summary>
-    /// Creates a command message to apply all staged analog output (DAC) voltages.
+    /// Creates a command message to update all analog outputs (DAC) from the voltages the device holds.
     /// </summary>
     /// <remarks>
-    /// Latches the values previously staged via <see cref="SetAnalogOutputVoltage"/> so they
-    /// take effect on the hardware. Analog output is available on NQ3 hardware only.
+    /// The device already does this for each <see cref="SetAnalogOutputVoltage"/>, so on released
+    /// firmware this changes nothing after one. Analog output is available on NQ3 hardware only.
     /// Command: CONFigure:DAC:UPDATE
     /// </remarks>
     public static IOutboundMessage<string> UpdateDacOutputs { get; } = new ScpiMessage("CONFigure:DAC:UPDATE");

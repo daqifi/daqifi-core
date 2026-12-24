@@ -201,6 +201,23 @@ public class ChannelCommandDroppedTests
     }
 
     [Fact]
+    public async Task AValueStagedWhileALatchIsHeldBack_WaitsForTheNextLatch()
+    {
+        using var device = await HeldDevice.CreateAsync();
+        device.StageAnalogOutput(device.Output, 2.5);
+
+        await device.WhileHeldAsync(() =>
+        {
+            device.LatchAnalogOutputs();
+            device.StageAnalogOutput(device.Output, 4.0);
+        });
+
+        // The latch that went out carried 2.5; the pin never got 4.0.
+        Assert.Equal(2.5, device.Output.OutputVoltage);
+        Assert.Equal(4.0, device.Output.PendingVoltage);
+    }
+
+    [Fact]
     public async Task ALatchHeldBack_WithAHandlerThatThrows_StillReachesTheOtherHandlers()
     {
         using var device = await HeldDevice.CreateAsync();

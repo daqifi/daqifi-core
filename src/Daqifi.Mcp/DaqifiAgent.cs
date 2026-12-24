@@ -688,8 +688,8 @@ public sealed class DaqifiAgent
     /// </summary>
     /// <remarks>
     /// <para>
-    /// The stage-and-latch pair is the device's own protocol, and both halves run inside one
-    /// exclusive section so no concurrent tool call can latch a half-written set.
+    /// A staged value is held in this process: the device drives the pin as soon as it gets a
+    /// voltage, so it is sent only with the latch.
     /// </para>
     /// <para>
     /// A voltage outside the channel's stated range is refused here, before anything reaches the
@@ -713,10 +713,13 @@ public sealed class DaqifiAgent
             // the shape of #449.
             var output = RequireAnalogOutputChannel(device, deviceId, channel);
 
-            device.StageAnalogOutput(output, volts);
             if (latch)
             {
-                device.LatchAnalogOutputs();
+                device.SetAnalogOutput(output, volts);
+            }
+            else
+            {
+                device.StageAnalogOutput(output, volts);
             }
 
             return Task.FromResult(new AnalogOutputResult(
@@ -729,8 +732,8 @@ public sealed class DaqifiAgent
     }
 
     /// <summary>
-    /// Applies every analog-output voltage staged since the last latch, so channels staged
-    /// separately change together.
+    /// Applies every analog-output voltage staged since the last latch. The channels change one
+    /// after the other, not at the same instant.
     /// </summary>
     /// <remarks>
     /// Latching with nothing staged is harmless — the device re-applies what it already holds — so

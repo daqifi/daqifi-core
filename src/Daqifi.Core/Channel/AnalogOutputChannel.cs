@@ -9,8 +9,8 @@ namespace Daqifi.Core.Channel;
 /// message declares the fields but never fills them in.
 /// </summary>
 /// <remarks>
-/// A write is a two-step device operation: staging a voltage records it on the device without
-/// changing the pin, and a latch applies every staged channel at once. This class models both, so
+/// A write has two steps: staging a voltage records it here without changing the pin, and a latch
+/// sends every staged voltage to the device. This class models both, so
 /// <see cref="OutputVoltage"/> only ever reports a voltage the hardware is actually driving and
 /// <see cref="PendingVoltage"/> reports one that is waiting.
 /// <para>
@@ -210,7 +210,8 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
     }
 
     /// <summary>
-    /// Records a voltage as staged on the device but not yet driven on the pin.
+    /// Records a voltage as staged but not yet driven on the pin. The device is not told: it would
+    /// drive the pin at once.
     /// </summary>
     internal void Stage(double voltage)
     {
@@ -221,29 +222,29 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
     }
 
     /// <summary>
-    /// Promotes the staged voltage (if any) to the driven value. Returns what the caller has to
-    /// pass to <see cref="RaiseSampleReceived"/>, or <see langword="null"/> if nothing was pending.
+    /// Records a voltage that was sent to the device and latched as the driven value. Returns what
+    /// the caller has to pass to <see cref="RaiseSampleReceived"/>.
     /// </summary>
+    /// <param name="voltage">The voltage that was sent.</param>
+    /// <param name="staged">
+    /// What was staged when it was sent. It is no longer pending; a value staged since then still is.
+    /// </param>
+    /// <param name="timestamp">When it was latched.</param>
     /// <remarks>
     /// Raising is left to the caller because one latch changes every staged output, and the
     /// subscribers must not run until all of them have been updated (#1314).
     /// </remarks>
-    internal SampleReceivedEventArgs? Latch(DateTime timestamp)
+    internal SampleReceivedEventArgs Latch(double voltage, double? staged, DateTime timestamp)
     {
-        double staged;
-
         lock (_lock)
         {
-            if (_pendingVoltage is null)
+            if (_pendingVoltage == staged)
             {
-                return null;
+                _pendingVoltage = null;
             }
-
-            staged = _pendingVoltage.Value;
-            _pendingVoltage = null;
         }
 
-        return SetActiveSample(new DataSample(timestamp, staged));
+        return SetActiveSample(new DataSample(timestamp, voltage));
     }
 
     /// <summary>
