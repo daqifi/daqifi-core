@@ -1,5 +1,6 @@
 using System.IO;
 using Daqifi.Core.Communication.Transport;
+using Daqifi.Core.Device;
 using Daqifi.Core.Firmware;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -97,6 +98,51 @@ public class Pic32FirmwareUpdaterTests
         Assert.Empty(harness.Transport.Writes);
         Assert.Equal(FirmwareUpdateState.Failed, harness.Context.CurrentState);
         Assert.DoesNotContain(FirmwareUpdateState.CleaningUp, harness.StateTransitions);
+    }
+
+    [Fact]
+    public async Task RunUpdate_WithNoTargetAndTheRebootedBoardSlowToAppear_DoesNotTakeTheBoardThatWasThereBefore()
+    {
+        // The other board is alone in the list for as long as the updated board needs to come back
+        // as a bootloader. One candidate is not proof that it is the right one.
+        var other = new HidDeviceInfo(0x04D8, 0x003C, "path-other", null, "DAQiFi Bootloader");
+        var updated = new HidDeviceInfo(0x04D8, 0x003C, "path-updated", null, "DAQiFi Bootloader");
+        var harness = new Harness(new FakeHidDeviceEnumerator([[other], [other]], [other, updated]));
+        harness.ScriptHappyPathReads();
+
+        var error = await Assert.ThrowsAsync<AmbiguousBootloaderTargetException>(
+            () => harness.RunUpdateAsync());
+
+        Assert.Equal(["path-other", "path-updated"], error.CandidateDevicePaths);
+        Assert.Empty(harness.Transport.Writes);
+    }
+
+    [Fact]
+    public async Task RunUpdate_WithNoTargetAndTheRebootedBoardNeverAppears_LeavesTheOtherBoardAloneAndNamesIt()
+    {
+        var other = new HidDeviceInfo(0x04D8, 0x003C, "path-other", null, "DAQiFi Bootloader");
+        var harness = new Harness(new FakeHidDeviceEnumerator([], [other]));
+        harness.Options.WaitingForBootloaderTimeout = TimeSpan.FromMilliseconds(100);
+        harness.ScriptHappyPathReads();
+
+        var error = await Assert.ThrowsAsync<FirmwareUpdateException>(() => harness.RunUpdateAsync());
+
+        Assert.Equal(FirmwareUpdateState.WaitingForBootloader, error.FailedState);
+        Assert.Contains("path-other", error.ToString(), StringComparison.Ordinal);
+        Assert.Empty(harness.Transport.Writes);
+    }
+
+    [Fact]
+    public async Task RunUpdate_WithNoTargetOnABoardAlreadyInItsBootloader_TakesTheBootloaderThatIsThere()
+    {
+        // The recovery dialog's case: the bootloader in the list before the run is the board to update.
+        var harness = new Harness(new FakeHidDeviceEnumerator(
+            [], [new HidDeviceInfo(0x04D8, 0x003C, "path-1", null, "DAQiFi Bootloader")]));
+        harness.ScriptHappyPathReads();
+
+        await harness.RunUpdateAsync(device: new BootloaderSessionDevice());
+
+        Assert.Equal(FirmwareUpdateState.Complete, harness.Context.CurrentState);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -372,8 +418,8 @@ public class Pic32FirmwareUpdaterTests
     {
         /// <param name="enumerator">
         /// HID enumeration to search for the bootloader. Defaults to one bootloader on
-        /// <c>path-1</c>, the ordinary single-board bench; a test passes its own to set up a
-        /// second board (#837).
+        /// <c>path-1</c> that is there only while the board is out of application mode, the
+        /// ordinary single-board bench; a test passes its own to set up a second board (#837).
         /// </param>
         internal Harness(IHidDeviceEnumerator? enumerator = null)
         {
@@ -408,8 +454,7 @@ public class Pic32FirmwareUpdaterTests
                 Context,
                 Transport,
                 Protocol,
-                enumerator ?? new FakeHidDeviceEnumerator(
-                    [], [new HidDeviceInfo(0x04D8, 0x003C, "path-1", "SN-1", "DAQiFi Bootloader")]),
+                enumerator ?? new RebootedBoardEnumerator(Device),
                 new FakeUsbLocationProvider(new Dictionary<string, string>()));
 
             Context.WaitingForBootloaderTimeoutDetailProvider = Session.DescribeBootloaderSearch;
@@ -470,10 +515,11 @@ public class Pic32FirmwareUpdaterTests
 
         internal Task RunUpdateAsync(
             IProgress<FirmwareUpdateProgress>? progress = null,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            IStreamingDevice? device = null)
         {
             return Updater.RunUpdateAsync(
-                Device,
+                device ?? Device,
                 Records,
                 crcRegions: [],
                 totalBytes: Records.Sum(r => (long)r.Length),
@@ -481,6 +527,22 @@ public class Pic32FirmwareUpdaterTests
                 targetDevicePath: null,
                 targetLocationKey: null,
                 cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// One board: its bootloader is in the HID list only while its serial connection is gone.
+    /// </summary>
+    private sealed class RebootedBoardEnumerator(FakeStreamingDevice board) : IHidDeviceEnumerator
+    {
+        public Task<IReadOnlyList<HidDeviceInfo>> EnumerateAsync(
+            int? vendorId = null,
+            int? productId = null,
+            CancellationToken cancellationToken = default)
+        {
+            return Task.FromResult<IReadOnlyList<HidDeviceInfo>>(board.IsConnected
+                ? []
+                : [new HidDeviceInfo(0x04D8, 0x003C, "path-1", "SN-1", "DAQiFi Bootloader")]);
         }
     }
 

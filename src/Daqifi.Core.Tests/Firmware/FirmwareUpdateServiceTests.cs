@@ -2393,6 +2393,7 @@ public class FirmwareUpdateServiceTests
         hidTransport.EnqueueRead([0x01, 0x10]); // verify version
 
         var enumerator = new FakeHidDeviceEnumerator([
+            Array.Empty<HidDeviceInfo>(),
             [new HidDeviceInfo(0x04D8, 0x003C, "path-1", "SN-1", "DAQiFi Bootloader")]
         ]);
 
