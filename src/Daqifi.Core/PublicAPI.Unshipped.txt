@@ -1,6 +1,8 @@
 #nullable enable
 Daqifi.Core.Device.DaqifiStreamingDevice.StreamResumed -> System.EventHandler<Daqifi.Core.Device.StreamSilenceEventArgs!>?
 Daqifi.Core.Device.DaqifiStreamingDevice.StreamStalled -> System.EventHandler<Daqifi.Core.Device.StreamSilenceEventArgs!>?
+Daqifi.Core.Device.DeviceInUseByOtherClientException
+Daqifi.Core.Device.DeviceInUseByOtherClientException.DeviceInUseByOtherClientException(string! command) -> void
 Daqifi.Core.Device.StreamSilenceEventArgs
 Daqifi.Core.Device.StreamSilenceEventArgs.SilentTime.get -> System.TimeSpan
 Daqifi.Core.Device.StreamSilenceEventArgs.StreamSilenceEventArgs(System.TimeSpan silentTime) -> void

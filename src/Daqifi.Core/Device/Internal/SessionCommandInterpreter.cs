@@ -35,8 +35,8 @@ internal enum SessionCommandEffectKind
     SetAdcEnableMask,
 
     /// <summary>
-    /// A stream interface was selected; <see cref="SessionCommandEffect.StreamsToSdCard"/> says
-    /// whether the SD card is part of it.
+    /// A stream interface was selected, or the SD card taken out of the selected one;
+    /// <see cref="SessionCommandEffect.StreamInterface"/> says which.
     /// </summary>
     SelectStreamInterface,
 }
@@ -52,13 +52,13 @@ internal readonly struct SessionCommandEffect
         int streamingFrequency,
         uint adcEnableMask,
         string? rejectedRate,
-        bool streamsToSdCard = false)
+        StreamInterface? streamInterface = null)
     {
         Kind = kind;
         SampleRateHz = streamingFrequency;
         AdcEnableMask = adcEnableMask;
         RejectedRate = rejectedRate;
-        StreamsToSdCard = streamsToSdCard;
+        StreamInterface = streamInterface;
     }
 
     /// <summary>Gets what the command means for the session.</summary>
@@ -101,15 +101,19 @@ internal readonly struct SessionCommandEffect
     public static SessionCommandEffect SetAdcEnableMask(uint mask) =>
         new(SessionCommandEffectKind.SetAdcEnableMask, 0, mask, null);
 
-    /// <summary>A stream interface was selected that does, or does not, include the SD card.</summary>
-    public static SessionCommandEffect SelectStreamInterface(bool streamsToSdCard) =>
-        new(SessionCommandEffectKind.SelectStreamInterface, 0, 0, null, streamsToSdCard);
+    /// <summary>
+    /// A stream interface was selected, or, with <c>null</c>, SD logging was switched off.
+    /// </summary>
+    public static SessionCommandEffect SelectStreamInterface(StreamInterface? streamInterface) =>
+        new(SessionCommandEffectKind.SelectStreamInterface, 0, 0, null, streamInterface);
 
     /// <summary>
-    /// Gets whether the selected stream interface includes the SD card, when <see cref="Kind"/> is
-    /// <see cref="SessionCommandEffectKind.SelectStreamInterface"/>. False otherwise.
+    /// Gets the selected stream interface when <see cref="Kind"/> is
+    /// <see cref="SessionCommandEffectKind.SelectStreamInterface"/>. Null when it is something else,
+    /// and when SD logging was switched off: the firmware then goes to USB from an interface that
+    /// includes the card, and keeps any other.
     /// </summary>
-    public bool StreamsToSdCard { get; }
+    public StreamInterface? StreamInterface { get; }
 }
 
 /// <summary>
@@ -213,10 +217,9 @@ internal static class SessionCommandInterpreter
             return InterpretStreamInterface(trimmed.AsSpan(ScpiMessageProducer.SetStreamInterfaceCommand.Length));
         }
 
-        // With the card, the firmware takes away an interface that includes it: it goes to USB.
         if (string.Equals(trimmed, ScpiMessageProducer.DisableStorageSd.Data, StringComparison.OrdinalIgnoreCase))
         {
-            return SessionCommandEffect.SelectStreamInterface(streamsToSdCard: false);
+            return SessionCommandEffect.SelectStreamInterface(null);
         }
 
         return SessionCommandEffect.None;
@@ -241,8 +244,7 @@ internal static class SessionCommandInterpreter
     {
         // The query (SYSTem:STReam:INTerface?) starts the same way and does not parse.
         return int.TryParse(argument.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
-            ? SessionCommandEffect.SelectStreamInterface(
-                (StreamInterface)value is StreamInterface.SdCard or StreamInterface.All)
+            ? SessionCommandEffect.SelectStreamInterface((StreamInterface)value)
             : SessionCommandEffect.None;
     }
 

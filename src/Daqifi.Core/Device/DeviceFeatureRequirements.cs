@@ -140,6 +140,14 @@ internal static class DeviceFeatureRequirements
     /// </summary>
     internal static readonly FirmwareVersion StoredStreamingRateQueryMinFirmware = new(3, 9, 0, 0, null, 0);
 
+    /// <summary>
+    /// Minimum firmware that refuses the stream format, the stream interface and the digital port
+    /// enable while it streams, first released in <b>v3.9.0</b> (the first two in v3.8.0). Older
+    /// firmware takes them in the middle of a stream or of an SD log, also from another client. The
+    /// analog enable mask is refused by all supported firmware.
+    /// </summary>
+    internal static readonly FirmwareVersion SettingsRefusedDuringStreamMinFirmware = new(3, 9, 0, 0, null, 0);
+
     private static readonly ImmutableArray<DeviceType> Nyquist3Only =
         ImmutableArray.Create(DeviceType.Nyquist3);
 

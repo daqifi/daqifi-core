@@ -55,6 +55,13 @@ internal interface IStreamingSessionHost
     bool IsUsbConnection { get; }
 
     /// <summary>
+    /// Whether the device refuses each setting of a stream while it streams
+    /// (<see cref="DeviceFeatureRequirements.SettingsRefusedDuringStreamMinFirmware"/>). <c>false</c>
+    /// for a firmware that is not known.
+    /// </summary>
+    bool RefusesSettingsDuringStream { get; }
+
+    /// <summary>
     /// Switches SD logging off and waits for the device to say so, if that is not known
     /// (<see cref="StreamingSessionController.SdCardDoubt"/>). For a caller that starts a stream next.
     /// </summary>
@@ -143,6 +150,12 @@ internal interface IStreamingSessionHost
     /// typed enable builds on it meanwhile.
     /// </summary>
     ITrackedSend TrackAdcEnableMask(uint mask);
+
+    /// <summary>
+    /// Sends the enabled channels as they are recorded, for a live start that goes out next. The
+    /// digital port only to a device that <see cref="RefusesSettingsDuringStream"/>.
+    /// </summary>
+    void SendEnabledChannelsNow();
 
     /// <inheritdoc cref="DaqifiDevice.GetChannelsSnapshot"/>
     IReadOnlyList<IChannel> SnapshotChannels();
