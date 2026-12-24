@@ -121,6 +121,11 @@ internal interface IStreamingSessionHost
     /// </remarks>
     void BeginDecoderSession(int streamingFrequencyHz);
 
+    /// <summary>The start of <paramref name="session"/> has gone out to the device.</summary>
+    /// <param name="session">The session that runs from here on.</param>
+    /// <param name="rateHz">The rate it runs at.</param>
+    void NoteStreamOut(StreamingSession session, int rateHz);
+
     /// <inheritdoc cref="DaqifiDevice.Clock"/>
     TimeProvider Clock { get; }
 
