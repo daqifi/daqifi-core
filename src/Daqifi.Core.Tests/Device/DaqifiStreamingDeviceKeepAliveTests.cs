@@ -210,6 +210,44 @@ public class DaqifiStreamingDeviceKeepAliveTests
     }
 
     [Fact]
+    public async Task TurnedOnInAnExclusiveOperation_ItStillWaitsForTheOperationThatRunsLater()
+    {
+        var (device, wire, clock) = await ConnectedAsync();
+        using (device)
+        {
+            await device.RunExclusiveAsync(_ =>
+            {
+                device.ConsoleKeepAliveInterval = TimeSpan.FromSeconds(30);
+                return Task.CompletedTask;
+            });
+
+            var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var other = device.RunExclusiveAsync(async _ =>
+            {
+                holding.SetResult();
+                await release.Task;
+            });
+            await holding.Task;
+
+            int sentMeanwhile;
+            try
+            {
+                await FakeClockPump.ForAsync(clock, Interval * 3, TimeSpan.FromSeconds(5));
+                sentMeanwhile = device.KeepAliveExchanges;
+            }
+            finally
+            {
+                release.SetResult();
+            }
+
+            await other;
+            Assert.Equal(0, sentMeanwhile);
+            await FakeClockPump.UntilAsync(clock, wire.KeepAliveNumber(1), Slice);
+        }
+    }
+
+    [Fact]
     public async Task AnUnresponsiveConsole_OnATransportWithNoConsoleTimeout_LeavesTheSessionUp()
     {
         var (device, _, _) = await ConnectedAsync();

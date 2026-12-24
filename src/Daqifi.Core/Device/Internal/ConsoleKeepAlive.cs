@@ -1,3 +1,4 @@
+using Daqifi.Core.Internal;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Threading;
@@ -180,7 +181,8 @@ internal sealed class ConsoleKeepAlive
             // On the default scheduler, whatever context the caller is on: Start runs inside a state
             // change or a property setter, possibly on a UI thread, and a loop whose first step is
             // posted back to a busy context would not start its timer until that context is free.
-            _loop = Task.Run(() => RunAsync(interval, session.Token), CancellationToken.None);
+            // Without the caller's operation lock, which every later keep-alive would then run past.
+            _loop = CallerContextFree.Run(() => RunAsync(interval, session.Token));
         }
     }
 

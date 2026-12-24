@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Transport;
+using Daqifi.Core.Device;
 using Daqifi.Core.Device.Discovery;
 using Daqifi.Core.Tests.TestSupport;
 
@@ -58,6 +59,45 @@ public class ContinuousDeviceFinderTests
             Interval = TimeSpan.FromMilliseconds(10),
             PassTimeout = TimeSpan.FromMilliseconds(50)
         });
+
+    [Fact]
+    public async Task StartedInAnExclusiveOperation_ItsHandlersWaitForTheOperationThatRunsLater()
+    {
+        using var device = new DaqifiStreamingDevice("Held", new TcpStreamTransport(IPAddress.Loopback, 9760));
+        var inner = new GatedDeviceFinder { Finds = [Wifi("AA:BB")] };
+        await using var finder = NewFinder(inner);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = new TaskCompletionSource<Task<bool>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        finder.DeviceDiscovered += (_, _) =>
+            asked.TrySetResult(device.RunExclusiveAsync(_ => Task.FromResult(release.Task.IsCompleted)));
+
+        await device.RunExclusiveAsync(_ =>
+        {
+            finder.Start();
+            return Task.CompletedTask;
+        });
+
+        var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var other = device.RunExclusiveAsync(async _ =>
+        {
+            holding.SetResult();
+            await release.Task;
+        });
+        await holding.Task;
+
+        try
+        {
+            inner.ReleaseFirstPass();
+            await asked.Task.WaitAsync(WaitTimeout);
+        }
+        finally
+        {
+            release.SetResult();
+        }
+
+        await other;
+        Assert.True(await await asked.Task, "The handler's operation ran while another one held the device.");
+    }
 
     #region Busy ports (issue #532)
 
@@ -2541,7 +2581,7 @@ public class ContinuousDeviceFinderTests
     /// <summary>
     /// Finder whose first pass ignores cancellation and stays inside <c>DiscoverAsync</c> until the
     /// test calls <see cref="ReleaseFirstPass"/>, the way a finder stuck in a slow probe does; every
-    /// later pass answers at once with nothing. It records how many passes were ever in flight
+    /// later pass answers at once. It records how many passes were ever in flight
     /// together and whether it was disposed under one.
     /// </summary>
     private sealed class GatedDeviceFinder : IDeviceFinder
@@ -2564,6 +2604,9 @@ public class ContinuousDeviceFinderTests
         public event EventHandler? DiscoveryCompleted;
 #pragma warning restore CS0067
 
+        /// <summary>What every pass finds.</summary>
+        public IReadOnlyList<IDeviceInfo> Finds { get; init; } = [];
+
         public void ReleaseFirstPass() => _firstPassGate.TrySetResult();
 
         public async Task<IReadOnlyList<IDeviceInfo>> DiscoverAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
@@ -2583,7 +2626,7 @@ public class ContinuousDeviceFinderTests
                     await _firstPassGate.Task.ConfigureAwait(false);
                 }
 
-                return Array.Empty<IDeviceInfo>();
+                return Finds;
             }
             finally
             {
