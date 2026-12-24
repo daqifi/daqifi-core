@@ -296,7 +296,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.StopCaptureAsync(captureId, cancellationToken));
 
     [McpServerTool(Name = "get_capture", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Get a capture that goes to a file, by captureId: its state (running, complete, stopped or failed), settings, statistics (so far, while it runs), csvPath and sha256. file says whether the CSV still has that hash. Knows the captures of this server session only.")]
+    [Description("Get a capture that goes to a file, by captureId: its state (running, complete, stopped or failed), settings, statistics (so far, while it runs, with the latest value of each channel), csvPath and sha256. file says whether the CSV still has that hash. Knows the captures of this server session only.")]
     public static Task<StoredCapture> GetCapture(
         DaqifiAgent agent,
         [Description("The captureId from start_capture, or from capture_samples with exportCsv.")] string captureId,

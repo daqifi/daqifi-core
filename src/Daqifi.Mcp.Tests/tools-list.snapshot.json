@@ -1384,6 +1384,79 @@
             "columns",
             "rows"
           ]
+        },
+        "latest": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "channel": {
+                "type": "integer"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "analog",
+                  "digital",
+                  "analog_output"
+                ]
+              },
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "timestamp": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "deviceTimestampTicks": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rawValue": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "column",
+              "channel",
+              "type",
+              "value",
+              "timestamp",
+              "deviceTimestampTicks",
+              "rawValue",
+              "name",
+              "unit"
+            ]
+          }
         }
       },
       "required": [
@@ -3069,6 +3142,79 @@
             "columns",
             "rows"
           ]
+        },
+        "latest": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "channel": {
+                "type": "integer"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "analog",
+                  "digital",
+                  "analog_output"
+                ]
+              },
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "timestamp": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "deviceTimestampTicks": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rawValue": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "column",
+              "channel",
+              "type",
+              "value",
+              "timestamp",
+              "deviceTimestampTicks",
+              "rawValue",
+              "name",
+              "unit"
+            ]
+          }
         }
       },
       "required": [
@@ -3402,6 +3548,79 @@
             "columns",
             "rows"
           ]
+        },
+        "latest": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "channel": {
+                "type": "integer"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "analog",
+                  "digital",
+                  "analog_output"
+                ]
+              },
+              "value": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "timestamp": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "deviceTimestampTicks": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "rawValue": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "column",
+              "channel",
+              "type",
+              "value",
+              "timestamp",
+              "deviceTimestampTicks",
+              "rawValue",
+              "name",
+              "unit"
+            ]
+          }
         }
       },
       "required": [

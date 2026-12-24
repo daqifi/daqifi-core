@@ -49,6 +49,23 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         Assert.Equal(3, soFar.RowCount);
     }
 
+    // The lowest and highest value so far cannot show that a voltage was high, dropped, and stayed down.
+    [Fact]
+    public async Task TheNewestValue_IsShownOnlyWhileItRuns()
+    {
+        await _agent.LabelAnalogChannelAsync(Id, 0, "fan current", "A", 1, 0);
+        var started = await StartAsync();
+        Send(2, 9.0);
+        Send(3, 1.5);
+        await UntilAsync(started, c => c.Statistics[0].SampleCount == 4);
+
+        var newest = Assert.Single((await _agent.GetCaptureAsync(started.CaptureId)).Latest!);
+        Assert.Equal(("fan current", "A", 1.5), (newest.Name, newest.Unit, newest.Value));
+        Assert.Equal(T0.AddMilliseconds(3), newest.Timestamp);
+
+        Assert.Null((await _agent.StopCaptureAsync(started.CaptureId).WaitAsync(Bound)).Latest);
+    }
+
     [Fact]
     public async Task Stop_KeepsEveryRowWithItsHash()
     {

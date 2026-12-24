@@ -24,6 +24,7 @@ internal sealed class BackgroundCapture : ILiveSampleSink
 
     private CaptureFile? _file;
     private SampleRowSink? _sink;
+    private LatestValueSink? _latest;
     private DaqifiAgent.LiveSetup _setup;
     private long _droppedBefore;
     private string? _sha256;
@@ -66,6 +67,7 @@ internal sealed class BackgroundCapture : ILiveSampleSink
             _droppedBefore = ((ILiveSampleSource)_device).DroppedLiveSampleCount;
             _file = new CaptureFile(_path, setup.Channels.Zip(setup.Labels, (c, l) => (c.Label, l.Unit)));
             _sink = new SampleRowSink(setup.Channels, int.MaxValue, _file.Write);
+            _latest = new LatestValueSink(setup.Channels);
             _clock.Start();
         }
 
@@ -88,6 +90,7 @@ internal sealed class BackgroundCapture : ILiveSampleSink
                 _firstSampleAt = _lastSampleAt;
             }
 
+            _latest!.Add(sample);
             return _sink!.Add(sample);
         }
     }
@@ -147,6 +150,15 @@ internal sealed class BackgroundCapture : ILiveSampleSink
             {
                 return Math.Max(_longestSilenceMs, _clock.ElapsedMilliseconds - _lastSampleAt);
             }
+        }
+    }
+
+    /// <summary>The newest sample of each channel. Null until the capture has begun.</summary>
+    internal IReadOnlyList<ChannelReading>? Latest()
+    {
+        lock (_lock)
+        {
+            return _latest is { } latest ? DaqifiAgent.ToReadings(latest, _setup) : null;
         }
     }
 
