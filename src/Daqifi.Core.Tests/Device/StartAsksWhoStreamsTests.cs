@@ -152,7 +152,7 @@ public class StartAsksWhoStreamsTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task StartStreamingAsync_OnAnIdleBoard_CostsOneQuestion(bool usb)
+    public async Task StartStreamingAsync_OnAnIdleBoard_AsksOnce(bool usb)
     {
         var board = new SdBoardDouble { IsUsbConnection = usb, Firmware = "3.10.0" };
         using var device = await ConnectWithAnalog0Async(board);
@@ -168,8 +168,8 @@ public class StartAsksWhoStreamsTests
 
         var questions = board.Commands.Skip(sent)
             .TakeWhile(command => !command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal))
-            .Where(command => command is "SYSTem:StreamData?" or "SYSTem:STReam:INTerface?");
-        Assert.Equal(["SYSTem:StreamData?"], questions);
+            .Where(command => command is "*IDN?" or "SYSTem:StreamData?" or "SYSTem:STReam:INTerface?");
+        Assert.Equal(["*IDN?", "SYSTem:StreamData?"], questions);
         Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands.Skip(sent));
     }
 

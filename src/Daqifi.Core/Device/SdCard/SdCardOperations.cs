@@ -1258,7 +1258,7 @@ internal sealed class SdCardOperations
             throw new SdCardOperationException(
                 "The device did not say whether it streams or records for another program, and this SD card "
                 + "operation would end that. Nothing was changed. If this program streams, stop the stream "
-                + "first. Then try again.",
+                + "first. Then try again. If this stays so, disconnect and connect again.",
                 Array.Empty<string>());
         }
 

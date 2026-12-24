@@ -341,6 +341,102 @@ public class SdOtherClientRecordingTests
             await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
     }
 
+    /// <summary>
+    /// A board that streams answers a WiFi connection late. A late answer to one question must not
+    /// be read as the answer to another: the 1 for "it streams" is also the number of WiFi.
+    /// </summary>
+    [Theory]
+    [InlineData(1200, 550, 700)]
+    [InlineData(1200, 800, 850)]
+    public async Task AnOperationOnTheCard_WhenTheAnswersComeLate_IsRefusedAndTheStreamOverUsbGoesOn(
+        int firstStateDelayMs, int secondStateDelayMs, int interfaceDelayMs)
+    {
+        var board = BoardOf(overUsb: false);
+        using var device = await board.ConnectInitializedDeviceAsync();
+        StreamToAnotherClientOverUsb(board);
+        board.DelayAnswers("SYSTem:StreamData?", firstStateDelayMs, secondStateDelayMs);
+        board.DelayAnswers("SYSTem:STReam:INTerface?", interfaceDelayMs);
+
+        var error = await Record.ExceptionAsync(() => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
+
+        AssertOnlyAsked(board);
+        Assert.IsType<SdCardOperationException>(error);
+        Assert.Single(board.Commands, command => command == "SYSTem:StreamData?");
+
+        // The late answers are still on their way, or have come in by now. The next try does not
+        // take one of them for its own.
+        error = await Record.ExceptionAsync(() => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
+
+        AssertOnlyAsked(board);
+        Assert.NotNull(error);
+    }
+
+    /// <summary>What was true when a late answer was given can be wrong when it comes in.</summary>
+    [Theory]
+    [InlineData("SYSTem:StreamData?")]
+    [InlineData("SYSTem:STReam:INTerface?")]
+    [InlineData("*IDN?")]
+    public async Task AnOperationOnTheCard_AfterALateAnswerToTheOneBefore_ReadsOnlyItsOwnAnswers(string lateAnswer)
+    {
+        var board = BoardOf(overUsb: false);
+        using var device = await board.ConnectInitializedDeviceAsync();
+
+        // A stream to this connection, at the time of the first question.
+        board.IsStreaming = true;
+        board.DelayAnswers(lateAnswer, 1500);
+        await Assert.ThrowsAsync<SdCardOperationException>(
+            () => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
+
+        StreamToAnotherClientOverUsb(board);
+        await Assert.ThrowsAsync<SdCardInUseByOtherClientException>(
+            () => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
+        AssertOnlyAsked(board);
+
+        board.IsStreaming = false;
+        Assert.Single(await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
+    }
+
+    /// <summary>
+    /// Nothing says whether an answer that did not come is late or lost. One more question than the
+    /// board still owes answers to settles it, and a board that stays silent is not asked without end.
+    /// </summary>
+    [Fact]
+    public async Task GetStreamOwnerAsync_AfterLostAnswers_WorksAgain_ButDoesNotAskASilentBoardWithoutEnd()
+    {
+        var board = BoardOf(overUsb: false);
+        using var device = await board.ConnectInitializedDeviceAsync();
+        board.IsStreaming = true;
+
+        board.AnswersIdentification = false;
+        Assert.Equal(DeviceStreamOwner.Unknown, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        Assert.Equal(["*IDN?"], board.Commands);
+        board.AnswersIdentification = true;
+        Assert.Equal(DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+
+        board.AnswersIdentification = false;
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            Assert.Equal(DeviceStreamOwner.Unknown, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        }
+
+        var sent = board.Commands.Count;
+        board.AnswersIdentification = true;
+        Assert.Equal(DeviceStreamOwner.Unknown, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        Assert.Equal(sent, board.Commands.Count);
+    }
+
+    private static void StreamToAnotherClientOverUsb(SdBoardDouble board)
+    {
+        board.IsStreaming = true;
+        board.Interface = StreamInterface.Usb;
+    }
+
+    private static void AssertOnlyAsked(SdBoardDouble board)
+    {
+        Assert.True(board.IsStreaming);
+        Assert.All(board.Commands, command => Assert.EndsWith("?", command));
+    }
+
     private static SdBoardDouble BoardOf(bool overUsb) => new()
     {
         IsUsbConnection = overUsb,

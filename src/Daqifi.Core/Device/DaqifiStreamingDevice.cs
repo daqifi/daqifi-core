@@ -1363,35 +1363,66 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     private async Task<DeviceStreamOwner> AskStreamOwnerCoreAsync(CancellationToken cancellationToken)
     {
-        var (isStreaming, _) = await QueryStreamingStateAsync(
-            StreamOwnerResponseTimeout, cancellationToken).ConfigureAwait(false);
-        if (isStreaming != true)
+        // Both answers are bare numbers, and a 1 is "it streams" as well as "to WiFi". So no earlier
+        // answer may still be on its way, and each question goes out one time: a second try could get
+        // the answer to the first, and the next question the answer to the second.
+        if (!await WaitForEarlierRepliesAsync(StreamOwnerResponseTimeout, cancellationToken).ConfigureAwait(false))
         {
-            return isStreaming == null ? DeviceStreamOwner.Unknown : DeviceStreamOwner.None;
+            return DeviceStreamOwner.Unknown;
+        }
+
+        var isStreaming = await AskNumberOnceAsync(ScpiMessageProducer.GetStreamingState, cancellationToken)
+            .ConfigureAwait(false);
+        if (isStreaming != 1)
+        {
+            return isStreaming == 0 ? DeviceStreamOwner.None : DeviceStreamOwner.Unknown;
         }
 
         // While it streams, the device answers with the interface the stream goes to, also when the
         // start left the choice to the device.
-        var lines = await ExecuteTextCommandAsync(
-            () => Send(ScpiMessageProducer.GetStreamInterface),
-            responseTimeout: StreamOwnerResponseTimeout,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-        var destination = lines
-            .Select(line => int.TryParse(line.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var value)
-                ? (StreamInterface?)value
-                : null)
-            .LastOrDefault(value => value is >= StreamInterface.Usb and <= StreamInterface.All);
+        var destination = (StreamInterface?)await AskNumberOnceAsync(
+            ScpiMessageProducer.GetStreamInterface, cancellationToken).ConfigureAwait(false);
 
         // Data that goes to this link has no other receiver. A recording is this object's when it
         // started one. Everything else is not this connection's to stop.
         return destination switch
         {
-            null => DeviceStreamOwner.Unknown,
+            null or > StreamInterface.All => DeviceStreamOwner.Unknown,
             StreamInterface.Usb when IsUsbConnection => DeviceStreamOwner.ThisConnection,
             StreamInterface.Wifi when !IsUsbConnection => DeviceStreamOwner.ThisConnection,
             StreamInterface.SdCard when IsLoggingToSdCard => DeviceStreamOwner.ThisConnection,
             _ => DeviceStreamOwner.OtherClient,
         };
+    }
+
+    /// <summary>
+    /// Asks a question whose answer is a number, one time. <c>null</c> when the answer did not come in
+    /// time, or when more than one number came.
+    /// </summary>
+    private async Task<int?> AskNumberOnceAsync(IOutboundMessage<string> question, CancellationToken cancellationToken)
+    {
+        var lines = await ExecuteTextCommandAsync(
+            () => Send(question),
+            responseTimeout: StreamOwnerResponseTimeout,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        int? answer = null;
+        foreach (var line in lines)
+        {
+            if (!int.TryParse(line.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+            {
+                continue;
+            }
+
+            if (answer != null)
+            {
+                return null;
+            }
+
+            answer = number;
+        }
+
+        return answer;
     }
 
     /// <summary>

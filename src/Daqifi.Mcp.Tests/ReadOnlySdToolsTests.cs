@@ -43,7 +43,9 @@ public class ReadOnlySdToolsRefusalTests
         Assert.Contains("is streaming or recording", ex.Message);
 
         await agent.DisconnectAsync(LoopbackBoard.DeviceId);
-        Assert.Equal([LoopbackBoard.AskIfBusy, .. SdTool.List.Commands], await board.NextSessionAsync());
+        Assert.Equal(
+            [LoopbackBoard.AskIfBusy, LoopbackBoard.AskWhichBoard, .. SdTool.List.Commands],
+            await board.NextSessionAsync());
     }
 }
 
@@ -66,7 +68,10 @@ public class ReadOnlySdToolsIdleBoardTests
             await tool.Call(agent);
 
             await agent.DisconnectAsync(LoopbackBoard.DeviceId);
-            Assert.Equal([LoopbackBoard.AskIfBusy, .. tool.Commands], await board.NextSessionAsync());
+            string[] asked = readOnly
+                ? [LoopbackBoard.AskIfBusy, LoopbackBoard.AskWhichBoard]
+                : [LoopbackBoard.AskWhichBoard, LoopbackBoard.AskIfBusy];
+            Assert.Equal([.. asked, .. tool.Commands], await board.NextSessionAsync());
         }
     }
 
@@ -84,7 +89,9 @@ public class ReadOnlySdToolsIdleBoardTests
         Assert.Contains("connect_device", ex.Message);
 
         await agent.DisconnectAsync(LoopbackBoard.DeviceId);
-        Assert.Equal([LoopbackBoard.AskIfBusy, "SYSTem:STReam:INTerface?"], await board.NextSessionAsync());
+        Assert.Equal(
+            [LoopbackBoard.AskWhichBoard, LoopbackBoard.AskIfBusy, "SYSTem:STReam:INTerface?"],
+            await board.NextSessionAsync());
     }
 }
 
