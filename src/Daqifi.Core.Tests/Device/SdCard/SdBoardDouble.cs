@@ -60,6 +60,15 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     public bool IsStreaming { get; set; }
     public StreamInterface Interface { get; set; } = StreamInterface.Usb;
 
+    /// <summary>The analog inputs that a stream has, one bit for each. A second client can set it too.</summary>
+    public uint AnalogMask { get; set; }
+
+    /// <summary>Whether a stream has the digital port.</summary>
+    public bool DigitalEnabled { get; set; }
+
+    /// <summary>The format of a stream: 0 is protobuf, 1 is JSON, 2 is CSV.</summary>
+    public int Format { get; set; }
+
     /// <summary>How often the board still answers when it is asked whether it is streaming.</summary>
     public int StreamingStateAnswers { get; set; } = int.MaxValue;
 
@@ -293,6 +302,26 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         else if (command.StartsWith("SYSTem:STReam:INTerface ", StringComparison.Ordinal))
         {
             Interface = (StreamInterface)int.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        else if (command.StartsWith("SYSTem:STReam:FORmat ", StringComparison.Ordinal))
+        {
+            Format = int.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        else if (command.StartsWith("ENAble:VOLTage:DC ", StringComparison.Ordinal)
+            || command.StartsWith("DIO:PORt:ENAble ", StringComparison.Ordinal))
+        {
+            if (IsStreaming)
+            {
+                _errors.Enqueue("-200,\"Execution error\"");
+            }
+            else if (command.StartsWith("DIO", StringComparison.Ordinal))
+            {
+                DigitalEnabled = argument == "1";
+            }
+            else
+            {
+                AnalogMask = uint.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
+            }
         }
         else if (command.StartsWith("SYSTem:STORage:SD:FILE ", StringComparison.Ordinal) && !FindsCard)
         {

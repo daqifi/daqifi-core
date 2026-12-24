@@ -660,6 +660,12 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// stream and then reads the device's verdict on the start; this overload sends no text
     /// command and so can do neither.
     /// <para>
+    /// The enabled channels and the protobuf format are sent first, and over USB the stream interface
+    /// too, because a second client can have changed them. A caller that has selected the card or, over
+    /// USB, WiFi keeps its interface, and with the card its format too. On an observing connection
+    /// (<see cref="DaqifiDevice.PreserveActiveStream"/>) these settings of the device stay as they are.
+    /// </para>
+    /// <para>
     /// SD logging is switched off first (<c>SYSTem:STORage:SD:ENAble 0</c>). Over USB, firmware
     /// before 3.10.0 would otherwise write the stream over the last recording on the card. Firmware
     /// from 3.10.0 on would refuse the start, over USB while that recording exists and over WiFi
@@ -2521,6 +2527,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     void ISdCardOperationHost.StartSdCardLogStream(int rateHz) => _session.StartSdCardLogStream(rateHz);
 
+    void ISdCardOperationHost.SendEnabledAnalogChannels() => _channelControl.SendEnabledAnalogChannels();
+
     async Task ISdCardOperationHost.LowerInheritedStreamingFrequencyAsync(CancellationToken cancellationToken)
     {
         // Not while a stream is running: a text exchange would misframe its frames, and its rate
@@ -2681,6 +2689,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     void IStreamingSessionHost.EndSdCardLogSession() => _sdCardOperations.EndLoggingSession();
 
     ITrackedSend IStreamingSessionHost.TrackAdcEnableMask(uint mask) => _channelControl.RawAdcMask(mask);
+
+    void IStreamingSessionHost.SendEnabledChannelsNow() =>
+        _channelControl.SendEnabledChannelsNow(((IOperationSerializationHost)this).SendNow);
 
     IReadOnlyList<IChannel> IStreamingSessionHost.SnapshotChannels() => GetChannelsSnapshot();
 

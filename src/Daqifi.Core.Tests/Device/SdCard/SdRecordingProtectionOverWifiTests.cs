@@ -37,7 +37,13 @@ public class SdRecordingProtectionOverWifiTests
         Assert.False(board.SdEnabled);
         Assert.Equal(SdBoardDouble.Recording, board.Card);
         Assert.Equal(
-            ["SYSTem:STReam:INTerface 0", "SYSTem:STORage:SD:ENAble 0", "SYSTem:StartStreamData 100"],
+            [
+                "SYSTem:STReam:FORmat 0",
+                "ENAble:VOLTage:DC 0",
+                "SYSTem:STReam:INTerface 0",
+                "SYSTem:STORage:SD:ENAble 0",
+                "SYSTem:StartStreamData 100",
+            ],
             board.Commands);
         Assert.Equal(0, board.QueuedErrors);
     }

@@ -251,6 +251,10 @@ public class StreamingSessionFrequencySourceTests
 
         public ITrackedSend TrackAdcEnableMask(uint mask) => throw new NotSupportedException();
 
+        public void SendEnabledChannelsNow()
+        {
+        }
+
         public IReadOnlyList<IChannel> SnapshotChannels() => [];
 
         public void DisableAllChannels()

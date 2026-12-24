@@ -144,6 +144,9 @@ internal interface IStreamingSessionHost
     /// </summary>
     ITrackedSend TrackAdcEnableMask(uint mask);
 
+    /// <inheritdoc cref="ChannelControlOperations.SendEnabledChannelsNow"/>
+    void SendEnabledChannelsNow();
+
     /// <inheritdoc cref="DaqifiDevice.GetChannelsSnapshot"/>
     IReadOnlyList<IChannel> SnapshotChannels();
 

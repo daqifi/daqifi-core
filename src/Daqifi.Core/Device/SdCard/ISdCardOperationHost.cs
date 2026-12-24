@@ -47,6 +47,9 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     /// </remarks>
     bool IsLoggingToSdCard { get; }
 
+    /// <inheritdoc cref="ChannelControlOperations.SendEnabledAnalogChannels"/>
+    void SendEnabledAnalogChannels();
+
     /// <summary>
     /// Sends the stream start of an SD card log and records that the stream is going to the card,
     /// as one step.

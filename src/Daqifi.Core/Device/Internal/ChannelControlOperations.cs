@@ -1,4 +1,5 @@
 using Daqifi.Core.Channel;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
@@ -1050,6 +1051,51 @@ internal sealed class ChannelControlOperations
             }
         }
     }
+
+    /// <summary>
+    /// Sends the enabled channels as they are recorded, for a live start that goes out next.
+    /// </summary>
+    /// <remarks>
+    /// Records nothing, and holds nothing back: the start's turn has come. A digital port that is on
+    /// with no digital channel enabled is left on, because its values are not taken for others.
+    /// Nothing is sent for the analog inputs of a device that has described none.
+    /// </remarks>
+    /// <param name="sendNow">Sends without holding back.</param>
+    internal void SendEnabledChannelsNow(Action<IOutboundMessage<string>> sendNow)
+    {
+        lock (_commandGate)
+        {
+            if (HasAnalogInputs)
+            {
+                sendNow(ScpiMessageProducer.EnableAdcChannels(AdcEnableMask(_enabledAnalog.Recorded)));
+            }
+
+            if (_enabledDigital.Recorded.Count > 0)
+            {
+                sendNow(ScpiMessageProducer.EnableDioPorts);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sends the enabled analog inputs again, unless the device has described none.
+    /// </summary>
+    internal void SendEnabledAnalogChannels()
+    {
+        using (EnterCommandGate())
+        {
+            if (HasAnalogInputs)
+            {
+                _enabledAnalog.Send(
+                    _host,
+                    AheadOfNextSend(_enabledAnalog),
+                    enabled => enabled,
+                    analog => ScpiMessageProducer.EnableAdcChannels(AdcEnableMask(analog)));
+            }
+        }
+    }
+
+    private bool HasAnalogInputs => _host.SnapshotChannels().Any(channel => channel.Type == ChannelType.Analog);
 
     /// <summary>
     /// What enabling or disabling the channels does to the enabled ones of a type; <c>null</c> when

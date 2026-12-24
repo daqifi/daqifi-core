@@ -1371,10 +1371,10 @@ public partial class SdCardOperationsCollaboratorTests
     #region Start sequence cleanup and gating (#941)
 
     /// <summary>
-    /// The start sequence on a device with digital channels: six commands (the digital port enable
-    /// is the sixth, #1100), each followed by a cancellable spacing delay, then the start itself.
+    /// The start sequence on a device with digital channels: seven commands (the analog mask is
+    /// the sixth and the digital port enable the seventh, #1100), each followed by a cancellable spacing delay, then the start itself.
     /// </summary>
-    private const int SpacedStartCommands = 6;
+    private const int SpacedStartCommands = 7;
 
     /// <summary>A host whose device has described one analog and one digital channel, both off.</summary>
     private static FakeHost HostWithChannels()
@@ -1392,6 +1392,7 @@ public partial class SdCardOperationsCollaboratorTests
     [InlineData(4)]
     [InlineData(5)]
     [InlineData(6)]
+    [InlineData(7)]
     public async Task StartSdCardLoggingAsync_CanceledAfterEachCommand_SendsTheStopSequenceAndThrows(
         int commandsBeforeCancel)
     {
@@ -4556,6 +4557,16 @@ public partial class SdCardOperationsCollaboratorTests
         public List<IChannel> Channels { get; } = new();
 
         public IReadOnlyList<IChannel> SnapshotChannels() => Channels.ToArray();
+
+        public void SendEnabledAnalogChannels()
+        {
+            var analog = Channels.Where(channel => channel.Type == ChannelType.Analog).ToArray();
+            if (analog.Length > 0)
+            {
+                Send(ScpiMessageProducer.EnableAdcChannels(
+                    analog.Where(channel => channel.IsEnabled).Aggregate(0u, (mask, channel) => mask | (1u << channel.ChannelNumber))));
+            }
+        }
         public void WithChannelsLock(Action action) => throw new NotSupportedException();
 
         /// <summary>
