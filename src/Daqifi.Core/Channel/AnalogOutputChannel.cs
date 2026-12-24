@@ -1,4 +1,3 @@
-using Daqifi.Core.Device.Internal;
 using Daqifi.Core.Internal;
 
 namespace Daqifi.Core.Channel;
