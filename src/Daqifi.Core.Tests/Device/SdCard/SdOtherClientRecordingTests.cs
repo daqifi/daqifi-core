@@ -497,6 +497,7 @@ public class SdOtherClientRecordingTests
         await board.Received("SYSTem:StreamData?");
         device.StartStreaming();
         Assert.Single(await listing.WaitAsync(SdBoardDouble.Bound));
+        await board.Received("SYSTem:StartStreamData", times: 2);
 
         var commands = board.Commands
             .Select(command => command.Split(' ')[0])
