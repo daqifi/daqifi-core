@@ -99,6 +99,19 @@ public static class DaqifiTools
         CancellationToken cancellationToken = default)
         => GuardAsync(() => agent.ConfigureAnalogChannelsAsync(deviceId, enabledChannels, cancellationToken));
 
+    [McpServerTool(Name = "label_analog_channel", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Say what is wired to an analog input: a name, and the unit and scale of the sensor. Live readings and captures then report volts * gain + offset in that unit. Each call replaces the whole label; pass only the channel to go back to volts. It is kept by this server until the device disconnects. SD card logs stay in volts.")]
+    public static Task<ChannelInfo> LabelAnalogChannel(
+        DaqifiAgent agent,
+        [Description("The deviceId the channel is on.")] string deviceId,
+        [Description("The analog channel number.")] int channel,
+        [Description("What the channel measures, e.g. 'supply current'.")] string? name = null,
+        [Description("The unit after conversion, e.g. 'A'. Required with a gain or offset.")] string? unit = null,
+        [Description("Units per volt at the input (default 1). A 10:1 divider in volts is 10.")] double gain = 1,
+        [Description("Added after the gain, in the unit (default 0).")] double offset = 0,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.LabelAnalogChannelAsync(deviceId, channel, name, unit, gain, offset, cancellationToken));
+
     [McpServerTool(Name = "configure_digital_channels", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Enable exactly the given digital channels and disable the rest. Enabling any digital channel powers the whole port; pass an empty list to disable all.")]
     public static Task<ConfigureDigitalResult> ConfigureDigitalChannels(
@@ -246,7 +259,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.DeleteSdFileAsync(deviceId, fileName, cancellationToken));
 
     [McpServerTool(Name = "read_channel_values", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Read the latest value on every enabled channel (volts or 0/1) with its sample timestamp. Enable channels first — none enabled is refused. Starts the stream if idle; a running stream is left running. Refused in --read-only. Silent channels come back null, not zero.")]
+    [Description("Read the latest value on every enabled channel (in its unit, or 0/1) with its sample timestamp. Enable channels first — none enabled is refused. Starts the stream if idle; a running stream is left running. Refused in --read-only. Silent channels come back null, not zero.")]
     public static Task<ChannelReadings> ReadChannelValues(
         DaqifiAgent agent,
         [Description("The deviceId to read.")] string deviceId,

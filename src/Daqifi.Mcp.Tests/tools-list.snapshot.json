@@ -68,6 +68,12 @@
               "column": {
                 "type": "string"
               },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "unit": {
                 "type": [
                   "string",
@@ -107,6 +113,7 @@
             },
             "required": [
               "column",
+              "name",
               "unit",
               "sampleCount",
               "nonFiniteSampleCount",
@@ -726,6 +733,12 @@
                   "column": {
                     "type": "string"
                   },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "unit": {
                     "type": [
                       "string",
@@ -765,6 +778,7 @@
                 },
                 "required": [
                   "column",
+                  "name",
                   "unit",
                   "sampleCount",
                   "nonFiniteSampleCount",
@@ -1195,6 +1209,146 @@
     }
   },
   {
+    "name": "label_analog_channel",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "channel": {
+          "type": "integer"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "gain": {
+          "type": "number",
+          "default": 1
+        },
+        "offset": {
+          "type": "number",
+          "default": 0
+        }
+      },
+      "required": [
+        "deviceId",
+        "channel"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "channel": {
+          "type": "integer"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "analog",
+            "digital",
+            "analog_output"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "unknown",
+            "input",
+            "output"
+          ]
+        },
+        "pwmCapable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pwmEnabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "maxRawValue": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "resolutionBits": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "resolutionIsAssumed": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "portRangeVolts": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        },
+        "gain": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        },
+        "offset": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "channel",
+        "type",
+        "name",
+        "enabled",
+        "direction",
+        "pwmCapable",
+        "pwmEnabled"
+      ]
+    }
+  },
+  {
     "name": "latch_analog_outputs",
     "inputSchema": {
       "type": "object",
@@ -1437,6 +1591,20 @@
                   "null"
                 ],
                 "default": null
+              },
+              "gain": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
+              },
+              "offset": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
               }
             },
             "required": [
@@ -1661,6 +1829,18 @@
                   "integer",
                   "null"
                 ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -1670,7 +1850,9 @@
               "value",
               "timestamp",
               "deviceTimestampTicks",
-              "rawValue"
+              "rawValue",
+              "name",
+              "unit"
             ]
           }
         }

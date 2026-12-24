@@ -487,6 +487,54 @@ public sealed class DaqifiAgent
     }
 
     /// <summary>
+    /// Says what is wired to an analog input: its name, and the conversion from volts to the unit it
+    /// measures. Sent to no device; it lives as long as the connection does.
+    /// </summary>
+    /// <remarks>
+    /// Waits for a running capture to end, so the values under one column all have one unit.
+    /// </remarks>
+    public async Task<ChannelInfo> LabelAnalogChannelAsync(
+        string deviceId,
+        int channel,
+        string? name,
+        string? unit,
+        double gain,
+        double offset,
+        CancellationToken cancellationToken = default)
+    {
+        var device = Require(deviceId);
+        var scaling = new ChannelScaling(gain, offset, unit);
+
+        // Both end up in one line of text somewhere: a listing, or the header of a CSV.
+        if ($"{name}{unit}".Any(char.IsControl))
+        {
+            throw new InvalidOperationException("A name or unit cannot have line breaks or other control characters.");
+        }
+
+        // Without a unit the converted numbers would still be reported as volts.
+        if (scaling.Unit is null && !scaling.IsIdentity)
+        {
+            throw new InvalidOperationException(
+                "A gain or offset needs a unit: the converted values are not volts any more. Pass unit, for example \"A\".");
+        }
+
+        return await device.RunExclusiveAsync(ct =>
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var analog = Snapshot(device).OfType<AnalogChannel>().ToList();
+            var target = analog.FirstOrDefault(c => c.ChannelNumber == channel)
+                ?? throw new InvalidOperationException(
+                    $"Unknown analog channel: {channel}. This device has analog channels: "
+                    + $"{string.Join(", ", analog.Select(c => c.ChannelNumber).Order())}.");
+
+            target.Name = string.IsNullOrWhiteSpace(name) ? target.PhysicalName : name.Trim();
+            target.Scaling = scaling.Unit is null ? scaling.WithUnit(SampleValueUnits.Volts) : scaling;
+            return Task.FromResult(ChannelInfo.From(target));
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Enables exactly the requested digital channels (by channel number) and disables the rest.
     /// The wire-level DIO enable is global — enabling any digital channel turns the whole port
     /// on — but per-channel enablement determines which channels the streaming decode samples.
@@ -1674,17 +1722,19 @@ public sealed class DaqifiAgent
             ClampLiveWindow(timeoutMs, MinReadTimeoutMs, MaxReadTimeoutMs),
             cancellationToken).ConfigureAwait(false);
 
-        var readings = run.Channels.Select(key =>
+        var readings = run.Channels.Select((key, i) =>
         {
             var sample = run.Sink.Latest(key);
             return new ChannelReading(
                 key.Label,
                 key.Number,
                 key.Type.ToWire(),
-                sample?.Value,
+                sample?.ScaledValue,
                 sample?.Timestamp,
                 sample?.DeviceTimestamp,
-                sample?.RawValue);
+                sample?.RawValue,
+                run.Labels[i].Name,
+                run.Labels[i].Unit);
         }).ToList();
 
         return new ChannelReadings(
@@ -1769,7 +1819,8 @@ public sealed class DaqifiAgent
                 var writer = new StreamWriter(fileStream);
                 await using (writer.ConfigureAwait(false))
                 {
-                    var headers = capture.Statistics.Select(s => s.Unit is null ? s.Column : $"{s.Column} ({s.Unit})");
+                    var headers = capture.Statistics.Select(
+                        s => CsvCell(s.Unit is null ? s.Column : $"{s.Column} ({s.Unit})"));
                     await writer.WriteLineAsync($"Time,DeviceTimestampTicks,{string.Join(',', headers)}")
                         .ConfigureAwait(false);
 
@@ -1790,6 +1841,10 @@ public sealed class DaqifiAgent
             throw;
         }
     }
+
+    /// <summary>A header as one CSV cell. The unit in it is a caller's text.</summary>
+    private static string CsvCell(string text) =>
+        text.AsSpan().IndexOfAny(",\"\r\n") < 0 ? text : $"\"{text.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 
     /// <summary>
     /// Captures a block of live data and drives a digital channel part-way through it, so an edge
@@ -1923,7 +1978,7 @@ public sealed class DaqifiAgent
             RateHz(rows.Count, run.Outcome.DataElapsed),
             RateHz(rows.Count, rows.Count > 1 ? rows[^1].Timestamp - rows[0].Timestamp : TimeSpan.Zero),
             run.Sink.RowBudgetFilled,
-            run.Sink.Statistics(),
+            run.Sink.Statistics(run.Labels),
             CsvPath: null,
             CsvError: null,
             run.Channels.Select(c => c.Label).ToList(),
@@ -1945,6 +2000,7 @@ public sealed class DaqifiAgent
     private readonly record struct LiveRun<TSink>(
         TSink Sink,
         IReadOnlyList<ChannelKey> Channels,
+        IReadOnlyList<ChannelLabel> Labels,
         LiveCaptureOutcome Outcome,
         long DroppedSampleCount,
         bool StartedStream,
@@ -1990,7 +2046,9 @@ public sealed class DaqifiAgent
         {
             RequireNotLoggingToSdCard(device, deviceId);
             var startStream = DecideStreamOwnership(device.IsStreaming, _options.ReadOnly);
-            var channels = RequireEnabledChannels(device, deviceId);
+            var enabled = RequireEnabledChannels(device, deviceId);
+            var channels = enabled.Select(ChannelKey.For).ToList();
+            var labels = enabled.Select(ChannelLabel.For).ToList();
             var sink = createSink(channels);
             var stimulus = armStimulus?.Invoke(channels);
 
@@ -2096,6 +2154,7 @@ public sealed class DaqifiAgent
             return new LiveRun<TSink>(
                 sink,
                 channels,
+                labels,
                 outcome,
                 dropped,
                 startStream,
@@ -2151,13 +2210,12 @@ public sealed class DaqifiAgent
     /// The enabled channels a capture reads, analog first and each type in channel order — the
     /// column order every row is aligned to.
     /// </summary>
-    private static IReadOnlyList<ChannelKey> RequireEnabledChannels(IStreamingDevice device, string deviceId)
+    private static IReadOnlyList<IChannel> RequireEnabledChannels(IStreamingDevice device, string deviceId)
     {
         var channels = Snapshot(device)
             .Where(c => c.IsEnabled)
-            .Select(ChannelKey.For)
-            .OrderBy(k => k.Type == ChannelType.Analog ? 0 : 1)
-            .ThenBy(k => k.Number)
+            .OrderBy(c => c.Type == ChannelType.Analog ? 0 : 1)
+            .ThenBy(c => c.ChannelNumber)
             .ToList();
 
         if (channels.Count == 0)

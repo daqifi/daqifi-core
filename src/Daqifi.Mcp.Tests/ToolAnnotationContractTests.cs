@@ -50,6 +50,7 @@ public class ToolAnnotationContractTests
         ("get_device_status", true, false, false),
         ("list_channels", true, false, false),
         ("configure_analog_channels", false, false, false),
+        ("label_analog_channel", false, false, false),
         ("configure_digital_channels", false, false, false),
         ("set_digital_direction", false, true, false),
         ("set_digital_output", false, true, false),

@@ -20,6 +20,14 @@ internal readonly record struct ChannelKey(ChannelType Type, int Number)
     internal string Label => Type == ChannelType.Digital ? $"DIO{Number}" : $"AI{Number}";
 }
 
+/// <summary>What a channel was called and measured in while a capture ran.</summary>
+internal readonly record struct ChannelLabel(string? Name, string? Unit)
+{
+    internal static ChannelLabel For(IChannel channel) => new(
+        channel.Name == channel.PhysicalName ? null : channel.Name,
+        channel is IScaledChannel scaled ? scaled.Unit ?? SampleValueUnits.Volts : null);
+}
+
 /// <summary>
 /// Where a capture puts the samples it reads. Two implementations, one per tool: the latest value
 /// per channel (<see cref="LatestValueSink"/>) and timestamp-aligned rows (<see cref="SampleRowSink"/>).
@@ -262,14 +270,15 @@ internal sealed class RunningStatistics
         _squaredDeviations += delta * (value - _mean);
     }
 
-    internal ChannelStatistics ToResult(ChannelKey channel)
+    internal ChannelStatistics ToResult(ChannelKey channel, ChannelLabel label)
     {
         var analog = channel.Type != ChannelType.Digital;
         var hasValues = _finiteCount > 0;
 
         return new ChannelStatistics(
             channel.Label,
-            analog ? SampleValueUnits.Volts : null,
+            label.Name,
+            label.Unit,
             _sampleCount,
             _sampleCount - _finiteCount,
             hasValues ? _minimum : null,
@@ -339,8 +348,11 @@ internal sealed class SampleRowSink : ILiveSampleSink
     /// Statistics per column over every sample this sink was given, including the one that found
     /// the row budget full and so is in no row.
     /// </summary>
-    internal IReadOnlyList<ChannelStatistics> Statistics() =>
-        _columns.Select((column, i) => _statistics[i].ToResult(column)).ToList();
+    /// <param name="labels">What each column was called and measured in, in column order; volts when null.</param>
+    internal IReadOnlyList<ChannelStatistics> Statistics(IReadOnlyList<ChannelLabel>? labels = null) =>
+        _columns.Select((column, i) => _statistics[i].ToResult(
+            column,
+            labels?[i] ?? new ChannelLabel(null, column.Type == ChannelType.Digital ? null : SampleValueUnits.Volts))).ToList();
 
     public bool Add(LiveSample sample)
     {
@@ -356,7 +368,7 @@ internal sealed class SampleRowSink : ILiveSampleSink
             return true;
         }
 
-        var value = sample.Sample.Value;
+        var value = sample.Sample.ScaledValue;
         _statistics[index].Add(value);
 
         var timestamp = sample.Sample.Timestamp;
