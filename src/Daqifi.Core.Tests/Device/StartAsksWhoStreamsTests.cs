@@ -247,8 +247,13 @@ public class StartAsksWhoStreamsTests
         device.StartStreaming();
         await board.Received("SYSTem:StartStreamData");
         var sent = board.Commands.Count;
-        board.SendSamples(value: 88, count: 5);
-        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref samples) > 0, SdBoardDouble.Bound));
+        for (var i = 0; i < 5; i++)
+        {
+            board.SendSamples(value: 88, count: 1);
+            await Task.Delay(20);
+        }
+
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref samples) == 5, SdBoardDouble.Bound));
 
         device.StopStreaming();
         await board.Received("SYSTem:StopStreamData");
@@ -337,6 +342,49 @@ public class StartAsksWhoStreamsTests
         StreamForAnotherClient(board, StreamInterface.Wifi);
         await Task.Delay(TimeSpan.FromMilliseconds(500));
 
+        device.StopStreaming();
+        device.Disconnect();
+
+        Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands);
+        Assert.True(board.IsStreaming);
+    }
+
+    /// <summary>
+    /// The frames that waited behind a slow subscriber come out late, however long ago the board sent
+    /// them. They say nothing about the stream that it runs now.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StopStreaming_WhenABlockedCallbackLetsOldFramesOutAfterATakeOver_LeavesItRunning(bool usb)
+    {
+        var board = new SdBoardDouble { IsUsbConnection = usb, Firmware = "3.10.0" };
+        using var device = await ConnectWithAnalog0Async(board);
+        device.StartStreaming();
+        await board.Received("SYSTem:StartStreamData");
+        using var blocked = new ManualResetEventSlim();
+        using var released = new ManualResetEventSlim();
+        var handled = 0;
+        device.StreamMessageReceived += (_, _) =>
+        {
+            blocked.Set();
+            released.Wait(SdBoardDouble.Bound);
+            Interlocked.Increment(ref handled);
+        };
+        var shown = SpinWait.SpinUntil(
+            () =>
+            {
+                board.SendSamples(value: 88, count: 1);
+                return blocked.Wait(20);
+            },
+            SdBoardDouble.Bound);
+        Assert.True(shown);
+        board.SendSamples(value: 88, count: 2);
+        StreamForAnotherClient(board, usb ? StreamInterface.Wifi : StreamInterface.Usb);
+
+        await Task.Delay(1050);
+        released.Set();
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref handled) >= 3, SdBoardDouble.Bound));
         device.StopStreaming();
         device.Disconnect();
 

@@ -2596,6 +2596,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </summary>
     internal long InboundReadCount => (_messageConsumer as StreamMessageConsumer<WireMessage>)?.ReadsWithData ?? 0;
 
+    /// <summary><see cref="StreamMessageConsumer{T}.LastWaitedForDataAt"/> of the reader, or 0.</summary>
+    internal long LastWaitedForDataAt =>
+        (_messageConsumer as StreamMessageConsumer<WireMessage>)?.LastWaitedForDataAt ?? 0;
+
     /// <summary>
     /// Puts a message on its way to the device immediately — the body <see cref="Send{T}"/> runs
     /// once it knows nothing else owns the device, and the body a deferred send is replayed

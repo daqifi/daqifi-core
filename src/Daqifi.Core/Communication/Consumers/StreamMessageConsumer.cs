@@ -1,5 +1,6 @@
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Transport;
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -154,6 +155,19 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
     /// the other end sent anything between two looks, whatever it was.
     /// </summary>
     internal long ReadsWithData => Interlocked.Read(ref _readsWithData);
+
+    /// <summary>
+    /// When data last came in through a read that had to wait for it, as a <see cref="Stopwatch"/>
+    /// timestamp, or 0. Nothing was queued then, so whatever is handed on after that was not sent long
+    /// before it. A frame that waited behind a slow subscriber comes from a read that returns at once,
+    /// and does not move this.
+    /// </summary>
+    internal long LastWaitedForDataAt => Interlocked.Read(ref _lastWaitedForDataAt);
+
+    private long _lastWaitedForDataAt;
+
+    /// <summary>A read that takes this long had to wait. One that finds data takes microseconds.</summary>
+    private static readonly TimeSpan WaitingRead = TimeSpan.FromMilliseconds(1);
 
     /// <summary>
     /// How many reads the reader has begun so far. Pass it to
@@ -523,6 +537,7 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                     // Numbered before the read begins, so a read counted as starting after some
                     // moment really did start after it (see HasFinishedEmptyReadStartedAfter).
                     var readNumber = Interlocked.Increment(ref _readsStarted);
+                    var readStarted = Stopwatch.GetTimestamp();
                     try
                     {
                         bytesRead = _stream.Read(_buffer, 0, _buffer.Length);
@@ -586,6 +601,11 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                     }
 
                     Interlocked.Increment(ref _readsWithData);
+                    var readEnded = Stopwatch.GetTimestamp();
+                    if (bytesRead < _buffer.Length && Stopwatch.GetElapsedTime(readStarted, readEnded) >= WaitingRead)
+                    {
+                        Interlocked.Exchange(ref _lastWaitedForDataAt, readEnded);
+                    }
 
                     // A successful read clears any run of failures the transport has accumulated, so
                     // a stream that glitches and recovers is never mistaken for a disconnected device.

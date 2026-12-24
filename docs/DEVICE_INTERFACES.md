@@ -594,7 +594,7 @@ throws `DeviceCommandFailedException`, and you can try again. `StartStreaming()`
 where no other program can use the device.
 
 `StopStreaming()` sends the stop at once while frames come in. When none has come for 0.3 seconds, or none
-at all, it asks first, and sends no stop when the device streams or records for another client. A device
+at all, or when the last ones waited behind a slow subscriber, it asks first, and sends no stop when the device streams or records for another client. A device
 that gives no answer is stopped. `StopStreamingAsync()` always stops the device.
 
 The observing session is fully usable for status, metadata, and channel inspection, and reaches
