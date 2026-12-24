@@ -279,7 +279,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.CaptureSamplesAsync(deviceId, durationMs, maxRows, exportCsv, cancellationToken));
 
     [McpServerTool(Name = "start_capture", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Start a capture that goes on in the background, for up to 24 hours, and return its captureId. Every row goes to a CSV file on this machine. get_capture shows the statistics so far; stop_capture ends it and keeps the data. Until then other tools that need the device are refused: configure channels, labels and rate first. It also ends when this server does. Refused in --read-only.")]
+    [Description("Start a capture that goes on in the background, for up to 24 hours, and return its captureId. Every row goes to a CSV file on this machine. get_capture shows the statistics so far; stop_capture ends it and keeps the data. Until then other tools that need the device are refused: configure channels, labels and rate first. It also ends when this server does, or when less than 1 GB of disk is free. Refused in --read-only.")]
     public static Task<StoredCapture> StartCapture(
         DaqifiAgent agent,
         [Description("The deviceId to capture from.")] string deviceId,
@@ -296,7 +296,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.StopCaptureAsync(captureId, cancellationToken));
 
     [McpServerTool(Name = "get_capture", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Get a capture that goes to a file, by captureId: its state (running, complete, stopped or failed), settings, statistics (so far, while it runs), csvPath and sha256. file says whether the CSV still has that hash. Knows the captures of this server session only.")]
+    [Description("Get a capture that goes to a file, by captureId: its state (running, complete, stopped or failed), settings, statistics (so far, while it runs, with the latest value of each channel), csvPath and sha256. file says whether the CSV still has that hash. Knows the captures of this server session only.")]
     public static Task<StoredCapture> GetCapture(
         DaqifiAgent agent,
         [Description("The captureId from start_capture, or from capture_samples with exportCsv.")] string captureId,

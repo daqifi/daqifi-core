@@ -644,7 +644,14 @@ public sealed record CaptureResult(
 /// </param>
 /// <param name="Capture">The figures, so far while it is running. Null when it has not begun: it waits for another call to let go of the device, or failed before that.</param>
 public sealed record StoredCapture(
-    string CaptureId, WireCaptureState State, string? Error, WireCaptureFile? File, CaptureResult? Capture);
+    string CaptureId, WireCaptureState State, string? Error, WireCaptureFile? File, CaptureResult? Capture)
+{
+    /// <summary>
+    /// The newest sample of each channel, only while the capture is running. The statistics hold the
+    /// lowest and highest value of the whole capture, which do not show that a value has dropped since.
+    /// </summary>
+    public IReadOnlyList<ChannelReading>? Latest { get; init; }
+}
 
 /// <summary>The figures of a window of a kept capture. Times are milliseconds from its first row.</summary>
 /// <param name="StartMs">Where the window starts, after it was fitted to the capture.</param>

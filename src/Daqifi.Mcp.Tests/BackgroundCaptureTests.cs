@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Producers;
+using Daqifi.Mcp.Tools;
 
 namespace Daqifi.Mcp.Tests;
 
@@ -47,6 +49,67 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         var soFar = await UntilAsync(started, c => c.Statistics[0].SampleCount == 4);
         Assert.Equal((9.0, 2.0), (soFar.Statistics[0].Maximum!.Value, soFar.Statistics[0].MaximumAtMs!.Value));
         Assert.Equal(3, soFar.RowCount);
+    }
+
+    // The lowest and highest value so far cannot show that a voltage was high, dropped, and stayed down.
+    [Fact]
+    public async Task TheNewestValue_IsShownOnlyWhileItRuns()
+    {
+        await _agent.LabelAnalogChannelAsync(Id, 0, "fan current", "A", 1, 0);
+        var started = await StartAsync();
+        Send(2, 9.0);
+        Send(3, 1.5);
+        await UntilAsync(started, c => c.Statistics[0].SampleCount == 4);
+
+        var newest = Assert.Single((await _agent.GetCaptureAsync(started.CaptureId)).Latest!);
+        Assert.Equal(("fan current", "A", 1.5), (newest.Name, newest.Unit, newest.Value));
+        Assert.Equal(T0.AddMilliseconds(3), newest.Timestamp);
+
+        Assert.Null((await _agent.StopCaptureAsync(started.CaptureId).WaitAsync(Bound)).Latest);
+    }
+
+    // JSON has no NaN, and one bad channel must not hide how the others are doing.
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public async Task AValueThatIsNotANumber_StillGivesAnAnswer(double value)
+    {
+        var started = await StartAsync();
+        Send(2, value);
+        await UntilAsync(started, c => c.Statistics[0].SampleCount == 3);
+
+        var running = await _agent.GetCaptureAsync(started.CaptureId);
+
+        JsonSerializer.Serialize(running, ToolRegistration.SerializerOptions);
+        var newest = Assert.Single(running.Latest!);
+        Assert.Null(newest.Value);
+        Assert.Equal(T0.AddMilliseconds(2), newest.Timestamp);
+    }
+
+    [Fact]
+    public async Task OneAnswer_DescribesOneMoment()
+    {
+        var started = await StartAsync();
+        using var stop = new CancellationTokenSource();
+        var ramp = Task.Run(() =>
+        {
+            for (var i = 2; !stop.IsCancellationRequested; i++)
+            {
+                Send(i, i);
+            }
+        });
+
+        for (var i = 0; i < 500; i++)
+        {
+            var running = await _agent.GetCaptureAsync(started.CaptureId);
+            if (running.Latest![0].Value is { } newest)
+            {
+                Assert.InRange(newest, running.Capture!.Statistics[0].Minimum!.Value, running.Capture.Statistics[0].Maximum!.Value);
+            }
+        }
+
+        await stop.CancelAsync();
+        await ramp;
     }
 
     [Fact]
@@ -146,6 +209,40 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         Assert.Equal(2, ended.Capture!.RowCount);
         Assert.Equal(2, (await _agent.MeasureCaptureAsync(id, null, 0, null, 1)).RowCount);
     }
+
+    [Fact]
+    public async Task ADiskThatIsNearlyFull_RefusesTheStart()
+    {
+        _agent.FreeDiskBytes = _ => BackgroundCapture.DiskReserveBytes - 1;
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => _agent.StartCaptureAsync(Id, AnHourMs));
+
+        Assert.Contains("999 MB free", refused.Message);
+        Assert.Contains("was not started", refused.Message);
+        Assert.DoesNotContain(_device.Sent, c => c.StartsWith(ScpiMessageProducer.StartStreaming(1).Data[..^1], StringComparison.Ordinal));
+    }
+
+    // A capture that nobody watches must not take the last of the disk.
+    [Fact]
+    public async Task ADiskThatFillsUp_EndsTheCaptureAndKeepsItsRows()
+    {
+        long? free = null;
+        _agent.FreeDiskBytes = _ => free;
+        var id = (await StartAsync()).Capture!.CaptureId!;
+        free = 0;
+        await Task.Delay(1100); // the disk is looked at once a second
+        Send(2, 9.0);
+
+        var ended = await EndedAsync(id);
+
+        Assert.Equal((WireCaptureState.Failed, WireCaptureFile.Unchanged), (ended.State, ended.File));
+        Assert.Contains("ended early", ended.Error);
+        Assert.Equal(2, ended.Capture!.RowCount);
+    }
+
+    [Fact]
+    public void TheDiskOfTheCaptures_CanBeRead() =>
+        Assert.True(BackgroundCapture.FreeDiskBytes(Path.GetDirectoryName(DaqifiAgent.CapturePath("x"))!) > 0);
 
     // A device that lets go ends the stream without an exception. The capture had an hour to go.
     [Fact]

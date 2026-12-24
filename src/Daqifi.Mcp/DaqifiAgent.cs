@@ -1885,21 +1885,6 @@ public sealed class DaqifiAgent
             ClampLiveWindow(timeoutMs, MinReadTimeoutMs, MaxReadTimeoutMs),
             cancellationToken).ConfigureAwait(false);
 
-        var readings = run.Setup.Channels.Select((key, i) =>
-        {
-            var sample = run.Sink.Latest(key);
-            return new ChannelReading(
-                key.Label,
-                key.Number,
-                key.Type.ToWire(),
-                sample?.ScaledValue,
-                sample?.Timestamp,
-                sample?.DeviceTimestamp,
-                sample?.RawValue,
-                run.Setup.Labels[i].Name,
-                run.Setup.Labels[i].Unit);
-        }).ToList();
-
         return new ChannelReadings(
             deviceId,
             run.SampleRateHz,
@@ -1908,8 +1893,24 @@ public sealed class DaqifiAgent
             Milliseconds(run.Outcome.Elapsed),
             run.DroppedSampleCount,
             run.Sink.UnexpectedSampleCount,
-            readings);
+            ToReadings(run.Sink, run.Setup));
     }
+
+    internal static IReadOnlyList<ChannelReading> ToReadings(LatestValueSink latest, LiveSetup setup) =>
+        setup.Channels.Select((key, i) =>
+        {
+            var sample = latest.Latest(key);
+            return new ChannelReading(
+                key.Label,
+                key.Number,
+                key.Type.ToWire(),
+                sample is { ScaledValue: var value } && double.IsFinite(value) ? value : null, // JSON has no NaN
+                sample?.Timestamp,
+                sample?.DeviceTimestamp,
+                sample?.RawValue,
+                setup.Labels[i].Name,
+                setup.Labels[i].Unit);
+        }).ToList();
 
     /// <summary>
     /// Captures a bounded block of live data: one row per sample tick, one column per enabled
@@ -1970,6 +1971,9 @@ public sealed class DaqifiAgent
     /// </summary>
     private static string NewCaptureId() => $"cap-{Guid.NewGuid().ToString("N")[..12]}";
 
+    /// <summary>The free space of the disk with a folder. A test sets it, so that no disk has to be filled.</summary>
+    internal Func<string, long?> FreeDiskBytes { get; set; } = BackgroundCapture.FreeDiskBytes;
+
     internal static string CapturePath(string captureId) =>
         Path.Combine(Path.GetTempPath(), $"daqifi_{captureId}.csv");
 
@@ -1983,7 +1987,8 @@ public sealed class DaqifiAgent
     {
         var device = Require(deviceId);
         var capture = new BackgroundCapture(
-            NewCaptureId(), deviceId, device, ClampLiveWindow(durationMs, MinCaptureDurationMs, MaxBackgroundCaptureDurationMs));
+            NewCaptureId(), deviceId, device, ClampLiveWindow(durationMs, MinCaptureDurationMs, MaxBackgroundCaptureDurationMs),
+            FreeDiskBytes);
         if (!_running.TryAdd(deviceId, capture))
         {
             throw Busy(_running.GetValueOrDefault(deviceId), deviceId);
@@ -2054,8 +2059,7 @@ public sealed class DaqifiAgent
             : WireCaptureState.Complete;
 
         // Kept before it stops running, so that get_capture finds it in one place or the other.
-        _captures[capture.Id] = new StoredCapture(
-            capture.Id, state, error, File: null, capture.Snapshot());
+        _captures[capture.Id] = capture.Report(state, error);
         _running.TryRemove(capture.DeviceId, out _);
     }
 
@@ -2116,8 +2120,7 @@ public sealed class DaqifiAgent
     {
         if (_running.Values.FirstOrDefault(c => c.Id == captureId) is { } running)
         {
-            return new StoredCapture(
-                captureId, WireCaptureState.Running, Error: null, File: null, running.Snapshot());
+            return running.Report(WireCaptureState.Running, error: null);
         }
 
         if (_captures.TryGetValue(captureId, out var stored))
