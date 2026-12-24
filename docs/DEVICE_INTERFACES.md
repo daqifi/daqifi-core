@@ -632,6 +632,11 @@ stopped. It does not notice a program that takes a running stream away: its stop
 that program. A program that starts with `StartStreamingAsync()` does not take a running stream.
 `StopStreamingAsync()` always stops the device.
 
+**The stop of an SD log asks too**, with `StopSdCardLoggingAsync()` and with `StopStreaming()`. When the
+device says that its stream goes to another client, nothing is sent, and `IsLoggingToSdCard` becomes
+`false`. In each other case the stop is sent, also with no answer. The device does not say which log it
+writes, so a log that another program started after this one is ended.
+
 The observing session is fully usable for status, metadata, and channel inspection, and reaches
 `DeviceState.Ready` exactly as a normal connection does. What it is **not** is configured to stream:
 the format and destination interface are left as the other session set them, and frames keep going
