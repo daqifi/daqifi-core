@@ -9,6 +9,7 @@ using Daqifi.Core.Tests.TestSupport;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -1060,6 +1061,33 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.Contains("send:SYSTem:STORage:SD:FILE \"" + session.FileName + "\"", host.Calls);
     }
 
+    [Theory]
+    [InlineData("en-US")]
+    [InlineData("th-TH")] // Buddhist calendar: 2026 is the year 2569
+    [InlineData("fa-IR")] // Persian calendar: the month and the day differ too
+    public async Task StartSdCardLoggingAsync_AutoNamesWithTheSameDateInEveryCulture(string culture)
+    {
+        var host = new FakeHost { TimeProvider = new FixedDateTimeProvider() };
+        var ops = new SdCardOperations(host);
+
+        var originalCulture = CultureInfo.CurrentCulture;
+        string fileName;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo(culture);
+            fileName = (await ops.StartSdCardLoggingAsync().WaitAsync(TimeSpan.FromSeconds(15))).FileName;
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+        }
+
+        Assert.Equal("log_20261223_101010.bin", fileName);
+        Assert.Equal(
+            new DateTime(2026, 12, 23, 10, 10, 10),
+            SdCardFileListParser.TryParseDateFromLogFileName(fileName));
+    }
+
     [Fact]
     public async Task StartSdCardLoggingAsync_LeavesTheEnabledChannelsAlone()
     {
@@ -1799,6 +1827,19 @@ public partial class SdCardOperationsCollaboratorTests
     /// </summary>
     private sealed class NoWaitTimeProvider : TimeProvider
     {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            => base.CreateTimer(callback, state, TimeSpan.Zero, period);
+    }
+
+    /// <summary>
+    /// A clock at 2026-12-23 10:10:10 in a zone of its own (UTC), whose waits end at once.
+    /// </summary>
+    private sealed class FixedDateTimeProvider : TimeProvider
+    {
+        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+
+        public override DateTimeOffset GetUtcNow() => new(2026, 12, 23, 10, 10, 10, TimeSpan.Zero);
+
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
             => base.CreateTimer(callback, state, TimeSpan.Zero, period);
     }
