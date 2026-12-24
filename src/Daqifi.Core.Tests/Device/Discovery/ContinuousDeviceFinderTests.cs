@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device.Discovery;
 using Daqifi.Core.Tests.TestSupport;
@@ -625,6 +626,61 @@ public class ContinuousDeviceFinderTests
         Assert.Equal("Bench rig", update.DeviceInfo.FriendlyName);
         Assert.Equal("Bench rig", finder.Devices[0].FriendlyName);
     }
+
+    [Fact]
+    public void Reconcile_BoardAnswersOnlyItsIdentityWhileItRecords_KeepsWhatItReportedBefore()
+    {
+        // A board that streams or records refuses the status request and answers *IDN? alone
+        // (issue #1232). What that reply leaves out is not known to have changed.
+        using var finder = NewFinder(new StubDeviceFinder());
+        var updated = new List<DeviceUpdatedEventArgs>();
+        finder.DeviceUpdated += (_, e) => updated.Add(e);
+
+        finder.Reconcile(new[] { SerialReply(firmware: "3.10.0", friendlyName: "Bench rig", hostName: "NYQ1") });
+        finder.Reconcile(new[] { SerialReply() });
+
+        var device = Assert.Single(finder.Devices);
+        Assert.Equal("3.10.0", device.FirmwareVersion);
+        Assert.Equal("Bench rig", device.FriendlyName);
+        Assert.Equal("NYQ1", device.HostName);
+        Assert.Empty(updated);
+
+        // A whole answer counts as it is, also for a name that is gone.
+        finder.Reconcile(new[] { SerialReply(firmware: "3.11.0") });
+
+        device = Assert.Single(finder.Devices);
+        Assert.Equal("3.11.0", device.FirmwareVersion);
+        Assert.Null(device.FriendlyName);
+        Assert.Single(updated);
+    }
+
+    [Fact]
+    public void Reconcile_AnotherBusyBoardUnderTheSameIdentity_DoesNotGetTheFirstOnesDetails()
+    {
+        using var finder = NewFinder(new StubDeviceFinder(), identitySelector: d => d.PortName!);
+
+        finder.Reconcile(new[] { SerialReply(firmware: "3.10.0", friendlyName: "Bench rig") });
+        finder.Reconcile(new[] { SerialReply(serialNumber: 43) });
+
+        var device = Assert.Single(finder.Devices);
+        Assert.Equal("43", device.SerialNumber);
+        Assert.Equal(string.Empty, device.FirmwareVersion);
+        Assert.Null(device.FriendlyName);
+    }
+
+    private static DeviceInfo SerialReply(
+        ulong serialNumber = 42, string firmware = "", string friendlyName = "", string hostName = "")
+        => SerialDeviceFinder.BuildDeviceInfo(
+            new DaqifiOutMessage
+            {
+                DevicePn = "Nq1",
+                DeviceSn = serialNumber,
+                DeviceFwRev = firmware,
+                FriendlyDeviceName = friendlyName,
+                HostName = hostName
+            },
+            "COM3",
+            locationKey: null);
 
     [Fact]
     public void Reconcile_SeveralDevicesChangeInOnePass_RaisesUpdatedForEachOne()

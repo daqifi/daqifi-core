@@ -165,7 +165,8 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
     /// <see cref="DeviceLost"/> both stay silent; this is the event that lets a consumer
     /// holding its own row for the device learn that the row is out of date, without
     /// polling <see cref="Devices"/> and without trading away the default identity's
-    /// survival of a port reassignment (#725).
+    /// survival of a port reassignment (#725). A board that was busy and reported only its part
+    /// number and serial number keeps the rest of what it reported before.
     /// </summary>
     public event EventHandler<DeviceUpdatedEventArgs>? DeviceUpdated;
 
@@ -481,18 +482,21 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
         {
             var seen = new HashSet<string>(StringComparer.Ordinal);
 
-            foreach (var device in passResults)
+            foreach (var found in passResults)
             {
-                if (device == null)
+                if (found == null)
                 {
                     continue;
                 }
 
+                var device = found;
                 var key = GetIdentity(device);
                 seen.Add(key);
 
                 if (_devices.TryGetValue(key, out var tracked))
                 {
+                    device = FillInWhatABusyBoardLeftOut(tracked.Info, device);
+
                     // Already known — refresh metadata (IP, port, power state, etc. can
                     // change between passes) and clear the miss counter.
                     //
@@ -685,6 +689,34 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
             || previous.Type != current.Type
             || previous.IsPowerOn != current.IsPowerOn
             || previous.ConnectionType != current.ConnectionType;
+    }
+
+    /// <summary>
+    /// Completes the short answer of a board that was streaming or recording with what the same
+    /// board reported before.
+    /// </summary>
+    /// <remarks>
+    /// Such a board refuses the status request and reports only its part number and serial number
+    /// (issue #1232). The members that answer leaves blank did not change, they were not asked. A
+    /// whole answer always states the firmware version, so a blank one is what marks the short
+    /// answer; every other answer is taken as it is, also when a name is gone.
+    /// </remarks>
+    private static IDeviceInfo FillInWhatABusyBoardLeftOut(IDeviceInfo known, IDeviceInfo current)
+    {
+        if (current is not DeviceInfo { ConnectionType: ConnectionType.Serial } answer
+            || !string.IsNullOrWhiteSpace(answer.FirmwareVersion)
+            || string.IsNullOrWhiteSpace(known.FirmwareVersion)
+            || !string.Equals(known.SerialNumber, answer.SerialNumber, StringComparison.Ordinal))
+        {
+            return current;
+        }
+
+        return answer with
+        {
+            FirmwareVersion = known.FirmwareVersion,
+            FriendlyName = answer.FriendlyName ?? known.FriendlyName,
+            HostName = answer.HostName ?? known.HostName
+        };
     }
 
     /// <summary>
