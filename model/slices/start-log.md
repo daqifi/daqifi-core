@@ -45,6 +45,7 @@ The three results of a stop without a confirmed end (withheld, not taken, unconf
 | Core sent the start, and the answer is lost | The program waits for the result | Log Start Unconfirmed. Core sends a stop, so that no log runs that nobody knows about. The file can have a part of a log. |
 | The board says that another client has it | The program releases its log | Log Stop Withheld. Core sends no stop. |
 | The board does not say who has it | The program releases its log | Core sends the stop. This can end the stream or log of another client. |
+| Another client ended the log of this program and started its own | The program releases its log | Core sends the stop, and it ends the log of the other client. This is a known limit: Core takes a log on the card for its own while it has one. |
 | Core sent the stop, and the board answers that it still records | The program waits for the result | Log Stop Not Taken. The log counts as running. |
 | Core sent the stop, and no answer came | The program waits for the result | Log Stop Unconfirmed. The program does not read the file as complete. |
 | The card has the file | The program downloads it | Log Downloaded, with every byte up to the end marker. |

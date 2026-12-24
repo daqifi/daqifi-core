@@ -42,5 +42,5 @@ Each finding is a difference between a proposed rule and the code. None is fixed
 5. **The release of a log never asks who has the board.** `StopSdCardLoggingAsync`, and `StopStreaming()` during a
    log, always send the stop. That is right when the board gives no clear answer. But when another client ended our
    log and now streams, the board would say so, and the stop still ends that stream. So Log Stop Withheld never
-   happens on `main`. A question alone does not cover each case: while Core has an own log, `GetStreamOwnerAsync`
-   takes any log on the card for its own.
+   happens on `main`. Known limit, also with a question: while Core has an own log, `GetStreamOwnerAsync` takes any
+   log on the card for its own. So when another client ended our log and started its own, the stop ends that log.
