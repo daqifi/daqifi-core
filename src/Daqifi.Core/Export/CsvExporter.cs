@@ -156,6 +156,7 @@ public sealed class CsvExporter
     {
         var sb = new StringBuilder(4 * 1024);
         var zone = options.TimeZone ?? TimeZoneInfo.Local;
+        TimeSpan? clockOffset = null;
         long? firstTicks = null;
         long? currentTick = null;
         var bucket = new List<SampleRow>();
@@ -165,10 +166,11 @@ public sealed class CsvExporter
         await foreach (var sample in source.StreamSamplesAsync(cancellationToken).ConfigureAwait(false))
         {
             firstTicks ??= sample.TimestampTicks;
+            clockOffset ??= ClockOffset(sample, zone);
 
             if (currentTick.HasValue && sample.TimestampTicks != currentTick.Value)
             {
-                await WriteTimestampRowAsync(writer, sb, bucket, channelKeys, firstTicks.Value, options, zone).ConfigureAwait(false);
+                await WriteTimestampRowAsync(writer, sb, bucket, channelKeys, firstTicks.Value, options, zone, clockOffset).ConfigureAwait(false);
                 processed += bucket.Count;
                 reporter.Advance(processed);
                 bucket.Clear();
@@ -179,7 +181,7 @@ public sealed class CsvExporter
         }
 
         if (bucket.Count > 0)
-            await WriteTimestampRowAsync(writer, sb, bucket, channelKeys, firstTicks!.Value, options, zone).ConfigureAwait(false);
+            await WriteTimestampRowAsync(writer, sb, bucket, channelKeys, firstTicks!.Value, options, zone, clockOffset).ConfigureAwait(false);
 
         progress?.Report(100);
     }
@@ -191,7 +193,8 @@ public sealed class CsvExporter
         List<string> channelKeys,
         long firstTicks,
         CsvExportOptions options,
-        TimeZoneInfo zone)
+        TimeZoneInfo zone,
+        TimeSpan? clockOffset)
     {
         var ticks = bucket[0].TimestampTicks;
         sb.Clear();
@@ -199,7 +202,7 @@ public sealed class CsvExporter
         // internally generated; their leading '-' is a sign on negative numbers,
         // not a formula char.
         sb.Append(EscapeCsvField(
-            FormatTimestamp(ticks, bucket[0].TimestampKind, firstTicks, options.UseRelativeTime, zone),
+            FormatTimestamp(ticks, bucket[0].TimestampKind, firstTicks, options.UseRelativeTime, zone, clockOffset),
             options.Delimiter, formulaSafe: false));
 
         var lookup = new Dictionary<string, double>(bucket.Count);
@@ -233,6 +236,7 @@ public sealed class CsvExporter
         var counts = channelKeys.ToDictionary(k => k, _ => 0);
         var sb = new StringBuilder(4 * 1024);
         var zone = options.TimeZone ?? TimeZoneInfo.Local;
+        TimeSpan? clockOffset = null;
         long? firstTicks = null;
         long lastTick = 0;
         var lastKind = DateTimeKind.Unspecified;
@@ -252,7 +256,7 @@ public sealed class CsvExporter
             {
                 if (windowRows == window)
                 {
-                    await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, lastKind, firstTicks!.Value, options, zone).ConfigureAwait(false);
+                    await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, lastKind, firstTicks!.Value, options, zone, clockOffset).ConfigureAwait(false);
 
                     foreach (var key in channelKeys)
                     {
@@ -266,6 +270,7 @@ public sealed class CsvExporter
             }
 
             firstTicks ??= sample.TimestampTicks;
+            clockOffset ??= ClockOffset(sample, zone);
             lastTick = sample.TimestampTicks;
             lastKind = sample.TimestampKind;
 
@@ -282,7 +287,7 @@ public sealed class CsvExporter
 
         // Flush the last window, full or not.
         if (windowRows > 0)
-            await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, lastKind, firstTicks!.Value, options, zone).ConfigureAwait(false);
+            await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, lastKind, firstTicks!.Value, options, zone, clockOffset).ConfigureAwait(false);
 
         progress?.Report(100);
     }
@@ -297,11 +302,12 @@ public sealed class CsvExporter
         DateTimeKind lastKind,
         long firstTicks,
         CsvExportOptions options,
-        TimeZoneInfo zone)
+        TimeZoneInfo zone,
+        TimeSpan? clockOffset)
     {
         sb.Clear();
         sb.Append(EscapeCsvField(
-            FormatTimestamp(lastTick, lastKind, firstTicks, options.UseRelativeTime, zone),
+            FormatTimestamp(lastTick, lastKind, firstTicks, options.UseRelativeTime, zone, clockOffset),
             options.Delimiter, formulaSafe: false));
 
         foreach (var key in channelKeys)
@@ -328,7 +334,8 @@ public sealed class CsvExporter
         DateTimeKind kind,
         long firstTicks,
         bool useRelativeTime,
-        TimeZoneInfo zone)
+        TimeZoneInfo zone,
+        TimeSpan? clockOffset)
     {
         if (ticks < 0 || ticks > DateTime.MaxValue.Ticks)
             return $"INVALID({ticks})";
@@ -336,7 +343,7 @@ public sealed class CsvExporter
         if (useRelativeTime)
             return FormatRelative(ticks, firstTicks);
 
-        return FormatAbsolute(ticks, kind, zone);
+        return FormatAbsolute(ticks, kind, zone, clockOffset);
     }
 
     /// <summary>
@@ -353,16 +360,27 @@ public sealed class CsvExporter
         (((decimal)ticks - firstTicks) / TimeSpan.TicksPerSecond).ToString("F7", CultureInfo.InvariantCulture);
 
     /// <summary>
+    /// The one UTC offset for the wall-clock times of an export, from its first sample that has one:
+    /// a recording's times are its start time plus the elapsed device time, so they do not follow a
+    /// daylight-saving change. <see langword="null"/> for a sample that has no such time.
+    /// </summary>
+    private static TimeSpan? ClockOffset(SampleRow sample, TimeZoneInfo zone) =>
+        sample.TimestampKind == DateTimeKind.Unspecified
+        && sample.TimestampTicks >= 0 && sample.TimestampTicks <= DateTime.MaxValue.Ticks
+            ? zone.GetUtcOffset(new DateTime(sample.TimestampTicks))
+            : null;
+
+    /// <summary>
     /// Writes the time with its UTC offset in <paramref name="zone"/>, so a reader in any other
     /// zone gets the same instant back (issue #1103).
     /// </summary>
     /// <remarks>
     /// UTC and local ticks name an instant and are converted to <paramref name="zone"/>.
     /// Unspecified ticks are taken to be a wall-clock time in <paramref name="zone"/> and keep
-    /// their clock reading. A time whose offset would carry it outside the range of
+    /// their clock reading, with <paramref name="clockOffset"/>. A time whose offset would carry it outside the range of
     /// <see cref="DateTimeOffset"/> is written with no offset, as every time was before.
     /// </remarks>
-    private static string FormatAbsolute(long ticks, DateTimeKind kind, TimeZoneInfo zone)
+    private static string FormatAbsolute(long ticks, DateTimeKind kind, TimeZoneInfo zone, TimeSpan? clockOffset)
     {
         var clock = new DateTime(ticks, DateTimeKind.Unspecified);
         try
@@ -372,7 +390,7 @@ public sealed class CsvExporter
                 DateTimeKind.Utc => TimeZoneInfo.ConvertTime(new DateTimeOffset(clock, TimeSpan.Zero), zone),
                 DateTimeKind.Local => TimeZoneInfo.ConvertTime(
                     new DateTimeOffset(clock, TimeZoneInfo.Local.GetUtcOffset(clock)), zone),
-                _ => new DateTimeOffset(clock, zone.GetUtcOffset(clock)),
+                _ => new DateTimeOffset(clock, clockOffset ?? zone.GetUtcOffset(clock)),
             };
 
             return time.ToString("O", CultureInfo.InvariantCulture);

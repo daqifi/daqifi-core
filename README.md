@@ -285,7 +285,8 @@ join on the serial number, which is the same in every export.
 
 Each absolute time carries its UTC offset (`2026-12-07T10:00:00.0000000-07:00`), in the host's time
 zone unless `CsvExportOptions.TimeZone` names another, so a live recording and an SD-card log of the
-same instant read the same. For readable headers, set `TimeHeader` and `ColumnHeader`; Core escapes
+same instant read the same. A recording that runs across a daylight-saving change keeps naming the right
+instants. For readable headers, set `TimeHeader` and `ColumnHeader`; Core escapes
 the text you return, and `CsvExporter.EscapeField` applies the same rules to rows of your own:
 
 ```csharp

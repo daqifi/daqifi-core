@@ -28,25 +28,42 @@ public readonly record struct SampleRow(long TimestampTicks, string ChannelKey, 
     /// Core's sources never hand over local ticks: a live sample is stamped with host local time,
     /// and they convert it to UTC first. Local ticks cannot tell apart the two occurrences of the
     /// hour that repeats when daylight-saving time ends, so the first would be read an hour late;
-    /// the <see cref="DateTime"/> still can, until its ticks are taken. An SD-card sample whose
+    /// the <see cref="DateTime"/> still can, until its ticks are taken. They convert the whole
+    /// recording with the UTC offset of its first sample: its times are one start time plus the
+    /// elapsed device time, so they do not follow a daylight-saving change. An SD-card sample whose
     /// session start time is UTC or unspecified keeps that kind.
     /// </para>
     /// <para>
     /// <see cref="DateTimeKind.Unspecified"/> ticks are written as wall-clock times in
-    /// <see cref="CsvExportOptions.TimeZone"/>.
+    /// <see cref="CsvExportOptions.TimeZone"/>, with the UTC offset that zone has at the first of them.
     /// </para>
     /// </remarks>
     public DateTimeKind TimestampKind { get; init; }
 
     /// <summary>
     /// A row stamped with <paramref name="timestamp"/>, converted to UTC first when it is local
-    /// so that a time in the repeated daylight-saving hour keeps its instant.
+    /// so that a recording across a daylight-saving change keeps its instants.
     /// </summary>
-    internal static SampleRow At(DateTime timestamp, string channelKey, double value)
+    /// <param name="timestamp">The time of the sample.</param>
+    /// <param name="channelKey">The key of the sample's channel.</param>
+    /// <param name="value">The value of the sample.</param>
+    /// <param name="localToUtc">The host's conversion of a local time to UTC.</param>
+    /// <param name="localOffset">
+    /// The UTC offset of the recording's local times, or <see langword="null"/> until the first one
+    /// sets it.
+    /// </param>
+    internal static SampleRow At(
+        DateTime timestamp,
+        string channelKey,
+        double value,
+        Func<DateTime, DateTime> localToUtc,
+        ref TimeSpan? localOffset)
     {
         if (timestamp.Kind == DateTimeKind.Local)
         {
-            timestamp = timestamp.ToUniversalTime();
+            localOffset ??= timestamp - localToUtc(timestamp);
+            timestamp = new DateTime(
+                Math.Clamp(timestamp.Ticks - localOffset.Value.Ticks, 0, DateTime.MaxValue.Ticks), DateTimeKind.Utc);
         }
 
         return new SampleRow(timestamp.Ticks, channelKey, value) { TimestampKind = timestamp.Kind };
