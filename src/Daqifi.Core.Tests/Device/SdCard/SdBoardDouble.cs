@@ -570,6 +570,11 @@ internal sealed class SdBoardDevice(SdBoardDouble board) : DaqifiStreamingDevice
 
     internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
 
+    /// <summary>How long a reply of the board can be on its way.</summary>
+    public TimeSpan? RepliesComeWithin { get; set; }
+
+    internal override TimeSpan LatestReply => RepliesComeWithin ?? base.LatestReply;
+
     internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
         => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 }
