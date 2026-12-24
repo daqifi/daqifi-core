@@ -11,6 +11,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using static Daqifi.Core.Device.SdCard.SdCardListReplyClassifier;
@@ -225,6 +226,47 @@ internal sealed class SdCardOperations
         }
 
         return next;
+    }
+
+    /// <summary>
+    /// Makes the listed sizes of the recording <paramref name="logFileName"/> unknown, because a log
+    /// is about to start under that name. Firmware before 3.10.0 then empties the files that have it,
+    /// and a complete download of a shorter log would be taken for a cut one.
+    /// </summary>
+    /// <remarks>
+    /// The folders are not compared: the name can carry the log directory, and a part can be in a
+    /// bucket folder. A size forgotten without need does no harm, but an old one fails a download.
+    /// </remarks>
+    private void ForgetListedSizes(string logFileName)
+    {
+        // The recording's own name, or that of a part: "-N" ahead of the last dot. ".csv" gives "-1.csv".
+        var name = logFileName[(logFileName.LastIndexOf('/') + 1)..];
+        var dot = name.LastIndexOf('.');
+        var stemLength = dot < 0 ? name.Length : dot;
+        var ofRecording = new Regex(
+            $"^(.*/)?{Regex.Escape(name[..stemLength])}(-[0-9]+)?{Regex.Escape(name[stemLength..])}$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        bool IsRewritten(SdCardFileInfo file) => file.SizeInBytes != null && ofRecording.IsMatch(file.RelativePath);
+
+        var current = Volatile.Read(ref _sdCardListing);
+        while (current.Files.Any(IsRewritten))
+        {
+            var next = new SdCardListing(
+                current.Generation,
+                current.Files
+                    .Select(f => IsRewritten(f)
+                        ? new SdCardFileInfo(f.FileName, f.CreatedDate) { RelativePath = f.RelativePath, ListedPath = f.ListedPath }
+                        : f)
+                    .ToArray());
+            var seen = Interlocked.CompareExchange(ref _sdCardListing, next, current);
+            if (ReferenceEquals(seen, current))
+            {
+                break;
+            }
+
+            current = seen;
+        }
     }
 
     /// <summary>
@@ -1952,6 +1994,8 @@ internal sealed class SdCardOperations
 
             var startCommand = ScpiMessageProducer.StartStreaming(_host.SampleRateHz).Data;
             await ConfirmLogSetupAsync(logFileName, startCommand, cancellationToken).ConfigureAwait(false);
+            // Before the start and not after it: one that then fails may have emptied the file.
+            ForgetListedSizes(logFileName);
             _host.StartSdCardLogStream(_host.SampleRateHz);
 
             // Read once the start is recorded: from here a channel change is refused, so this is

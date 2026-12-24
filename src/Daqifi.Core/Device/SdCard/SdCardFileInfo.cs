@@ -59,7 +59,8 @@ public sealed class SdCardFileInfo
 
     /// <summary>
     /// Gets the file size in bytes as reported by the device's directory listing, or
-    /// <c>null</c> when the listing entry carried no size. Firmware emits
+    /// <c>null</c> when the listing entry carried no size, or when an SD log has been started under
+    /// the file's name since the listing was read. Firmware emits
     /// <c>"&lt;path&gt; &lt;size&gt;"</c> per entry; a listing produced without a size token
     /// leaves this unset rather than guessing zero, because a real 0-byte size is meaningful
     /// (it is what distinguishes a legitimately empty file from a wedged SD subsystem during a
