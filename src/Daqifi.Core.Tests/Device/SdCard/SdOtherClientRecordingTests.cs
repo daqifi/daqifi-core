@@ -288,7 +288,10 @@ public class SdOtherClientRecordingTests
 
         Assert.True(board.IsStreaming);
         Assert.All(board.Commands, command => Assert.EndsWith("?", command));
-        Assert.Contains("Nothing was changed.", Assert.IsType<SdCardOperationException>(error).Message);
+        var message = Assert.IsType<SdCardOperationException>(error).Message;
+        Assert.Contains("did not answer", message);
+        Assert.Contains("Try again.", message);
+        Assert.DoesNotContain("another program", message);
 
         board.StreamingStateAnswers = int.MaxValue;
         board.IsStreaming = false;
@@ -373,24 +376,32 @@ public class SdOtherClientRecordingTests
 
     /// <summary>What was true when a late answer was given can be wrong when it comes in.</summary>
     [Theory]
-    [InlineData("SYSTem:StreamData?")]
-    [InlineData("SYSTem:STReam:INTerface?")]
-    [InlineData("*IDN?")]
-    public async Task AnOperationOnTheCard_AfterALateAnswerToTheOneBefore_ReadsOnlyItsOwnAnswers(string lateAnswer)
+    [InlineData("SYSTem:StreamData?", 1500)]
+    [InlineData("SYSTem:STReam:INTerface?", 1500)]
+    [InlineData("*IDN?", 7500)] // The connect sends a stop, and the board has seven seconds after one.
+    public async Task AnOperationOnTheCard_AfterALateAnswerToTheOneBefore_ReadsOnlyItsOwnAnswers(
+        string lateAnswer, int delayMs)
     {
         var board = BoardOf(overUsb: false);
         using var device = await board.ConnectInitializedDeviceAsync();
 
         // A stream to this connection, at the time of the first question.
         board.IsStreaming = true;
-        board.DelayAnswers(lateAnswer, 1500);
+        board.DelayAnswers(lateAnswer, delayMs);
         await Assert.ThrowsAsync<SdCardOperationException>(
             () => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
 
+        // The late answer can take longer than the next try waits. That one is refused too.
         StreamToAnotherClientOverUsb(board);
-        await Assert.ThrowsAsync<SdCardInUseByOtherClientException>(
-            () => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
-        AssertOnlyAsked(board);
+        Exception? error = null;
+        for (var attempt = 0; attempt < 3 && error is not SdCardInUseByOtherClientException; attempt++)
+        {
+            error = await Record.ExceptionAsync(() => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
+            Assert.IsAssignableFrom<SdCardOperationException>(error);
+            AssertOnlyAsked(board);
+        }
+
+        Assert.IsType<SdCardInUseByOtherClientException>(error);
 
         board.IsStreaming = false;
         Assert.Single(await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
@@ -423,6 +434,78 @@ public class SdOtherClientRecordingTests
         board.AnswersIdentification = true;
         Assert.Equal(DeviceStreamOwner.Unknown, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
         Assert.Equal(sent, board.Commands.Count);
+
+        // Whatever is still owed by then is lost, so the connection is not locked for good.
+        device.RepliesComeWithin = TimeSpan.Zero;
+        Assert.Equal(DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        sent = board.Commands.Count;
+        Assert.Equal(DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        Assert.Equal(["*IDN?", "SYSTem:StreamData?", "SYSTem:STReam:INTerface?"], board.Commands.Skip(sent));
+    }
+
+    /// <summary>
+    /// The firmware answers nothing until it has closed a log, and gives itself 5 seconds for that.
+    /// </summary>
+    [Theory]
+    [InlineData("list", 1500)]
+    [InlineData("list", 5000)]
+    [InlineData("log", 1500)]
+    public async Task AnOperationOnTheCard_WhileTheBoardClosesTheLogOfThisObject_WaitsForIt(
+        string operation, int closeTakesMs)
+    {
+        var board = BoardOf(overUsb: true);
+        using var device = await board.ConnectInitializedDeviceAsync();
+        await device.StartSdCardLoggingAsync("new.bin").WaitAsync(SdBoardDouble.Bound);
+        await device.StopSdCardLoggingAsync().WaitAsync(SdBoardDouble.Bound);
+        board.DelayAnswers("*IDN?", closeTakesMs);
+
+        await RunAsync(device, operation).WaitAsync(SdBoardDouble.Bound);
+    }
+
+    /// <summary>Answers that stay away now and then over a long connection add up to nothing.</summary>
+    [Fact]
+    public async Task GetStreamOwnerAsync_AfterALostAnswerNowAndThen_StillAsks()
+    {
+        var board = BoardOf(overUsb: false);
+        using var device = await board.ConnectInitializedDeviceAsync();
+        board.IsStreaming = true;
+
+        for (var i = 0; i < 5; i++)
+        {
+            board.AnswersIdentification = false;
+            Assert.Equal(DeviceStreamOwner.Unknown, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+            board.AnswersIdentification = true;
+            Assert.Equal(
+                DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        }
+    }
+
+    /// <summary>
+    /// A start of this object that comes during the question waits for its end. The answer does not
+    /// know of it, and the operation must not run in its stream.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOperationOnTheCard_WhenThisObjectStartsAStreamDuringTheQuestion_PausesIt(bool overUsb)
+    {
+        var board = BoardOf(overUsb);
+        using var device = await board.ConnectInitializedDeviceAsync();
+        board.DelayAnswers("SYSTem:StreamData?", 500);
+
+        var listing = device.GetSdCardFilesAsync();
+        await board.Received("SYSTem:StreamData?");
+        device.StartStreaming();
+        Assert.Single(await listing.WaitAsync(SdBoardDouble.Bound));
+
+        var commands = board.Commands
+            .Select(command => command.Split(' ')[0])
+            .Where(command => command is "SYSTem:StartStreamData" or "SYSTem:StopStreamData" or "SYSTem:STORage:SD:LIST?");
+        Assert.Equal(
+            ["SYSTem:StartStreamData", "SYSTem:StopStreamData", "SYSTem:STORage:SD:LIST?", "SYSTem:StartStreamData"],
+            commands);
+        Assert.True(board.IsStreaming);
+        Assert.True(device.IsStreaming);
     }
 
     private static void StreamToAnotherClientOverUsb(SdBoardDouble board)

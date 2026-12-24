@@ -3172,27 +3172,47 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private const int MaxIdentificationQuestions = 8;
 
     /// <summary>
+    /// How long after a question its reply can still come in. A board that streams answered a WiFi
+    /// connection up to 20 s late.
+    /// </summary>
+    internal virtual TimeSpan LatestReply => TimeSpan.FromSeconds(30);
+
+    /// <summary>When <see cref="WaitForEarlierRepliesAsync"/> last asked, on <see cref="Clock"/>.</summary>
+    private long _lastIdentificationQuestion;
+
+    /// <summary>
     /// Waits until no reply to a question sent before this call can still come in, for a caller that
     /// must not take a late number for the answer to its own question.
     /// </summary>
     /// <remarks>
     /// The device answers in order, and no number looks like a reply to <c>*IDN?</c>. So this asks that
     /// once more than the connection still owes replies to it: when as many have come in, at least one
-    /// is new, and everything asked before is answered or lost. The caller has to hold the device.
+    /// is new, and everything asked before is answered or lost. The caller has to hold the device, and
+    /// calls <see cref="NoteEarlierRepliesAreIn"/> once the device has answered its own question.
     /// </remarks>
-    /// <param name="responseTimeout">How long the device has for the next reply.</param>
+    /// <param name="firstReplyTimeout">How long the device has for the first reply.</param>
+    /// <param name="nextReplyTimeout">How long it has for each one after that.</param>
     /// <param name="cancellationToken">A cancellation token to observe.</param>
     /// <returns>
     /// <c>false</c> when the replies did not come. After a few times in a row, nothing more is asked
-    /// until the next connection.
+    /// until <see cref="LatestReply"/> has passed since the last question: what has not come in by then
+    /// is lost, so no more questions than the limit are needed.
     /// </returns>
-    internal async Task<bool> WaitForEarlierRepliesAsync(TimeSpan responseTimeout, CancellationToken cancellationToken)
+    internal async Task<bool> WaitForEarlierRepliesAsync(
+        TimeSpan firstReplyTimeout, TimeSpan nextReplyTimeout, CancellationToken cancellationToken)
     {
         var questions = _replyLedger.IdentificationRepliesOwed + 1;
         if (questions > MaxIdentificationQuestions)
         {
-            return false;
+            if (_timeProvider.GetElapsedTime(Volatile.Read(ref _lastIdentificationQuestion)) < LatestReply)
+            {
+                return false;
+            }
+
+            questions = MaxIdentificationQuestions;
         }
+
+        Volatile.Write(ref _lastIdentificationQuestion, _timeProvider.GetTimestamp());
 
         // The only reply is the last one. Of several, the exchange has to wait for all.
         using var scope = questions == 1 ? EndExchangesOn(FinalReply.Identification) : null;
@@ -3204,11 +3224,17 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                     Send(ScpiMessageProducer.GetDeviceIdentity);
                 }
             },
-            responseTimeout: responseTimeout,
-            completionTimeout: responseTimeout,
+            responseTimeout: firstReplyTimeout,
+            completionTimeout: nextReplyTimeout,
             cancellationToken: cancellationToken).ConfigureAwait(false);
         return lines.Count(line => IdentificationReply.TryRead(line) != null) >= questions;
     }
+
+    /// <summary>
+    /// The device has answered a question that went out behind <see cref="WaitForEarlierRepliesAsync"/>.
+    /// It answers in order, so no reply to what was asked before can still come in.
+    /// </summary>
+    private protected void NoteEarlierRepliesAreIn() => _replyLedger.ForgetIdentificationReplies();
 
     /// <summary>
     /// The reply that ends the exchanges running on this flow, or <see cref="FinalReply.None"/> when

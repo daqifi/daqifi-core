@@ -581,8 +581,9 @@ have to stop the device's stream. When another client streams or records, they c
 `SdCardInUseByOtherClientException`, a `SdCardBusyException`. This holds also when this object started a
 stream and the other client has taken it over since. A device that does not say whose stream it runs is
 left alone too, and the operation throws `SdCardOperationException`. So does an answer that takes longer
-than a second. When the device leaves the question open a few times in a row, connect again: this
-connection does not ask it any more. The frames of a live stream can hide the answer, so stop your own
+than a second; right after a stop of this object, which can close a log first, the device has seven. When
+the device leaves the question open about four times in a row, this connection asks it again only after 30
+seconds without a question. A new connection asks at once. The frames of a live stream can hide the answer, so stop your own
 stream before you use the card. To take the device over on purpose, call
 `StopStreamingAsync()`, which stops it whoever started the stream, and then do the operation again. To
 ask the same question yourself, use `GetStreamOwnerAsync()`, which only reads.

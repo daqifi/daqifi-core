@@ -107,9 +107,16 @@ internal sealed partial class ReplyLedger
     internal bool SettleSdStateReply() => Settle(ref _sdStateReplies) && !_sdStateRepliesAmbiguous;
 
     /// <summary>
-    /// The most <c>*IDN?</c> replies that can still come in. A lost one counts until the connection ends.
+    /// The most <c>*IDN?</c> replies that can still come in. A lost one counts until
+    /// <see cref="ForgetIdentificationReplies"/>.
     /// </summary>
     internal int IdentificationRepliesOwed => Volatile.Read(ref _identificationReplies);
+
+    /// <summary>
+    /// Records that no <c>*IDN?</c> reply can still come in, because the device has answered a question
+    /// that went out after the last one. The caller has to hold the device.
+    /// </summary>
+    internal void ForgetIdentificationReplies() => Volatile.Write(ref _identificationReplies, 0);
 
     /// <summary>Records a reply to <c>*IDN?</c>.</summary>
     internal void SettleIdentificationReply() => Settle(ref _identificationReplies);

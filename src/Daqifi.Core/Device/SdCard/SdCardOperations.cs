@@ -1256,9 +1256,9 @@ internal sealed class SdCardOperations
         if (owner == DeviceStreamOwner.Unknown)
         {
             throw new SdCardOperationException(
-                "The device did not say whether it streams or records for another program, and this SD card "
-                + "operation would end that. Nothing was changed. If this program streams, stop the stream "
-                + "first. Then try again. If this stays so, disconnect and connect again.",
+                "The device did not answer when it was asked whether it is streaming or recording, and this SD "
+                + "card operation would end that. Nothing was changed. Try again. If this program streams, stop "
+                + "the stream first. If this stays so, disconnect and connect again.",
                 Array.Empty<string>());
         }
 
