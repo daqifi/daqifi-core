@@ -19,6 +19,9 @@ internal sealed class LoopbackBoard : IAsyncDisposable
     /// <summary>The question whether a stream or recording runs.</summary>
     public const string AskIfBusy = "SYSTem:StreamData?";
 
+    /// <summary>Asked before a question whose late answer could be taken for another one's.</summary>
+    public const string AskWhichBoard = "*IDN?";
+
     /// <summary>An agent that has discovered this board as <see cref="DeviceId"/>.</summary>
     public DaqifiAgent NewAgent(bool readOnly)
     {
@@ -54,6 +57,14 @@ internal sealed class LoopbackBoard : IAsyncDisposable
 
     /// <summary>The answer to <c>SYSTem:StreamData?</c>; none when null.</summary>
     public string? StreamingAnswer { get; set; }
+
+    /// <summary>
+    /// What the board puts in its error queue instead of starting a stream; it then says that it is
+    /// not streaming. Null for a board that takes the start and sends nothing.
+    /// </summary>
+    public string? StartRefusal { get; init; }
+
+    private string? _queuedError;
 
     /// <summary>Whether another program starts a stream as soon as the card has been listed.</summary>
     public bool StreamsAfterListing { get; init; }
@@ -148,6 +159,18 @@ internal sealed class LoopbackBoard : IAsyncDisposable
             StreamingAnswer = "1";
         }
 
+        if (command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal))
+        {
+            StreamingAnswer = StartRefusal is null ? "1" : "0";
+            _queuedError = StartRefusal;
+        }
+
+        if (command == "SYSTem:ERRor?" && _queuedError is { } error)
+        {
+            _queuedError = null;
+            return Encoding.ASCII.GetBytes(error + "\r\n");
+        }
+
         if (command == "SYSTem:SYSInfoPB?")
         {
             using var status = new MemoryStream();
@@ -165,6 +188,9 @@ internal sealed class LoopbackBoard : IAsyncDisposable
         var text = command switch
         {
             AskIfBusy => StreamingAnswer,
+            // To USB, so to another program: this server is on WiFi.
+            "SYSTem:STReam:INTerface?" => "0",
+            AskWhichBoard => "DAQiFi,Nq1,000000000000004D,01-02",
             "SYSTem:ECHO?" => "-1",
             "SYSTem:STORage:SD:LIST?" => "Daqifi/log.bin 3\r\n__END_OF_LIST__ OK",
             "SYSTem:STORage:SD:SPACe?" => "750,1000",

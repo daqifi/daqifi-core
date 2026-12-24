@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Transport;
+using Daqifi.Core.Device;
 using Daqifi.Core.Device.Discovery;
 using Daqifi.Core.Tests.TestSupport;
 
@@ -57,6 +59,45 @@ public class ContinuousDeviceFinderTests
             Interval = TimeSpan.FromMilliseconds(10),
             PassTimeout = TimeSpan.FromMilliseconds(50)
         });
+
+    [Fact]
+    public async Task StartedInAnExclusiveOperation_ItsHandlersWaitForTheOperationThatRunsLater()
+    {
+        using var device = new DaqifiStreamingDevice("Held", new TcpStreamTransport(IPAddress.Loopback, 9760));
+        var inner = new GatedDeviceFinder { Finds = [Wifi("AA:BB")] };
+        await using var finder = NewFinder(inner);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var asked = new TaskCompletionSource<Task<bool>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        finder.DeviceDiscovered += (_, _) =>
+            asked.TrySetResult(device.RunExclusiveAsync(_ => Task.FromResult(release.Task.IsCompleted)));
+
+        await device.RunExclusiveAsync(_ =>
+        {
+            finder.Start();
+            return Task.CompletedTask;
+        });
+
+        var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var other = device.RunExclusiveAsync(async _ =>
+        {
+            holding.SetResult();
+            await release.Task;
+        });
+        await holding.Task;
+
+        try
+        {
+            inner.ReleaseFirstPass();
+            await asked.Task.WaitAsync(WaitTimeout);
+        }
+        finally
+        {
+            release.SetResult();
+        }
+
+        await other;
+        Assert.True(await await asked.Task, "The handler's operation ran while another one held the device.");
+    }
 
     #region Busy ports (issue #532)
 
@@ -625,6 +666,61 @@ public class ContinuousDeviceFinderTests
         Assert.Equal("Bench rig", update.DeviceInfo.FriendlyName);
         Assert.Equal("Bench rig", finder.Devices[0].FriendlyName);
     }
+
+    [Fact]
+    public void Reconcile_BoardAnswersOnlyItsIdentityWhileItRecords_KeepsWhatItReportedBefore()
+    {
+        // A board that streams or records refuses the status request and answers *IDN? alone
+        // (issue #1232). What that reply leaves out is not known to have changed.
+        using var finder = NewFinder(new StubDeviceFinder());
+        var updated = new List<DeviceUpdatedEventArgs>();
+        finder.DeviceUpdated += (_, e) => updated.Add(e);
+
+        finder.Reconcile(new[] { SerialReply(firmware: "3.10.0", friendlyName: "Bench rig", hostName: "NYQ1") });
+        finder.Reconcile(new[] { SerialReply() });
+
+        var device = Assert.Single(finder.Devices);
+        Assert.Equal("3.10.0", device.FirmwareVersion);
+        Assert.Equal("Bench rig", device.FriendlyName);
+        Assert.Equal("NYQ1", device.HostName);
+        Assert.Empty(updated);
+
+        // A whole answer counts as it is, also for a name that is gone.
+        finder.Reconcile(new[] { SerialReply(firmware: "3.11.0") });
+
+        device = Assert.Single(finder.Devices);
+        Assert.Equal("3.11.0", device.FirmwareVersion);
+        Assert.Null(device.FriendlyName);
+        Assert.Single(updated);
+    }
+
+    [Fact]
+    public void Reconcile_AnotherBusyBoardUnderTheSameIdentity_DoesNotGetTheFirstOnesDetails()
+    {
+        using var finder = NewFinder(new StubDeviceFinder(), identitySelector: d => d.PortName!);
+
+        finder.Reconcile(new[] { SerialReply(firmware: "3.10.0", friendlyName: "Bench rig") });
+        finder.Reconcile(new[] { SerialReply(serialNumber: 43) });
+
+        var device = Assert.Single(finder.Devices);
+        Assert.Equal("43", device.SerialNumber);
+        Assert.Equal(string.Empty, device.FirmwareVersion);
+        Assert.Null(device.FriendlyName);
+    }
+
+    private static DeviceInfo SerialReply(
+        ulong serialNumber = 42, string firmware = "", string friendlyName = "", string hostName = "")
+        => SerialDeviceFinder.BuildDeviceInfo(
+            new DaqifiOutMessage
+            {
+                DevicePn = "Nq1",
+                DeviceSn = serialNumber,
+                DeviceFwRev = firmware,
+                FriendlyDeviceName = friendlyName,
+                HostName = hostName
+            },
+            "COM3",
+            locationKey: null);
 
     [Fact]
     public void Reconcile_SeveralDevicesChangeInOnePass_RaisesUpdatedForEachOne()
@@ -2485,7 +2581,7 @@ public class ContinuousDeviceFinderTests
     /// <summary>
     /// Finder whose first pass ignores cancellation and stays inside <c>DiscoverAsync</c> until the
     /// test calls <see cref="ReleaseFirstPass"/>, the way a finder stuck in a slow probe does; every
-    /// later pass answers at once with nothing. It records how many passes were ever in flight
+    /// later pass answers at once. It records how many passes were ever in flight
     /// together and whether it was disposed under one.
     /// </summary>
     private sealed class GatedDeviceFinder : IDeviceFinder
@@ -2508,6 +2604,9 @@ public class ContinuousDeviceFinderTests
         public event EventHandler? DiscoveryCompleted;
 #pragma warning restore CS0067
 
+        /// <summary>What every pass finds.</summary>
+        public IReadOnlyList<IDeviceInfo> Finds { get; init; } = [];
+
         public void ReleaseFirstPass() => _firstPassGate.TrySetResult();
 
         public async Task<IReadOnlyList<IDeviceInfo>> DiscoverAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
@@ -2527,7 +2626,7 @@ public class ContinuousDeviceFinderTests
                     await _firstPassGate.Task.ConfigureAwait(false);
                 }
 
-                return Array.Empty<IDeviceInfo>();
+                return Finds;
             }
             finally
             {

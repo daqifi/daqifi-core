@@ -27,6 +27,15 @@
     "outputSchema": {
       "type": "object",
       "properties": {
+        "warning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "longestSilenceMs": {
+          "type": "integer"
+        },
         "deviceId": {
           "type": "string"
         },
@@ -482,11 +491,18 @@
         },
         "wasConnected": {
           "type": "boolean"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "deviceId",
-        "wasConnected"
+        "wasConnected",
+        "note"
       ]
     }
   },
@@ -564,10 +580,36 @@
               "deviceType"
             ]
           }
+        },
+        "unavailablePorts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "port": {
+                "type": "string"
+              },
+              "accessDenied": {
+                "type": "boolean"
+              },
+              "heldBy": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "port",
+              "accessDenied",
+              "heldBy"
+            ]
+          }
         }
       },
       "required": [
-        "devices"
+        "devices",
+        "unavailablePorts"
       ]
     }
   },
@@ -724,6 +766,15 @@
         "capture": {
           "type": "object",
           "properties": {
+            "warning": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "longestSilenceMs": {
+              "type": "integer"
+            },
             "deviceId": {
               "type": "string"
             },
@@ -2828,6 +2879,9 @@
           "items": {
             "type": "integer"
           }
+        },
+        "note": {
+          "type": "string"
         }
       },
       "required": [
@@ -2835,7 +2889,8 @@
         "fileName",
         "format",
         "sampleRateHz",
-        "enabledAnalogChannels"
+        "enabledAnalogChannels",
+        "note"
       ]
     }
   },

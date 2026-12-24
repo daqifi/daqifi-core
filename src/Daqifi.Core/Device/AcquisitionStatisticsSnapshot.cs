@@ -36,6 +36,13 @@ public sealed record AcquisitionStatisticsSnapshot
     public required DateTime LastReceivedAt { get; init; }
 
     /// <summary>
+    /// Gets the time between the first and the most recent sample, without a change of the
+    /// computer's clock that fell between them. <c>null</c> on a snapshot that was not made by
+    /// <see cref="AcquisitionStatistics"/>.
+    /// </summary>
+    internal TimeSpan? ReceivedSpan { get; init; }
+
+    /// <summary>
     /// Gets the smallest observed latency (see <see cref="MeanLatency"/>).
     /// </summary>
     public required TimeSpan MinimumLatency { get; init; }
@@ -67,10 +74,11 @@ public sealed record AcquisitionStatisticsSnapshot
     /// </summary>
     /// <remarks>
     /// Measured between samples rather than from <see cref="StartedAt"/>, so it describes how long
-    /// data has been flowing rather than how long the aggregator has existed.
+    /// data has been flowing rather than how long the aggregator has existed. A change of the
+    /// computer's clock in between is not counted as time that passed.
     /// </remarks>
     public TimeSpan Duration => TotalSampleCount > 0
-        ? LastReceivedAt - FirstReceivedAt
+        ? ReceivedSpan ?? LastReceivedAt - FirstReceivedAt
         : TimeSpan.Zero;
 
     /// <summary>

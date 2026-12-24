@@ -158,9 +158,16 @@ internal class ProtobufMessageParser : IMessageParser<DaqifiOutMessage>
         // per refresh, none of them counted (#1080). No frame starts with CR LF — a 13-byte frame
         // whose first field is field 1 with a length-delimited wire type, which DaqifiOutMessage
         // does not have — so the pair is the line ending and is stepped over.
-        if (remainingData.Length >= 2 && remainingData[0] == (byte)'\r' && remainingData[1] == (byte)'\n')
+        //
+        // The same goes for a whole line of text: the echo of a command (#268), or the
+        // "**ERROR: ..." line of a refused command, which firmware up to 3.9.1 writes into a
+        // running stream. It is looked for before a length is read, and wherever it stands in the
+        // buffer: byte by byte, a letter near the end of the line read as the length of a frame
+        // that covered the start of the real frames behind it, and they were lost. A stream frame
+        // leaves this check at its second byte, the tag of its time stamp.
+        if (TryReadLeadingTextLine(remainingData, out var lineLength))
         {
-            nextOffset = offset + 2;
+            nextOffset = offset + lineLength;
             return ProtobufFrameStep.Resync;
         }
 
@@ -282,17 +289,6 @@ internal class ProtobufMessageParser : IMessageParser<DaqifiOutMessage>
             // the next buffer, where no frame has been read yet and the scan runs.
             // Discovery always reaches here with zero frames read, so it recovers
             // on the first reply.
-            // Echoed command text is recognized for what it is first: a line of printable
-            // ASCII ending in CR LF, which no DaqifiOutMessage frame starts with (see
-            // TryReadLeadingTextLine). Skipping the whole line lands on whatever follows it —
-            // the reply, complete or still arriving — without depending on how the text's
-            // bytes happen to read as protobuf fields.
-            if (!anyFrameRead && TryReadLeadingTextLine(remainingData, out var lineLength))
-            {
-                nextOffset = offset + lineLength;
-                return ProtobufFrameStep.Resync;
-            }
-
             if (!anyFrameRead
                 && !BodyPrefixIsWellFormed(remainingData.Slice(prefixBytes), messageLength))
             {
@@ -418,8 +414,7 @@ internal class ProtobufMessageParser : IMessageParser<DaqifiOutMessage>
     /// A real frame does not look like this. Its body starts with a field tag and soon carries a
     /// length or a varint below 0x20, which is not printable; and CR LF at the front would be a
     /// 13-byte frame whose first tag is field 1 with wire type 2, while field 1
-    /// (<c>msg_time_stamp</c>) is a varint. Only called on the wait path, where the frame the
-    /// first byte declares is not fully buffered.
+    /// (<c>msg_time_stamp</c>) is a varint.
     /// </remarks>
     private static bool TryReadLeadingTextLine(ReadOnlySpan<byte> data, out int lineLength)
     {
