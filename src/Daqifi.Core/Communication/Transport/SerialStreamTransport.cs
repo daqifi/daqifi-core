@@ -1,8 +1,7 @@
 using System.IO.Ports;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
-using Daqifi.Core.Device.Discovery;
-using Daqifi.Core.Device.Internal;
+using Daqifi.Core.Internal;
 using static Daqifi.Core.Internal.DiagnosticGuard;
 
 namespace Daqifi.Core.Communication.Transport;
@@ -461,7 +460,7 @@ public sealed class SerialStreamTransport : IStreamTransport, ITransportHealthSi
                 ReleaseQuietly(dead);
 
                 await WaitForLastOpenAsync(options.ConnectionTimeout, attemptToken).ConfigureAwait(false);
-                await SerialDeviceFinder.WaitForProbeToEndAsync(
+                await SerialPortProbeClaims.WaitForProbeToEndAsync(
                     _portName,
                     options.ConnectionTimeout < ProbeWaitLimit ? options.ConnectionTimeout : ProbeWaitLimit,
                     Clock,
