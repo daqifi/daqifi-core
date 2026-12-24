@@ -2454,7 +2454,8 @@ public class FirmwareUpdateServiceTests
         try
         {
             exception = await Assert.ThrowsAsync<FirmwareUpdateException>(
-                () => service.UpdateFirmwareAsync(device, hexPath));
+                () => service.UpdateFirmwareAsync(
+                    device, hexPath, new FirmwareUpdateTarget { DevicePath = "path-1" }));
         }
         finally
         {

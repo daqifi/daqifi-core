@@ -1,4 +1,5 @@
 using System.IO;
+using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Firmware;
@@ -130,6 +131,37 @@ public class Pic32FirmwareUpdaterTests
         Assert.Equal(FirmwareUpdateState.WaitingForBootloader, error.FailedState);
         Assert.Contains("path-other", error.ToString(), StringComparison.Ordinal);
         Assert.Empty(harness.Transport.Writes);
+    }
+
+    [Fact]
+    public async Task RunUpdate_WithNoTargetAndTheFirstScanFails_StillLeavesTheOtherBoardAlone()
+    {
+        var other = new HidDeviceInfo(0x04D8, 0x003C, "path-other", null, "DAQiFi Bootloader");
+        var harness = new Harness(new FailingFirstEnumerator(failures: 1, [other]));
+        harness.Options.WaitingForBootloaderTimeout = TimeSpan.FromMilliseconds(100);
+        harness.ScriptHappyPathReads();
+
+        var error = await Assert.ThrowsAsync<FirmwareUpdateException>(() => harness.RunUpdateAsync());
+
+        Assert.Equal(FirmwareUpdateState.WaitingForBootloader, error.FailedState);
+        Assert.Empty(harness.Transport.Writes);
+    }
+
+    [Fact]
+    public async Task RunUpdate_WithNoTargetAndNoScanBeforeTheReboot_StopsWithTheBoardStillRunning()
+    {
+        // Without the list nothing tells the updated board from another one after the reboot.
+        var other = new HidDeviceInfo(0x04D8, 0x003C, "path-other", null, "DAQiFi Bootloader");
+        var harness = new Harness(new FailingFirstEnumerator(failures: 3, [other]));
+        harness.ScriptHappyPathReads();
+
+        var error = await Assert.ThrowsAsync<FirmwareUpdateException>(() => harness.RunUpdateAsync());
+
+        Assert.Equal(FirmwareUpdateState.PreparingDevice, error.FailedState);
+        Assert.Contains("was not rebooted", error.InnerException!.Message, StringComparison.Ordinal);
+        Assert.Empty(harness.Transport.Writes);
+        Assert.DoesNotContain(ScpiMessageProducer.ForceBootloader.Data, harness.Device.SentCommands);
+        Assert.True(harness.Device.IsConnected);
     }
 
     [Fact]
@@ -527,6 +559,22 @@ public class Pic32FirmwareUpdaterTests
                 targetDevicePath: null,
                 targetLocationKey: null,
                 cancellationToken);
+        }
+    }
+
+    /// <summary>Fails the first scans, as a HID backend that is busy, and then lists the devices.</summary>
+    private sealed class FailingFirstEnumerator(int failures, IReadOnlyList<HidDeviceInfo> devices) : IHidDeviceEnumerator
+    {
+        private int _failures = failures;
+
+        public Task<IReadOnlyList<HidDeviceInfo>> EnumerateAsync(
+            int? vendorId = null,
+            int? productId = null,
+            CancellationToken cancellationToken = default)
+        {
+            return _failures-- > 0
+                ? Task.FromException<IReadOnlyList<HidDeviceInfo>>(new IOException("HID scan failed."))
+                : Task.FromResult(devices);
         }
     }
 
