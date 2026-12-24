@@ -157,17 +157,28 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
     internal long ReadsWithData => Interlocked.Read(ref _readsWithData);
 
     /// <summary>
-    /// When data last came in through a read that had to wait for it, as a <see cref="Stopwatch"/>
-    /// timestamp, or 0. Nothing was queued then, so whatever is handed on after that was not sent long
-    /// before it. A frame that waited behind a slow subscriber comes from a read that returns at once,
-    /// and does not move this.
+    /// A moment, as a <see cref="Stopwatch"/> timestamp, after which the data that is being handed on, or
+    /// was handed on last, came in. 0 when there is none.
     /// </summary>
-    internal long LastWaitedForDataAt => Interlocked.Read(ref _lastWaitedForDataAt);
+    /// <remarks>
+    /// A read that returns less than it asked for has emptied the queue, so the data of the next read
+    /// came in after it. The moment is the start of the read before that one, because
+    /// <see cref="PendingReadStream"/> can return data that came in between two reads. How long a read
+    /// or a subscriber takes, or the thread waits for the processor, can only make the moment earlier.
+    /// <para>
+    /// More can be queued after a long absence than one read returns: a full queue comes in pieces of
+    /// about 1,020 bytes on macOS, and the device holds more back behind it. The moment then stays where
+    /// it was until a read comes back empty, or the reader has kept up for <see cref="CatchUpTime"/>.
+    /// </para>
+    /// </remarks>
+    internal long DataCameInAfter => Interlocked.Read(ref _dataCameInAfter);
 
-    private long _lastWaitedForDataAt;
+    private long _dataCameInAfter;
 
-    /// <summary>A read that takes this long had to wait. One that finds data takes microseconds.</summary>
-    private static readonly TimeSpan WaitingRead = TimeSpan.FromMilliseconds(1);
+    /// <summary>The time between the starts of two reads after which a read may not empty the queue.</summary>
+    private static readonly TimeSpan LongAbsence = TimeSpan.FromMilliseconds(150);
+
+    private static readonly TimeSpan CatchUpTime = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// How many reads the reader has begun so far. Pass it to
@@ -486,6 +497,12 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
     private void ProcessMessages()
     {
         var closedObservations = 0;
+
+        // For DataCameInAfter: what the next read returns came in after emptiedAfter.
+        var emptiedAfter = 0L;
+        var readBeforeStarted = 0L;
+        var readStarted = 0L;
+        var awayUntil = 0L;
         try
         {
             while (ReaderActive)
@@ -537,7 +554,13 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                     // Numbered before the read begins, so a read counted as starting after some
                     // moment really did start after it (see HasFinishedEmptyReadStartedAfter).
                     var readNumber = Interlocked.Increment(ref _readsStarted);
-                    var readStarted = Stopwatch.GetTimestamp();
+                    readBeforeStarted = readStarted;
+                    readStarted = Stopwatch.GetTimestamp();
+                    if (Stopwatch.GetElapsedTime(readBeforeStarted, readStarted) > LongAbsence)
+                    {
+                        awayUntil = readStarted;
+                    }
+
                     try
                     {
                         bytesRead = _stream.Read(_buffer, 0, _buffer.Length);
@@ -546,6 +569,8 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                     {
                         // Expected when no data is available within ReadTimeout; just loop
                         Interlocked.Exchange(ref _lastEmptyRead, readNumber);
+                        emptiedAfter = readBeforeStarted;
+                        awayUntil = 0;
                         continue;
                     }
                     catch (IOException ex) when (IsReadTimeout(ex))
@@ -555,6 +580,8 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                         // "no data yet" treatment — otherwise every idle interval on a TCP transport
                         // would raise ErrorOccurred (issue #383).
                         Interlocked.Exchange(ref _lastEmptyRead, readNumber);
+                        emptiedAfter = readBeforeStarted;
+                        awayUntil = 0;
                         continue;
                     }
                     catch (Exception ex)
@@ -596,15 +623,18 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
                         }
 
                         Interlocked.Exchange(ref _lastEmptyRead, readNumber);
+                        emptiedAfter = readBeforeStarted;
+                        awayUntil = 0;
                         Thread.Sleep(NoDataBackoffMs); // No data available, wait briefly
                         continue;
                     }
 
                     Interlocked.Increment(ref _readsWithData);
-                    var readEnded = Stopwatch.GetTimestamp();
-                    if (bytesRead < _buffer.Length && Stopwatch.GetElapsedTime(readStarted, readEnded) >= WaitingRead)
+                    Interlocked.Exchange(ref _dataCameInAfter, emptiedAfter);
+                    if (bytesRead < _buffer.Length
+                        && (awayUntil == 0 || Stopwatch.GetElapsedTime(awayUntil, readStarted) > CatchUpTime))
                     {
-                        Interlocked.Exchange(ref _lastWaitedForDataAt, readEnded);
+                        emptiedAfter = readBeforeStarted;
                     }
 
                     // A successful read clears any run of failures the transport has accumulated, so

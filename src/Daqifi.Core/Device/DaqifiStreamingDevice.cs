@@ -719,7 +719,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// card is free and the device is configured for live streaming again.
     /// <para>
     /// A live stream whose frames come in is stopped at once. When none has come for 0.3 seconds, or
-    /// none at all, or when the last ones waited behind a slow subscriber, the device can have refused the start, or another client can have taken it over
+    /// none at all, or when the last ones waited behind a slow subscriber, the device can have refused the
+    /// start, or another client can have taken it over
     /// since. The device is then asked where its stream goes, which this waits for: a few hundred
     /// milliseconds, or up to 2.5 seconds when the device gives no answer. Only when it says that the
     /// stream goes to another client or to the SD card, no stop is sent, and <see cref="IsStreaming"/>
@@ -756,7 +757,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         && IsConnected
         && !SendsAreHeldBack
         && (_frameDecoder.AdmittedStreamFrameCount == 0
-            || Stopwatch.GetElapsedTime(Volatile.Read(ref _frameNotSentBefore)) > FreshFrameLimit);
+            || Stopwatch.GetElapsedTime(Volatile.Read(ref _frameCameInAfter)) > FreshFrameLimit);
 
     /// <summary>
     /// How old the last frame can be for <see cref="StopStreaming"/> to take it for proof. An answer of
@@ -1838,7 +1839,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // Frames arrive on the one reader thread, so a plain increment is enough; the keep-alive
         // only asks whether the count moved (issue #1105).
         _inboundFrameCount++;
-        Volatile.Write(ref _frameNotSentBefore, LastWaitedForDataAt);
+        Volatile.Write(ref _frameCameInAfter, InboundDataCameInAfter);
         _frameDecoder.ProcessFrame(message);
     }
 
@@ -2544,10 +2545,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     private long _inboundFrameCount;
 
     /// <summary>
-    /// The <see cref="DaqifiDevice.LastWaitedForDataAt"/> of the last frame: the device did not send that
-    /// frame long before it, also when a slow subscriber kept it waiting.
+    /// The <see cref="DaqifiDevice.InboundDataCameInAfter"/> of the last frame. When it is long ago, the
+    /// frame can have waited behind a slow subscriber.
     /// </summary>
-    private long _frameNotSentBefore;
+    private long _frameCameInAfter;
 
     /// <summary>
     /// Gets or sets how long the link must be quiet before the device sends a keep-alive query, so

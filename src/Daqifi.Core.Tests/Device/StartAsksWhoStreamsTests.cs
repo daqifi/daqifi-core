@@ -354,9 +354,16 @@ public class StartAsksWhoStreamsTests
     /// them. They say nothing about the stream that it runs now.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task StopStreaming_WhenABlockedCallbackLetsOldFramesOutAfterATakeOver_LeavesItRunning(bool usb)
+    [InlineData(true, 0, int.MaxValue)]
+    [InlineData(true, 4, int.MaxValue)]
+    [InlineData(true, 60, int.MaxValue)]
+    [InlineData(true, 0, 8)]
+    [InlineData(false, 0, int.MaxValue)]
+    [InlineData(false, 4, int.MaxValue)]
+    [InlineData(false, 60, int.MaxValue)]
+    [InlineData(false, 0, 8)]
+    public async Task StopStreaming_WhenABlockedCallbackLetsOldFramesOutAfterATakeOver_LeavesItRunning(
+        bool usb, int readTakesMs, int longestRead)
     {
         var board = new SdBoardDouble { IsUsbConnection = usb, Firmware = "3.10.0" };
         using var device = await ConnectWithAnalog0Async(board);
@@ -383,6 +390,8 @@ public class StartAsksWhoStreamsTests
         StreamForAnotherClient(board, usb ? StreamInterface.Wifi : StreamInterface.Usb);
 
         await Task.Delay(1050);
+        board.NextReadTakes = TimeSpan.FromMilliseconds(readTakesMs);
+        board.LongestRead = longestRead;
         released.Set();
         Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref handled) >= 3, SdBoardDouble.Bound));
         device.StopStreaming();
