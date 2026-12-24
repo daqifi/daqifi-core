@@ -11,6 +11,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.ExceptionServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using static Daqifi.Core.Device.SdCard.SdCardListReplyClassifier;
@@ -232,10 +233,21 @@ internal sealed class SdCardOperations
     /// is about to start under that name. Firmware before 3.10.0 then empties the files that have it,
     /// and a complete download of a shorter log would be taken for a cut one.
     /// </summary>
+    /// <remarks>
+    /// The folders are not compared: the name can carry the log directory, and a part can be in a
+    /// bucket folder. A size forgotten without need does no harm, but an old one fails a download.
+    /// </remarks>
     private void ForgetListedSizes(string logFileName)
     {
-        bool IsRewritten(SdCardFileInfo file) =>
-            file.SizeInBytes != null && SdCardManifest.IsOfRecording(file.RelativePath, logFileName);
+        // The recording's own name, or that of a part: "-N" ahead of the last dot. ".csv" gives "-1.csv".
+        var name = logFileName[(logFileName.LastIndexOf('/') + 1)..];
+        var dot = name.LastIndexOf('.');
+        var stemLength = dot < 0 ? name.Length : dot;
+        var ofRecording = new Regex(
+            $"^(.*/)?{Regex.Escape(name[..stemLength])}(-[0-9]+)?{Regex.Escape(name[stemLength..])}$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        bool IsRewritten(SdCardFileInfo file) => file.SizeInBytes != null && ofRecording.IsMatch(file.RelativePath);
 
         var current = Volatile.Read(ref _sdCardListing);
         while (current.Files.Any(IsRewritten))

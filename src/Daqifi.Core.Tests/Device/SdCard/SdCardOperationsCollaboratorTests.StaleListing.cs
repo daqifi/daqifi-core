@@ -10,9 +10,19 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 public partial class SdCardOperationsCollaboratorTests
 {
     [Theory]
-    [InlineData(false)] // never listed: the control
-    [InlineData(true)]
-    public async Task DownloadSdCardFileAsync_FileRecordedAgainShorterSinceTheListing_ReturnsTheWholeFile(bool listedBefore)
+    [InlineData(null, "run.bin", "run.bin")] // never listed: the control
+    [InlineData("run.bin", "run.bin", "run.bin")]
+    // The firmware takes a name with its log directory, as the listing prints it.
+    [InlineData("run.bin", "DAQiFi/run.bin", "run.bin")]
+    [InlineData("RUN.BIN", "DAQiFi/run.bin", "RUN.BIN")]
+    [InlineData("P001/run-1.bin", "DAQiFi/run.bin", "P001/run-1.bin")]
+    // It names the parts of ".csv" with no stem.
+    [InlineData("-1.csv", ".csv", "-1.csv")]
+    [InlineData("P001/-1.csv", ".csv", "P001/-1.csv")]
+    // Before 3.10.0 there are no manifests, so this is a log like any other.
+    [InlineData("run.mfst", "run.mfst", "run.mfst")]
+    public async Task DownloadSdCardFileAsync_FileRecordedAgainShorterSinceTheListing_ReturnsTheWholeFile(
+        string? listed, string started, string downloaded)
     {
         // Firmware 3.9.1 and older truncates an existing file when a log starts with its name.
         var payload = Enumerable.Repeat((byte)'x', 1000).ToArray();
@@ -22,17 +32,17 @@ public partial class SdCardOperationsCollaboratorTests
             RawCaptureStreamFactory = () => ScriptedStream.Of(Concat(payload, EofMarker)),
         };
         var ops = new SdCardOperations(host);
-        if (listedBefore)
+        if (listed != null)
         {
-            host.EnqueueResponse("Daqifi/run.bin 5000", NoErrorTerminator);
+            host.EnqueueResponse($"DAQiFi/{listed} 5000", NoErrorTerminator);
             Assert.Equal(5000, Assert.Single(await ops.GetSdCardFilesAsync()).SizeInBytes);
         }
 
-        await ops.StartSdCardLoggingAsync("run.bin");
+        await ops.StartSdCardLoggingAsync(started);
         await ops.StopSdCardLoggingAsync();
         using var destination = new MemoryStream();
 
-        var result = await ops.DownloadSdCardFileAsync("run.bin", destination);
+        var result = await ops.DownloadSdCardFileAsync(downloaded, destination);
 
         Assert.Equal(1000, result.SizeInBytes);
         Assert.Equal(payload, destination.ToArray());
