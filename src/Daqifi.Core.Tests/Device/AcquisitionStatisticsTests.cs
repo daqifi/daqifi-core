@@ -270,6 +270,88 @@ public class AcquisitionStatisticsTests
         Assert.Equal(TimeSpan.FromMilliseconds(2), ai0.MeanSampleInterval);
     }
 
+    [Theory]
+    [InlineData(0, 60)]   // no step: the control
+    [InlineData(-1, 60)]  // autumn: one hour back in the middle of a two-hour window
+    [InlineData(1, 60)]   // spring: one hour forward
+    [InlineData(-1, 10)]  // one hour back in a window shorter than the step
+    public void Record_HostClockStepsDuringTheWindow_MeasuresTheTimeThatPassed(int stepHours, int minutesEachSide)
+    {
+        // One sample a second, before and after the step.
+        var clock = new TestClock(Epoch);
+        using var stats = new AcquisitionStatistics(null, clock.Read, clock.ReadSteady);
+        var channel = new AnalogChannel(0);
+        var deviceTime = Epoch;
+
+        for (var i = 0; i <= minutesEachSide * 120; i++)
+        {
+            if (i == minutesEachSide * 60)
+            {
+                clock.Step(TimeSpan.FromHours(stepHours));
+            }
+
+            stats.Record(channel, Sample(deviceTime, 1.0));
+            deviceTime = deviceTime.AddSeconds(1);
+            clock.Advance(TimeSpan.FromSeconds(1));
+        }
+
+        var snapshot = stats.Snapshot();
+        Assert.Equal(1.0, Assert.Single(snapshot.Channels).MeasuredSampleRateHz, 6);
+        Assert.Equal(TimeSpan.FromMinutes(minutesEachSide * 2), snapshot.Duration);
+        Assert.Equal(TimeSpan.Zero, snapshot.MinimumLatency);
+        Assert.Equal(TimeSpan.Zero, snapshot.MaximumLatency);
+
+        // The two readings stay what the computer's clock showed.
+        Assert.Equal(Epoch, snapshot.FirstReceivedAt);
+        Assert.Equal(
+            Epoch.AddMinutes(minutesEachSide * 2).AddHours(stepHours), snapshot.LastReceivedAt);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public void Record_AStreamStartedAfterAClockStep_ReportsItsLatencyAgainstTheNewClock(int stepHours)
+    {
+        var clock = new TestClock(Epoch);
+        using var stats = new AcquisitionStatistics(null, clock.Read, clock.ReadSteady);
+        var channel = new AnalogChannel(0);
+
+        stats.Record(channel, Sample(clock.Now, 1.0));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        clock.Step(TimeSpan.FromHours(stepHours));
+        stats.Record(channel, Sample(Epoch.AddSeconds(1), 1.0));
+
+        // A new stream takes the clock as it reads now for its first timestamp.
+        clock.Advance(TimeSpan.FromSeconds(1));
+        stats.Record(channel, Sample(clock.Now, 1.0));
+
+        var snapshot = stats.Snapshot();
+        Assert.Equal(TimeSpan.Zero, snapshot.MinimumLatency);
+        Assert.Equal(TimeSpan.Zero, snapshot.MaximumLatency);
+        Assert.Equal(TimeSpan.FromSeconds(2), snapshot.Duration);
+    }
+
+    [Fact]
+    public void Record_ComputerSleepsWhileTheDeviceRuns_CountsTheSleep()
+    {
+        // The steady clock can stand still while the computer sleeps. The hour passed all the
+        // same, and the samples of that hour are lost: the rate must show it.
+        var clock = new TestClock(Epoch);
+        using var stats = new AcquisitionStatistics(null, clock.Read, clock.ReadSteady);
+        var channel = new AnalogChannel(0);
+
+        for (var i = 0; i < 2; i++)
+        {
+            stats.Record(channel, Sample(clock.Now, 1.0));
+            clock.Step(TimeSpan.FromHours(1));
+        }
+
+        var snapshot = stats.Snapshot();
+        Assert.Equal(TimeSpan.FromHours(1), snapshot.Duration);
+        Assert.Equal(1.0 / 3600, Assert.Single(snapshot.Channels).MeasuredSampleRateHz, 9);
+        Assert.Equal(TimeSpan.Zero, snapshot.MaximumLatency);
+    }
+
     [Fact]
     public void Record_ASingleSample_HasNoRateAndNoInterval()
     {
@@ -1062,6 +1144,7 @@ public class AcquisitionStatisticsTests
     private sealed class TestClock
     {
         private long _ticks;
+        private long _steadyTicks;
 
         public TestClock(DateTime start) => _ticks = start.Ticks;
 
@@ -1069,7 +1152,17 @@ public class AcquisitionStatisticsTests
 
         public DateTime Read() => new DateTime(Volatile.Read(ref _ticks), DateTimeKind.Local);
 
-        public void Advance(TimeSpan by) => Volatile.Write(ref _ticks, _ticks + by.Ticks);
+        /// <summary>The time that passed, which a step of the clock does not move.</summary>
+        public TimeSpan ReadSteady() => new TimeSpan(Volatile.Read(ref _steadyTicks));
+
+        public void Advance(TimeSpan by)
+        {
+            Step(by);
+            Volatile.Write(ref _steadyTicks, _steadyTicks + by.Ticks);
+        }
+
+        /// <summary>Moves the clock with no time passing, as daylight saving does.</summary>
+        public void Step(TimeSpan by) => Volatile.Write(ref _ticks, _ticks + by.Ticks);
 
         public void Set(DateTime now) => Volatile.Write(ref _ticks, now.Ticks);
     }
