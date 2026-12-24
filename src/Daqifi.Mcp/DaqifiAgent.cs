@@ -215,7 +215,8 @@ public sealed class DaqifiAgent
 
     /// <summary>Whether this server itself has the port open, for a device it is connected to.</summary>
     private bool IsConnectedHere(string portName) => _registry.Devices.Any(
-        r => string.Equals(r.DiscoveryInfo?.PortName, portName, StringComparison.OrdinalIgnoreCase));
+        r => r.Device.IsConnected
+             && string.Equals(r.DiscoveryInfo?.PortName, portName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// The transport finders a discovery pass runs over, in the order their results are reported.

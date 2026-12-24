@@ -208,6 +208,25 @@ public class DiscoveryFanOutTests
         Assert.Empty(result.UnavailablePorts);
     }
 
+    // A lost connection stays registered until it is pruned. The port is then free for another program.
+    [Fact]
+    public async Task DiscoverAsync_WhenAnotherProgramTookThePortOfALostDevice_SaysSo()
+    {
+        var agent = new DaqifiAgent(new ServerOptions());
+        var device = FakeStreamingDevice.CreateConnected(
+            analogChannels: 1, digitalChannels: 0, analogOutputs: 0, analogResolution: 65535);
+        agent.RegisterConnectedDevice(
+            AgentHarness.DeviceId, device,
+            new FakeDeviceInfo { PortName = HeldPort, ConnectionType = ConnectionType.Serial });
+        device.Disconnect();
+        Assert.False(device.IsConnected);
+
+        var result = await agent.DiscoverAsync(
+            [HeldPortFinder("DAQiFi", 4242)], TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        Assert.Contains("DAQiFi (process 4242)", JsonSerializer.Serialize(result));
+    }
+
     private const string HeldPort = "/dev/cu.usbmodem1101";
 
     private static SerialDeviceFinder HeldPortFinder(string program, int processId) => new(
