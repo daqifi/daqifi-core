@@ -2,11 +2,13 @@ using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Internal;
+using Daqifi.Core.Export;
 using Google.Protobuf;
 using Microsoft.Extensions.Time.Testing;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -44,6 +46,62 @@ public class StreamFrameDecoderTests
 
         Assert.Equal(new[] { "raw" }, host.Calls);
         Assert.Null(ai0.ActiveSample);
+    }
+
+    [Fact]
+    public async Task LiveExport_OfTwoSessions_ConvertsEachWithTheUtcOffsetOfItsOwnStart()
+    {
+        // The clock of the host goes back an hour between the two sessions of one recording.
+        var host = new FakeHost { IsStreaming = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var samples = Collect(ai0);
+        var decoder = new StreamFrameDecoder(host);
+        foreach (var firstTick in new uint[] { 1000, 60_000 })
+        {
+            decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1000);
+            decoder.ProcessFrame(AnalogFrame(firstTick, 1f));
+            decoder.ProcessFrame(AnalogFrame(firstTick + 1, 2f));
+            await Task.Delay(20);
+        }
+
+        Assert.Equal(4, samples.Count);
+        var secondStart = samples[2].Timestamp;
+        int[] hours = [6, 6, 7, 7];
+        Assert.Equal(
+            samples.Zip(hours, (sample, h) => sample.Timestamp.AddHours(h).Ticks),
+            await ExportAsync(samples, local => local.AddHours(local < secondStart ? 6 : 7)));
+
+        // A recording that begins after the change, on a stream that began before it.
+        var firstStart = samples[0].Timestamp;
+        Assert.Equal(
+            [samples[1].Timestamp.AddHours(6).Ticks],
+            await ExportAsync([samples[1]], local => local.AddHours(local == firstStart ? 6 : 7)));
+
+        async Task<List<long>> ExportAsync(List<IDataSample> recorded, Func<DateTime, DateTime> localToUtc)
+        {
+            var source = new LiveStreamSampleSource(
+                Stream(recorded.Select(sample => new LiveSample(ai0, sample))), [ai0], "Nq1", "SN1")
+            {
+                LocalToUtc = localToUtc
+            };
+
+            var rows = new List<long>();
+            await foreach (var row in source.StreamSamplesAsync())
+            {
+                rows.Add(row.TimestampTicks);
+            }
+
+            return rows;
+        }
+
+        static async IAsyncEnumerable<LiveSample> Stream(IEnumerable<LiveSample> live)
+        {
+            foreach (var sample in live)
+            {
+                await Task.Yield();
+                yield return sample;
+            }
+        }
     }
 
     [Fact]

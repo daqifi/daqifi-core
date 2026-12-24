@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Producers;
@@ -27,6 +28,7 @@ public class CaptureStatisticsTests
         Assert.Equal(0, statistics.NonFiniteSampleCount);
         Assert.Equal(1.0, statistics.Minimum);
         Assert.Equal(6.0, statistics.Maximum);
+        Assert.Equal((0, 3), (statistics.MinimumAtMs, statistics.MaximumAtMs));
         Assert.Equal(3.0, statistics.Mean!.Value, 12);
         Assert.Equal(Math.Sqrt(14.0 / 3), statistics.StandardDeviation!.Value, 12);
     }
@@ -163,6 +165,7 @@ public class CaptureStatisticsTests
             Result(new SampleRowSink([Ai0], maxRows: 10)), CancellationToken.None);
 
         Assert.Null(result.CsvPath);
+        Assert.Null(result.CaptureId);
         Assert.Contains("No samples", result.CsvError);
     }
 
@@ -217,6 +220,54 @@ public class CaptureStatisticsTests
         }
     }
 
+    [Fact]
+    public async Task ACsv_CanBeFoundAgainAndCheckedAgainstItsHash()
+    {
+        var agent = NewAgent();
+        var written = await agent.MoveRowsToCsvAsync(Result(Capture([Ai0], 1.0, 2.0)), CancellationToken.None);
+        var other = await agent.MoveRowsToCsvAsync(Result(Capture([Ai0], 1.0, 2.0)), CancellationToken.None);
+
+        Assert.NotEqual(written.CaptureId, other.CaptureId);
+        Assert.Equal(written.Sha256, other.Sha256);
+        Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(written.CsvPath!))), written.Sha256);
+        Assert.Contains(written.CaptureId!, written.CsvPath);
+        Assert.Equal(new StoredCapture(written.CaptureId!, WireCaptureState.Complete, null, WireCaptureFile.Unchanged, written), await agent.GetCaptureAsync(written.CaptureId!));
+
+        await File.AppendAllTextAsync(written.CsvPath!, "x");
+        Assert.Equal(WireCaptureFile.Changed, (await agent.GetCaptureAsync(written.CaptureId!)).File);
+
+        File.Delete(written.CsvPath!);
+        File.Delete(other.CsvPath!);
+        Assert.Equal(new StoredCapture(written.CaptureId!, WireCaptureState.Complete, null, WireCaptureFile.Missing, written), await agent.GetCaptureAsync(written.CaptureId!));
+    }
+
+    [Fact]
+    public async Task AnUnknownCapture_NamesTheOnesThatExist()
+    {
+        var agent = NewAgent();
+        var none = await Assert.ThrowsAsync<InvalidOperationException>(() => agent.GetCaptureAsync("cap-0"));
+        Assert.Contains("exportCsv", none.Message);
+
+        var written = await agent.MoveRowsToCsvAsync(Result(Capture([Ai0], 1.0)), CancellationToken.None);
+        File.Delete(written.CsvPath!);
+
+        var some = await Assert.ThrowsAsync<InvalidOperationException>(() => agent.GetCaptureAsync("cap-0"));
+        Assert.Contains(written.CaptureId!, some.Message);
+    }
+
+    [Fact]
+    public async Task ACsv_NeverOverwritesAFileThatIsThere()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"daqifi_test_{Guid.NewGuid():N}.csv");
+        await File.WriteAllTextAsync(path, "mine");
+
+        await Assert.ThrowsAsync<IOException>(
+            () => DaqifiAgent.WriteCaptureCsvAsync(path, Result(Capture([Ai0], 1.0)), CancellationToken.None));
+
+        Assert.Equal("mine", await File.ReadAllTextAsync(path));
+        File.Delete(path);
+    }
+
     private static DaqifiAgent NewAgent() => new(new ServerOptions());
 
     /// <summary>A sink that was given <paramref name="values"/> on its first column, one per tick.</summary>
@@ -235,13 +286,14 @@ public class CaptureStatisticsTests
         sink.Add(LiveSampleCaptureTests.Sample(
             channel.Type, channel.Number, value, T0.AddMilliseconds(tick), deviceTimestamp));
 
-    private static CaptureResult Result(SampleRowSink sink)
+    internal static CaptureResult Result(SampleRowSink sink)
     {
         var rows = sink.Complete();
         var statistics = sink.Statistics();
         return new CaptureResult(
-            AgentHarness.DeviceId, 1000, true, 1000, rows.Count, sink.SampleCount, 0, 0, 0, 0, false,
-            statistics, null, null, statistics.Select(s => s.Column).ToList(), rows);
+            AgentHarness.DeviceId, 1000, true, 1000, rows.Count, sink.SampleCount, 0, 0, 0, 0,
+            rows.Count > 1 ? (rows[^1].Timestamp - rows[0].Timestamp).TotalMilliseconds : 0, false,
+            statistics, null, null, null, null, statistics.Select(s => s.Column).ToList(), rows);
     }
 
     /// <summary>Raises AI0 samples from inside the stream start, which the capture sends once it is subscribed.</summary>

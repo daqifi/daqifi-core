@@ -908,14 +908,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     {
         EnsureConnected();
         var owner = await AskStreamOwnerAsync(cancellationToken).ConfigureAwait(false);
-        if (owner == DeviceStreamOwner.OtherClient)
-        {
-            throw new DeviceInUseByOtherClientException(ScpiMessageProducer.StartStreaming(SampleRateHz).Data.Trim());
-        }
-
         if (owner == DeviceStreamOwner.Unknown)
         {
             throw DeviceCommandFailedException.StreamOwnerUnknown(ScpiMessageProducer.StartStreaming(SampleRateHz).Data.Trim());
+        }
+
+        // Only these two are free. A value that is added later is not, until it is handled here.
+        if (owner is not (DeviceStreamOwner.None or DeviceStreamOwner.ThisConnection))
+        {
+            throw new DeviceInUseByOtherClientException(ScpiMessageProducer.StartStreaming(SampleRateHz).Data.Trim());
         }
 
         if (owner == DeviceStreamOwner.ThisConnection && !IsStreaming && !PreserveActiveStream)
@@ -1296,11 +1297,20 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         return (null, error);
     }
 
-    /// <summary>How long one question of <see cref="GetStreamOwnerAsync"/> can take.</summary>
+    /// <summary>
+    /// How long one question of <see cref="GetStreamOwnerAsync"/> can take, on top of
+    /// <see cref="RemainingStopTime"/>.
+    /// </summary>
     private static readonly TimeSpan StreamOwnerQuestionLimit = TimeSpan.FromSeconds(4);
 
     /// <summary>How long the device has for the first line of its answer to one.</summary>
     private static readonly TimeSpan StreamOwnerResponseTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// How much longer the last stop of this object can keep the device from answering; zero when none
+    /// can. It closes a log first, which takes seconds.
+    /// </summary>
+    private TimeSpan RemainingStopTime => _session.RemainingSettleTime(StoppedStateResponseTimeout);
 
     /// <summary>
     /// Asks the device whether it streams, and finds out whether that is a stream of this connection
@@ -1343,10 +1353,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     internal virtual async Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
     {
         var owner = DeviceStreamOwner.Unknown;
+        var session = _session.Current;
         await RunExclusiveAsync(
             async ct =>
             {
-                using var limit = new CancellationTokenSource(StreamOwnerQuestionLimit, Clock);
+                using var limit = new CancellationTokenSource(StreamOwnerQuestionLimit + RemainingStopTime, Clock);
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
                 try
                 {
@@ -1358,7 +1369,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                 }
             },
             cancellationToken).ConfigureAwait(false);
-        return owner;
+
+        // A start of this object that came during the question was held back, and went out behind it.
+        return owner == DeviceStreamOwner.None
+            && _session.Current is { Kind: StreamingSessionKind.LiveStream } started
+            && !ReferenceEquals(started, session)
+                ? DeviceStreamOwner.ThisConnection
+                : owner;
     }
 
     private async Task<DeviceStreamOwner> AskStreamOwnerCoreAsync(CancellationToken cancellationToken)
@@ -1366,13 +1383,21 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // Both answers are bare numbers, and a 1 is "it streams" as well as "to WiFi". So no earlier
         // answer may still be on its way, and each question goes out one time: a second try could get
         // the answer to the first, and the next question the answer to the second.
-        if (!await WaitForEarlierRepliesAsync(StreamOwnerResponseTimeout, cancellationToken).ConfigureAwait(false))
+        var stopping = RemainingStopTime;
+        var firstReplyTimeout = stopping > StreamOwnerResponseTimeout ? stopping : StreamOwnerResponseTimeout;
+        if (!await WaitForEarlierRepliesAsync(firstReplyTimeout, StreamOwnerResponseTimeout, cancellationToken)
+            .ConfigureAwait(false))
         {
             return DeviceStreamOwner.Unknown;
         }
 
         var isStreaming = await AskNumberOnceAsync(ScpiMessageProducer.GetStreamingState, cancellationToken)
             .ConfigureAwait(false);
+        if (isStreaming != null)
+        {
+            NoteEarlierRepliesAreIn();
+        }
+
         if (isStreaming != 1)
         {
             return isStreaming == 0 ? DeviceStreamOwner.None : DeviceStreamOwner.Unknown;

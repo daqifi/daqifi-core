@@ -177,12 +177,19 @@ public class TextExchangeSingleReaderTests
         using var transport = new WireDeviceTransport();
         using var device = new SingleReaderTestableDevice("Failing Device", transport);
         var errors = new ConcurrentQueue<(DeviceErrorEventArgs Error, bool DuringExchange)>();
-        device.ErrorOccurred += (_, e) => errors.Enqueue((e, !ReaderFramesProtobuf(device)));
+        device.ErrorOccurred += (_, e) =>
+        {
+            errors.Enqueue((e, !ReaderFramesProtobuf(device)));
+
+            // The report ends the exchange. If its timeout did, a machine that stalls for longer
+            // could end the exchange before the reader had come to the failing read.
+            transport.Wire.PushToHost("reported\r\n"u8.ToArray());
+        };
         await device.ConnectAsync();
 
         await device.RunAsync(
             () => transport.Wire.FailNextRead(new IOException("cable pulled")),
-            responseTimeoutMs: 3000);
+            responseTimeoutMs: 30000);
 
         var failure = Assert.Single(errors, e => e.Error.Source == DeviceErrorSource.MessageConsumer && e.Error.Error is IOException);
         Assert.True(failure.DuringExchange, "the read failure was reported, but not while the exchange was listening");

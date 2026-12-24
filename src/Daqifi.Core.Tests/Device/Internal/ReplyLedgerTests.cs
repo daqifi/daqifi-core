@@ -112,5 +112,9 @@ public class ReplyLedgerTests
         ledger.SettleIdentificationReply();
         ledger.SettleIdentificationReply();
         Assert.Equal(0, ledger.IdentificationRepliesOwed);
+
+        ledger.RecordSent("*IDN?");
+        ledger.ForgetIdentificationReplies();
+        Assert.Equal(0, ledger.IdentificationRepliesOwed);
     }
 }

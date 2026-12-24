@@ -30,6 +30,13 @@ public class DataSample : IDataSample
     public uint? DeviceTimestamp { get; init; }
 
     /// <summary>
+    /// The local time that <see cref="Timestamp"/> was reconstructed from: the first frame of its
+    /// stream session. Its UTC offset is the one of every timestamp of that session. The default
+    /// value when the sample was not decoded from a stream frame.
+    /// </summary>
+    internal DateTime SessionStart { get; init; }
+
+    /// <summary>
     /// Gets the engineering-unit conversion that was in force on the channel when this sample was
     /// decoded, or <c>null</c> when the channel had none.
     /// </summary>
