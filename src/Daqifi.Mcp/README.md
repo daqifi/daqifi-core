@@ -20,7 +20,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 |---|---|
 | `get_server_info` | This server's own version, and whether a newer `Daqifi.Mcp` is published. |
 | `get_hardware_info` | Published board specifications: rate ceiling, simultaneous sampling, analog outputs, nominal resolution and range. |
-| `discover_devices` | Find devices on USB/serial and WiFi. Call first; returns `deviceId`s. |
+| `discover_devices` | Find devices on USB/serial and WiFi. Call first; returns `deviceId`s. `unavailablePorts` names each USB port that another program has open, or that the user has no permission for. |
 | `connect_device` | Connect to a discovered `deviceId`. |
 | `list_connected_devices` | List currently-connected devices. |
 | `disconnect_device` | Disconnect and release a device. |

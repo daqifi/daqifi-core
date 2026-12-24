@@ -46,7 +46,7 @@ public static class DaqifiTools
     }
 
     [McpServerTool(Name = "discover_devices", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Discover DAQiFi devices on USB/serial and WiFi. Returns the deviceId values the other tools take; call this first. A deviceId is the transport plus the serial number, so it survives a replug or a new IP address; one device on USB and WiFi is listed once per transport.")]
+    [Description("Discover DAQiFi devices on USB/serial and WiFi. Returns the deviceId values the other tools take; call this first. A deviceId is the transport plus the serial number, so it survives a replug or a new IP address; one device on USB and WiFi is listed once per transport. unavailablePorts are USB ports it could not look at: another program has the port open (heldBy, if known), or accessDenied. A device can be there: tell the user.")]
     public static Task<DiscoveryResult> DiscoverDevices(
         DaqifiAgent agent,
         [Description("Discovery timeout in milliseconds (default 2000; clamped to 1000..30000). Below the floor can return an empty list before a device could answer.")] int timeoutMs = 2000,
