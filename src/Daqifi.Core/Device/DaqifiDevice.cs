@@ -2299,9 +2299,14 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// exchange that holds past the timeout drops to the shutting-down validation
     /// path inside the exchange.
     /// </summary>
+    /// <remarks>
+    /// No wait when an earlier teardown already closed the session: no exchange can still use it, and
+    /// a <see cref="Dispose()"/> after a <see cref="Disconnect"/> that gave up on a stuck operation
+    /// would wait for the same operation a second time (issue #1228).
+    /// </remarks>
     /// <returns><c>true</c> when the lock was acquired and must be released after teardown.</returns>
     private bool AcquireTextExchangeLockForTeardown() =>
-        _operations.TryAcquireForTeardown(TextExchangeTeardownWait);
+        !IsSessionClosed && _operations.TryAcquireForTeardown(TextExchangeTeardownWait);
 
     /// <inheritdoc cref="AcquireTextExchangeLockForTeardown"/>
     /// <param name="cancellationToken">
@@ -2310,7 +2315,15 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// on its own — the same outcome as letting the wait time out.
     /// </param>
     private Task<bool> AcquireTextExchangeLockForTeardownAsync(CancellationToken cancellationToken) =>
-        _operations.TryAcquireForTeardownAsync(TextExchangeTeardownWait, cancellationToken);
+        IsSessionClosed
+            ? Task.FromResult(false)
+            : _operations.TryAcquireForTeardownAsync(TextExchangeTeardownWait, cancellationToken);
+
+    /// <summary>
+    /// Whether a teardown has nothing left to close: no reader, no writer and no open transport.
+    /// </summary>
+    private bool IsSessionClosed =>
+        _messageConsumer == null && _messageProducer == null && _transport?.IsConnected != true;
 
     /// <summary>
     /// Unsubscribes, disposes (which stops) and drops the message producer/consumer. Shared by
