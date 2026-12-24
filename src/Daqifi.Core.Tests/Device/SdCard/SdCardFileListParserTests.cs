@@ -304,6 +304,23 @@ public class SdCardFileListParserTests
         Assert.Null(result[0].SizeInBytes);
     }
 
+    // The device puts no quotes around the path, so the size is what follows the last space.
+    [Theory]
+    [InlineData("Daqifi/engine test.csv 1234", "engine test.csv", "engine test.csv", 1234L)]
+    [InlineData("Daqifi/P001/run 2 of 3.bin 0", "run 2 of 3.bin", "P001/run 2 of 3.bin", 0L)]
+    [InlineData("Daqifi/two  spaces.bin 7", "two  spaces.bin", "two  spaces.bin", 7L)]
+    public void ParseFileList_WithSpacesInTheName_KeepsTheWholeName(
+        string line, string fileName, string relativePath, long size)
+    {
+        // Act
+        var file = Assert.Single(SdCardFileListParser.ParseFileList(new[] { line }));
+
+        // Assert
+        Assert.Equal(fileName, file.FileName);
+        Assert.Equal(relativePath, file.RelativePath);
+        Assert.Equal(size, file.SizeInBytes);
+    }
+
     [Fact]
     public void ParseFileList_WithTabSeparatedSizeToken_ParsesSize()
     {
