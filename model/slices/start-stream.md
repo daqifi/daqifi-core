@@ -56,6 +56,9 @@ or stop is unconfirmed when Core sent it and got no answer. Then the board can b
 - [ ] A test tool can leave a test pattern on the board, and the board then sends invented values. Must a live start switch it off? Recommendation: yes, because it decides what a sample means (INV-STREAM-3).
 - [ ] May a release send a stop when the owner is unknown? "Unknown" means here that no frames arrive now and the board gives no answer. Three choices:
   - No (recommended). It keeps INV-STREAM-1. The price is that a stream of our own can go on, for example over a slow WiFi link, and the caller has to be told.
+    It has a known limit: Core cannot prove that a frame is new. When a subscriber is slow, old frames wait in a
+    queue and look new, so a stop can still go out just after another client took the board over. Three attempts in
+    [daqifi-core#1377](https://github.com/daqifi/daqifi-core/pull/1377) did not close this gap. This choice accepts it.
   - Yes, after the first frame of our stream. It is simpler to build, and it never leaves a stream of our own running after that frame. It still ends the recording of a client that took the board over later.
   - Yes, always. A program that is alone on the board never has a surprise. It is the least safe with two programs.
 - [ ] A synchronous `StartStreaming()` cannot ask the board. Must it stay without a check? Recommendation: yes, and say so in its documentation. Remove it in the next major version if nobody needs it.
