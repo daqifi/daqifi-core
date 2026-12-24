@@ -8,6 +8,7 @@ Daqifi.Core.Device.DaqifiDevice.WhenHeldBackSendsSettledAsync(System.Threading.C
 Daqifi.Core.Device.DaqifiStreamingDevice.GetStreamOwnerAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.DeviceStreamOwner>!
 Daqifi.Core.Device.DeviceStreamOwner
 Daqifi.Core.Device.DeviceStreamOwner.None = 1 -> Daqifi.Core.Device.DeviceStreamOwner
+Daqifi.Core.Device.DeviceStreamOwner.NotSupported = 5 -> Daqifi.Core.Device.DeviceStreamOwner
 Daqifi.Core.Device.DeviceStreamOwner.OtherClient = 3 -> Daqifi.Core.Device.DeviceStreamOwner
 Daqifi.Core.Device.DeviceStreamOwner.SdCard = 4 -> Daqifi.Core.Device.DeviceStreamOwner
 Daqifi.Core.Device.DeviceStreamOwner.ThisConnection = 2 -> Daqifi.Core.Device.DeviceStreamOwner

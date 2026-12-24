@@ -6,7 +6,10 @@ namespace Daqifi.Core.Device;
 /// </summary>
 public enum DeviceStreamOwner
 {
-    /// <summary>The device did not say whether it streams, or where its stream goes.</summary>
+    /// <summary>
+    /// The device did not say whether it streams, or where its stream goes. For firmware that cannot say
+    /// the second, a connection that is not initialized gives <see cref="NotSupported"/>.
+    /// </summary>
     Unknown = 0,
 
     /// <summary>The device does not stream.</summary>
@@ -29,4 +32,11 @@ public enum DeviceStreamOwner
     /// recording. Another program can have started it, or this one on an earlier connection.
     /// </summary>
     SdCard = 4,
+
+    /// <summary>
+    /// The device answers and streams, but its firmware is too old to say where all of the stream goes.
+    /// Firmware before 3.5.0 does not say whether a stream to USB goes to the SD card too. Only a
+    /// connection that is not initialized gives this.
+    /// </summary>
+    NotSupported = 5,
 }

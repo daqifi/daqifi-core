@@ -1,5 +1,6 @@
 using Daqifi.Core.Communication;
 using Daqifi.Core.Device;
+using Daqifi.Core.Device.SdCard;
 using System;
 using System.Linq;
 using System.Threading;
@@ -71,10 +72,13 @@ public class StreamOwnerAtConnectTests
     public async Task ALateAnswer_IsUnknown_AndTheNextQuestionAndAConnectStillWork(bool overUsb)
     {
         var board = BoardOf(overUsb, isStreaming: true, StreamInterface.SdCard);
-        board.DelayAnswers("SYSTem:StreamData?", 1500);
+        board.StreamingStateAnswers = 0;
         await using var device = board.ConnectDevice();
 
         Assert.Equal(DeviceStreamOwner.Unknown, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+
+        board.StreamingStateAnswers = int.MaxValue;
+        board.DelayAnswers(SdBoardDouble.StreamStateQuestion, 1500);
         Assert.Equal(DeviceStreamOwner.SdCard, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
         Assert.All(board.Commands, command => Assert.EndsWith("?", command));
 
@@ -102,14 +106,11 @@ public class StreamOwnerAtConnectTests
         Assert.All(board.Commands, command => Assert.EndsWith("?", command));
     }
 
-    /// <summary>
-    /// A program ended without a stop, and its stream still comes to this link. The frames mix with
-    /// the answers, but only a stream to this link can send any behind the reply to <c>*IDN?</c>.
-    /// </summary>
+    /// <summary>A program ended without a stop, and its frames still come to this link and mix with the answer.</summary>
     [Theory]
-    [InlineData(true, 10)] // A 10 in a frame is a line break to a text reader.
+    [InlineData(true, 5)] // It is a byte 10 in the frame, a line break to a text reader.
     [InlineData(true, 1)]
-    [InlineData(false, 10)]
+    [InlineData(false, 5)]
     [InlineData(false, 1)]
     public async Task FramesOfAStreamThatWasLeftOn_AreThisConnection(bool overUsb, int value)
     {
@@ -126,6 +127,71 @@ public class StreamOwnerAtConnectTests
         Assert.False(board.IsStreaming);
     }
 
+    /// <summary>
+    /// The board can stream to this link and write to its card at the same time. The frames must not
+    /// hide the recording, because to take the board over would end it.
+    /// </summary>
+    [Theory]
+    [InlineData(StreamInterface.All, 5, true)]
+    [InlineData(StreamInterface.All, 1, true)]
+    [InlineData(StreamInterface.Usb, 5, true)]
+    [InlineData(StreamInterface.Usb, 1, false)]
+    public async Task AStreamToThisLinkAndToTheCard_IsSdCard(StreamInterface streamsTo, int value, bool withFrames)
+    {
+        var board = BoardOf(overUsb: true, isStreaming: true, streamsTo);
+        board.SdEnabled = true;
+        await using (var device = board.ConnectDevice())
+        await using (var frames = withFrames ? new Frames(board, value) : null)
+        {
+            Assert.Equal(DeviceStreamOwner.SdCard, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        }
+
+        Assert.All(board.Commands, command => Assert.EndsWith("?", command));
+        Assert.True(board.IsStreaming);
+    }
+
+    /// <summary>The firmware writes an answer in parts. A frame between two of them must not change what it says.</summary>
+    [Theory]
+    [InlineData(0, StreamInterface.All, false)]
+    [InlineData(1, StreamInterface.All, false)]
+    [InlineData(2, StreamInterface.All, false)]
+    [InlineData(2, StreamInterface.Usb, true)] // Up to the cut, it says a stream to this link only.
+    public async Task AFrameInsideTheAnswer_IsAskedAgain(int cutBehindPart, StreamInterface streamsTo, bool sdEnabled)
+    {
+        var board = BoardOf(overUsb: true, isStreaming: true, streamsTo);
+        board.SdEnabled = sdEnabled;
+        board.CutStreamStates = 3;
+        board.CutBehindPart = cutBehindPart;
+        await using var device = board.ConnectDevice();
+        await using var frames = new Frames(board, value: 1);
+
+        Assert.Equal(DeviceStreamOwner.SdCard, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+
+        board.CutStreamStates = int.MaxValue;
+        Assert.Equal(DeviceStreamOwner.Unknown, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        Assert.All(board.Commands, command => Assert.EndsWith("?", command));
+    }
+
+    /// <summary>To connect again by itself, Core asks nothing. A program that asks first can leave such a board alone.</summary>
+    [Fact]
+    public async Task AReconnectThatAsks_LeavesARecordingWithFramesAlone()
+    {
+        var board = BoardOf(overUsb: true, isStreaming: false, StreamInterface.Usb);
+        await using var device = await board.ConnectInitializedDeviceAsync();
+        board.Drop();
+        board.IsStreaming = true;
+        board.SdEnabled = true;
+        await using var frames = new Frames(board, value: 5);
+
+        await device.ConnectAsync().WaitAsync(SdBoardDouble.Bound);
+        var sent = board.Commands.Count;
+        Assert.Equal(DeviceStreamOwner.SdCard, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        await device.DisposeAsync();
+
+        Assert.All(board.Commands.Skip(sent), command => Assert.EndsWith("?", command));
+        Assert.True(board.IsStreaming);
+    }
+
     /// <summary>The link drops for a moment during a live stream of this object, and the board streams on.</summary>
     [Theory]
     [InlineData(true)]
@@ -136,7 +202,7 @@ public class StreamOwnerAtConnectTests
         await using var device = await board.ConnectInitializedDeviceAsync();
         device.StartStreaming();
         await board.Received("SYSTem:StartStreamData");
-        await using var frames = new Frames(board, value: 10);
+        await using var frames = new Frames(board, value: 5);
         board.Drop();
 
         await device.ConnectAsync().WaitAsync(SdBoardDouble.Bound);
@@ -150,7 +216,7 @@ public class StreamOwnerAtConnectTests
 
     /// <summary>
     /// The board still has frames for the program that was here before, but another one has started a
-    /// stream over WiFi since. They come ahead of the first answer, so they say nothing.
+    /// stream over WiFi since. They do not count: the answer says where the stream goes.
     /// </summary>
     [Fact]
     public async Task OldFramesAheadOfTheAnswers_AreNoProof()
@@ -164,20 +230,66 @@ public class StreamOwnerAtConnectTests
 
     /// <summary>Firmware before 3.5.0 says 0 for its serial number. That is an answer too.</summary>
     [Theory]
-    [InlineData(false, DeviceStreamOwner.None)]
-    [InlineData(true, DeviceStreamOwner.SdCard)]
-    public async Task ABoardWithoutASerialNumberInItsIdentification_Answers(bool isStreaming, DeviceStreamOwner expected)
+    [InlineData(false, StreamInterface.Usb, DeviceStreamOwner.None)]
+    [InlineData(true, StreamInterface.SdCard, DeviceStreamOwner.SdCard)]
+    [InlineData(true, StreamInterface.Wifi, DeviceStreamOwner.OtherClient)]
+    [InlineData(true, StreamInterface.Usb, DeviceStreamOwner.NotSupported)] // It can log to the card too, and does not say so.
+    public async Task ABoardWithoutASerialNumberInItsIdentification_Answers(
+        bool isStreaming, StreamInterface streamsTo, DeviceStreamOwner expected)
     {
         var board = new SdBoardDouble
         {
             Echoes = true,
             Identification = "DAQiFi,Nq1,0,01-02",
             IsStreaming = isStreaming,
-            Interface = StreamInterface.SdCard
+            Interface = streamsTo
         };
         await using var device = board.ConnectDevice();
 
         Assert.Equal(expected, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+    }
+
+    /// <summary>Firmware 3.0 and 3.1 do not know where a stream goes. That is an answer, not silence.</summary>
+    [Theory]
+    [InlineData(false, DeviceStreamOwner.None)]
+    [InlineData(true, DeviceStreamOwner.NotSupported)]
+    public async Task ABoardThatDoesNotKnowTheDestination_SaysSo_AndCanBeInitialized(
+        bool isStreaming, DeviceStreamOwner expected)
+    {
+        var board = new SdBoardDouble
+        {
+            Echoes = true,
+            Identification = "DAQiFi,Nq1,0,01-02",
+            IsStreaming = isStreaming,
+            AnswersStreamInterface = false
+        };
+        await using var device = board.ConnectDevice();
+
+        Assert.Equal(expected, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+
+        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
+        Assert.Equal(DeviceState.Ready, device.State);
+        Assert.False(board.IsStreaming);
+    }
+
+    /// <summary>What an old board does not say can be a recording, so an operation on the card leaves it alone.</summary>
+    [Fact]
+    public async Task AnOperationOnTheCard_WhenTheFirmwareCannotSayWhereTheStreamGoes_IsRefused()
+    {
+        var board = new SdBoardDouble
+        {
+            Echoes = true,
+            Identification = "DAQiFi,Nq1,0,01-02",
+            IsStreaming = true,
+            Interface = StreamInterface.Usb
+        };
+        await using var device = board.ConnectDevice();
+
+        await Assert.ThrowsAsync<SdCardOperationException>(
+            () => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
+
+        Assert.All(board.Commands, command => Assert.EndsWith("?", command));
+        Assert.True(board.IsStreaming);
     }
 
     [Fact]

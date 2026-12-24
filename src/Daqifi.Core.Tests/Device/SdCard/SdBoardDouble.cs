@@ -74,6 +74,15 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// <summary>Whether the board repeats each command and sends a prompt, as it does until a connect ends that.</summary>
     public bool Echoes { get; set; }
 
+    /// <summary>What a new connection asks: all that it has to know, in one line.</summary>
+    public const string StreamStateQuestion =
+        "*IDN?;:SYSTem:StreamData?;:SYSTem:STReam:INTerface?;:SYSTem:STORage:SD:ENAble?";
+
+    /// <summary>How many of the next answers to it have a frame inside, and behind which part.</summary>
+    public int CutStreamStates { get; set; }
+
+    public int CutBehindPart { get; set; }
+
     /// <summary>How many frames of an earlier stream the board still has to send ahead of its next answer.</summary>
     public int FramesThatWait { get; set; }
 
@@ -407,7 +416,11 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
             }
 
             IsStreaming = true;
-            if (SdEnabled && !StartsOverWifi)
+            if (StartsOverWifi)
+            {
+                Interface = StreamInterface.Wifi;
+            }
+            else if (SdEnabled)
             {
                 Card = NewLog;
             }
@@ -450,6 +463,37 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         else if (command == "SYSTem:STReam:INTerface?" && AnswersStreamInterface)
         {
             Answer(command, $"{(int)Interface}");
+        }
+        else if (command == StreamStateQuestion && AnswersIdentification && StreamingStateAnswers-- > 0)
+        {
+            // Firmware before 3.5.0 has no serial number here, and does not know the last question.
+            var sdState = Identification.Contains(",0,") ? "**ERROR: -113, \"Undefined header\"" : SdEnabled ? ";1" : ";0";
+            var streamsTo = AnswersStreamInterface ? $";{(int)Interface}" : "**ERROR: -113, \"Undefined header\"\r\n";
+            string[] parts = [Identification, IsStreaming ? ";1" : ";0", streamsTo, sdState];
+            if (CutStreamStates-- <= 0)
+            {
+                Answer(command, string.Concat(parts));
+                return;
+            }
+
+            // A frame can come between two parts of a reply. This one has a length of 10, so it starts
+            // with a line break.
+            var frame = new DaqifiOutMessage { MsgTimeStamp = 3_000_000, AnalogInData = { 1, 1, 1 } };
+            if (frame.CalculateSize() != '\n')
+            {
+                throw new InvalidOperationException("The frame does not start with a line break.");
+            }
+
+            for (var part = 0; part < parts.Length; part++)
+            {
+                Send(Encoding.ASCII.GetBytes(parts[part]));
+                if (part == CutBehindPart)
+                {
+                    Send(frame);
+                }
+            }
+
+            Send("\r\n");
         }
         else if (command == "*IDN?" && AnswersIdentification)
         {

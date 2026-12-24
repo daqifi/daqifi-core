@@ -484,6 +484,14 @@ public static class ScpiMessageProducer
     public static IOutboundMessage<string> GetDeviceIdentity { get; } = new ScpiMessage("*IDN?");
 
     /// <summary>
+    /// Asks whether the device streams, where to, and whether SD logging is on, in one line with
+    /// <c>*IDN?</c>. The answer is one line too, <c>DAQiFi,Nq1,&lt;serial&gt;,01-02;1;0;0</c>, so it
+    /// can be told from the frames of a stream. A bare number cannot.
+    /// </summary>
+    internal static IOutboundMessage<string> GetStreamState { get; } = new ScpiMessage(
+        "*IDN?;:SYSTem:StreamData?;:SYSTem:STReam:INTerface?;:SYSTem:STORage:SD:ENAble?");
+
+    /// <summary>
     /// Creates a query message to get the current streaming target interface.
     /// </summary>
     /// <remarks>

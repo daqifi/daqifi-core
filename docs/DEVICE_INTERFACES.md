@@ -595,10 +595,11 @@ await device.InitializeAsync();                   // Takes control, as a connect
 | `GetStreamOwnerAsync()` | What the board does |
 |---|---|
 | `None` | It does not stream. |
-| `ThisConnection` | Its stream comes to this link, so no other program gets it. For example, a program ended without a stop. |
+| `ThisConnection` | Its stream comes to this link only, so no other program gets it. For example, a program ended without a stop. |
 | `OtherClient` | It streams to the other link. |
-| `SdCard` | It records to its SD card, and this connection did not start that. It can be a log that the same user started earlier. |
-| `Unknown` | It gave no clear answer in time. This is not an error, and `InitializeAsync()` can still work. |
+| `SdCard` | It records to its SD card, and this connection did not start that. It can be a log that the same user started earlier. The board can stream to USB at the same time. |
+| `NotSupported` | It answers and streams, but its firmware (before 3.5.0) is too old to say where all of the stream goes. |
+| `Unknown` | It gave no complete answer in time. This is not an error, and `InitializeAsync()` can still work. |
 
 Leave `PreserveActiveStream` off for this: an observing session that is `Ready` cannot take control later.
 WiFi takes one client. While another program is connected over WiFi, the board closes a second WiFi
