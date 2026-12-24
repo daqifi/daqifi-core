@@ -25,7 +25,7 @@ failure. There a rule that nobody wrote down becomes a defect. The fixes of the 
 | Reconnect after a drop | [rebuild-connection.md](slices/rebuild-connection.md) | The loop and the caller overruled each other: [daqifi-core#1331](https://github.com/daqifi/daqifi-core/pull/1331) |
 | SD log and download | [start-log.md](slices/start-log.md) | Logs were ended or emptied, and nothing said so: [daqifi-core#1344](https://github.com/daqifi/daqifi-core/pull/1344), [daqifi-core#1380](https://github.com/daqifi/daqifi-core/pull/1380) |
 | Firmware update | Next, if the pilot is useful | It has several steps, can stop half-way and can reach the wrong board: [daqifi-core#1359](https://github.com/daqifi/daqifi-core/pull/1359) |
-| Connect and take control | After the first open question of [start-stream.md](slices/start-stream.md#open-questions) | The open rule is whether a connect may end the work of another client. |
+| Connect and take control | One rule, INV-STREAM-6 in [start-stream.md](slices/start-stream.md) | The rule that was missing is that the caller hears who uses the board before a connect changes it. |
 | Set an output | No | One command and one answer. A sentence in the API documentation and a test are enough: [daqifi-core#1375](https://github.com/daqifi/daqifi-core/pull/1375) |
 | Discover boards | No | It reads and changes nothing on the board. |
 | Network settings, calibration | No | One caller, one command sequence, and few defects. |

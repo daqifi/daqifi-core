@@ -23,6 +23,7 @@ also have taken the board during the drop.
 - INV-RECON-3 — Automatic reconnect does not end a log that the board kept writing during the drop.
 - INV-RECON-4 — Automatic reconnect ends with exactly one report: rebuilt, gave up or cancelled.
 - INV-RECON-5 — Automatic reconnect does not stop or configure a board that is not the one it lost.
+- INV-RECON-6 — Automatic reconnect never takes the board from another client, and it never asks a person. Decided by the maintainer on 2026-12-24, see [start-stream.md](start-stream.md#decisions).
 
 INV-STREAM-1 in [start-stream.md](start-stream.md) applies here too: a reconnect is not a request to take
 the board from another client.
@@ -43,5 +44,6 @@ the board from another client.
 
 ## Open Questions
 
-- [ ] What does Core do with a log that still runs after the drop? Recommendation: leave it alone, report it in `Reconnected`, and let the caller stop it. Today Core ends it and starts a live stream.
+- [ ] What does Core do with its own log that still runs after the drop? The board does not say who started a log, so INV-RECON-6 already asks for care here. Recommendation: leave it alone, report it in `Reconnected`, and let the caller stop it. Today Core ends it and starts a live stream.
+- [ ] How does a reconnect end when another client uses the board? Recommendation: Reconnect Ended, with that as the reason, so that the app can offer CONNECT.
 - [ ] Must a reconnect check the identity of the board always, and not only with `RequireSameIdentity`? Recommendation: yes, when the first connect gave Core a serial number. It costs one question for each attempt.

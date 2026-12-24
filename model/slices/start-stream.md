@@ -31,6 +31,11 @@ or stop is unconfirmed when Core sent it and got no answer. Then the board can b
 - INV-STREAM-3 — A live start sets everything on the board that decides what a sample means: channels, digital port, format and destination. None of these changes during the stream.
 - INV-STREAM-4 — Core reports a stream as started or stopped only when the board confirms it. With no answer after the command went out, the result is unconfirmed and the stream owner is unknown. It is never reported as refused or as stopped.
 - INV-STREAM-5 — When the frames of a live stream stop and this program did not stop it, Core reports the silence. It changes nothing on the board.
+- INV-STREAM-6 — Before the first command that changes the board, a connect can tell its caller who uses it. If the caller then cancels, nothing on the board has changed.
+
+## Decisions
+
+- 2026-12-24, by the maintainer, for the app: when another program uses the board, CONNECT asks "Take over / Cancel". Taking over does what CONNECT did before. An automatic reconnect never asks and never takes over. INV-STREAM-6 and INV-RECON-6 are what Core needs for this. The texts for the person belong to the app. This decision does not approve the slice.
 
 ## Scenarios
 
@@ -45,6 +50,8 @@ or stop is unconfirmed when Core sent it and got no answer. Then the board can b
 | No frames arrive and the board does not say who owns the stream, so another client can have taken it over | The program releases its stream | Core sends no stop, because it could end the recording of the other client. The call fails, says that the owner is unknown, and names the way to stop the board. |
 | The board does not say who owns the stream | The program asks to stop the board | Core sends the stop. |
 | Another client streams, and the caller wants the board | The program stops the board, then starts | Stream Stopped, then Stream Started. |
+| Another client streams or logs | The program connects, asks who uses the board, and cancels | The stream or log of the other client goes on. Nothing on the board changed. |
+| Another client streams or logs | The program connects, asks who uses the board, and takes over | The board stops, and the program has the board. |
 | This program streams | The program enables a channel | Core refuses, and the channels stay as they are. |
 | This program streams | Another client stops the board, or the link goes mute | Stream Went Quiet. The program knows from when its data is missing. |
 | Core sent the start, and no frame and no answer came | The program waits for the result | Stream Start Unconfirmed. The board can be streaming, so the program does not treat it as refused. It asks again or stops the board. |
@@ -52,7 +59,8 @@ or stop is unconfirmed when Core sent it and got no answer. Then the board can b
 
 ## Open Questions
 
-- [ ] Is a connect a request to end the stream or log of another client? Today it is: a connect always stops the board. Recommendation: keep that for a live stream. Refuse, with a way to continue, when the board writes a log. In both cases, tell the caller who owns the stream before the first command that changes the board, so that an app can ask its user.
+- [ ] What does a connect do for a caller that does not ask, such as a script or the MCP server? Today it takes the board over. Recommendation: keep that for a live stream. Refuse, with a way to continue, when the board writes a log.
+- [ ] What does a connect report when the board does not say who uses it? Recommendation: "unknown", and the caller treats that like a board in use.
 - [ ] A test tool can leave a test pattern on the board, and the board then sends invented values. Must a live start switch it off? Recommendation: yes, because it decides what a sample means (INV-STREAM-3).
 - [ ] May a release send a stop when the owner is unknown? "Unknown" means here that no frames arrive now and the board gives no answer. Three choices:
   - No (recommended). It keeps INV-STREAM-1. The price is that a stream of our own can go on, for example over a slow WiFi link, and the caller has to be told.
