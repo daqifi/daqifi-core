@@ -159,6 +159,18 @@ public enum WireVersionCheck
     Unavailable,
 }
 
+/// <summary>Which side of a threshold an event is on.</summary>
+public enum WireThresholdSide
+{
+    /// <summary>Values higher than the threshold.</summary>
+    [JsonStringEnumMemberName("above")]
+    Above,
+
+    /// <summary>Values lower than the threshold.</summary>
+    [JsonStringEnumMemberName("below")]
+    Below,
+}
+
 /// <summary>Whether the file of a kept capture is still what this server wrote.</summary>
 public enum WireCaptureFile
 {

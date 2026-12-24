@@ -41,6 +41,8 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `read_channel_values` | Latest value on every enabled channel, with the timestamp it was sampled at. |
 | `capture_samples` | A block of live data: statistics per channel, and one row per sample tick with one column per channel. `exportCsv` puts the rows in a file instead. |
 | `get_capture` | A capture that was written to a file, by its `captureId`, and whether the file is still unchanged. |
+| `measure_capture` | Figures of any window of a capture file, with the times of the minimum and maximum; `slices` shows a trend. |
+| `find_capture_events` | Where a channel in a capture file was above or below a threshold: count, times, durations and extremes. |
 | `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
 | `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). |
 | `stop_sd_logging` | Stop SD logging. |
@@ -72,6 +74,13 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > `get_capture` returns the settings and statistics again, reads the file, and says whether it is
 > `unchanged`, `changed` or `missing`. The server knows the captures it wrote since it started. It
 > does not delete the files.
+>
+> **Ask the file, do not read it.** `measure_capture` gives the statistics of any window, with the
+> times of the minimum and maximum, or of up to 100 equal slices of it. `find_capture_events` checks
+> every sample of a channel against a threshold and lists each time it was past it. All times are
+> milliseconds from the first row, by the device's clock. A query reads the whole file and refuses it
+> if its hash has changed. `largestGapMs` says whether data is missing: nothing is known about what
+> happened inside a gap.
 >
 > **Say what is wired to an input.** An input reads volts; what matters is often a current or a
 > temperature. `label_analog_channel` takes a name, a unit, and the sensor's gain and offset: for a

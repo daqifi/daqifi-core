@@ -1811,13 +1811,7 @@ public sealed class DaqifiAgent
     /// </summary>
     public async Task<StoredCapture> GetCaptureAsync(string captureId, CancellationToken cancellationToken = default)
     {
-        if (!_captures.TryGetValue(captureId, out var capture))
-        {
-            throw new InvalidOperationException(
-                $"No capture '{captureId}'. This server knows the captures it wrote to a file since it started: "
-                + (_captures.IsEmpty ? "none yet; use capture_samples with exportCsv." : $"{string.Join(", ", _captures.Keys.Order())}."));
-        }
-
+        var capture = RequireCapture(captureId);
         try
         {
             var file = File.OpenRead(capture.CsvPath!);
@@ -1833,6 +1827,36 @@ public sealed class DaqifiAgent
         {
             return new StoredCapture(WireCaptureFile.Missing, capture);
         }
+    }
+
+    private CaptureResult RequireCapture(string captureId) =>
+        _captures.TryGetValue(captureId, out var capture)
+            ? capture
+            : throw new InvalidOperationException(
+                $"No capture '{captureId}'. This server knows the captures it wrote to a file since it started: "
+                + (_captures.IsEmpty ? "none yet; use capture_samples with exportCsv." : $"{string.Join(", ", _captures.Keys.Order())}."));
+
+    /// <summary>The figures of a window of a kept capture. See <see cref="CaptureQueries"/>.</summary>
+    public Task<CaptureMeasurement> MeasureCaptureAsync(
+        string captureId, string[]? columns, double startMs, double? endMs, int slices,
+        CancellationToken cancellationToken = default)
+    {
+        var capture = RequireCapture(captureId);
+        return Task.Run(
+            () => CaptureQueries.Measure(capture, columns, startMs, endMs, slices, cancellationToken), cancellationToken);
+    }
+
+    /// <summary>Where a channel of a kept capture was past a threshold. See <see cref="CaptureQueries"/>.</summary>
+    public Task<CaptureEvents> FindCaptureEventsAsync(
+        string captureId, string column, WireThresholdSide side, double threshold, double minDurationMs,
+        double mergeGapMs, double startMs, double? endMs, int skip, int maxEvents,
+        CancellationToken cancellationToken = default)
+    {
+        var capture = RequireCapture(captureId);
+        return Task.Run(
+            () => CaptureQueries.FindEvents(
+                capture, column, side, threshold, minDurationMs, mergeGapMs, startMs, endMs, skip, maxEvents, cancellationToken),
+            cancellationToken);
     }
 
     /// <summary>
@@ -2004,6 +2028,7 @@ public sealed class DaqifiAgent
     private static CaptureResult ToCaptureResult(string deviceId, LiveRun<SampleRowSink> run)
     {
         var rows = run.Sink.Complete();
+        var span = rows.Count > 1 ? rows[^1].Timestamp - rows[0].Timestamp : TimeSpan.Zero;
 
         return new CaptureResult(
             deviceId,
@@ -2015,7 +2040,8 @@ public sealed class DaqifiAgent
             run.DroppedSampleCount,
             run.Sink.UnexpectedSampleCount,
             RateHz(rows.Count, run.Outcome.DataElapsed),
-            RateHz(rows.Count, rows.Count > 1 ? rows[^1].Timestamp - rows[0].Timestamp : TimeSpan.Zero),
+            RateHz(rows.Count, span),
+            span.TotalMilliseconds,
             run.Sink.RowBudgetFilled,
             run.Sink.Statistics(run.Labels),
             CaptureId: null,

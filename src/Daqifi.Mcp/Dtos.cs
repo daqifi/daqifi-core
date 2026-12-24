@@ -505,7 +505,9 @@ public sealed record CaptureRow(DateTime Timestamp, uint? DeviceTimestampTicks, 
 /// below.
 /// </param>
 /// <param name="Minimum">The lowest value, or null when there was none.</param>
+/// <param name="MinimumAtMs">When <paramref name="Minimum"/> was first read, in milliseconds from the capture's first row by the device's clock.</param>
 /// <param name="Maximum">The highest value, or null when there was none. Peak-to-peak is this minus <paramref name="Minimum"/>.</param>
+/// <param name="MaximumAtMs">When <paramref name="Maximum"/> was first read, on the same scale.</param>
 /// <param name="Mean">The mean, or null when there was no value. For a digital channel, the fraction of samples that were high.</param>
 /// <param name="StandardDeviation">
 /// The sample standard deviation (n - 1), which for a steady signal is its RMS noise. Null with
@@ -518,7 +520,9 @@ public sealed record ChannelStatistics(
     long SampleCount,
     long NonFiniteSampleCount,
     double? Minimum,
+    double? MinimumAtMs,
     double? Maximum,
+    double? MaximumAtMs,
     double? Mean,
     double? StandardDeviation);
 
@@ -559,6 +563,7 @@ public sealed record ChannelStatistics(
 /// clock that is not keeping real time, and its timestamps cannot be trusted as durations. Zero
 /// when fewer than two rows were captured.
 /// </param>
+/// <param name="RowSpanMs">From the first row to the last, by the device's clock: the end of the time scale of the capture's queries.</param>
 /// <param name="RowLimitReached">
 /// Whether the capture stopped because it filled its row budget rather than because its time ran
 /// out — so there was more data available.
@@ -583,6 +588,7 @@ public sealed record CaptureResult(
     long IgnoredSampleCount,
     double MeasuredRateHz,
     double DeviceClockRateHz,
+    double RowSpanMs,
     bool RowLimitReached,
     IReadOnlyList<ChannelStatistics> Statistics,
     string? CaptureId,
@@ -595,6 +601,57 @@ public sealed record CaptureResult(
 /// <summary>A capture this server kept, and whether its file is still the one it wrote.</summary>
 /// <param name="File">Compared with <see cref="CaptureResult.Sha256"/> by reading the file again.</param>
 public sealed record StoredCapture(WireCaptureFile File, CaptureResult Capture);
+
+/// <summary>The figures of a window of a kept capture. Times are milliseconds from its first row.</summary>
+/// <param name="StartMs">Where the window starts, after it was fitted to the capture.</param>
+/// <param name="EndMs">Where the window ends. Rows at both ends are in it.</param>
+/// <param name="LargestGapMs">
+/// The longest time between two rows of the window. Much more than one sample period means that rows
+/// are missing there, and the figures say nothing about that time.
+/// </param>
+/// <param name="Slices">Equal parts of the window in time order; one, the whole window, unless more were asked for.</param>
+public sealed record CaptureMeasurement(
+    string CaptureId,
+    double StartMs,
+    double EndMs,
+    long RowCount,
+    double LargestGapMs,
+    IReadOnlyList<CaptureSlice> Slices);
+
+/// <summary>One part of a <see cref="CaptureMeasurement"/>.</summary>
+public sealed record CaptureSlice(
+    double StartMs, double EndMs, long RowCount, IReadOnlyList<ChannelStatistics> Statistics);
+
+/// <summary>
+/// Where one channel was past a threshold in a window of a kept capture. The question is repeated in
+/// the answer, so the answer can be quoted alone. Times are milliseconds from the capture's first row.
+/// </summary>
+/// <param name="LargestGapMs">See <see cref="CaptureMeasurement"/>. Of this channel's samples. An event inside a gap is not found.</param>
+/// <param name="EventCount">Every event found, also those not listed.</param>
+/// <param name="TotalDurationMs">How long all of them lasted together.</param>
+public sealed record CaptureEvents(
+    string CaptureId,
+    string Column,
+    string? Unit,
+    WireThresholdSide Side,
+    double Threshold,
+    double MinDurationMs,
+    double MergeGapMs,
+    double StartMs,
+    double EndMs,
+    double LargestGapMs,
+    long EventCount,
+    double TotalDurationMs,
+    IReadOnlyList<CaptureEvent> Events);
+
+/// <summary>One stretch of samples past a threshold.</summary>
+/// <param name="StartMs">The first sample past the threshold.</param>
+/// <param name="EndMs">The last one.</param>
+/// <param name="DurationMs">Between those two samples, so 0 for a single sample. The true crossings are up to one sample period outside it on each side.</param>
+/// <param name="Extreme">The value furthest past the threshold.</param>
+/// <param name="CutOff">Whether the event touches an end of the window, so it can be longer than this.</param>
+public sealed record CaptureEvent(
+    double StartMs, double EndMs, double DurationMs, double Extreme, double ExtremeAtMs, bool CutOff);
 
 /// <summary>
 /// A capture with a digital edge driven part-way through it: when the edge went out, and the rows

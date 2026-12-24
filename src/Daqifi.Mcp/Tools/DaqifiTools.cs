@@ -286,6 +286,36 @@ public static class DaqifiTools
         CancellationToken cancellationToken = default)
         => GuardAsync(() => agent.GetCaptureAsync(captureId, cancellationToken));
 
+    [McpServerTool(Name = "measure_capture", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Figures of a window of a stored capture: minimum and maximum with their times, mean and standard deviation per channel. slices divides the window into equal parts, which shows a trend or a waveform without the rows. Times are milliseconds from the first row, by the device's clock. A largestGapMs far above one sample period means missing rows.")]
+    public static Task<CaptureMeasurement> MeasureCapture(
+        DaqifiAgent agent,
+        [Description("The captureId that capture_samples returned with exportCsv.")] string captureId,
+        [Description("Columns to measure, e.g. ['AI0','DIO3']. Omit for all of them.")] string[]? columns = null,
+        [Description("Start of the window in milliseconds from the first row (default 0).")] double startMs = 0,
+        [Description("End of the window in milliseconds. Omit for the end of the capture.")] double? endMs = null,
+        [Description("Equal parts to divide the window into (default 1; clamped to 1..100).")] int slices = 1,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.MeasureCaptureAsync(captureId, columns, startMs, endMs, slices, cancellationToken));
+
+    [McpServerTool(Name = "find_capture_events", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Find where a channel of a stored capture was above or below a threshold: how often, when, how long, and how far. Every sample is checked. The answer repeats the threshold and the window. Times are milliseconds from the first row, by the device's clock. cutOff means the event touches an end of the window; an event inside a gap (largestGapMs) is not seen.")]
+    public static Task<CaptureEvents> FindCaptureEvents(
+        DaqifiAgent agent,
+        [Description("The captureId that capture_samples returned with exportCsv.")] string captureId,
+        [Description("The column to search, e.g. 'AI0' or 'DIO3'.")] string column,
+        [Description("Which side of the threshold is an event.")] WireThresholdSide side,
+        [Description("The threshold, in the column's unit. For a digital column use 0.5.")] double threshold,
+        [Description("Leave out events shorter than this many milliseconds (default 0).")] double minDurationMs = 0,
+        [Description("Count events this many milliseconds apart or closer as one (default 0), so noise at the threshold is not many events.")] double mergeGapMs = 0,
+        [Description("Start of the window in milliseconds from the first row (default 0).")] double startMs = 0,
+        [Description("End of the window in milliseconds. Omit for the end of the capture.")] double? endMs = null,
+        [Description("Events to pass over before listing, to read on in a long list (default 0).")] int skip = 0,
+        [Description("Most events to list (default 20; clamped to 1..100). All of them are counted.")] int maxEvents = 20,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.FindCaptureEventsAsync(
+            captureId, column, side, threshold, minDurationMs, mergeGapMs, startMs, endMs, skip, maxEvents, cancellationToken));
+
     [McpServerTool(Name = "drive_and_capture", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
     [Description("capture_samples with a digital edge inside it, to record what an output does to an input. Sets the pin to the opposite level, starts capturing, drives it to `high` after delayMs, and with pulseWidthMs returns it. Needs an analog channel enabled. Also enable the driven channel: its DIO column is where the edge is; edgeIssuedAtMs is only when this host issued the command. Refused while PWM runs on the pin.")]
     public static Task<DriveAndCaptureResult> DriveAndCapture(

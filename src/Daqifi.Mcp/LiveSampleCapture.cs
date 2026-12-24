@@ -248,11 +248,15 @@ internal sealed class RunningStatistics
     private long _sampleCount;
     private long _finiteCount;
     private double _minimum = double.PositiveInfinity;
+    private double _minimumAtMs;
     private double _maximum = double.NegativeInfinity;
+    private double _maximumAtMs;
     private double _mean;
     private double _squaredDeviations;
 
-    internal void Add(double value)
+    /// <param name="value">The sample.</param>
+    /// <param name="atMs">When it was read, in milliseconds from the capture's first row.</param>
+    internal void Add(double value, double atMs)
     {
         _sampleCount++;
 
@@ -263,28 +267,44 @@ internal sealed class RunningStatistics
         }
 
         _finiteCount++;
-        _minimum = Math.Min(_minimum, value);
-        _maximum = Math.Max(_maximum, value);
+        if (value < _minimum)
+        {
+            (_minimum, _minimumAtMs) = (value, atMs);
+        }
+
+        if (value > _maximum)
+        {
+            (_maximum, _maximumAtMs) = (value, atMs);
+        }
+
         var delta = value - _mean;
         _mean += delta / _finiteCount;
         _squaredDeviations += delta * (value - _mean);
     }
 
-    internal ChannelStatistics ToResult(ChannelKey channel, ChannelLabel label)
+    internal ChannelStatistics ToResult(ChannelKey channel, ChannelLabel label) =>
+        ToResult(channel.Label, label, deviates: channel.Type != ChannelType.Digital);
+
+    /// <summary>These figures, for the same channel as <paramref name="whole"/>.</summary>
+    internal ChannelStatistics ToResult(ChannelStatistics whole) =>
+        ToResult(whole.Column, new ChannelLabel(whole.Name, whole.Unit), deviates: whole.Unit is not null);
+
+    private ChannelStatistics ToResult(string column, ChannelLabel label, bool deviates)
     {
-        var analog = channel.Type != ChannelType.Digital;
         var hasValues = _finiteCount > 0;
 
         return new ChannelStatistics(
-            channel.Label,
+            column,
             label.Name,
             label.Unit,
             _sampleCount,
             _sampleCount - _finiteCount,
             hasValues ? _minimum : null,
+            hasValues ? _minimumAtMs : null,
             hasValues ? _maximum : null,
+            hasValues ? _maximumAtMs : null,
             hasValues ? _mean : null,
-            analog && _finiteCount > 1 ? Math.Sqrt(_squaredDeviations / (_finiteCount - 1)) : null);
+            deviates && _finiteCount > 1 ? Math.Sqrt(_squaredDeviations / (_finiteCount - 1)) : null);
     }
 }
 
@@ -307,6 +327,7 @@ internal sealed class SampleRowSink : ILiveSampleSink
     private readonly RunningStatistics[] _statistics;
 
     private double?[]? _open;
+    private DateTime? _firstTimestamp;
     private DateTime _openTimestamp;
     private uint? _openDeviceTimestamp;
 
@@ -369,9 +390,10 @@ internal sealed class SampleRowSink : ILiveSampleSink
         }
 
         var value = sample.Sample.ScaledValue;
-        _statistics[index].Add(value);
-
         var timestamp = sample.Sample.Timestamp;
+        _firstTimestamp ??= timestamp;
+        _statistics[index].Add(value, (timestamp - _firstTimestamp.Value).TotalMilliseconds);
+
         if (_open is null)
         {
             OpenRow(timestamp, sample.Sample.DeviceTimestamp);

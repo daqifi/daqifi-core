@@ -57,6 +57,9 @@
         "deviceClockRateHz": {
           "type": "number"
         },
+        "rowSpanMs": {
+          "type": "number"
+        },
         "rowLimitReached": {
           "type": "boolean"
         },
@@ -92,7 +95,19 @@
                   "null"
                 ]
               },
+              "minimumAtMs": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
               "maximum": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "maximumAtMs": {
                 "type": [
                   "number",
                   "null"
@@ -118,7 +133,9 @@
               "sampleCount",
               "nonFiniteSampleCount",
               "minimum",
+              "minimumAtMs",
               "maximum",
+              "maximumAtMs",
               "mean",
               "standardDeviation"
             ]
@@ -198,6 +215,7 @@
         "ignoredSampleCount",
         "measuredRateHz",
         "deviceClockRateHz",
+        "rowSpanMs",
         "rowLimitReached",
         "statistics",
         "captureId",
@@ -736,6 +754,9 @@
             "deviceClockRateHz": {
               "type": "number"
             },
+            "rowSpanMs": {
+              "type": "number"
+            },
             "rowLimitReached": {
               "type": "boolean"
             },
@@ -771,7 +792,19 @@
                       "null"
                     ]
                   },
+                  "minimumAtMs": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
                   "maximum": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "maximumAtMs": {
                     "type": [
                       "number",
                       "null"
@@ -797,7 +830,9 @@
                   "sampleCount",
                   "nonFiniteSampleCount",
                   "minimum",
+                  "minimumAtMs",
                   "maximum",
+                  "maximumAtMs",
                   "mean",
                   "standardDeviation"
                 ]
@@ -877,6 +912,7 @@
             "ignoredSampleCount",
             "measuredRateHz",
             "deviceClockRateHz",
+            "rowSpanMs",
             "rowLimitReached",
             "statistics",
             "captureId",
@@ -898,6 +934,160 @@
         "releaseIssuedAtMs",
         "lastCommandedHigh",
         "capture"
+      ]
+    }
+  },
+  {
+    "name": "find_capture_events",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "captureId": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "side": {
+          "type": "string",
+          "enum": [
+            "above",
+            "below"
+          ]
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "minDurationMs": {
+          "type": "number",
+          "default": 0
+        },
+        "mergeGapMs": {
+          "type": "number",
+          "default": 0
+        },
+        "startMs": {
+          "type": "number",
+          "default": 0
+        },
+        "endMs": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        },
+        "skip": {
+          "type": "integer",
+          "default": 0
+        },
+        "maxEvents": {
+          "type": "integer",
+          "default": 20
+        }
+      },
+      "required": [
+        "captureId",
+        "column",
+        "side",
+        "threshold"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "captureId": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "side": {
+          "type": "string",
+          "enum": [
+            "above",
+            "below"
+          ]
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "minDurationMs": {
+          "type": "number"
+        },
+        "mergeGapMs": {
+          "type": "number"
+        },
+        "startMs": {
+          "type": "number"
+        },
+        "endMs": {
+          "type": "number"
+        },
+        "largestGapMs": {
+          "type": "number"
+        },
+        "eventCount": {
+          "type": "integer"
+        },
+        "totalDurationMs": {
+          "type": "number"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "startMs": {
+                "type": "number"
+              },
+              "endMs": {
+                "type": "number"
+              },
+              "durationMs": {
+                "type": "number"
+              },
+              "extreme": {
+                "type": "number"
+              },
+              "extremeAtMs": {
+                "type": "number"
+              },
+              "cutOff": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "startMs",
+              "endMs",
+              "durationMs",
+              "extreme",
+              "extremeAtMs",
+              "cutOff"
+            ]
+          }
+        }
+      },
+      "required": [
+        "captureId",
+        "column",
+        "unit",
+        "side",
+        "threshold",
+        "minDurationMs",
+        "mergeGapMs",
+        "startMs",
+        "endMs",
+        "largestGapMs",
+        "eventCount",
+        "totalDurationMs",
+        "events"
       ]
     }
   },
@@ -995,6 +1185,9 @@
             "deviceClockRateHz": {
               "type": "number"
             },
+            "rowSpanMs": {
+              "type": "number"
+            },
             "rowLimitReached": {
               "type": "boolean"
             },
@@ -1030,7 +1223,19 @@
                       "null"
                     ]
                   },
+                  "minimumAtMs": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
                   "maximum": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "maximumAtMs": {
                     "type": [
                       "number",
                       "null"
@@ -1056,7 +1261,9 @@
                   "sampleCount",
                   "nonFiniteSampleCount",
                   "minimum",
+                  "minimumAtMs",
                   "maximum",
+                  "maximumAtMs",
                   "mean",
                   "standardDeviation"
                 ]
@@ -1136,6 +1343,7 @@
             "ignoredSampleCount",
             "measuredRateHz",
             "deviceClockRateHz",
+            "rowSpanMs",
             "rowLimitReached",
             "statistics",
             "captureId",
@@ -1985,6 +2193,177 @@
         "deviceId",
         "fileCount",
         "files"
+      ]
+    }
+  },
+  {
+    "name": "measure_capture",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "captureId": {
+          "type": "string"
+        },
+        "columns": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "default": null
+        },
+        "startMs": {
+          "type": "number",
+          "default": 0
+        },
+        "endMs": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        },
+        "slices": {
+          "type": "integer",
+          "default": 1
+        }
+      },
+      "required": [
+        "captureId"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "captureId": {
+          "type": "string"
+        },
+        "startMs": {
+          "type": "number"
+        },
+        "endMs": {
+          "type": "number"
+        },
+        "rowCount": {
+          "type": "integer"
+        },
+        "largestGapMs": {
+          "type": "number"
+        },
+        "slices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "startMs": {
+                "type": "number"
+              },
+              "endMs": {
+                "type": "number"
+              },
+              "rowCount": {
+                "type": "integer"
+              },
+              "statistics": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "column": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "unit": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "sampleCount": {
+                      "type": "integer"
+                    },
+                    "nonFiniteSampleCount": {
+                      "type": "integer"
+                    },
+                    "minimum": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "minimumAtMs": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "maximum": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "maximumAtMs": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "mean": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    },
+                    "standardDeviation": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "column",
+                    "name",
+                    "unit",
+                    "sampleCount",
+                    "nonFiniteSampleCount",
+                    "minimum",
+                    "minimumAtMs",
+                    "maximum",
+                    "maximumAtMs",
+                    "mean",
+                    "standardDeviation"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "startMs",
+              "endMs",
+              "rowCount",
+              "statistics"
+            ]
+          }
+        }
+      },
+      "required": [
+        "captureId",
+        "startMs",
+        "endMs",
+        "rowCount",
+        "largestGapMs",
+        "slices"
       ]
     }
   },
