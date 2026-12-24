@@ -30,6 +30,7 @@ internal sealed partial class ReplyLedger
     private int _errorQueueReplies;
     private int _sdStateReplies;
     private int _identificationReplies;
+    private int _streamStateReplies;
     private volatile bool _errorQueueRepliesAmbiguous;
     private volatile bool _sdStateRepliesAmbiguous;
 
@@ -44,6 +45,14 @@ internal sealed partial class ReplyLedger
     internal void RecordSent(string command)
     {
         command = command.Trim();
+        if (command == ScpiMessageProducer.GetStreamState.Data)
+        {
+            // A frame can cut the answer, and then a part of it can be a bare number.
+            Interlocked.Increment(ref _streamStateReplies);
+            _sdStateRepliesAmbiguous = true;
+            return;
+        }
+
         if (string.Equals(command, ScpiMessageProducer.GetDeviceIdentity.Data, StringComparison.OrdinalIgnoreCase))
         {
             Interlocked.Increment(ref _identificationReplies);
@@ -120,6 +129,18 @@ internal sealed partial class ReplyLedger
 
     /// <summary>Records a reply to <c>*IDN?</c>.</summary>
     internal void SettleIdentificationReply() => Settle(ref _identificationReplies);
+
+    /// <summary>
+    /// Whether an answer to <see cref="ScpiMessageProducer.GetStreamState"/> can still come in. It would
+    /// say what the device did at an earlier time.
+    /// </summary>
+    internal bool OwesStreamState => Volatile.Read(ref _streamStateReplies) > 0;
+
+    /// <summary>As <see cref="ForgetIdentificationReplies"/>, for the answers about the stream.</summary>
+    internal void ForgetStreamStateReplies() => Volatile.Write(ref _streamStateReplies, 0);
+
+    /// <summary>Records an answer about the stream, whole or cut by a frame.</summary>
+    internal void SettleStreamStateReply() => Settle(ref _streamStateReplies);
 
     private static bool Settle(ref int owed) =>
         Volatile.Read(ref owed) > 0 && Interlocked.Decrement(ref owed) == 0;

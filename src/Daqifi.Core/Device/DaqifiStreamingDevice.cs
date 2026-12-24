@@ -1260,16 +1260,21 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <summary>
     /// The question on a connection that is not initialized. The frames of a stream that was left on can
     /// come to it, so all of the answer is one line that no frame can look like. When a frame has cut
-    /// that line, or none came, this asks again.
+    /// that line, or none came, this asks again. An answer to an earlier question does not count.
     /// </summary>
     private async Task<DeviceStreamOwner> AskStreamOwnerOnNewConnectionAsync(CancellationToken cancellationToken)
     {
-        using var scope = EndExchangesOn(FinalReply.StreamState);
         var startedAt = Clock.GetTimestamp();
         do
         {
+            if (!await WaitForEarlierStreamStateAsync(StreamOwnerResponseTimeout, cancellationToken).ConfigureAwait(false))
+            {
+                break;
+            }
+
             // The device repeats the question until a connect has switched that off, so the time for
             // the answer starts again behind that line.
+            using var scope = EndExchangesOn(FinalReply.StreamState);
             var lines = await ExecuteTextCommandAsync(
                 () => Send(ScpiMessageProducer.GetStreamState),
                 responseTimeout: StreamOwnerResponseTimeout,
@@ -1282,6 +1287,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                     continue;
                 }
 
+                NoteEarlierRepliesAreIn();
                 return state switch
                 {
                     { IsStreaming: false } => DeviceStreamOwner.None,

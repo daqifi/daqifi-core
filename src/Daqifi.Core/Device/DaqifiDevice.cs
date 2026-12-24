@@ -3157,14 +3157,19 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             return _replyLedger.SettleSdStateReply() && finalReply == FinalReply.SdState;
         }
 
-        if (finalReply == FinalReply.StreamState && IdentificationReply.HasStart(line))
+        if (!IdentificationReply.IsIn(line) || (finalReply == FinalReply.StreamState && _replyLedger.IdentificationRepliesOwed == 0))
         {
-            return true;
-        }
+            // The start of an answer about the stream is enough for the exchange that waits for it: a
+            // frame has cut the rest. For another exchange, only a whole one is certain to be one.
+            if (finalReply == FinalReply.StreamState
+                    ? !IdentificationReply.HasStart(line)
+                    : IdentificationReply.TryReadStreamState(line) == null)
+            {
+                return false;
+            }
 
-        if (!IdentificationReply.IsIn(line))
-        {
-            return false;
+            _replyLedger.SettleStreamStateReply();
+            return finalReply == FinalReply.StreamState;
         }
 
         // A late reply to an earlier *IDN? says the same thing, so any one ends the exchange.
@@ -3241,6 +3246,29 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// It answers in order, so no reply to what was asked before can still come in.
     /// </summary>
     private protected void NoteEarlierRepliesAreIn() => _replyLedger.ForgetIdentificationReplies();
+
+    /// <summary>
+    /// Waits, when an earlier answer to <see cref="ScpiMessageProducer.GetStreamState"/> can still come in,
+    /// until it has. <c>false</c> when that is not certain.
+    /// </summary>
+    /// <param name="replyTimeout">How long the device has for each reply.</param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    private protected async Task<bool> WaitForEarlierStreamStateAsync(
+        TimeSpan replyTimeout, CancellationToken cancellationToken)
+    {
+        if (!_replyLedger.OwesStreamState)
+        {
+            return true;
+        }
+
+        if (!await WaitForEarlierRepliesAsync(replyTimeout, replyTimeout, cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        _replyLedger.ForgetStreamStateReplies();
+        return true;
+    }
 
     /// <summary>
     /// The reply that ends the exchanges running on this flow, or <see cref="FinalReply.None"/> when

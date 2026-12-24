@@ -87,6 +87,29 @@ public class StreamOwnerAtConnectTests
         Assert.False(board.IsStreaming);
     }
 
+    /// <summary>The answer to a question that was cancelled is old. A recording can have started since.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAnswerToACancelledQuestion_DoesNotCountForTheNext(bool overUsb)
+    {
+        var board = BoardOf(overUsb, isStreaming: false, StreamInterface.Usb);
+        board.DelayAnswers(SdBoardDouble.StreamStateQuestion, 750, 950);
+        await using var device = board.ConnectDevice();
+        using var canceled = new CancellationTokenSource();
+        var first = device.GetStreamOwnerAsync(canceled.Token);
+        await board.Received(SdBoardDouble.StreamStateQuestion);
+        await canceled.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first.WaitAsync(SdBoardDouble.Bound));
+
+        board.SdEnabled = true;
+        board.Interface = StreamInterface.SdCard;
+        board.IsStreaming = true;
+
+        Assert.Equal(DeviceStreamOwner.SdCard, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        Assert.All(board.Commands, command => Assert.EndsWith("?", command));
+    }
+
     [Fact]
     public async Task ASilentBoard_IsUnknown_AndACancelOrALostLinkIsAnException()
     {
