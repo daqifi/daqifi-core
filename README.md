@@ -299,8 +299,10 @@ var options = new CsvExportOptions
 
 ### Digital output
 
-Digital channels default to inputs. Flip one to output and drive it — the level is applied
-immediately, and flipping back to input releases the pin to high-impedance.
+Digital channels default to inputs. Set the level first and then flip the channel to output: the
+device keeps the level of an input, and drives it as soon as the channel is an output. In the other
+order the pin drives its old level for a moment. Flipping back to input releases the pin to
+high-impedance.
 
 ```csharp
 using Daqifi.Core.Channel;
@@ -308,9 +310,9 @@ using Daqifi.Core.Channel;
 var channels = device.GetChannelsSnapshot();
 var dio3 = channels.OfType<IDigitalChannel>().First(c => c.ChannelNumber == 3);
 
-device.SetDioDirection(dio3, ChannelDirection.Output);
-device.SetDioValue(dio3, true);   // drive high
-device.SetDioValue(dio3, false);  // drive low
+device.SetDioValue(dio3, true);
+device.SetDioDirection(dio3, ChannelDirection.Output); // drive high
+device.SetDioValue(dio3, false);                       // drive low
 
 device.SetDioDirection(dio3, ChannelDirection.Input); // back to a streamed input
 ```

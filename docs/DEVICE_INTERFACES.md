@@ -1474,14 +1474,14 @@ Parallel.For(0, 10, i => device.Send(ScpiMessageProducer.GetDeviceInfo));
 ### 2. A sequence that must not be split goes in `RunExclusiveAsync`
 
 The one thing a single call cannot express is "these commands belong together". Two threads each
-doing set-direction-then-set-value can have their commands interleaved, and the pin ends up in a
+doing set-value-then-set-direction can have their commands interleaved, and the pin ends up in a
 state neither thread asked for. Wrap the sequence:
 
 ```csharp
 await device.RunExclusiveAsync(_ =>
 {
-    streaming.SetDioDirection(channel, ChannelDirection.Output);
     streaming.SetDioValue(channel, true);
+    streaming.SetDioDirection(channel, ChannelDirection.Output);
     return Task.CompletedTask;
 });
 

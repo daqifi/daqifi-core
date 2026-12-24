@@ -261,7 +261,9 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     void DisableAllChannels();
 
     /// <summary>
-    /// Sets the direction (input or output) of a digital I/O channel.
+    /// Sets the direction (input or output) of a digital I/O channel. A pin that becomes an output
+    /// drives the last level set with <see cref="SetDioValue"/>, or low after a device start, so set
+    /// the level first.
     /// </summary>
     /// <param name="channel">The digital channel. Must belong to this device's <c>Channels</c> collection.
     /// Rejected if <see cref="Channel.IDigitalChannel.IsPwmEnabled"/> is <c>true</c> on this channel — see
@@ -273,7 +275,8 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     void SetDioDirection(IDigitalChannel channel, ChannelDirection direction);
 
     /// <summary>
-    /// Sets the output state (high or low) of a digital I/O channel.
+    /// Sets the output state (high or low) of a digital I/O channel. The device keeps the state set on
+    /// an input, and drives it when the channel becomes an output.
     /// </summary>
     /// <param name="channel">The digital channel. Must belong to this device's <c>Channels</c> collection.
     /// Rejected if <see cref="Channel.IDigitalChannel.IsPwmEnabled"/> is <c>true</c> on this channel — see
