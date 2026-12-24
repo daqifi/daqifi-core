@@ -52,6 +52,8 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > row budget so the answer stays a tool result rather than a file. SD logging is on-device: the
 > device writes to its own card at full rate for as long as you like, and you retrieve it afterwards
 > with `download_sd_file`, which writes the raw file and a CSV into this machine's temp directory.
+> The CSV has dates and times when the log has its default name, `log_<date>_<time>`. A log with any
+> other name does not say when it was recorded, so its CSV counts seconds from the first row.
 >
 > **Judge a capture by its `statistics`, not its rows.** Every capture reports `sampleCount`,
 > `minimum`, `maximum`, `mean` and `standardDeviation` (n - 1) per channel, over every sample it

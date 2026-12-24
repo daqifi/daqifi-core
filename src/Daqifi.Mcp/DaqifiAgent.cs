@@ -1330,6 +1330,10 @@ public sealed class DaqifiAgent
             // download on the way to parsing it. A suffix cannot collide with what it is added to.
             var csvPath = localPath + ".csv";
 
+            // The log holds clock ticks and no date. Without a date in its name Core counts from the
+            // moment of the parse, and written as absolute times that reads like the recording's own.
+            var startIsKnown = session.CreatedDate is not null;
+
             // Every failure from here on deletes the file it was writing. A caller that is told
             // "no CSV" gets CsvPath=null, so a half-written one left on disk would be litter
             // nobody can name — not even to clean it up. The delete runs after the streams have
@@ -1349,7 +1353,7 @@ public sealed class DaqifiAgent
                     await using (writer.ConfigureAwait(false))
                     {
                         await new CsvExporter()
-                            .ExportAsync(source, writer, new CsvExportOptions { UseRelativeTime = false }, progress: null, cancellationToken)
+                            .ExportAsync(source, writer, new CsvExportOptions { UseRelativeTime = !startIsKnown }, progress: null, cancellationToken)
                             .ConfigureAwait(false);
                     }
                 }
@@ -1377,6 +1381,14 @@ public sealed class DaqifiAgent
                   $"analog values but only {source.AnalogChannelCount} analog channels are known, so {source.DroppedAnalogColumns} " +
                   "column(s) were dropped."
                 : null;
+
+            if (!startIsKnown)
+            {
+                var undated =
+                    $"The start time is not known, because '{deviceFileName}' has no date in its name. "
+                    + "The CSV has a 'Relative Time (s)' column, in seconds from its first row, instead of dates and times.";
+                warning = warning is null ? undated : $"{warning} {undated}";
+            }
 
             // A reading can name a channel the CSV has no column for, with no change in width,
             // so the dropped-column check above cannot see it (#1122).
