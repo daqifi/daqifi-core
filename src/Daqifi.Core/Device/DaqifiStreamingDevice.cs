@@ -1303,10 +1303,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </summary>
     /// <remarks>
     /// <para>
-    /// While <see cref="IsStreaming"/> is <c>true</c> and frames come in, the device is not asked: the
-    /// frames are the answer, and a question would cost some of them. With no frame the device is
-    /// asked then too, because another program can have started the stream again for itself. In the
-    /// moment after the answer another program can still start a stream.
+    /// While <see cref="IsStreaming"/> is <c>true</c> and frames go on to come in for more than a second,
+    /// the device is not asked: the frames are the answer, and a question would cost some of them.
+    /// Otherwise the device is asked, because another program can have started the stream again for
+    /// itself. In the moment after the answer another program can still start a stream.
     /// </para>
     /// <para>
     /// The operations on the SD card ask this before their stream stop. They are refused with
@@ -1363,10 +1363,22 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                 : owner;
     }
 
-    /// <summary>Waits until a stream frame comes in on this connection.</summary>
-    /// <returns><c>false</c> when none came within <paramref name="budgetMs"/>.</returns>
+    /// <summary>
+    /// How long a frame can be on its way after the stream has gone to another connection. Over USB
+    /// the last one was measured within 25 ms (see <see cref="StoppedStreamSettleDelay"/>). Over WiFi
+    /// one that was lost is sent again later. Not measured there, so the limit is wide.
+    /// </summary>
+    private static readonly TimeSpan LateFrameLimit = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Waits until a frame comes in on this connection that must be of the stream the device runs now.
+    /// A frame that comes in earlier than <see cref="LateFrameLimit"/> proves nothing.
+    /// </summary>
+    /// <returns><c>false</c> when none came within <paramref name="budgetMs"/> after that.</returns>
     private async Task<bool> FrameComesInAsync(double budgetMs, CancellationToken cancellationToken)
     {
+        await Task.Delay(LateFrameLimit, Clock, cancellationToken).ConfigureAwait(false);
+
         var framesBefore = Volatile.Read(ref _inboundFrameCount);
         var startedAt = Clock.GetTimestamp();
         while (Volatile.Read(ref _inboundFrameCount) == framesBefore)

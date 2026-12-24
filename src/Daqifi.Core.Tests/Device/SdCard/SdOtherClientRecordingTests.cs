@@ -80,6 +80,60 @@ public class SdOtherClientRecordingTests
         Assert.IsType<SdCardInUseByOtherClientException>(error);
     }
 
+    /// <summary>A frame of the stream before can be on its way still, and proves nothing.</summary>
+    [Theory]
+    [InlineData(true, 20)]
+    [InlineData(false, 20)]
+    [InlineData(true, 500)]
+    [InlineData(false, 500)]
+    public async Task AnOperationOnTheCard_WhenALateFrameComesInAfterTheTakeOver_IsRefused(bool overUsb, int afterMs)
+    {
+        var board = new SdBoardDouble
+        {
+            IsUsbConnection = overUsb,
+            Firmware = "3.10.1",
+            Interface = overUsb ? StreamInterface.Usb : StreamInterface.Wifi,
+        };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        await StreamToThisObjectAsync(board, device);
+        board.Interface = overUsb ? StreamInterface.Wifi : StreamInterface.Usb;
+        var sent = board.Commands.Count;
+
+        var operation = Record.ExceptionAsync(() => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
+        await Task.Delay(afterMs);
+        board.SendSamples(value: 10, count: 1);
+        var error = await operation;
+
+        Assert.True(board.IsStreaming);
+        Assert.All(board.Commands.Skip(sent), command => Assert.EndsWith("?", command));
+        Assert.IsType<SdCardInUseByOtherClientException>(error);
+    }
+
+    /// <summary>For a program that is alone on the board, a card operation during its preview goes on to work.</summary>
+    [Fact]
+    public async Task AnOperationOnTheCard_WhileTheStreamOfThisObjectComesIn_WorksAndTheStreamGoesOn()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.1" };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        await StreamToThisObjectAsync(board, device);
+        using var ended = new CancellationTokenSource();
+        var frames = SendFramesAsync(board, ended.Token);
+
+        try
+        {
+            var files = await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound);
+
+            Assert.Single(files);
+            await board.Received("SYSTem:StartStreamData", times: 2);
+            Assert.True(device.IsStreaming);
+        }
+        finally
+        {
+            await ended.CancelAsync();
+            await frames.WaitAsync(SdBoardDouble.Bound);
+        }
+    }
+
     /// <summary>The way to take the board over: the operation is refused, but a stop is not.</summary>
     [Fact]
     public async Task AnOperationOnTheCard_AfterTheCallerStoppedTheStreamOfTheOtherClient_Works()
