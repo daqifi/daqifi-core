@@ -1,3 +1,4 @@
+using Daqifi.Core.Internal;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -29,7 +30,8 @@ internal interface IStreamStallHost
 /// fails, and on a link whose other end went mute nothing fails.
 /// </summary>
 /// <remarks>
-/// One loop for each live stream, from the moment its start went out. It ends by itself within one
+/// One loop for each live stream, from the moment its start went out. A start that goes out again
+/// during the stream belongs to the same stream, so the loop goes on. It ends by itself within one
 /// <see cref="CheckInterval"/> of the session's end, however that ends, so nothing has to stop it.
 /// Both events come from that loop, so they are in order.
 /// </remarks>
@@ -47,6 +49,11 @@ internal sealed class StreamStallWatch(IStreamStallHost host)
     /// <summary>A slow stream is silent for this many sample periods before it is reported.</summary>
     internal const int SilentPeriods = 20;
 
+    private readonly Lock _gate = new();
+
+    /// <summary>The stream that the loop started last watches, or <c>null</c> once that loop ended.</summary>
+    private WatchedStream? _watched;
+
     /// <summary>The loop started last, for tests.</summary>
     internal Task Loop { get; private set; } = Task.CompletedTask;
 
@@ -63,17 +70,31 @@ internal sealed class StreamStallWatch(IStreamStallHost host)
         var slowStream = TimeSpan.FromSeconds((double)SilentPeriods / Math.Max(1, rateHz));
         var limit = slowStream > MinimumSilence ? slowStream : MinimumSilence;
         var clock = host.Clock;
-        var startedAt = clock.GetTimestamp();
-        var framesAtStart = host.InboundFrameCount;
+        var start = new Start(limit, clock.GetTimestamp());
 
-        // On the default scheduler, whatever context the caller is on: a loop on a busy UI context
-        // would be as late as that context is.
-        Loop = Task.Run(() => RunAsync(session, limit, clock, startedAt, framesAtStart));
+        lock (_gate)
+        {
+            if (_watched is { } running && ReferenceEquals(running.Session, session))
+            {
+                running.Restart = start;
+                return;
+            }
+
+            var watched = new WatchedStream(session);
+            var framesAtStart = host.InboundFrameCount;
+            _watched = watched;
+
+            // On the default scheduler and without the caller's context: a loop on a busy UI context
+            // would be as late as that context is, and one that starts inside an exclusive operation
+            // would let the handlers into the device while another operation holds it.
+            Loop = CallerContextFree.Run(() => RunAsync(watched, start, clock, framesAtStart));
+        }
     }
 
-    private async Task RunAsync(
-        StreamingSession session, TimeSpan limit, TimeProvider clock, long quietSince, long framesSeen)
+    private async Task RunAsync(WatchedStream watched, Start start, TimeProvider clock, long framesSeen)
     {
+        var limit = start.Limit;
+        var quietSince = start.SentAt;
         var stalled = false;
         while (true)
         {
@@ -82,9 +103,32 @@ internal sealed class StreamStallWatch(IStreamStallHost host)
             // The session is asked last: a stop that lands in between makes the silence count for nothing.
             var frames = host.InboundFrameCount;
             var silentTime = clock.GetElapsedTime(quietSince);
-            if (!host.IsRunning(session))
+            var isRunning = host.IsRunning(watched.Session);
+            lock (_gate)
             {
-                return;
+                if (watched.Restart is { } restart)
+                {
+                    // The board gets its time again, at the new rate. A silence that has been
+                    // reported goes on: only a frame ends it.
+                    watched.Restart = null;
+                    limit = restart.Limit;
+                    if (!stalled)
+                    {
+                        quietSince = restart.SentAt;
+                    }
+
+                    continue;
+                }
+
+                if (!isRunning)
+                {
+                    if (ReferenceEquals(_watched, watched))
+                    {
+                        _watched = null;
+                    }
+
+                    return;
+                }
             }
 
             if (frames != framesSeen)
@@ -103,5 +147,17 @@ internal sealed class StreamStallWatch(IStreamStallHost host)
                 host.RaiseStreamStalled(silentTime);
             }
         }
+    }
+
+    /// <summary>A start that went out: the silence to report at its rate, and when it went out.</summary>
+    private sealed record Start(TimeSpan Limit, long SentAt);
+
+    /// <summary>The stream a loop watches.</summary>
+    private sealed class WatchedStream(StreamingSession session)
+    {
+        public StreamingSession Session => session;
+
+        /// <summary>A start that went out again and that the loop has not seen. Under <see cref="_gate"/>.</summary>
+        public Start? Restart { get; set; }
     }
 }
