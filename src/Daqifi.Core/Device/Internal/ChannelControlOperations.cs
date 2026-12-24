@@ -725,7 +725,35 @@ internal sealed class ChannelControlOperations
 
     /// <inheritdoc cref="DaqifiStreamingDevice.StageAnalogOutput" />
     internal void StageAnalogOutput(IAnalogOutputChannel channel, double voltage)
-        => CheckAnalogOutputWrite(channel, voltage).Stage(voltage);
+    {
+        var output = CheckAnalogOutputWrite(channel, voltage);
+        _host.WithChannelsLock(() =>
+        {
+            // Again, because the connection can have ended since the check. DropStagedVoltages, under
+            // this same lock, has then run already.
+            _host.EnsureConnected();
+            output.Stage(voltage);
+        });
+    }
+
+    /// <summary>
+    /// Forgets every voltage that was staged and not latched. Otherwise the first write to any output
+    /// on the next connection would drive the others to what was staged before the outage.
+    /// </summary>
+    /// <remarks>
+    /// Under the channels lock, the lock <see cref="StageAnalogOutput"/> stages under, for the reason
+    /// <see cref="ResetPwmEnabled"/> gives.
+    /// </remarks>
+    internal void DropStagedVoltages()
+    {
+        _host.WithChannelsLock(() =>
+        {
+            foreach (var channel in _host.SnapshotChannels())
+            {
+                (channel as AnalogOutputChannel)?.Unstage();
+            }
+        });
+    }
 
     /// <summary>
     /// Refuses a voltage or a channel that cannot be written, and returns the channel to write.

@@ -220,6 +220,15 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
         }
     }
 
+    /// <summary>Forgets the staged voltage, if there is one.</summary>
+    internal void Unstage()
+    {
+        lock (_lock)
+        {
+            _staged = null;
+        }
+    }
+
     /// <summary>
     /// Takes the staged voltage for an operation that sends or replaces it, so that no other one
     /// sends it too. It stays in <see cref="PendingVoltage"/> until <see cref="Latch"/>, because the
