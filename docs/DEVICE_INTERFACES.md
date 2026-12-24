@@ -580,8 +580,10 @@ await device.InitializeAsync();
 have to stop the device's stream. When another client streams or records, they change nothing and throw
 `SdCardInUseByOtherClientException`, a `SdCardBusyException`. This holds also when this object started a
 stream and the other client has taken it over since. A device that does not say whose stream it runs is
-left alone too, and the operation throws `SdCardOperationException`. The frames of a live stream can hide
-the answer, so stop your own stream before you use the card. To take the device over on purpose, call
+left alone too, and the operation throws `SdCardOperationException`. So does an answer that takes longer
+than a second. When the device leaves the question open a few times in a row, connect again: this
+connection does not ask it any more. The frames of a live stream can hide the answer, so stop your own
+stream before you use the card. To take the device over on purpose, call
 `StopStreamingAsync()`, which stops it whoever started the stream, and then do the operation again. To
 ask the same question yourself, use `GetStreamOwnerAsync()`, which only reads.
 

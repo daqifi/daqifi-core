@@ -99,4 +99,18 @@ public class ReplyLedgerTests
         Assert.False(ledger.SettleSdStateReply());
         Assert.False(ledger.SettleErrorQueueReply());
     }
+
+    [Fact]
+    public void IdentificationReplies_AreOwedUntilTheyComeIn()
+    {
+        var ledger = new ReplyLedger();
+        ledger.RecordSent("*IDN?");
+        ledger.RecordSent("*idn?");
+        ledger.SettleIdentificationReply();
+        Assert.Equal(1, ledger.IdentificationRepliesOwed);
+
+        ledger.SettleIdentificationReply();
+        ledger.SettleIdentificationReply();
+        Assert.Equal(0, ledger.IdentificationRepliesOwed);
+    }
 }
