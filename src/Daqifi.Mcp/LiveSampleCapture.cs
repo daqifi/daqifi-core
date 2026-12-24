@@ -50,7 +50,10 @@ internal interface ILiveSampleSink
 /// under-report the device by that wait, which on a short capture is most of it. Zero when fewer
 /// than two samples arrived.
 /// </param>
-internal readonly record struct LiveCaptureOutcome(long SampleCount, TimeSpan Elapsed, TimeSpan DataElapsed);
+/// <param name="LongestSilence">The longest wait for the next sample, also at the start and the end.</param>
+/// <param name="SilenceAtEnd">Time from the last sample to the end, or the whole time when none arrived.</param>
+internal readonly record struct LiveCaptureOutcome(
+    long SampleCount, TimeSpan Elapsed, TimeSpan DataElapsed, TimeSpan LongestSilence, TimeSpan SilenceAtEnd);
 
 /// <summary>
 /// Drives the device's live sample stream into a sink for a bounded window — the shared engine
@@ -128,6 +131,12 @@ internal static class LiveSampleCapture
         long sampleCount = 0;
         TimeSpan firstSampleAt = TimeSpan.Zero;
         TimeSpan lastSampleAt = TimeSpan.Zero;
+        TimeSpan longestSilence = TimeSpan.Zero;
+
+        void EndSilence(TimeSpan at)
+        {
+            longestSilence = at - lastSampleAt > longestSilence ? at - lastSampleAt : longestSilence;
+        }
 
         await using var enumerator = samples.GetAsyncEnumerator(windowCts.Token);
         using var onWindowElapsed = windowTimer.Token.Register(Stop);
@@ -163,7 +172,9 @@ internal static class LiveSampleCapture
         {
             while (await pending.ConfigureAwait(false))
             {
-                lastSampleAt = stopwatch.Elapsed;
+                var arrivedAt = stopwatch.Elapsed;
+                EndSilence(arrivedAt);
+                lastSampleAt = arrivedAt;
                 if (sampleCount++ == 0)
                 {
                     firstSampleAt = lastSampleAt;
@@ -188,7 +199,10 @@ internal static class LiveSampleCapture
             SamplingEnded();
         }
 
-        return new LiveCaptureOutcome(sampleCount, stopwatch.Elapsed, lastSampleAt - firstSampleAt);
+        var elapsed = stopwatch.Elapsed;
+        EndSilence(elapsed);
+        return new LiveCaptureOutcome(
+            sampleCount, elapsed, lastSampleAt - firstSampleAt, longestSilence, elapsed - lastSampleAt);
     }
 }
 

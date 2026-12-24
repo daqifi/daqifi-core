@@ -184,13 +184,23 @@ public sealed class DaqifiAgent
     /// A timeout returns whatever answered (empty if nothing did), while cancelling the token throws
     /// <see cref="OperationCanceledException"/> without waiting out the window.
     /// </remarks>
-    public async Task<DiscoveryResult> DiscoverAsync(
-        int timeoutMs, bool wifi, bool serial, CancellationToken cancellationToken)
-    {
-        var timeout = ClampDiscoveryTimeout(timeoutMs);
+    public Task<DiscoveryResult> DiscoverAsync(
+        int timeoutMs, bool wifi, bool serial, CancellationToken cancellationToken) =>
+        DiscoverAsync(CreateTransportFinders(wifi, serial), ClampDiscoveryTimeout(timeoutMs), cancellationToken);
 
-        var infos = await DiscoverAcrossTransportsAsync(
-            CreateTransportFinders(wifi, serial), timeout, cancellationToken).ConfigureAwait(false);
+    /// <summary>One discovery pass over the given finders, which it disposes. Internal for testing.</summary>
+    internal async Task<DiscoveryResult> DiscoverAsync(
+        IReadOnlyList<IDeviceFinder> finders, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var infos = await DiscoverAcrossTransportsAsync(finders, timeout, cancellationToken).ConfigureAwait(false);
+
+        // Asked after the finders are disposed, which leaves the report of their last pass alone.
+        var busyPorts = finders
+            .OfType<IBusyPortReporter>()
+            .SelectMany(finder => finder.TakeBusyPortsFromLastPass())
+            .Where(port => !IsConnectedHere(port.PortName))
+            .Select(UnavailablePort.From)
+            .ToList();
 
         var ids = MintIds(infos);
         var devices = new List<DiscoveredDevice>(infos.Count);
@@ -200,8 +210,13 @@ public sealed class DaqifiAgent
             devices.Add(DiscoveredDevice.From(ids[i], infos[i]));
         }
 
-        return new DiscoveryResult(devices);
+        return new DiscoveryResult(devices, busyPorts);
     }
+
+    /// <summary>Whether this server itself has the port open, for a device it is connected to.</summary>
+    private bool IsConnectedHere(string portName) => _registry.Devices.Any(
+        r => r.Device.IsConnected
+             && string.Equals(r.DiscoveryInfo?.PortName, portName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// The transport finders a discovery pass runs over, in the order their results are reported.
@@ -411,8 +426,17 @@ public sealed class DaqifiAgent
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            var isLogging = _registry.Devices.Any(
+                r => r.Key == deviceId && r.Device.IsConnected && ((ISdCardOperations)r.Device).IsLoggingToSdCard);
+
             // Remove owns the teardown: disconnect then dispose.
-            return new DisconnectResult(deviceId, WasConnected: _registry.Remove(deviceId));
+            return new DisconnectResult(
+                deviceId,
+                WasConnected: _registry.Remove(deviceId),
+                isLogging
+                    ? "An SD log was running, and the board goes on recording. The next connect, from this "
+                      + "server or from a DAQiFi app, ends the log."
+                    : null);
         }
         finally
         {
@@ -953,23 +977,109 @@ public sealed class DaqifiAgent
                     "with a value at or below the maximum before starting SD-card logging.");
             }
 
-            // A start replaces a file of the same name, and one that then fails may have done so
-            // already: from here on the channels recorded for that name are not known.
-            if (!string.IsNullOrWhiteSpace(fileName))
+            SdCardRecording session;
+            try
             {
-                _recordedChannels.TryRemove(RecordingKey(device, deviceId, fileName), out _);
-            }
+                var logName = await FindFreeLogNameAsync(device, fileName, fmt, ct).ConfigureAwait(false);
 
-            // Core owns the naming convention and reports the effective on-card filename back to
-            // us, so we no longer duplicate the log_{timestamp} generation here.
-            var session = await sd.StartSdCardLoggingAsync(fileName, fmt, ct)
-                .ConfigureAwait(false);
+                // The file this server knew by that name is gone from the card. A start that is
+                // refused before this, because a log is running, leaves what is known about it.
+                _recordedChannels.TryRemove(RecordingKey(device, deviceId, logName), out _);
+
+                session = await sd.StartSdCardLoggingAsync(logName, fmt, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (Rewrite(ex, deviceId) is { } rewritten)
+            {
+                throw rewritten;
+            }
 
             _recordedChannels[RecordingKey(device, deviceId, session.FileName)] = session.AnalogChannelNumbers;
 
             return new StartLoggingResult(
-                deviceId, session.FileName, session.Format.ToWire(), device.SampleRateHz, EnabledAnalog(device));
+                deviceId, session.FileName, session.Format.ToWire(), device.SampleRateHz, EnabledAnalog(device),
+                "The log ends when stop_sd_logging is called, or when this server closes, for example because "
+                + "the user quits the assistant app. Tell the user.");
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The name to start a log with, so that the log replaces no file on the card. Firmware before
+    /// 3.10.0 empties a file of that name when the log starts, and says nothing.
+    /// </summary>
+    /// <remarks>
+    /// The folder does not count: the device picks a bucket folder itself. A card that cannot be
+    /// listed fails the start too, because then nobody knows.
+    /// </remarks>
+    /// <param name="device">The device.</param>
+    /// <param name="fileName">The name the caller asked for, or none for the date and time.</param>
+    /// <param name="format">The format of the log.</param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The log would replace a file under the name the caller asked for, or the board would shorten the name.
+    /// </exception>
+    private static async Task<string> FindFreeLogNameAsync(
+        DaqifiStreamingDevice device, string? fileName, SdCardLogFormat format, CancellationToken cancellationToken)
+    {
+        // The file system of the board drops these, so the log would have another name than this one.
+        if (!string.IsNullOrWhiteSpace(fileName)
+            && (fileName[^1] is '.' or ' ' or '/' or '\\' || fileName.Any(char.IsControl)))
+        {
+            throw new InvalidOperationException(
+                "A fileName cannot end with a dot, a space or a slash, or have a control character in it: the "
+                + "board drops those, and the log could replace another file. The log was not started. "
+                + "Use another fileName.");
+        }
+
+        var files = await ((ISdCardOperations)device).GetSdCardFilesAsync(cancellationToken).ConfigureAwait(false);
+
+        if (!string.IsNullOrWhiteSpace(fileName))
+        {
+            return FindFileALogWouldReplace(files, fileName) is not { } file
+                ? fileName
+                : throw new InvalidOperationException(
+                    $"'{file.RelativePath}' is already on the SD card, and a log with the name '{fileName}' "
+                    + "would replace it, at the start or when the log gets too large for one file. The log was "
+                    + "not started. Use another fileName, or none to get a name with the date and time. "
+                    + "To use this name again, save the file with download_sd_file, then call delete_sd_file.");
+        }
+
+        // The same local time comes twice when summer time ends, and a card can come from another board.
+        var time = device.Clock.GetLocalNow().DateTime;
+        while (true)
+        {
+            var name = SdCardOperations.GenerateLogFileName(time, format);
+            if (FindFileALogWouldReplace(files, name) is null)
+            {
+                return name;
+            }
+
+            time = time.AddSeconds(1);
+        }
+    }
+
+    /// <summary>
+    /// The first of <paramref name="files"/> that a log called <paramref name="logName"/> would replace:
+    /// a file of that name, or of one that the log goes on in when it gets too large, which is
+    /// <c>test-1.bin</c> to <c>test-9999.bin</c> for <c>test.bin</c>.
+    /// </summary>
+    private static SdCardFileInfo? FindFileALogWouldReplace(IEnumerable<SdCardFileInfo> files, string logName)
+    {
+        var name = logName.Trim();
+        name = name[(name.LastIndexOfAny(['/', '\\']) + 1)..];
+        var extension = Path.GetExtension(name);
+        var partPrefix = name[..^extension.Length] + "-";
+
+        return files.FirstOrDefault(f =>
+            string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase) || IsPart(f.FileName));
+
+        bool IsPart(string listed) =>
+            listed.Length > partPrefix.Length + extension.Length
+            && listed.StartsWith(partPrefix, StringComparison.OrdinalIgnoreCase)
+            && listed.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+            && listed[partPrefix.Length..^extension.Length] is { Length: <= 4 } number
+            && number[0] != '0'
+            && number.All(char.IsAsciiDigit);
     }
 
     public async Task<StopLoggingResult> StopLoggingAsync(string deviceId, CancellationToken cancellationToken)
@@ -1946,7 +2056,29 @@ public sealed class DaqifiAgent
             CsvPath: null,
             CsvError: null,
             run.Channels.Select(c => c.Label).ToList(),
-            rows);
+            rows)
+        {
+            Warning = SilenceWarning(run.Outcome, run.SampleRateHz),
+            LongestSilenceMs = Milliseconds(run.Outcome.LongestSilence),
+        };
+    }
+
+    /// <summary>
+    /// What to say about a capture that ended without data, or <c>null</c>. The link can stay up while
+    /// the data stops, and nothing else in the result shows it: the rates are measured between the
+    /// first sample and the last. Internal for testing.
+    /// </summary>
+    internal static string? SilenceWarning(LiveCaptureOutcome outcome, int sampleRateHz)
+    {
+        if (outcome.SampleCount == 0)
+        {
+            return "No data arrived during the capture.";
+        }
+
+        // Ten sample periods, and more than a slow moment of the link or this machine.
+        return outcome.SilenceAtEnd.TotalMilliseconds > Math.Max(500, 10_000 / Math.Max(1, sampleRateHz))
+            ? $"No data arrived in the last {Milliseconds(outcome.SilenceAtEnd)} ms of the capture."
+            : null;
     }
 
     /// <summary>A duration as the whole milliseconds every duration on the wire is given in.</summary>
@@ -2323,8 +2455,9 @@ public sealed class DaqifiAgent
     /// <c>internal</c>: the supported way in is <see cref="ConnectAsync"/>, which owns discovery
     /// lookup and the duplicate-device policy this bypasses.
     /// </remarks>
-    internal void RegisterConnectedDevice(string deviceId, DaqifiStreamingDevice device) =>
-        _registry.Register(device, deviceInfo: null, key: deviceId);
+    internal void RegisterConnectedDevice(
+        string deviceId, DaqifiStreamingDevice device, IDeviceInfo? foundAs = null) =>
+        _registry.Register(device, foundAs, key: deviceId);
 
     /// <summary>
     /// Remembers where <paramref name="deviceId"/> was found, for <see cref="ConnectAsync"/>.

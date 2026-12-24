@@ -1906,6 +1906,23 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
+    /// The name of a log that starts at <paramref name="localTime"/> and was given none.
+    /// </summary>
+    internal static string GenerateLogFileName(DateTime localTime, SdCardLogFormat format)
+    {
+        var extension = format switch
+        {
+            SdCardLogFormat.Json => ".json",
+            SdCardLogFormat.Csv => ".csv",
+            _ => ".bin",
+        };
+
+        // Invariant culture: with the user's, the date is in the calendar of the region (2569 for
+        // 2026 in Thailand), and the name is read back as a Gregorian date.
+        return string.Create(CultureInfo.InvariantCulture, $"log_{localTime:yyyyMMdd_HHmmss}{extension}");
+    }
+
+    /// <summary>
     /// Starts logging data to the SD card and returns the effective session details.
     /// </summary>
     /// <param name="fileName">
@@ -1954,22 +1971,13 @@ internal sealed class SdCardOperations
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        var extension = format switch
-        {
-            SdCardLogFormat.Json => ".json",
-            SdCardLogFormat.Csv => ".csv",
-            _ => ".bin",
-        };
-
         var logFileName = !string.IsNullOrWhiteSpace(fileName)
             ? fileName!
             // Local wall clock, read through the device's clock (issue #637): the name a
             // user sees on the card should match the clock on the wall where the device is,
             // and reading it through the provider is what makes the generated name
             // deterministic in a test instead of whatever second the run landed on.
-            // Invariant culture: with the user's, the date is in the calendar of the region (2569 for
-            // 2026 in Thailand), and the name is read back as a Gregorian date.
-            : string.Create(CultureInfo.InvariantCulture, $"log_{Clock.GetLocalNow().DateTime:yyyyMMdd_HHmmss}{extension}");
+            : GenerateLogFileName(Clock.GetLocalNow().DateTime, format);
 
         // Before the first send: a bad name must not leave LAN switched off behind it.
         ScpiMessageProducer.ValidateSdFileName(logFileName);

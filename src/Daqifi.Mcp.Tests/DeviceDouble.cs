@@ -251,6 +251,9 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
     /// <summary>When set, every card query fails with it — how a busy or collapsed card behaves.</summary>
     internal Exception? SdFailure { get; set; }
 
+    /// <summary>When set, a log start fails with it, as one the device does not confirm.</summary>
+    internal Exception? SdStartFailure { get; set; }
+
     /// <summary>The logging session the last <c>start_sd_logging</c> opened, if any.</summary>
     internal SdCardRecording? StartedSession { get; private set; }
 
@@ -263,10 +266,13 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
 
     private bool _logging;
 
+    private SdCardBusyException? BusyWithALog => _logging ? new SdCardBusyException(Array.Empty<string>()) : null;
+
     bool ISdCardOperations.IsLoggingToSdCard => _logging;
 
+    // A list and a start are refused during a log, as in Core.
     Task<IReadOnlyList<SdCardFileInfo>> ISdCardOperations.GetSdCardFilesAsync(CancellationToken cancellationToken) =>
-        SdFailure is { } failure
+        (SdFailure ?? BusyWithALog) is { } failure
             ? Task.FromException<IReadOnlyList<SdCardFileInfo>>(failure)
             : Task.FromResult<IReadOnlyList<SdCardFileInfo>>(SdFiles.ToList());
 
@@ -281,7 +287,7 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
     Task<SdCardRecording> ISdCardOperations.StartSdCardLoggingAsync(
         string? fileName, SdCardLogFormat format, CancellationToken cancellationToken)
     {
-        if (SdFailure is { } failure)
+        if ((SdFailure ?? SdStartFailure ?? BusyWithALog) is { } failure)
         {
             return Task.FromException<SdCardRecording>(failure);
         }

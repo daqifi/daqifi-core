@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text.Json;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Discovery;
 
@@ -171,6 +172,73 @@ public class DiscoveryFanOutTests
             timeoutMs: 1000, wifi: false, serial: false, CancellationToken.None);
 
         Assert.Empty(result.Devices);
+    }
+
+    // ------------------------------------------------------------------ ports in use
+
+    // Without this the answer is "no devices", which sends the user to the cable and the power
+    // switch. The finder is the real one; no port is opened.
+    [Fact]
+    public async Task DiscoverAsync_WhenAnotherProgramHasThePortOpen_SaysWhichPortAndWhichProgram()
+    {
+        var agent = new DaqifiAgent(new ServerOptions());
+
+        var result = await agent.DiscoverAsync(
+            [HeldPortFinder("DAQiFi", 4242)], TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        Assert.Empty(result.Devices);
+        var json = JsonSerializer.Serialize(result);
+        Assert.Contains(HeldPort, json);
+        Assert.Contains("DAQiFi (process 4242)", json);
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_DoesNotReportThePortOfADeviceThisServerIsConnectedTo()
+    {
+        var agent = new DaqifiAgent(new ServerOptions());
+        agent.RegisterConnectedDevice(
+            AgentHarness.DeviceId,
+            FakeStreamingDevice.CreateConnected(
+                analogChannels: 1, digitalChannels: 0, analogOutputs: 0, analogResolution: 65535),
+            new FakeDeviceInfo { PortName = HeldPort, ConnectionType = ConnectionType.Serial });
+
+        var result = await agent.DiscoverAsync(
+            [HeldPortFinder("daqifi-mcp", Environment.ProcessId)], TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        Assert.Empty(result.UnavailablePorts);
+    }
+
+    // A lost connection stays registered until it is pruned. The port is then free for another program.
+    [Fact]
+    public async Task DiscoverAsync_WhenAnotherProgramTookThePortOfALostDevice_SaysSo()
+    {
+        var agent = new DaqifiAgent(new ServerOptions());
+        var device = FakeStreamingDevice.CreateConnected(
+            analogChannels: 1, digitalChannels: 0, analogOutputs: 0, analogResolution: 65535);
+        agent.RegisterConnectedDevice(
+            AgentHarness.DeviceId, device,
+            new FakeDeviceInfo { PortName = HeldPort, ConnectionType = ConnectionType.Serial });
+        device.Disconnect();
+        Assert.False(device.IsConnected);
+
+        var result = await agent.DiscoverAsync(
+            [HeldPortFinder("DAQiFi", 4242)], TimeSpan.FromSeconds(30), CancellationToken.None);
+
+        Assert.Contains("DAQiFi (process 4242)", JsonSerializer.Serialize(result));
+    }
+
+    private const string HeldPort = "/dev/cu.usbmodem1101";
+
+    private static SerialDeviceFinder HeldPortFinder(string program, int processId) => new(
+        115200,
+        usbPortDescriptorProvider: null,
+        portNameProvider: () => [HeldPort],
+        probeOverride: (_, _) => Task.FromResult<IDeviceInfo?>(null),
+        portHolderProvider: new OneHolder(new SerialPortHolder { ProcessId = processId, ProcessName = program }));
+
+    private sealed class OneHolder(SerialPortHolder holder) : ISerialPortHolderProvider
+    {
+        public IReadOnlyList<SerialPortHolder>? GetHolders(string portName) => [holder];
     }
 
     // ------------------------------------------------------------------ cancellation
