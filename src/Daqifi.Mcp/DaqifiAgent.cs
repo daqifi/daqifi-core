@@ -184,13 +184,23 @@ public sealed class DaqifiAgent
     /// A timeout returns whatever answered (empty if nothing did), while cancelling the token throws
     /// <see cref="OperationCanceledException"/> without waiting out the window.
     /// </remarks>
-    public async Task<DiscoveryResult> DiscoverAsync(
-        int timeoutMs, bool wifi, bool serial, CancellationToken cancellationToken)
-    {
-        var timeout = ClampDiscoveryTimeout(timeoutMs);
+    public Task<DiscoveryResult> DiscoverAsync(
+        int timeoutMs, bool wifi, bool serial, CancellationToken cancellationToken) =>
+        DiscoverAsync(CreateTransportFinders(wifi, serial), ClampDiscoveryTimeout(timeoutMs), cancellationToken);
 
-        var infos = await DiscoverAcrossTransportsAsync(
-            CreateTransportFinders(wifi, serial), timeout, cancellationToken).ConfigureAwait(false);
+    /// <summary>One discovery pass over the given finders, which it disposes. Internal for testing.</summary>
+    internal async Task<DiscoveryResult> DiscoverAsync(
+        IReadOnlyList<IDeviceFinder> finders, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var infos = await DiscoverAcrossTransportsAsync(finders, timeout, cancellationToken).ConfigureAwait(false);
+
+        // Asked after the finders are disposed, which leaves the report of their last pass alone.
+        var busyPorts = finders
+            .OfType<IBusyPortReporter>()
+            .SelectMany(finder => finder.TakeBusyPortsFromLastPass())
+            .Where(port => !IsConnectedHere(port.PortName))
+            .Select(UnavailablePort.From)
+            .ToList();
 
         var ids = MintIds(infos);
         var devices = new List<DiscoveredDevice>(infos.Count);
@@ -200,8 +210,12 @@ public sealed class DaqifiAgent
             devices.Add(DiscoveredDevice.From(ids[i], infos[i]));
         }
 
-        return new DiscoveryResult(devices);
+        return new DiscoveryResult(devices, busyPorts);
     }
+
+    /// <summary>Whether this server itself has the port open, for a device it is connected to.</summary>
+    private bool IsConnectedHere(string portName) => _registry.Devices.Any(
+        r => string.Equals(r.DiscoveryInfo?.PortName, portName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// The transport finders a discovery pass runs over, in the order their results are reported.
@@ -2281,8 +2295,9 @@ public sealed class DaqifiAgent
     /// <c>internal</c>: the supported way in is <see cref="ConnectAsync"/>, which owns discovery
     /// lookup and the duplicate-device policy this bypasses.
     /// </remarks>
-    internal void RegisterConnectedDevice(string deviceId, DaqifiStreamingDevice device) =>
-        _registry.Register(device, deviceInfo: null, key: deviceId);
+    internal void RegisterConnectedDevice(
+        string deviceId, DaqifiStreamingDevice device, IDeviceInfo? foundAs = null) =>
+        _registry.Register(device, foundAs, key: deviceId);
 
     /// <summary>
     /// Remembers where <paramref name="deviceId"/> was found, for <see cref="ConnectAsync"/>.

@@ -521,10 +521,36 @@
               "deviceType"
             ]
           }
+        },
+        "unavailablePorts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "port": {
+                "type": "string"
+              },
+              "accessDenied": {
+                "type": "boolean"
+              },
+              "heldBy": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "port",
+              "accessDenied",
+              "heldBy"
+            ]
+          }
         }
       },
       "required": [
-        "devices"
+        "devices",
+        "unavailablePorts"
       ]
     }
   },
