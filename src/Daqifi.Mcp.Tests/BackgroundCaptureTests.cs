@@ -215,6 +215,38 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
             () => _agent.MeasureCaptureAsync(stopped.Capture.CaptureId!, null, 0, null, 1));
     }
 
+    // Shorter than any silence that counts as "the data stopped", and still not a measurement.
+    [Fact]
+    public async Task ATimedCaptureWithoutAnySample_IsNotComplete()
+    {
+        _device.OnSend = null;
+
+        // One that is over before start_capture answers is refused there; a longer one says it afterwards.
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => StartAsync(300));
+        Assert.Contains("No data arrived", refused.Message);
+
+        var ended = await EndedAsync((await StartAsync(2200)).CaptureId);
+        Assert.Equal(WireCaptureState.Failed, ended.State);
+        Assert.Contains("No data arrived during", ended.Error);
+    }
+
+    // Unix lets a file be deleted while it is written, and the writer does not notice.
+    [Fact]
+    public async Task AFileThatIsGoneWhenTheCaptureStops_IsReportedMissing()
+    {
+        var capture = (await StartAsync()).Capture!;
+        try
+        {
+            File.Delete(capture.CsvPath!);
+        }
+        catch (IOException)
+        {
+            return; // Windows does not
+        }
+
+        Assert.Equal(WireCaptureFile.Missing, (await _agent.StopCaptureAsync(capture.CaptureId!).WaitAsync(Bound)).File);
+    }
+
     // Until the device is free the capture has nothing to show, but it has its id and can be stopped.
     [Fact]
     public async Task ACaptureThatStillWaitsForTheDevice_CanBeStopped()

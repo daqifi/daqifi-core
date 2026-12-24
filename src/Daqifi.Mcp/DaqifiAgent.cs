@@ -1927,10 +1927,6 @@ public sealed class DaqifiAgent
         {
             running.Stop();
             await running.Finished.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-            // Not read back from the file: its hash was taken as it was written, a moment ago.
-            var stored = Find(captureId);
-            return stored with { File = stored.Capture?.Sha256 is null ? null : WireCaptureFile.Unchanged };
         }
 
         return await GetCaptureAsync(captureId, cancellationToken).ConfigureAwait(false);

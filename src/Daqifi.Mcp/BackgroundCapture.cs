@@ -123,6 +123,12 @@ internal sealed class BackgroundCapture : ILiveSampleSink
                 return ex.Message;
             }
 
+            // Somebody who stops a capture early knows why; one that ran its time without data did not measure.
+            if (_sink.SampleCount == 0 && !StopRequested.IsCancellationRequested)
+            {
+                return "No data arrived during the capture.";
+            }
+
             // The link can stay up while the data stops, and nothing else in the results would show it:
             // the rates are measured between the first sample and the last.
             var silentMs = _clock.ElapsedMilliseconds - _lastSampleAt;
