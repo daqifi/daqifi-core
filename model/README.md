@@ -42,4 +42,37 @@ The MCP server has no model of its own. It is a program that uses Core, so the s
 | [evidence.md](evidence.md) | For each rule, whether `main` keeps it and the test that shows it. |
 | [../docs/intent.md](../docs/intent.md) | What Core is for, and the words that Core and the apps share. |
 
-To change the model, see [CONTRIBUTING.md](../CONTRIBUTING.md#rules-for-workflows).
+## When to change the model
+
+A rule has an ID that is never used again, such as `INV-STREAM-1`.
+
+You need to change a slice document only when your change makes one of these true:
+
+- A rule, a scenario or an open question in it is no longer right.
+- A modelled workflow gets a new command, a new outcome, or a new actor that can change the board.
+
+You do not need one for a typo, a parser, an exporter, a refactoring, or a fix that makes the code keep a rule
+that is already there. For such a fix, add the test to [evidence.md](evidence.md).
+
+Write the rule in the same pull request, before the code. Leave its status at `draft`. Only the maintainer
+approves a slice. An agent never changes a status and never writes an approval.
+
+Each kind of decision has one place:
+
+| Decision | Place |
+| --- | --- |
+| What must always be true in a workflow | An `INV-` rule in a slice document |
+| Why we chose one design or policy for the whole library | An ADR in [docs/adr/](../docs/adr/) |
+| Which types and members a caller has | `PublicAPI.*.txt` |
+
+A rule names behavior and no types, so it can stay when the API changes. If a rule needs a break of the public
+API, [ADR 0002](../docs/adr/0002-binary-compatibility-policy.md) decides when that can ship.
+
+After a change in `model/`, check it and draw the picture again. You need Node.js 24. The version of
+[em](https://github.com/milehimikey/em) is in `.em-version`:
+
+```
+npx --yes --ignore-scripts "@milehimikey/em@$(cat .em-version)" validate model/model.em --strict
+npx --yes --ignore-scripts "@milehimikey/em@$(cat .em-version)" render model/model.em -o model/model.svg
+python3 .github/scripts/check-model-evidence.py
+```

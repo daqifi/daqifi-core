@@ -1,6 +1,6 @@
 name: Event model
 
-# Checks the workflow rules in model/ (CONTRIBUTING.md, "Rules for workflows"). It is not a required
+# Checks the workflow rules in model/ (model/README.md, "When to change the model"). It is not a required
 # check, and it is apart from ci.yml so that a change in neither model nor tests does not wait for it.
 on:
   pull_request:
