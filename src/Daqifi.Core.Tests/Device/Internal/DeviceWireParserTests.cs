@@ -124,6 +124,100 @@ public class DeviceWireParserTests
         Assert.Equal(data.Length, consumed);
     }
 
+    // Firmware up to 3.9.1 writes the error line of a refused command into a running stream, and
+    // every version can write one just before a stream starts. A letter near the end of the line
+    // then read as the length of a frame that took the start of the real ones with it.
+    [Theory]
+    [InlineData("**ERROR: -222, \"Data out of range\"\r\n", 0)]
+    [InlineData("**ERROR: -222, \"Data out of range\"\r\n", 3)]
+    [InlineData("**ERROR: -221, \"Settings conflict\"\r\n", 0)]
+    [InlineData("**ERROR: -221, \"Settings conflict\"\r\n", 3)]
+    [InlineData("**ERROR: -200, \"Execution error\"\r\n", 0)]
+    [InlineData("**ERROR: -200, \"Execution error\"\r\n", 3)]
+    [InlineData("**ERROR: -113, \"Undefined header\"\r\n", 0)]
+    [InlineData("**ERROR: -113, \"Undefined header\"\r\n", 3)]
+    public void ALineOfTextInAStream_LosesNoFrame(string line, int framesAhead)
+    {
+        var random = new Random(1);
+        var damaged = 0;
+        for (var attempt = 0; attempt < 500; attempt++)
+        {
+            var frames = Enumerable.Range(0, framesAhead + 8).Select(_ => StreamFrame(random, inputs: 16, digital: false)).ToArray();
+            var data = Concat(Delimited(frames[..framesAhead]), Ascii(line), Delimited(frames[framesAhead..]));
+
+            var messages = new DeviceWireParser().ParseMessages(data, out var consumed);
+
+            if (consumed != data.Length || !messages.Select(m => m.Data.Frame).SequenceEqual(frames))
+            {
+                damaged++;
+            }
+        }
+
+        Assert.Equal(0, damaged);
+    }
+
+    [Fact]
+    public void ALineOfTextInAStream_LosesNoFrameAtAnyReadBoundary()
+    {
+        var random = new Random(2);
+        var frames = Enumerable.Range(0, 10).Select(_ => StreamFrame(random, inputs: 16, digital: true)).ToArray();
+        var data = Concat(Delimited(frames[..2]), Ascii("**ERROR: -222, \"Data out of range\"\r\n"), Delimited(frames[2..]));
+
+        for (var split = 1; split < data.Length; split++)
+        {
+            var parser = new DeviceWireParser();
+            var first = parser.ParseMessages(data[..split], out var consumed);
+            var last = parser.ParseMessages(data[consumed..], out var remaining);
+
+            Assert.Equal(frames, first.Concat(last).Select(m => m.Data.Frame));
+            Assert.Equal(data.Length, consumed + remaining);
+        }
+    }
+
+    [Fact]
+    public void AFrameWhoseBytesAreMostlyPrintable_IsNotTakenForText()
+    {
+        // The other side: lengths, counts and digital bytes in the range of letters, CR and LF.
+        var random = new Random(3);
+        for (var attempt = 0; attempt < 5_000; attempt++)
+        {
+            var frames = Enumerable.Range(0, 8).Select(i => i == 5
+                ? Status("\r\nDAQIFI>\r\n")
+                : StreamFrame(random, inputs: random.Next(0, 17), digital: true, printable: true)).ToArray();
+            var data = Delimited(frames);
+
+            var messages = new DeviceWireParser().ParseMessages(data, out var consumed);
+
+            Assert.Equal(frames, messages.Select(m => m.Data.Frame));
+            Assert.Equal(data.Length, consumed);
+        }
+    }
+
+    private static DaqifiOutMessage StreamFrame(Random random, int inputs, bool digital, bool printable = false)
+    {
+        ReadOnlySpan<byte> text = "\r\n !*0AZaz~"u8;
+        var frame = new DaqifiOutMessage
+        {
+            MsgTimeStamp = printable
+                ? text[random.Next(text.Length)]
+                : (uint)random.NextInt64(1, uint.MaxValue),
+        };
+        for (var i = 0; i < inputs; i++)
+        {
+            var value = printable ? text[random.Next(text.Length)] : random.Next(0, 4096);
+            frame.AnalogInData.Add(printable ? (value >> 1) ^ -(value & 1) : value); // zigzag
+        }
+
+        if (digital)
+        {
+            frame.DigitalData = printable
+                ? ByteString.CopyFrom(text[random.Next(text.Length)], text[random.Next(text.Length)])
+                : ByteString.CopyFrom((byte)random.Next(256), (byte)random.Next(256));
+        }
+
+        return frame;
+    }
+
     [Theory]
     [InlineData("whole frames")]
     [InlineData("partial trailing frame")]

@@ -280,6 +280,56 @@ public class LifecycleGateTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Teardown_BehindAHolderAnEarlierTeardownGaveUpOn_DoesNotWaitForItAgain(bool secondIsAsync)
+    {
+        // Disconnect and then Dispose behind one wedged SerialPort.Open: 30 s each (#1320). The
+        // budget is read once for each full wait, so the reads count the waits.
+        var fullWaits = 0;
+        var gate = new LifecycleGate(
+            NullLogger.Instance,
+            () => "Nq1",
+            () => TimeSpan.FromMilliseconds(100),
+            () =>
+            {
+                fullWaits++;
+                return TimeSpan.FromMilliseconds(150);
+            });
+        var (release, holder) = HoldGate(gate);
+
+        try
+        {
+            fullWaits = 0; // the holder read it for itself
+            Assert.False(gate.Run(() => { }, LifecycleContention.Abandon));
+            Assert.False(secondIsAsync
+                ? await gate.RunAsync(() => Task.CompletedTask, LifecycleContention.Abandon, CancellationToken.None)
+                : gate.Run(() => { }, LifecycleContention.Abandon));
+
+            Assert.Equal(1, fullWaits);
+        }
+        finally
+        {
+            release.Set();
+            await holder;
+        }
+
+        // Only that holder is remembered: the next one gets the full wait.
+        var (releaseNext, nextHolder) = HoldGate(gate);
+        try
+        {
+            fullWaits = 0;
+            Assert.False(gate.Run(() => { }, LifecycleContention.Abandon));
+            Assert.Equal(1, fullWaits);
+        }
+        finally
+        {
+            releaseNext.Set();
+            await nextHolder;
+        }
+    }
+
     [Fact]
     public async Task RunAsync_WhenContendedWithAbandon_ReportsItDidNotRunRatherThanThrowing()
     {

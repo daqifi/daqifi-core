@@ -28,9 +28,10 @@ internal sealed class BackgroundCapture : ILiveSampleSink
     private DaqifiAgent.LiveSetup _setup;
     private long _droppedBefore;
     private string? _sha256;
-    private long _firstSampleAt;
-    private long _lastSampleAt;
-    private long _longestSilenceMs;
+    private LiveCaptureOutcome? _outcome;
+    private TimeSpan _firstSampleAt;
+    private TimeSpan _lastSampleAt;
+    private TimeSpan _longestSilence;
 
     internal BackgroundCapture(string id, string deviceId, DaqifiStreamingDevice device, TimeSpan window)
     {
@@ -82,8 +83,8 @@ internal sealed class BackgroundCapture : ILiveSampleSink
     {
         lock (_lock)
         {
-            var now = _clock.ElapsedMilliseconds;
-            _longestSilenceMs = Math.Max(_longestSilenceMs, now - _lastSampleAt);
+            var now = _clock.Elapsed;
+            _longestSilence = Longer(_longestSilence, now - _lastSampleAt);
             _lastSampleAt = now;
             if (_firstSample.TrySetResult())
             {
@@ -96,12 +97,14 @@ internal sealed class BackgroundCapture : ILiveSampleSink
     }
 
     /// <summary>Closes the file, also after a failure: what was captured before it is still good.</summary>
-    /// <returns>What went wrong: the file could not be finished, or the data stopped before the end. Null when nothing did.</returns>
-    internal string? End()
+    /// <param name="outcome">How the capture went, or null when it failed. This clock includes the time to stop the stream.</param>
+    /// <returns>Why the file could not be finished, or null.</returns>
+    internal string? End(LiveCaptureOutcome? outcome)
     {
         lock (_lock)
         {
             _clock.Stop();
+            _outcome = outcome;
             if (_file is null)
             {
                 return null;
@@ -126,18 +129,7 @@ internal sealed class BackgroundCapture : ILiveSampleSink
                 return ex.Message;
             }
 
-            // Somebody who stops a capture early knows why; one that ran its time without data did not measure.
-            if (_sink.SampleCount == 0 && !StopRequested.IsCancellationRequested)
-            {
-                return "No data arrived during the capture.";
-            }
-
-            // The link can stay up while the data stops, and nothing else in the results would show it:
-            // the rates are measured between the first sample and the last.
-            var silentMs = _clock.ElapsedMilliseconds - _lastSampleAt;
-            return silentMs > Math.Max(2000, 10_000 / Math.Max(1, _device.SampleRateHz))
-                ? $"No data arrived in the last {silentMs} ms of the capture."
-                : null;
+            return null;
         }
     }
 
@@ -146,8 +138,7 @@ internal sealed class BackgroundCapture : ILiveSampleSink
     {
         lock (_lock)
         {
-            return new StoredCapture(
-                Id, state, error, File: null, Math.Max(_longestSilenceMs, _clock.ElapsedMilliseconds - _lastSampleAt), Figures())
+            return new StoredCapture(Id, state, error, File: null, Figures())
             {
                 Latest = state == WireCaptureState.Running && _latest is { } latest ? DaqifiAgent.ToReadings(latest, _setup) : null,
             };
@@ -162,11 +153,13 @@ internal sealed class BackgroundCapture : ILiveSampleSink
             return null;
         }
 
+        var elapsed = _clock.Elapsed;
+        var silence = elapsed - _lastSampleAt;
         var run = new DaqifiAgent.LiveRun<SampleRowSink>(
             sink,
             _setup,
-            new LiveCaptureOutcome(
-                sink.SampleCount, _clock.Elapsed, TimeSpan.FromMilliseconds(_lastSampleAt - _firstSampleAt)),
+            _outcome ?? new LiveCaptureOutcome(
+                sink.SampleCount, elapsed, _lastSampleAt - _firstSampleAt, Longer(_longestSilence, silence), silence),
             ((ILiveSampleSource)_device).DroppedLiveSampleCount - _droppedBefore,
             _device.SampleRateHz);
         var empty = sink.SampleCount == 0;
@@ -178,4 +171,6 @@ internal sealed class BackgroundCapture : ILiveSampleSink
             CsvError = empty ? "No samples have arrived." : null,
         };
     }
+
+    private static TimeSpan Longer(TimeSpan a, TimeSpan b) => a > b ? a : b;
 }

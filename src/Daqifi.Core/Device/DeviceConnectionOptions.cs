@@ -21,7 +21,8 @@ public class DeviceConnectionOptions
 
     /// <summary>
     /// Gets or sets the connection retry options for transport-level retry behavior.
-    /// Default is null, which uses the transport's default behavior.
+    /// Default is null, which makes one attempt with no retry
+    /// (<see cref="ConnectionRetryOptions.NoRetry"/>).
     /// </summary>
     public ConnectionRetryOptions? ConnectionRetry { get; set; }
 
@@ -122,12 +123,14 @@ public class DeviceConnectionOptions
     public ILogger? Logger { get; set; }
 
     /// <summary>
-    /// Creates a default configuration with default retry behavior and device initialization enabled.
+    /// Creates a default configuration: one connection attempt with no retry, and device
+    /// initialization enabled.
     /// </summary>
     public static DeviceConnectionOptions Default => new();
 
     /// <summary>
-    /// Creates a configuration optimized for fast connections with minimal retries.
+    /// Creates a configuration that finds out quickly whether a connection works: up to three
+    /// attempts, with a short timeout and short delays between them.
     /// Uses <see cref="ConnectionRetryOptions.Fast"/> for transport retry behavior.
     /// </summary>
     public static DeviceConnectionOptions Fast => new()

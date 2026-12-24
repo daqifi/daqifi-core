@@ -43,7 +43,9 @@ public class ReadOnlySdToolsRefusalTests
         Assert.Contains("is streaming or recording", ex.Message);
 
         await agent.DisconnectAsync(LoopbackBoard.DeviceId);
-        Assert.Equal([LoopbackBoard.AskIfBusy, .. SdTool.List.Commands], await board.NextSessionAsync());
+        Assert.Equal(
+            [LoopbackBoard.AskIfBusy, LoopbackBoard.AskWhichBoard, .. SdTool.List.Commands],
+            await board.NextSessionAsync());
     }
 }
 
@@ -53,7 +55,7 @@ public class ReadOnlySdToolsIdleBoardTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task TheCardIsRead_AndTheBoardAskedFirstOnlyInReadOnly(bool readOnly)
+    public async Task TheCardIsRead_AfterTheBoardWasAsked(bool readOnly)
     {
         await using var board = new LoopbackBoard { StreamingAnswer = "0" };
         var agent = board.NewAgent(readOnly);
@@ -66,10 +68,30 @@ public class ReadOnlySdToolsIdleBoardTests
             await tool.Call(agent);
 
             await agent.DisconnectAsync(LoopbackBoard.DeviceId);
-            Assert.Equal(
-                readOnly ? [LoopbackBoard.AskIfBusy, .. tool.Commands] : tool.Commands,
-                await board.NextSessionAsync());
+            string[] asked = readOnly
+                ? [LoopbackBoard.AskIfBusy, LoopbackBoard.AskWhichBoard]
+                : [LoopbackBoard.AskWhichBoard, LoopbackBoard.AskIfBusy];
+            Assert.Equal([.. asked, .. tool.Commands], await board.NextSessionAsync());
         }
+    }
+
+    // Without --read-only too: the list of files is not what somebody expects to end a test.
+    [Fact]
+    public async Task WhileAnotherProgramRecords_TheCardIsNotRead_AndTheErrorSaysWhatToDo()
+    {
+        await using var board = new LoopbackBoard { StreamingAnswer = "1" };
+        var agent = board.NewAgent(readOnly: false);
+        await agent.ConnectAsync(LoopbackBoard.DeviceId, CancellationToken.None);
+        board.ForgetCommands();
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => SdTool.List.Call(agent));
+        Assert.Contains("Another program is streaming or recording", ex.Message);
+        Assert.Contains("connect_device", ex.Message);
+
+        await agent.DisconnectAsync(LoopbackBoard.DeviceId);
+        Assert.Equal(
+            [LoopbackBoard.AskWhichBoard, LoopbackBoard.AskIfBusy, "SYSTem:STReam:INTerface?"],
+            await board.NextSessionAsync());
     }
 }
 
@@ -79,14 +101,14 @@ internal sealed record SdTool(Func<DaqifiAgent, Task> Call, string[] Commands)
     internal static readonly SdTool List = new(
         agent => agent.ListSdFilesAsync(LoopbackBoard.DeviceId, CancellationToken.None),
         [
-            "SYSTem:StopStreamData", "SYSTem:ERRor?", "SYSTem:STORage:SD:ENAble 1",
+            "SYSTem:ERRor?", "SYSTem:STORage:SD:ENAble 1",
             "SYSTem:STORage:SD:LIST?", "SYSTem:STORage:SD:ENAble 0",
         ]);
 
     internal static readonly SdTool Storage = new(
         agent => agent.GetSdStorageAsync(LoopbackBoard.DeviceId, CancellationToken.None),
         [
-            "SYSTem:StopStreamData", "SYSTem:ERRor?", "SYSTem:STORage:SD:ENAble 1",
+            "SYSTem:ERRor?", "SYSTem:STORage:SD:ENAble 1",
             "SYSTem:STORage:SD:SPACe?", "SYSTem:STORage:SD:ENAble 0",
         ]);
 

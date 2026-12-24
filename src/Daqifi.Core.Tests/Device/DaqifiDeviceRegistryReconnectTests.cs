@@ -343,13 +343,10 @@ public class DaqifiDeviceRegistryReconnectTests
         var device = new Board("device", Serial);
         registry.Register(device.Device, key: "mine");
         registry.Register(new Board("other", OtherSerial).Device, key: "taken");
-        registry.DuplicatePolicy = _ =>
-        {
-            device.DropAndWaitForBackoff();
-            return DuplicateDeviceAction.SwitchToNew;
-        };
 
-        var result = registry.Register(device.Device, key: "taken");
+        // The registry reads the location while it registers the device, which is when it drops.
+        var result = registry.Register(
+            device.Device, new InfoThatRunsWhenRead(device.DropAndWaitForBackoff), key: "taken");
 
         Assert.Equal("mine", result.Key);
         Assert.True(device.Device.IsReconnecting);
@@ -420,6 +417,34 @@ public class DaqifiDeviceRegistryReconnectTests
         IpAddress = IPAddress.Parse("192.168.1.50"),
         Port = port
     };
+
+    /// <summary>A discovery result that runs an action the first time its location is read.</summary>
+    private sealed class InfoThatRunsWhenRead(Action action) : IDeviceInfo
+    {
+        private Action? _action = action;
+
+        public string? LocationKey
+        {
+            get
+            {
+                Interlocked.Exchange(ref _action, null)?.Invoke();
+                return null;
+            }
+        }
+
+        public string Name => "info";
+        public string SerialNumber => string.Empty;
+        public string FirmwareVersion => string.Empty;
+        public IPAddress? IpAddress => null;
+        public string? MacAddress => null;
+        public int? Port => null;
+        public IPAddress? LocalInterfaceAddress => null;
+        public DeviceType Type => DeviceType.Unknown;
+        public bool IsPowerOn => true;
+        public ConnectionType ConnectionType => ConnectionType.Unknown;
+        public string? PortName => null;
+        public string? DevicePath => null;
+    }
 
     /// <summary>A connected device that reconnects once, after a backoff on its own fake clock.</summary>
     private sealed class Board

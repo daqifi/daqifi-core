@@ -1,6 +1,8 @@
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
+using Daqifi.Core.Device.Internal;
+using Daqifi.Core.Tests.Device.SdCard;
 using Daqifi.Core.Tests.TestSupport;
 using Microsoft.Extensions.Time.Testing;
 using System.Collections.Concurrent;
@@ -208,6 +210,44 @@ public class DaqifiStreamingDeviceKeepAliveTests
     }
 
     [Fact]
+    public async Task TurnedOnInAnExclusiveOperation_ItStillWaitsForTheOperationThatRunsLater()
+    {
+        var (device, wire, clock) = await ConnectedAsync();
+        using (device)
+        {
+            await device.RunExclusiveAsync(_ =>
+            {
+                device.ConsoleKeepAliveInterval = TimeSpan.FromSeconds(30);
+                return Task.CompletedTask;
+            });
+
+            var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var other = device.RunExclusiveAsync(async _ =>
+            {
+                holding.SetResult();
+                await release.Task;
+            });
+            await holding.Task;
+
+            int sentMeanwhile;
+            try
+            {
+                await FakeClockPump.ForAsync(clock, Interval * 3, TimeSpan.FromSeconds(5));
+                sentMeanwhile = device.KeepAliveExchanges;
+            }
+            finally
+            {
+                release.SetResult();
+            }
+
+            await other;
+            Assert.Equal(0, sentMeanwhile);
+            await FakeClockPump.UntilAsync(clock, wire.KeepAliveNumber(1), Slice);
+        }
+    }
+
+    [Fact]
     public async Task AnUnresponsiveConsole_OnATransportWithNoConsoleTimeout_LeavesTheSessionUp()
     {
         var (device, _, _) = await ConnectedAsync();
@@ -218,6 +258,19 @@ public class DaqifiStreamingDeviceKeepAliveTests
             Assert.Equal(DeviceState.Connected, device.State);
             Assert.True(device.ConsoleKeepAlive.IsRunning);
         }
+    }
+
+    [Fact]
+    public async Task WhatTheBoardSends_ChangesTheCountTheKeepAliveLooksAt()
+    {
+        var board = new SdBoardDouble { IsUsbConnection = false };
+        using var device = board.ConnectDevice();
+        IConsoleKeepAliveHost host = device;
+        var before = host.InboundReadCount;
+
+        board.SendSamples(value: 1, count: 1);
+
+        await WaitUntil.ThatAsync(() => host.InboundReadCount != before, "the frame to be read");
     }
 
     [Fact]

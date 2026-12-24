@@ -20,10 +20,10 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 |---|---|
 | `get_server_info` | This server's own version, and whether a newer `Daqifi.Mcp` is published. |
 | `get_hardware_info` | Published board specifications: rate ceiling, simultaneous sampling, analog outputs, nominal resolution and range. |
-| `discover_devices` | Find devices on USB/serial and WiFi. Call first; returns `deviceId`s. |
+| `discover_devices` | Find devices on USB/serial and WiFi. Call first; returns `deviceId`s. `unavailablePorts` names each USB port that another program has open, or that the user has no permission for. |
 | `connect_device` | Connect to a discovered `deviceId`. |
 | `list_connected_devices` | List currently-connected devices. |
-| `disconnect_device` | Disconnect and release a device. |
+| `disconnect_device` | Disconnect and release a device. An SD log is not stopped: the board goes on recording until the next connect. |
 | `get_device_status` | Connection state, streaming/logging flags, sample rate, enabled channels. |
 | `list_channels` | All channels with type/enabled/direction; analog channels also carry the ADC resolution and port range the device declared. |
 | `configure_analog_channels` | Enable exactly the given analog channels; disable the rest. `maxSampleRateHz` in the result is the highest rate this set allows. |
@@ -32,7 +32,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `set_digital_direction` | Set a digital channel to `input` or `output`. |
 | `set_digital_output` | Drive a digital channel high or low (switches it to output if needed). |
 | `set_pwm_output` | Start PWM on a capable channel: duty 1-100%, shared frequency from the device's minimum up to 50000 Hz. The minimum is 6 Hz, or on firmware 3.9.0+ the one the unit reports, which depends on its clock and can differ. A lower frequency is rejected with an error that names the minimum. |
-| `disable_pwm_output` | Stop PWM on a channel (pin is left high-impedance). |
+| `disable_pwm_output` | Stop PWM on a channel. A pin set to `output` is then driven low: at once on firmware 3.10.0+, and on older firmware at the next write to that pin or the next streaming tick (until then it is high-impedance). To keep the pin high-impedance, set it to `input`. |
 | `list_analog_outputs` | The DAC channels with the voltage range each accepts and the value it is driving. |
 | `set_analog_output` | Drive a DAC channel to a voltage (**Nyquist 3 only**); range-checked before it is sent. |
 | `latch_analog_outputs` | Apply the voltages staged with `set_analog_output latch=false`, one channel after the other. |
@@ -46,7 +46,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `measure_capture` | Figures of any window of a capture file, with the times of the minimum and maximum; `slices` shows a trend. |
 | `find_capture_events` | Where a channel in a capture file was above or below a threshold: count, times, durations and extremes. |
 | `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
-| `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). |
+| `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). The log ends when this server closes. A name that is already on the card is refused. |
 | `stop_sd_logging` | Stop SD logging. |
 | `list_sd_files` | List the log files on the SD card, with size, creation date and path. A file in a bucket folder (`P001/`) has a path that is not its name; pass the path to download or delete it. The firmware's `.mfst` manifests are left out, except one whose recording is gone: it blocks logging under that name until it is deleted. |
 | `get_sd_storage` | Free/used/total space on the SD card. |
@@ -56,8 +56,9 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > **Two ways to get data, for two different jobs.** `read_channel_values` and `capture_samples`
 > stream live to the agent — good for spot checks and short captures, bounded by a duration and a
 > row budget so the answer stays a tool result rather than a file. SD logging is on-device: the
-> device writes to its own card at full rate for as long as you like, and you retrieve it afterwards
-> with `download_sd_file`, which writes the raw file and a CSV into this machine's temp directory.
+> device writes to its own card at full rate, and you retrieve it afterwards with `download_sd_file`,
+> which writes the raw file and a CSV into this machine's temp directory. The log ends when this server
+> closes, so keep the assistant app open and the computer awake for as long as you want to record.
 > The CSV has dates and times when the log has its default name, `log_<date>_<time>`. A log with any
 > other name does not say when it was recorded, so its CSV counts seconds from the first row.
 >
@@ -106,7 +107,8 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > Both live tools start the device's stream only if nothing is streaming yet, and stop it again
 > afterwards; a session that was already running is read and left alone. Neither works while the
 > device is logging to its SD card — the data goes to the card instead of to this machine, so those
-> calls are refused with that explanation rather than returning nothing.
+> calls are refused with that explanation rather than returning nothing. When the data stops before
+> the end of a capture, or never comes, its `warning` says so.
 >
 > **Driving an output while you measure.** A capture holds the device for its whole window, so a
 > separate `set_digital_output` can only land before it or after it — never inside the rows.
@@ -250,6 +252,10 @@ with a one-line error on stderr naming the flag, and exit code 2, rather than st
 the setting you meant. If your MCP client reports that the server failed to start, check its server
 log for that line.
 
+The value of `--max-sample-rate-hz` is not checked in the same way. A value that is not a whole
+number of 1 or more, such as `fast`, `1.5` or `0`, is ignored: the server starts with no limit and
+prints no message. A missing value does stop the server.
+
 `--read-only` refuses the tools that change the device or the card: channel/rate configuration,
 DIO/PWM output (`drive_and_capture` included), analog output (`set_analog_output`, `latch_analog_outputs`), start/stop logging, and
 `delete_sd_file`.
@@ -270,7 +276,9 @@ same reason `get_device_status` does not report another program's stream or reco
 `download_sd_file` change no file, but the card can only be read by stopping whatever the board is
 streaming or recording. So with the flag each first asks the board (`SYSTem:StreamData?`), and is
 refused if it is busy or gives no readable answer. A stream or recording that another program starts
-in the moment after the answer is still ended. Over USB each also switches the board's WiFi off while
+in the moment after the answer is still ended. Without the flag these tools, `delete_sd_file` and
+`start_sd_logging` are also refused while another program streams or records; to end that from here,
+disconnect the device and connect it again. Over USB each also switches the board's WiFi off while
 it reads and on again afterwards. The download writes its two files into this machine's temp directory.
 
 `list_analog_outputs` and `get_analog_output` work and change nothing.

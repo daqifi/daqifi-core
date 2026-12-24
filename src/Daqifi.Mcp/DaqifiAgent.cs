@@ -213,13 +213,23 @@ public sealed class DaqifiAgent
     /// A timeout returns whatever answered (empty if nothing did), while cancelling the token throws
     /// <see cref="OperationCanceledException"/> without waiting out the window.
     /// </remarks>
-    public async Task<DiscoveryResult> DiscoverAsync(
-        int timeoutMs, bool wifi, bool serial, CancellationToken cancellationToken)
-    {
-        var timeout = ClampDiscoveryTimeout(timeoutMs);
+    public Task<DiscoveryResult> DiscoverAsync(
+        int timeoutMs, bool wifi, bool serial, CancellationToken cancellationToken) =>
+        DiscoverAsync(CreateTransportFinders(wifi, serial), ClampDiscoveryTimeout(timeoutMs), cancellationToken);
 
-        var infos = await DiscoverAcrossTransportsAsync(
-            CreateTransportFinders(wifi, serial), timeout, cancellationToken).ConfigureAwait(false);
+    /// <summary>One discovery pass over the given finders, which it disposes. Internal for testing.</summary>
+    internal async Task<DiscoveryResult> DiscoverAsync(
+        IReadOnlyList<IDeviceFinder> finders, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var infos = await DiscoverAcrossTransportsAsync(finders, timeout, cancellationToken).ConfigureAwait(false);
+
+        // Asked after the finders are disposed, which leaves the report of their last pass alone.
+        var busyPorts = finders
+            .OfType<IBusyPortReporter>()
+            .SelectMany(finder => finder.TakeBusyPortsFromLastPass())
+            .Where(port => !IsConnectedHere(port.PortName))
+            .Select(UnavailablePort.From)
+            .ToList();
 
         var ids = MintIds(infos);
         var devices = new List<DiscoveredDevice>(infos.Count);
@@ -229,8 +239,13 @@ public sealed class DaqifiAgent
             devices.Add(DiscoveredDevice.From(ids[i], infos[i]));
         }
 
-        return new DiscoveryResult(devices);
+        return new DiscoveryResult(devices, busyPorts);
     }
+
+    /// <summary>Whether this server itself has the port open, for a device it is connected to.</summary>
+    private bool IsConnectedHere(string portName) => _registry.Devices.Any(
+        r => r.Device.IsConnected
+             && string.Equals(r.DiscoveryInfo?.PortName, portName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// The transport finders a discovery pass runs over, in the order their results are reported.
@@ -441,9 +456,17 @@ public sealed class DaqifiAgent
         try
         {
             await StopCaptureOnAsync(deviceId).ConfigureAwait(false);
+            var isLogging = _registry.Devices.Any(
+                r => r.Key == deviceId && r.Device.IsConnected && ((ISdCardOperations)r.Device).IsLoggingToSdCard);
 
             // Remove owns the teardown: disconnect then dispose.
-            return new DisconnectResult(deviceId, WasConnected: _registry.Remove(deviceId));
+            return new DisconnectResult(
+                deviceId,
+                WasConnected: _registry.Remove(deviceId),
+                isLogging
+                    ? "An SD log was running, and the board goes on recording. The next connect, from this "
+                      + "server or from a DAQiFi app, ends the log."
+                    : null);
         }
         finally
         {
@@ -647,9 +670,8 @@ public sealed class DaqifiAgent
         var device = Require(deviceId);
         var ch = RequireDigitalChannel(device, channel);
 
-        // Direction-then-value is the sequence that must not be split: another tool call landing
-        // between them could flip the pin back to input before the value is driven. The PWM check
-        // runs inside the same exclusive section for the same reason — see SetDigitalDirectionAsync.
+        // Value-then-direction is the sequence that must not be split: another tool call landing
+        // between them could change the value before the pin drives it. The PWM check runs inside the same exclusive section for the same reason — see SetDigitalDirectionAsync.
         return await device.RunExclusiveAsync(ct =>
         {
             ct.ThrowIfCancellationRequested();
@@ -661,17 +683,19 @@ public sealed class DaqifiAgent
     }
 
     /// <summary>
-    /// Direction, then value — the order every digital write here uses. Call it inside the
-    /// device's exclusive section, after <see cref="RequirePwmDisabled"/>.
+    /// Value, then direction — the order every digital write here uses. The firmware stores a value
+    /// for a pin that is an input, and drives the stored value when the pin becomes an output, so the
+    /// other order would first drive the level the pin had before. Call it inside the device's
+    /// exclusive section, after <see cref="RequirePwmDisabled"/>.
     /// </summary>
     private static void DriveDigitalOutput(IStreamingDevice streaming, IDigitalChannel channel, bool high)
     {
+        streaming.SetDioValue(channel, high);
+
         if (channel.Direction != ChannelDirection.Output)
         {
             streaming.SetDioDirection(channel, ChannelDirection.Output);
         }
-
-        streaming.SetDioValue(channel, high);
     }
 
     /// <summary>
@@ -696,6 +720,17 @@ public sealed class DaqifiAgent
             // nothing has been set yet), so a caller-supplied frequencyHz of 0 just means "use
             // that value" rather than requiring special-casing here.
             var desiredFrequencyHz = frequencyHz != 0 ? frequencyHz : device.PwmFrequencyHz;
+
+            // The frequency is checked before the duty goes out. Core checks it too, but only in
+            // SetPwmFrequency below: by then a running output has already moved to the new duty, and
+            // the caller is told that the call was refused.
+            var floorHz = device.PwmFrequencyFloorHz;
+            if (desiredFrequencyHz < floorHz || desiredFrequencyHz > DaqifiStreamingDevice.MaximumPwmFrequencyHz)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(frequencyHz), desiredFrequencyHz,
+                    $"PWM frequency must be {floorHz}-{DaqifiStreamingDevice.MaximumPwmFrequencyHz} Hz.");
+            }
 
             try
             {
@@ -728,8 +763,9 @@ public sealed class DaqifiAgent
     }
 
     /// <summary>
-    /// Stops PWM output on a digital channel. The pin is left high-impedance; use
-    /// set_digital_direction / set_digital_output to drive it digitally again. Deliberately sent
+    /// Stops PWM output on a digital channel. A pin whose direction is output is then driven low: at
+    /// once on firmware 3.10.0 and newer, and on older firmware at the next write to it or the next
+    /// streaming tick, high-impedance until then. Deliberately sent
     /// for every digital channel, including one that is not <see cref="IDigitalChannel.IsPwmCapable"/>:
     /// that is Core's only recovery command for a channel the firmware flagged PWM-active before
     /// failing its capability check (e.g. via a raw command outside Core's guard), so skipping the
@@ -1020,23 +1056,109 @@ public sealed class DaqifiAgent
                     "with a value at or below the maximum before starting SD-card logging.");
             }
 
-            // A start replaces a file of the same name, and one that then fails may have done so
-            // already: from here on the channels recorded for that name are not known.
-            if (!string.IsNullOrWhiteSpace(fileName))
+            SdCardRecording session;
+            try
             {
-                _recordedChannels.TryRemove(RecordingKey(device, deviceId, fileName), out _);
-            }
+                var logName = await FindFreeLogNameAsync(device, fileName, fmt, ct).ConfigureAwait(false);
 
-            // Core owns the naming convention and reports the effective on-card filename back to
-            // us, so we no longer duplicate the log_{timestamp} generation here.
-            var session = await sd.StartSdCardLoggingAsync(fileName, fmt, ct)
-                .ConfigureAwait(false);
+                // The file this server knew by that name is gone from the card. A start that is
+                // refused before this, because a log is running, leaves what is known about it.
+                _recordedChannels.TryRemove(RecordingKey(device, deviceId, logName), out _);
+
+                session = await sd.StartSdCardLoggingAsync(logName, fmt, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (Rewrite(ex, deviceId) is { } rewritten)
+            {
+                throw rewritten;
+            }
 
             _recordedChannels[RecordingKey(device, deviceId, session.FileName)] = session.AnalogChannelNumbers;
 
             return new StartLoggingResult(
-                deviceId, session.FileName, session.Format.ToWire(), device.SampleRateHz, EnabledAnalog(device));
+                deviceId, session.FileName, session.Format.ToWire(), device.SampleRateHz, EnabledAnalog(device),
+                "The log ends when stop_sd_logging is called, or when this server closes, for example because "
+                + "the user quits the assistant app. Tell the user.");
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The name to start a log with, so that the log replaces no file on the card. Firmware before
+    /// 3.10.0 empties a file of that name when the log starts, and says nothing.
+    /// </summary>
+    /// <remarks>
+    /// The folder does not count: the device picks a bucket folder itself. A card that cannot be
+    /// listed fails the start too, because then nobody knows.
+    /// </remarks>
+    /// <param name="device">The device.</param>
+    /// <param name="fileName">The name the caller asked for, or none for the date and time.</param>
+    /// <param name="format">The format of the log.</param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <exception cref="InvalidOperationException">
+    /// The log would replace a file under the name the caller asked for, or the board would shorten the name.
+    /// </exception>
+    private static async Task<string> FindFreeLogNameAsync(
+        DaqifiStreamingDevice device, string? fileName, SdCardLogFormat format, CancellationToken cancellationToken)
+    {
+        // The file system of the board drops these, so the log would have another name than this one.
+        if (!string.IsNullOrWhiteSpace(fileName)
+            && (fileName[^1] is '.' or ' ' or '/' or '\\' || fileName.Any(char.IsControl)))
+        {
+            throw new InvalidOperationException(
+                "A fileName cannot end with a dot, a space or a slash, or have a control character in it: the "
+                + "board drops those, and the log could replace another file. The log was not started. "
+                + "Use another fileName.");
+        }
+
+        var files = await ((ISdCardOperations)device).GetSdCardFilesAsync(cancellationToken).ConfigureAwait(false);
+
+        if (!string.IsNullOrWhiteSpace(fileName))
+        {
+            return FindFileALogWouldReplace(files, fileName) is not { } file
+                ? fileName
+                : throw new InvalidOperationException(
+                    $"'{file.RelativePath}' is already on the SD card, and a log with the name '{fileName}' "
+                    + "would replace it, at the start or when the log gets too large for one file. The log was "
+                    + "not started. Use another fileName, or none to get a name with the date and time. "
+                    + "To use this name again, save the file with download_sd_file, then call delete_sd_file.");
+        }
+
+        // The same local time comes twice when summer time ends, and a card can come from another board.
+        var time = device.Clock.GetLocalNow().DateTime;
+        while (true)
+        {
+            var name = SdCardOperations.GenerateLogFileName(time, format);
+            if (FindFileALogWouldReplace(files, name) is null)
+            {
+                return name;
+            }
+
+            time = time.AddSeconds(1);
+        }
+    }
+
+    /// <summary>
+    /// The first of <paramref name="files"/> that a log called <paramref name="logName"/> would replace:
+    /// a file of that name, or of one that the log goes on in when it gets too large, which is
+    /// <c>test-1.bin</c> to <c>test-9999.bin</c> for <c>test.bin</c>.
+    /// </summary>
+    private static SdCardFileInfo? FindFileALogWouldReplace(IEnumerable<SdCardFileInfo> files, string logName)
+    {
+        var name = logName.Trim();
+        name = name[(name.LastIndexOfAny(['/', '\\']) + 1)..];
+        var extension = Path.GetExtension(name);
+        var partPrefix = name[..^extension.Length] + "-";
+
+        return files.FirstOrDefault(f =>
+            string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase) || IsPart(f.FileName));
+
+        bool IsPart(string listed) =>
+            listed.Length > partPrefix.Length + extension.Length
+            && listed.StartsWith(partPrefix, StringComparison.OrdinalIgnoreCase)
+            && listed.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+            && listed[partPrefix.Length..^extension.Length] is { Length: <= 4 } number
+            && number[0] != '0'
+            && number.All(char.IsAsciiDigit);
     }
 
     public async Task<StopLoggingResult> StopLoggingAsync(string deviceId, CancellationToken cancellationToken)
@@ -1245,12 +1367,13 @@ public sealed class DaqifiAgent
 
     /// <summary>
     /// Under <c>--read-only</c>, refuses to read the card of a board that is streaming or recording,
-    /// or that does not say. Core stops the board before it reads the card, and that would end a
+    /// or that does not say. Core stops a running stream before it reads the card, and that would end a
     /// session another program started (issue #1237). Sends nothing without <c>--read-only</c>.
     /// </summary>
     /// <remarks>
-    /// The board has to be asked, because Core only knows of a session it started itself. A session
-    /// that starts between the answer and Core's stop is still ended.
+    /// Core asks the board too, and refuses when another client has it or when the board gives no
+    /// readable answer. It goes on when the board streams to this connection, and stops the board
+    /// then, which this mode must not do.
     /// </remarks>
     private async Task RequireNoSessionToEndAsync(
         DaqifiStreamingDevice device, string deviceId, CancellationToken cancellationToken)
@@ -1674,6 +1797,12 @@ public sealed class DaqifiAgent
     /// </summary>
     private static Exception? Rewrite(Exception ex, string deviceId) => ex switch
     {
+        SdCardInUseByOtherClientException => new InvalidOperationException(
+            $"Another program is streaming or recording on device '{deviceId}', and an SD card "
+            + "operation would end that. Nothing was changed. Let it end, or stop it in the program "
+            + "that started it, then try again. Only if the user wants to end it from here, call "
+            + "disconnect_device and then connect_device: connecting stops it.", ex),
+
         // Core's message says what holds the card: an abandoned download needs a reconnect, and
         // stopping a log that is not running would not help it.
         SdCardBusyException busy => new InvalidOperationException(
@@ -1825,7 +1954,7 @@ public sealed class DaqifiAgent
             var sha256 = await WriteCaptureCsvAsync(path, capture, cancellationToken).ConfigureAwait(false);
             var kept = capture with { CaptureId = id, Sha256 = sha256, CsvPath = path, Rows = [] };
             _captures[id] = new StoredCapture(
-                id, WireCaptureState.Complete, Error: null, File: null, LongestSilenceMs: null, kept);
+                id, WireCaptureState.Complete, Error: null, File: null, kept);
             return kept;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1892,11 +2021,15 @@ public sealed class DaqifiAgent
     private async Task RunInBackgroundAsync(BackgroundCapture capture, DaqifiStreamingDevice device)
     {
         string? error = null;
+        string? silence = null;
+        LiveCaptureOutcome? outcome = null;
         try
         {
             var run = await RunLiveCaptureAsync(
                 capture.DeviceId, device, capture.Begin, capture.Window, CancellationToken.None,
                 endEarly: capture.StopRequested).ConfigureAwait(false);
+            outcome = run.Outcome;
+            silence = SilenceWarning(run.Outcome, run.SampleRateHz);
             if (run.Outcome.StreamEnded)
             {
                 error = "The device's stream ended before the capture did.";
@@ -1909,8 +2042,14 @@ public sealed class DaqifiAgent
         }
 
         var stopped = capture.StopRequested.IsCancellationRequested;
-        var ending = capture.End();
-        error ??= ending;
+        var fileError = capture.End(outcome);
+        error ??= fileError;
+        if (!stopped || outcome?.SampleCount > 0)
+        {
+            // Somebody who stops a capture before its first sample knows why it has none.
+            error ??= silence;
+        }
+
         var state = error is not null ? WireCaptureState.Failed
             : stopped ? WireCaptureState.Stopped
             : WireCaptureState.Complete;
@@ -2197,7 +2336,29 @@ public sealed class DaqifiAgent
             CsvPath: null,
             CsvError: null,
             run.Setup.Channels.Select(c => c.Label).ToList(),
-            rows);
+            rows)
+        {
+            Warning = SilenceWarning(run.Outcome, run.SampleRateHz),
+            LongestSilenceMs = Milliseconds(run.Outcome.LongestSilence),
+        };
+
+    /// <summary>
+    /// What to say about a capture that ended without data, or <c>null</c>. The link can stay up while
+    /// the data stops, and nothing else in the result shows it: the rates are measured between the
+    /// first sample and the last. Internal for testing.
+    /// </summary>
+    internal static string? SilenceWarning(LiveCaptureOutcome outcome, int sampleRateHz)
+    {
+        if (outcome.SampleCount == 0)
+        {
+            return "No data arrived during the capture.";
+        }
+
+        // Ten sample periods, and more than a slow moment of the link or this machine.
+        return outcome.SilenceAtEnd.TotalMilliseconds > Math.Max(500, 10_000 / Math.Max(1, sampleRateHz))
+            ? $"No data arrived in the last {Milliseconds(outcome.SilenceAtEnd)} ms of the capture."
+            : null;
+    }
 
     /// <summary>A duration as the whole milliseconds every duration on the wire is given in.</summary>
     private static long Milliseconds(TimeSpan duration) => (long)Math.Round(duration.TotalMilliseconds);
@@ -2309,6 +2470,12 @@ public sealed class DaqifiAgent
                 // difference between a step being rolled back and being left asserted for a
                 // caller who has stopped listening.
                 ct.ThrowIfCancellationRequested();
+
+                if (startStream && outcome.SampleCount == 0)
+                {
+                    await ThrowIfTheStreamDidNotStartAsync(device, deviceId, ct).ConfigureAwait(false);
+                }
+
                 completed = true;
             }
             finally
@@ -2377,6 +2544,43 @@ public sealed class DaqifiAgent
                 sampleRateHz);
         }, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Asks a device that sent no sample in the whole window whether it streams at all, and fails
+    /// the call when it says that it does not. An empty result would read like a dead input.
+    /// </summary>
+    /// <remarks>
+    /// Asked only after an empty window. A question during a stream costs samples, so a capture that
+    /// got any is not disturbed. A device that streams, or that does not answer the question, gets
+    /// its empty result: a slow stream can have nothing to send in a short window.
+    /// </remarks>
+    private static async Task ThrowIfTheStreamDidNotStartAsync(
+        DaqifiStreamingDevice device, string deviceId, CancellationToken cancellationToken)
+    {
+        var (isStreaming, _) = await device.QueryStreamingStateAsync(StreamingStateTimeout, cancellationToken)
+            .ConfigureAwait(false);
+        if (isStreaming != false)
+        {
+            return;
+        }
+
+        // The start was the last command that could fail, so the newest entry is its refusal.
+        var errors = await device.DrainErrorQueueAsync(StartRefusalQueueReads, cancellationToken).ConfigureAwait(false);
+        var reason = errors.Count > 0
+            ? $" It reported: {errors[^1]}."
+            : " It gave no reason.";
+
+        throw new InvalidOperationException(
+            $"Device '{deviceId}' did not start to stream, so no samples arrived.{reason} It can refuse while its "
+            + "power is off (standby), while an SD card transfer is still running, or with no analog channel "
+            + "enabled. Correct that and try again.");
+    }
+
+    /// <summary>How long the device has for its answer whether it streams.</summary>
+    private static readonly TimeSpan StreamingStateTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>The most entries read from the error queue to find out why a start was refused.</summary>
+    private const int StartRefusalQueueReads = 16;
 
     /// <summary>
     /// Refuses a live read while the device is recording to its SD card. A card recording routes
@@ -2501,8 +2705,9 @@ public sealed class DaqifiAgent
     /// <c>internal</c>: the supported way in is <see cref="ConnectAsync"/>, which owns discovery
     /// lookup and the duplicate-device policy this bypasses.
     /// </remarks>
-    internal void RegisterConnectedDevice(string deviceId, DaqifiStreamingDevice device) =>
-        _registry.Register(device, deviceInfo: null, key: deviceId);
+    internal void RegisterConnectedDevice(
+        string deviceId, DaqifiStreamingDevice device, IDeviceInfo? foundAs = null) =>
+        _registry.Register(device, foundAs, key: deviceId);
 
     /// <summary>
     /// Remembers where <paramref name="deviceId"/> was found, for <see cref="ConnectAsync"/>.

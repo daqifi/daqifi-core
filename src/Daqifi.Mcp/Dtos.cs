@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Daqifi.Core.Channel;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Discovery;
@@ -28,8 +29,29 @@ public sealed record DiscoveredDevice(
         info.Type.ToWire());
 }
 
-/// <summary>What a discovery pass found. Empty means nothing answered.</summary>
-public sealed record DiscoveryResult(IReadOnlyList<DiscoveredDevice> Devices);
+/// <summary>
+/// A USB/serial port that discovery could not look at, so a device on it is not in the list.
+/// </summary>
+/// <param name="Port">The port name, for example <c>/dev/cu.usbmodem1101</c> or <c>COM3</c>.</param>
+/// <param name="AccessDenied">
+/// Whether the user has no permission for the port. <c>false</c> means that another program has it open.
+/// </param>
+/// <param name="HeldBy">The programs that have it open. Empty when they are not known, as on Windows.</param>
+public sealed record UnavailablePort(string Port, bool AccessDenied, IReadOnlyList<string> HeldBy)
+{
+    internal static UnavailablePort From(BusyPort port) => new(
+        port.PortName,
+        port.Reason == BusySerialPortReason.AccessDenied,
+        (port.Holders ?? [])
+            .Select(h => h.ProcessName.Length > 0 ? $"{h.ProcessName} (process {h.ProcessId})" : $"process {h.ProcessId}")
+            .ToList());
+}
+
+/// <summary>
+/// What a discovery pass found. No device and no unavailable port means that nothing answered.
+/// </summary>
+public sealed record DiscoveryResult(
+    IReadOnlyList<DiscoveredDevice> Devices, IReadOnlyList<UnavailablePort> UnavailablePorts);
 
 /// <summary>The devices this server is connected to.</summary>
 public sealed record ConnectedDevices(IReadOnlyList<ConnectedDeviceInfo> Devices);
@@ -37,8 +59,9 @@ public sealed record ConnectedDevices(IReadOnlyList<ConnectedDeviceInfo> Devices
 /// <summary>
 /// Result of disconnecting a device. <see cref="WasConnected"/> is <c>false</c> when there was no
 /// such connection to close, which is reported rather than thrown: either way it is not connected now.
+/// <see cref="Note"/> says what happens to an SD log that was running, or is null.
 /// </summary>
-public sealed record DisconnectResult(string DeviceId, bool WasConnected);
+public sealed record DisconnectResult(string DeviceId, bool WasConnected, string? Note);
 
 /// <summary>
 /// Summary of a currently-connected device. <see cref="AnalogOutputChannelCount"/> counts DAC
@@ -337,13 +360,14 @@ public sealed record AnalogOutputReading(string DeviceId, int Channel, double Vo
 /// </summary>
 public sealed record SampleRateResult(string DeviceId, int SampleRateHz);
 
-/// <summary>Result of starting SD-card logging.</summary>
+/// <summary>Result of starting SD-card logging. <see cref="Note"/> says when the log ends.</summary>
 public sealed record StartLoggingResult(
     string DeviceId,
     string FileName,
     WireSdLogFormat Format,
     int SampleRateHz,
-    IReadOnlyList<int> EnabledAnalogChannels);
+    IReadOnlyList<int> EnabledAnalogChannels,
+    string Note);
 
 /// <summary>
 /// Result of stopping SD-card logging: the same <c>loggingToSdCard</c> flag
@@ -596,7 +620,21 @@ public sealed record CaptureResult(
     string? CsvPath,
     string? CsvError,
     IReadOnlyList<string> Columns,
-    IReadOnlyList<CaptureRow> Rows);
+    IReadOnlyList<CaptureRow> Rows)
+{
+    /// <summary>Says that the data stopped before the capture ended, or never came. Null otherwise.</summary>
+    [JsonPropertyOrder(-1)] // Ahead of the rows, as every figure is.
+    public string? Warning { get; init; }
+
+    /// <summary>
+    /// The longest time this host waited for the next sample, also at the start and the end. The start
+    /// includes the wait for the stream to begin, about 100 ms when this call started it. A silence can
+    /// hide lost data that the rows do not show: a device clock that wrapped meanwhile makes the gap
+    /// look shorter.
+    /// </summary>
+    [JsonPropertyOrder(-1)]
+    public long LongestSilenceMs { get; init; }
+}
 
 /// <summary>A capture this server keeps: how far it got, and whether its file is still the one it wrote.</summary>
 /// <param name="Error">Why it failed, or null. The rows before the failure are kept.</param>
@@ -604,15 +642,9 @@ public sealed record CaptureResult(
 /// Compared with <see cref="CaptureResult.Sha256"/> by reading the file again. Null when there is no
 /// finished file to compare.
 /// </param>
-/// <param name="LongestSilenceMs">
-/// The longest time this host waited for the next sample, also at the start and the end. Null for a
-/// capture that did not run in the background. A silence can hide lost data that the rows do not show: a
-/// device clock that wrapped meanwhile makes the gap look shorter.
-/// </param>
 /// <param name="Capture">The figures, so far while it is running. Null when it has not begun: it waits for another call to let go of the device, or failed before that.</param>
 public sealed record StoredCapture(
-    string CaptureId, WireCaptureState State, string? Error, WireCaptureFile? File, long? LongestSilenceMs,
-    CaptureResult? Capture)
+    string CaptureId, WireCaptureState State, string? Error, WireCaptureFile? File, CaptureResult? Capture)
 {
     /// <summary>
     /// The newest sample of each channel, only while the capture is running. The statistics hold the

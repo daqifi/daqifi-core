@@ -538,6 +538,9 @@ public partial class SdCardOperationsTests
         internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
+        internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
+
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
 
         internal override TimeSpan SdNoCardRecheckDelay => TimeSpan.Zero;
@@ -626,6 +629,9 @@ public partial class SdCardOperationsTests
             => UseProductionEchoExchange
                 ? base.TurnDeviceEchoOffAsync(cancellationToken, beforeEachSend)
                 : Task.FromResult<IReadOnlyList<string>>(["-1"]);
+
+        internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
 

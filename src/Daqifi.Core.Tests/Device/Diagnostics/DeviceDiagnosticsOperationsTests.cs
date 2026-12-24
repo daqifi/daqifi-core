@@ -289,6 +289,28 @@ public partial class DeviceDiagnosticsOperationsTests
     }
 
     [Fact]
+    public async Task GetCommandHistoryAsync_DeviceAnswersNothing_IsNotReportedAsAnEmptyHistory()
+    {
+        // With no history the firmware answers "No command history". Firmware 3.10.0 refuses the
+        // query during a stream: it queues -221 and sends no line on the transport that streams.
+        var host = new FakeHost { IsStreaming = true };
+        var ops = new DeviceDiagnosticsOperations(host);
+
+        await Assert.ThrowsAsync<DeviceDiagnosticsException>(() => ops.GetCommandHistoryAsync());
+    }
+
+    [Fact]
+    public async Task GetCommandHistoryAsync_OnlyStreamFramesInTheReply_IsNotReportedAsAnEmptyHistory()
+    {
+        // The same refusal on the link that streams: the frames of the stream are all that arrives.
+        var host = new FakeHost { IsStreaming = true };
+        host.EnqueueResponse("\u0008\u0012\u0001\u001a", "\u0002\u0008\u0014");
+        var ops = new DeviceDiagnosticsOperations(host);
+
+        await Assert.ThrowsAsync<DeviceDiagnosticsException>(() => ops.GetCommandHistoryAsync());
+    }
+
+    [Fact]
     public async Task GetCommandHistoryAsync_ErrorOnlyResponse_Throws()
     {
         var host = new FakeHost();

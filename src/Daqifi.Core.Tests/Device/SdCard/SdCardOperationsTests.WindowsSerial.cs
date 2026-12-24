@@ -112,6 +112,9 @@ public partial class SdCardOperationsTests
         internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
+        internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
+
         /// <summary>Sends a query the board answers with two lines, and returns the lines.</summary>
         public Task<IReadOnlyList<string>> QueryAsync() => ExecuteTextCommandAsync(
             () => Send(ScpiMessageProducer.GetDeviceInfo),
