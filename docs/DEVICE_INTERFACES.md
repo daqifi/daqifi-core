@@ -984,7 +984,8 @@ whole port rather than a per-channel mask, so sending it directly tells the devi
 what it should be after an outage of unknown length:
 
 - DIO directions and output levels, PWM enable/duty/frequency, analog outputs, and calibration
-  written only to device RAM;
+  written only to device RAM (each connect does ask the device which pins have PWM running, so
+  `IsPwmEnabled` says what it does);
 - an SD card logging session — the device keeps logging or does not, entirely on its own;
 - **any operation that was in flight.** An SD card download interrupted by a drop fails, and is
   neither resumed nor retried; run it again once `Reconnected` says the device is back.

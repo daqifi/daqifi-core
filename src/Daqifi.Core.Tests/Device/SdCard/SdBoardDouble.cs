@@ -78,6 +78,15 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// <summary>How many <c>SD:ABORt</c> commands have no effect, from the next one on.</summary>
     public int MissedAborts { get; set; }
 
+    /// <summary>How many digital channels the board reports.</summary>
+    public uint DigitalPorts { get; init; } = 2;
+
+    /// <summary>
+    /// What the board answers to a command, ahead of everything below: <c>null</c> leaves the command
+    /// to the rules below, and an empty text is no answer. A refusal goes into the error queue too.
+    /// </summary>
+    public Func<string, string?>? Answers { get; set; }
+
     /// <summary>The size a listing gives for <c>log.bin</c>.</summary>
     public int ListedSize { get; init; } = 100;
 
@@ -257,6 +266,21 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 
     private void Execute(string command)
     {
+        if (Answers?.Invoke(command) is { } answer)
+        {
+            if (answer.Length > 0)
+            {
+                Send(answer + "\r\n");
+            }
+
+            if (answer.StartsWith("**ERROR", StringComparison.Ordinal))
+            {
+                _errors.Enqueue("-113,\"Undefined header\"");
+            }
+
+            return;
+        }
+
         var argument = command.Split(' ').Last();
         if ((_sendingFile || _unreadFileBytes > 0)
             && command is not ("SYSTem:STORage:SD:ENAble 0" or "SYSTem:STORage:SD:ENAble?" or "SYSTem:STORage:SD:ABORt"))
@@ -363,13 +387,13 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     }
 
     // A firmware that Core does not ask for a capability document.
-    private static DaqifiOutMessage Status() => new()
+    private DaqifiOutMessage Status() => new()
     {
         DevicePn = "Nq1",
         DeviceSn = 1234,
         DeviceFwRev = "3.4.4",
         AnalogInPortNum = 2,
-        DigitalPortNum = 2,
+        DigitalPortNum = DigitalPorts,
     };
 
     public override bool CanTimeout => true;

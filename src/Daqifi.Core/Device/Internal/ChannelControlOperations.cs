@@ -130,29 +130,7 @@ internal sealed class ChannelControlOperations
 
         internal CommandedState<bool> Pwm { get; } = new(
             () => channel.IsPwmEnabled,
-            enabled => operations._host.WithChannelsLock(() =>
-            {
-                var before = channel.IsPwmEnabled;
-                if (!enabled)
-                {
-                    channel.ExitPwm();
-                }
-
-                // The link can drop between the send and this record. The state-change hook has then
-                // already reset PWM (ResetPwmEnabled, under this same lock); entering PWM now would
-                // mark a disconnected device's pin as PWM and keep it so across the reconnect. A
-                // status message can have withdrawn the capability too.
-                else if (operations._host.IsConnected && channel.IsPwmCapable)
-                {
-                    channel.EnterPwm();
-                }
-
-                var after = channel.IsPwmEnabled;
-                if (before != after)
-                {
-                    operations.NoteChange(ChannelStateChangedEventArgs.ForPwmEnabled(channel, after));
-                }
-            }),
+            enabled => operations.RecordPwmEnabled(channel, enabled),
             recorded: operations.RaiseStateChanges);
 
         internal CommandedState<int> PwmDutyCycle { get; } = new(
@@ -397,7 +375,7 @@ internal sealed class ChannelControlOperations
     /// Connected, together with <see cref="ResetSentPwmFrequency"/>: a device that restarted
     /// while the link was down has PWM off, and a channel still marked PWM would make Core
     /// refuse digital commands for a pin that is not in PWM mode. A device that only lost the
-    /// link keeps PWM running, so the caller enables (or disables) PWM again after a reconnect.
+    /// link keeps PWM running; the next connect asks it (<see cref="ReadPwmEnabledAsync"/>).
     /// See #945.
     /// </summary>
     /// <remarks>
@@ -420,6 +398,94 @@ internal sealed class ChannelControlOperations
             }
         });
     }
+
+    /// <summary>
+    /// How long <see cref="ReadPwmEnabledAsync"/> waits for a device that does not answer, which is
+    /// what it can add to a connect.
+    /// </summary>
+    private static readonly TimeSpan PwmStateResponseTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Asks the device on which capable pins PWM runs, in one exchange, and records the answer. Only
+    /// capable pins are asked, because firmware reports a pin that refused PWM as running it.
+    /// </summary>
+    /// <remarks>
+    /// Records nothing unless there is one answer for each pin and no error, because an answer does
+    /// not say which pin it is for.
+    /// </remarks>
+    internal async Task ReadPwmEnabledAsync(CancellationToken cancellationToken)
+    {
+        // The record belongs to the exchange: a command that a caller sends meanwhile is held back
+        // until both are done, and is then recorded over it.
+        await _host.RunExclusiveAsync(
+            async ct =>
+            {
+                var pins = _host.SnapshotChannels().OfType<DigitalChannel>().Where(pin => pin.IsPwmCapable).ToList();
+                if (pins.Count == 0)
+                {
+                    return;
+                }
+
+                var lines = await _host.ExecuteTextCommandAsync(
+                    () =>
+                    {
+                        foreach (var pin in pins)
+                        {
+                            _host.Send(ScpiMessageProducer.GetPwmChannelEnabled(pin.ChannelNumber));
+                        }
+
+                        _host.Send(ScpiMessageProducer.GetSystemError);
+                    },
+                    responseTimeout: PwmStateResponseTimeout,
+                    cancellationToken: ct).ConfigureAwait(false);
+
+                if (ErrorQueueVerdict.Read(lines).IsRefusal)
+                {
+                    // One entry for each question. They are not for the caller's next command.
+                    await _host.DrainErrorQueueAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                var answers = lines.Select(line => line.Trim()).Where(line => line is "0" or "1").ToList();
+                if (answers.Count != pins.Count)
+                {
+                    return;
+                }
+
+                for (var i = 0; i < pins.Count; i++)
+                {
+                    RecordPwmEnabled(pins[i], answers[i] == "1");
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        RaiseStateChanges();
+    }
+
+    /// <summary>Records whether PWM runs on a pin. The change is raised by the caller.</summary>
+    private void RecordPwmEnabled(DigitalChannel channel, bool enabled) => _host.WithChannelsLock(() =>
+    {
+        var before = channel.IsPwmEnabled;
+        if (!enabled)
+        {
+            channel.ExitPwm();
+        }
+
+        // The link can drop between the send and this record. The state-change hook has then
+        // already reset PWM (ResetPwmEnabled, under this same lock); entering PWM now would
+        // mark a disconnected device's pin as PWM and keep it so across the reconnect. A
+        // status message can have withdrawn the capability too.
+        else if (_host.IsConnected && channel.IsPwmCapable)
+        {
+            channel.EnterPwm();
+        }
+
+        var after = channel.IsPwmEnabled;
+        if (before != after)
+        {
+            NoteChange(ChannelStateChangedEventArgs.ForPwmEnabled(channel, after));
+        }
+    });
 
     /// <inheritdoc cref="IStreamingDevice.EnableChannel" />
     internal void EnableChannel(IChannel channel)

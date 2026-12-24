@@ -517,6 +517,32 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     /// <summary>
+    /// Asks the device which pins have PWM running. It keeps PWM running when only the link ends, and
+    /// Core records PWM as off then.
+    /// </summary>
+    /// <remarks>
+    /// Never fails the connect: without a usable answer PWM stays recorded as off, as it was before
+    /// Core asked.
+    /// </remarks>
+    private protected override async Task OnDeviceDescribedAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        try
+        {
+            using (EndExchangesOn(FinalReply.ErrorQueueEntry))
+            {
+                await _channelControl.ReadPwmEnabledAsync(cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            SafeLog(() => DiagnosticsLogger.LogDebug(
+                ex, "[InitializeAsync] Could not ask the device which pins have PWM running; they are recorded as off."));
+        }
+    }
+
+    /// <summary>
     /// Switches SD logging off and asks the device whether it is, again and again while it is not,
     /// unless that is known already. Not for a device that is streaming.
     /// </summary>

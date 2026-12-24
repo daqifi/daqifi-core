@@ -731,6 +731,23 @@ public static class ScpiMessageProducer
     }
 
     /// <summary>
+    /// Creates a query message for whether PWM runs on a digital channel. Changes nothing on the device.
+    /// </summary>
+    /// <param name="channel">The digital channel number.</param>
+    /// <remarks>
+    /// Command: PWM:CHannel:ENable? channel. The device answers with a bare <c>0</c> or <c>1</c>.
+    /// </remarks>
+    internal static IOutboundMessage<string> GetPwmChannelEnabled(int channel)
+    {
+        ValidateChannel(channel);
+
+        return new ScpiMessage($"{PwmChannelEnabledQuery}{channel}");
+    }
+
+    /// <summary>What every <see cref="GetPwmChannelEnabled"/> begins with.</summary>
+    internal const string PwmChannelEnabledQuery = "PWM:CHannel:ENable? ";
+
+    /// <summary>
     /// Creates a command message to set the PWM frequency.
     /// </summary>
     /// <param name="channel">The digital channel number the command is addressed to.</param>

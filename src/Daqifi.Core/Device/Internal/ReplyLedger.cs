@@ -87,7 +87,8 @@ internal sealed partial class ReplyLedger
         || command == ScpiMessageProducer.GetCapabilitiesApiVersion.Data
         || command == ScpiMessageProducer.GetCapabilitiesJson.Data
         || command == ScpiMessageProducer.GetStoredSampleRate.Data
-        || command == ScpiMessageProducer.GetDeviceEcho.Data;
+        || command == ScpiMessageProducer.GetDeviceEcho.Data
+        || command.StartsWith(ScpiMessageProducer.PwmChannelEnabledQuery, StringComparison.Ordinal);
 
     /// <summary>
     /// Records an error-queue reply, and answers whether it was certainly the last one owed.

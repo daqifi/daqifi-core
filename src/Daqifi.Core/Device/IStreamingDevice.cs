@@ -302,7 +302,8 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// <para>
     /// Core records PWM as off on every channel when the connection ends (#945): the device stops
     /// PWM if it restarts, and keeps it running if only the link was lost, and Core cannot tell
-    /// which happened. Call this again after a reconnect — <c>true</c> to carry on, <c>false</c> to stop.
+    /// which happened. The next connect asks the device and records what it answers; without an
+    /// answer PWM stays recorded as off.
     /// </para>
     /// </remarks>
     void SetPwmEnabled(IDigitalChannel channel, bool enabled);
