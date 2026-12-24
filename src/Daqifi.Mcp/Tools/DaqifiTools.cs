@@ -274,9 +274,17 @@ public static class DaqifiTools
         [Description("The deviceId to capture from.")] string deviceId,
         [Description("How long to capture, in milliseconds (default 1000; clamped to 250..60000).")] int durationMs = 1000,
         [Description("Most rows to return (default 500; clamped to 1..10000). A row is one sample tick across all enabled channels. Ignored with exportCsv.")] int maxRows = 500,
-        [Description("Write the rows to a CSV file on this machine (csvPath) instead of returning them, and capture for all of durationMs (default false).")] bool exportCsv = false,
+        [Description("Write the rows to a CSV file on this machine instead of returning them, and capture for all of durationMs (default false). Returns csvPath, captureId and sha256.")] bool exportCsv = false,
         CancellationToken cancellationToken = default)
         => GuardAsync(() => agent.CaptureSamplesAsync(deviceId, durationMs, maxRows, exportCsv, cancellationToken));
+
+    [McpServerTool(Name = "get_capture", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Get a capture that was written to a file again, by captureId: its settings, statistics, csvPath and sha256. file says whether the CSV still has that hash. Knows the captures of this server session only.")]
+    public static Task<StoredCapture> GetCapture(
+        DaqifiAgent agent,
+        [Description("The captureId that capture_samples returned with exportCsv.")] string captureId,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.GetCaptureAsync(captureId, cancellationToken));
 
     [McpServerTool(Name = "drive_and_capture", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
     [Description("capture_samples with a digital edge inside it, to record what an output does to an input. Sets the pin to the opposite level, starts capturing, drives it to `high` after delayMs, and with pulseWidthMs returns it. Needs an analog channel enabled. Also enable the driven channel: its DIO column is where the edge is; edgeIssuedAtMs is only when this host issued the command. Refused while PWM runs on the pin.")]

@@ -564,6 +564,11 @@ public sealed record ChannelStatistics(
 /// out — so there was more data available.
 /// </param>
 /// <param name="Statistics">One entry per column, over every sample received.</param>
+/// <param name="CaptureId">
+/// Names the capture for <c>get_capture</c>, or null when no CSV was written: rows that are only in
+/// this result are not kept.
+/// </param>
+/// <param name="Sha256">The SHA-256 of the CSV file, in lowercase hex, or null when there is none.</param>
 /// <param name="CsvPath">Where the rows were written locally, or null when that was not asked for or failed.</param>
 /// <param name="CsvError">Why a requested CSV was not written. The statistics are still good.</param>
 /// <param name="Rows">The rows, or an empty list when they were asked for as a CSV file.</param>
@@ -580,10 +585,16 @@ public sealed record CaptureResult(
     double DeviceClockRateHz,
     bool RowLimitReached,
     IReadOnlyList<ChannelStatistics> Statistics,
+    string? CaptureId,
+    string? Sha256,
     string? CsvPath,
     string? CsvError,
     IReadOnlyList<string> Columns,
     IReadOnlyList<CaptureRow> Rows);
+
+/// <summary>A capture this server kept, and whether its file is still the one it wrote.</summary>
+/// <param name="File">Compared with <see cref="CaptureResult.Sha256"/> by reading the file again.</param>
+public sealed record StoredCapture(WireCaptureFile File, CaptureResult Capture);
 
 /// <summary>
 /// A capture with a digital edge driven part-way through it: when the edge went out, and the rows

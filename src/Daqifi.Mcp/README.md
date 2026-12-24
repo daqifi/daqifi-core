@@ -40,6 +40,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `set_sample_rate` | Set sample rate in Hz (`configure_analog_channels` reports the ceiling; over-cap requests are rejected). Refused while the device is streaming or logging; call `stop_sd_logging` first. |
 | `read_channel_values` | Latest value on every enabled channel, with the timestamp it was sampled at. |
 | `capture_samples` | A block of live data: statistics per channel, and one row per sample tick with one column per channel. `exportCsv` puts the rows in a file instead. |
+| `get_capture` | A capture that was written to a file, by its `captureId`, and whether the file is still unchanged. |
 | `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
 | `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). |
 | `stop_sd_logging` | Stop SD logging. |
@@ -65,6 +66,12 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > already more text than most models can read, so for a longer capture pass `exportCsv`: it runs for
 > all of `durationMs` (`maxRows` does not apply), writes the rows to a CSV in this machine's temp
 > directory and returns `csvPath` instead of the rows. No file is written unless you ask for one.
+>
+> **A file has an ID and a hash.** `captureId` names the capture, so a report can say which data a
+> figure came from. `sha256` is the hash of the CSV file; `shasum -a 256 <csvPath>` gives the same.
+> `get_capture` returns the settings and statistics again, reads the file, and says whether it is
+> `unchanged`, `changed` or `missing`. The server knows the captures it wrote since it started. It
+> does not delete the files.
 >
 > **Say what is wired to an input.** An input reads volts; what matters is often a current or a
 > temperature. `label_analog_channel` takes a name, a unit, and the sensor's gain and offset: for a

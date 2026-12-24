@@ -159,6 +159,22 @@ public enum WireVersionCheck
     Unavailable,
 }
 
+/// <summary>Whether the file of a kept capture is still what this server wrote.</summary>
+public enum WireCaptureFile
+{
+    /// <summary>The file has the hash it was written with.</summary>
+    [JsonStringEnumMemberName("unchanged")]
+    Unchanged,
+
+    /// <summary>The file has other content now.</summary>
+    [JsonStringEnumMemberName("changed")]
+    Changed,
+
+    /// <summary>The file is gone.</summary>
+    [JsonStringEnumMemberName("missing")]
+    Missing,
+}
+
 /// <summary>
 /// Maps Core's enums to the wire's and back. A Core member with no arm here throws rather than
 /// reaching a client under a made-up name; <c>WireEnumContractTests</c> walks every Core member, so
