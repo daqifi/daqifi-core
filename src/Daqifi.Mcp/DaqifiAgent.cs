@@ -2032,6 +2032,12 @@ public sealed class DaqifiAgent
                 // difference between a step being rolled back and being left asserted for a
                 // caller who has stopped listening.
                 ct.ThrowIfCancellationRequested();
+
+                if (startStream && outcome.SampleCount == 0)
+                {
+                    await ThrowIfTheStreamDidNotStartAsync(device, deviceId, ct).ConfigureAwait(false);
+                }
+
                 completed = true;
             }
             finally
@@ -2101,6 +2107,43 @@ public sealed class DaqifiAgent
                 sampleRateHz);
         }, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Asks a device that sent no sample in the whole window whether it streams at all, and fails
+    /// the call when it says that it does not. An empty result would read like a dead input.
+    /// </summary>
+    /// <remarks>
+    /// Asked only after an empty window. A question during a stream costs samples, so a capture that
+    /// got any is not disturbed. A device that streams, or that does not answer the question, gets
+    /// its empty result: a slow stream can have nothing to send in a short window.
+    /// </remarks>
+    private static async Task ThrowIfTheStreamDidNotStartAsync(
+        DaqifiStreamingDevice device, string deviceId, CancellationToken cancellationToken)
+    {
+        var (isStreaming, _) = await device.QueryStreamingStateAsync(StreamingStateTimeout, cancellationToken)
+            .ConfigureAwait(false);
+        if (isStreaming != false)
+        {
+            return;
+        }
+
+        // The start was the last command that could fail, so the newest entry is its refusal.
+        var errors = await device.DrainErrorQueueAsync(StartRefusalQueueReads, cancellationToken).ConfigureAwait(false);
+        var reason = errors.Count > 0
+            ? $" It reported: {errors[^1]}."
+            : " It gave no reason.";
+
+        throw new InvalidOperationException(
+            $"Device '{deviceId}' did not start to stream, so no samples arrived.{reason} It can refuse while its "
+            + "power is off (standby), while an SD card transfer is still running, or with no analog channel "
+            + "enabled. Correct that and try again.");
+    }
+
+    /// <summary>How long the device has for its answer whether it streams.</summary>
+    private static readonly TimeSpan StreamingStateTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>The most entries read from the error queue to find out why a start was refused.</summary>
+    private const int StartRefusalQueueReads = 16;
 
     /// <summary>
     /// Refuses a live read while the device is recording to its SD card. A card recording routes
