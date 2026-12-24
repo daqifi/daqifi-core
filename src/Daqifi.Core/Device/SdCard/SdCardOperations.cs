@@ -374,6 +374,8 @@ internal sealed class SdCardOperations
     /// </remarks>
     internal void OnConnectionEnded()
     {
+        LastLogWasTakenOver = false;
+
         // The signal is swapped before the counter moves, so a binding that reads the counter and
         // then the signal never takes an older connection's signal for a newer connection (#1151).
         var ended = Interlocked.Exchange(ref _connectionEndedSignal, new CancellationTokenSource());
@@ -2084,6 +2086,7 @@ internal sealed class SdCardOperations
             // From the mode this start claimed. Nothing else leaves LogStarting — a stop is refused
             // on it and the cleanup below is this start's own — so this cannot miss.
             MoveBusMode(SdBusMode.LogStarting, SdBusMode.Logging);
+            LastLogWasTakenOver = false;
         }
         catch
         {
@@ -2250,21 +2253,81 @@ internal sealed class SdCardOperations
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="SdCardBusyException">Thrown when an SD log start, or another stop, is still going out.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
-    internal Task StopSdCardLoggingAsync(CancellationToken cancellationToken = default)
+    internal async Task StopSdCardLoggingAsync(CancellationToken cancellationToken = default)
     {
         _host.EnsureConnected(cancellationToken);
 
-        EndLoggingSession();
+        // Nothing of this object is left to stop, and the other client can still have the device.
+        if (LastLogWasTakenOver && !_host.IsStreaming)
+        {
+            return;
+        }
 
-        return Task.CompletedTask;
+        ClaimBusForLogStop();
+        try
+        {
+            EndClaimedLog(await _host.AnotherClientTookTheLogOverAsync(cancellationToken).ConfigureAwait(false));
+        }
+        finally
+        {
+            ReleaseBusAfterLogStop();
+        }
+    }
+
+    /// <summary>
+    /// <see cref="StopSdCardLoggingAsync"/> for <see cref="DaqifiStreamingDevice.StopStreaming"/>
+    /// during a log.
+    /// </summary>
+    /// <returns><c>false</c>, with nothing sent, when the log has ended meanwhile.</returns>
+    /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="SdCardBusyException">An SD log start, or another stop, is still going out.</exception>
+    internal bool TryStopSdCardLogging()
+    {
+        _host.EnsureConnected();
+
+        ClaimBusForLogStop();
+        try
+        {
+            if (!_host.IsLoggingToSdCard)
+            {
+                return false;
+            }
+
+            EndClaimedLog(Task.Run(() => _host.AnotherClientTookTheLogOverAsync(CancellationToken.None))
+                .GetAwaiter().GetResult());
+            return true;
+        }
+        finally
+        {
+            ReleaseBusAfterLogStop();
+        }
+    }
+
+    /// <summary>
+    /// Whether the last log of this object ended without a stop, because another client had the device.
+    /// </summary>
+    internal bool LastLogWasTakenOver { get; private set; }
+
+    /// <summary>Ends the log this stop has claimed the bus for.</summary>
+    /// <param name="takenOver">Whether the device said that another client has it.</param>
+    private void EndClaimedLog(bool takenOver)
+    {
+        if (!takenOver)
+        {
+            SendLogStopSequence();
+            return;
+        }
+
+        // The stop would end their stream, and the commands after it would change its format and route.
+        LastLogWasTakenOver = true;
+        _host.EndSdCardLogWithoutStop();
     }
 
     /// <summary>
     /// Sends everything that ends a logging session and puts the device back as live streaming
-    /// and the other SD operations expect it. The one path for
-    /// <see cref="StopSdCardLoggingAsync"/> and for
-    /// <see cref="DaqifiStreamingDevice.StopStreaming"/> during a log, so the two cannot drift
-    /// (issue #932).
+    /// and the other SD operations expect it, whoever has the device: what
+    /// <see cref="DaqifiStreamingDevice.StopStreamingAsync"/> does during a log. The same commands as
+    /// <see cref="StopSdCardLoggingAsync"/>, so the two cannot drift (issue #932).
     /// </summary>
     /// <remarks>
     /// The session ends as soon as the stop has gone out, not after the last command: the firmware
@@ -2283,6 +2346,14 @@ internal sealed class SdCardOperations
     /// <exception cref="SdCardBusyException">An SD log start, or another stop, is still going out.</exception>
     internal void EndLoggingSession()
     {
+        ClaimBusForLogStop();
+        SendLogStopSequenceAndReleaseBus();
+    }
+
+    /// <summary>Moves the bus to <see cref="SdBusMode.LogEnding"/> for a stop.</summary>
+    /// <exception cref="SdCardBusyException">An SD log start, another stop or a format has the bus.</exception>
+    private void ClaimBusForLogStop()
+    {
         while (true)
         {
             // LogEnding too: a second stop that ran alongside the first released the bus when it
@@ -2299,7 +2370,7 @@ internal sealed class SdCardOperations
 
             // Re-read and retry if the mode moved since: a start or a stop that claimed the bus
             // in between must be refused, not overwritten.
-            if (TryEndLoggingSessionFrom(current))
+            if (MoveBusMode(current, SdBusMode.LogEnding))
             {
                 return;
             }
@@ -2322,21 +2393,29 @@ internal sealed class SdCardOperations
             return false;
         }
 
+        SendLogStopSequenceAndReleaseBus();
+        return true;
+    }
+
+    private void SendLogStopSequenceAndReleaseBus()
+    {
         try
         {
             SendLogStopSequence();
         }
         finally
         {
-            // A stop that could not be sent leaves the session, and so the bus, with the log.
-            // This stop owns LogEnding, so nothing else has moved it.
-            MoveBusMode(
-                SdBusMode.LogEnding,
-                _host.IsLoggingToSdCard ? SdBusMode.Logging : SdBusMode.LanActive);
+            ReleaseBusAfterLogStop();
         }
-
-        return true;
     }
+
+    /// <summary>
+    /// Hands the bus on from <see cref="SdBusMode.LogEnding"/>. A stop that could not be sent leaves
+    /// the session, and so the bus, with the log. The stop owns that mode, so nothing else has moved it.
+    /// </summary>
+    private void ReleaseBusAfterLogStop() => MoveBusMode(
+        SdBusMode.LogEnding,
+        _host.IsLoggingToSdCard ? SdBusMode.Logging : SdBusMode.LanActive);
 
     private void SendLogStopSequence()
     {

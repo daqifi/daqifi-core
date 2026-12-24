@@ -3715,11 +3715,18 @@
         },
         "loggingToSdCard": {
           "type": "boolean"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "deviceId",
-        "loggingToSdCard"
+        "loggingToSdCard",
+        "note"
       ]
     }
   }
