@@ -8,11 +8,9 @@ namespace Daqifi.Mcp;
 /// </summary>
 /// <remarks>
 /// <para>
-/// What a device cannot tell you about itself is how fast it can go and what this server will do
-/// with it: there is no field in the capability document for the single-channel sample-rate
-/// ceiling, so an agent had to find it by provoking a rejection from <c>set_sample_rate</c>, and
-/// none for whether the analog inputs are sampled simultaneously or multiplexed, which decides
-/// whether two values in one captured row share an instant. Nor can an unconnected device answer
+/// What a device cannot tell you about itself is what this server will do with it, and whether its
+/// analog inputs are sampled simultaneously or multiplexed, which decides whether two values in
+/// one captured row share an instant. Nor can an unconnected device answer
 /// anything at all, and "which board should I buy for ±10 V?" is a fair question to put to this
 /// server. The product pages carry those facts; this is the same data where the server can serve
 /// it, as MCP resources and <c>get_hardware_info</c>.
@@ -89,8 +87,8 @@ public static class HardwareCatalog
                     + "set_analog_output is Nyquist 3 only and refuses this board."),
             DigitalChannelCount: null,
             Notes: "The 24-bit ADC is the difference from Nyquist 1 at the same count and range. "
-                + "No published single-channel rate ceiling; read the one the device enforces by "
-                + "the rate set_sample_rate accepts."),
+                + "No published single-channel rate ceiling; configure_analog_channels reports "
+                + "the one the device enforces, as maxSampleRateHz."),
 
         new HardwareProfile(
             DeviceType: WireDeviceType.Nyquist3,

@@ -1,6 +1,6 @@
 using System;
 
-namespace Daqifi.Core.Device.Internal;
+namespace Daqifi.Core.Internal;
 
 /// <summary>
 /// Raises an event one subscriber at a time, so one that throws stops neither the device nor the
