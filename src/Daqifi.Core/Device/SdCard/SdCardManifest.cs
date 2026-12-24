@@ -109,6 +109,13 @@ internal static partial class SdCardManifest
     }
 
     /// <summary>
+    /// Whether the file at <paramref name="path"/> has the name of the recording
+    /// <paramref name="recording"/> or of a part of it, in its folder or in a bucket folder there.
+    /// </summary>
+    internal static bool IsOfRecording(string path, string recording) =>
+        PossiblePaths(path).Contains(recording + Extension, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// The one listed manifest the device opens for <paramref name="relativePath"/>, or <c>null</c>.
     /// Two entries can share that path when the log directory is not <c>DAQiFi</c>, because it is then
     /// the file name alone; which of them the device opens is not known.
