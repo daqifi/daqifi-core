@@ -720,10 +720,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// A live stream is stopped at once when a frame of it has come in. Before the first frame, the
     /// device can have refused the start because of another client. The device is then asked where its
     /// stream goes, which this waits for: a few hundred milliseconds, or up to 2.5 seconds when the
-    /// device gives no answer. Only when it says that the stream goes to another client or to the SD
-    /// card, no stop is sent, and <see cref="IsStreaming"/> becomes <c>false</c>. In each other case the
-    /// stop is sent, also with no answer. It is sent without a question while another operation has the
-    /// device, and after the caller selected a stream interface.
+    /// device gives no answer. Only for the clear answers <see cref="DeviceStreamOwner.OtherClient"/> and
+    /// <see cref="DeviceStreamOwner.SdCard"/>, no stop is sent, and <see cref="IsStreaming"/> becomes
+    /// <c>false</c>. The stop is sent for <see cref="DeviceStreamOwner.None"/>,
+    /// <see cref="DeviceStreamOwner.ThisConnection"/>, <see cref="DeviceStreamOwner.Unknown"/> and
+    /// <see cref="DeviceStreamOwner.NotSupported"/>: a stream of this object must not go on. It is sent
+    /// without a question while another operation has the device, and after the caller selected a stream
+    /// interface.
     /// </para>
     /// <para>
     /// The device has one stream, and it obeys a stop from any connection. When another program has
@@ -737,7 +740,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     {
         var session = _session.Current;
         if (StreamCanBeAnotherClients(session)
-            && AskStreamOwnerForStop() == DeviceStreamOwner.OtherClient
+            && AskStreamOwnerForStop() is DeviceStreamOwner.OtherClient or DeviceStreamOwner.SdCard
             && _session.TryMarkStartRefused(session))
         {
             SafeTrace(() =>
@@ -903,12 +906,14 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </remarks>
     /// <param name="cancellationToken">A cancellation token to observe.</param>
     /// <exception cref="DeviceInUseByOtherClientException">Another client streams or records. Nothing was changed.</exception>
-    /// <exception cref="DeviceCommandFailedException">The device did not say whose stream it runs. Nothing was changed.</exception>
+    /// <exception cref="DeviceCommandFailedException">
+    /// The device did not say whose stream it runs, or its firmware is too old for that. Nothing was changed.
+    /// </exception>
     internal async Task EnsureStartTakesNoStreamOverAsync(CancellationToken cancellationToken)
     {
         EnsureConnected();
         var owner = await AskStreamOwnerAsync(cancellationToken).ConfigureAwait(false);
-        if (owner == DeviceStreamOwner.Unknown)
+        if (owner is DeviceStreamOwner.Unknown or DeviceStreamOwner.NotSupported)
         {
             throw DeviceCommandFailedException.StreamOwnerUnknown(ScpiMessageProducer.StartStreaming(SampleRateHz).Data.Trim());
         }
