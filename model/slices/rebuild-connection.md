@@ -40,10 +40,11 @@ the board from another client.
 | The reconnect starts an attempt | The caller connects | The connection of the caller stays open. |
 | Every attempt fails | The last attempt ends | Reconnect Ended, once. The state is Failed. |
 | Another board is on the port now | The reconnect opens the port | Core asks that board who it is, and sends nothing else. |
+| The board still streams to this link, and its frames hide a text answer | The link comes back | The frames show that no other client has the stream. The reconnect goes on. |
 | Another client streams since the drop | The link comes back | The stream of the other client goes on. |
 
 ## Open Questions
 
 - [ ] What does Core do with its own log that still runs after the drop? The board does not say who started a log, so INV-RECON-6 already asks for care here. Recommendation: leave it alone, report it in `Reconnected`, and let the caller stop it. Today Core ends it and starts a live stream.
-- [ ] How does a reconnect end when another client uses the board? Recommendation: Reconnect Ended, with that as the reason, so that the app can offer CONNECT.
+- [ ] How does a reconnect end when another client uses the board? Recommendation: Reconnect Ended at once, with that as the reason, so that the app can offer CONNECT. When the board does not say who uses it, only that attempt fails, because a first answer over WiFi can come late.
 - [ ] Must a reconnect check the identity of the board always, and not only with `RequireSameIdentity`? Recommendation: yes, when the first connect gave Core a serial number. It costs one question for each attempt.
