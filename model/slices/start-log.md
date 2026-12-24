@@ -37,7 +37,7 @@ unconfirmed) mean the same for a log.
 | A file operation waits for the board | Another thread starts a log | The file operation does not end the log. |
 | A log runs | The program stops it | Log Ended, when the board has closed the file. |
 | Core sent the start, and the answer is lost | The program waits for the result | Log Start Unconfirmed. Core sends a stop, so that no log runs that nobody knows about. The file can have a part of a log. |
-| Another client has, or can have, the board | The program releases its log | Log Stop Withheld. Core sends no stop. |
+| The board says that another client has it | The program releases its log | Log Stop Withheld. Core sends no stop. |
 | Core sent the stop, and the board answers that it still records | The program waits for the result | Log Stop Not Taken. The log counts as running. |
 | Core sent the stop, and no answer came | The program waits for the result | Log Stop Unconfirmed. The program does not read the file as complete. |
 | The card has the file | The program downloads it | Log Downloaded, with every byte up to the end marker. |
@@ -45,5 +45,6 @@ unconfirmed) mean the same for a log.
 
 ## Open Questions
 
+- [ ] Does the release of a log send the stop when the board does not say who has it? The decisions of 2026-12-24 about this cover a live stream only. Recommendation: yes, the same answer as for a live stream, so that a caller learns one rule.
 - [ ] Who checks that the name is free? The MCP server does. A direct call to Core relies on the firmware, and firmware before 3.10.0 empties the file. Recommendation: Core checks, and a new option lets a caller replace the file ([daqifi-core#1130](https://github.com/daqifi/daqifi-core/issues/1130)).
 - [ ] Must `StopSdCardLoggingAsync` wait for the board? Recommendation: yes. `StopStreamingAsync` does already, and a program that reads the file next needs to know that it is closed.
