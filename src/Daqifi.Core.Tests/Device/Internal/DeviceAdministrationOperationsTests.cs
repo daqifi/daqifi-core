@@ -920,7 +920,7 @@ public class DeviceAdministrationOperationsTests
         public void Disconnect() => Calls.Add("disconnect");
 
         // Outside this block's remit — reaching for any of these is a regression, not a refinement.
-        public bool IsStreaming => throw new NotSupportedException();
+        public bool IsStreaming { get; init; }
         public bool SendStreamStop() => throw new NotSupportedException();
         public int SampleRateHz => throw new NotSupportedException();
         public void StopStreaming() => throw new NotSupportedException();

@@ -207,6 +207,13 @@ internal sealed class DeviceAdministrationOperations
     {
         _host.EnsureConnected();
 
+        // Firmware 3.10.0 and newer refuses the reboot during a stream, and says so only in the
+        // error queue, which nothing reads after the disconnect below.
+        if (_host.IsStreaming)
+        {
+            _host.Send(ScpiMessageProducer.StopStreaming);
+        }
+
         _host.Send(ScpiMessageProducer.RebootDevice);
 
         // The device drops its link while restarting, so tear down the local

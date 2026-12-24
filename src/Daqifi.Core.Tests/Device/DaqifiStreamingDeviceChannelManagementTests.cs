@@ -891,6 +891,23 @@ public class DaqifiStreamingDeviceChannelManagementTests
         Assert.False(device.IsConnected);
     }
 
+    [Fact]
+    public void Reboot_WhileStreaming_StopsTheStreamBeforeTheReboot()
+    {
+        // Firmware 3.10.0 refuses a reboot during a stream, and nobody reads the refusal here.
+        var device = CreateConnectedDevice();
+        device.StartStreaming();
+        var sentBefore = device.SentMessages.Count;
+
+        device.Reboot();
+
+        Assert.Equal(
+            new[] { ScpiMessageProducer.StopStreaming.Data, ScpiMessageProducer.RebootDevice.Data },
+            device.SentMessages.Skip(sentBefore).Select(message => message.Data));
+        Assert.False(device.IsConnected);
+        Assert.False(device.IsStreaming);
+    }
+
     #endregion
 
     /// <summary>
