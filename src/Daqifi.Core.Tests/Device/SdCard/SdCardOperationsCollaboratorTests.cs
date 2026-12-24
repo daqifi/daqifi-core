@@ -3669,6 +3669,36 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
+    public async Task DownloadSdCardFileAsync_ALateStart_LeavesTheFullBudgetForTheGapsBetweenBytes()
+    {
+        // Codex review on #1336: 20 minutes pass before the read, so 10 are left for the first bytes.
+        // Once those are here, a gap of 15 minutes is inside the budget again.
+        var clock = new FakeTimeProvider();
+        var stream = new OneChunkAMinuteStream(clock, chunks: 4, laterGap: TimeSpan.FromMinutes(15));
+        var host = new FakeHost
+        {
+            TimeProvider = clock,
+            SdInterfaceSettleDelay = TimeSpan.Zero,
+            SdCardDownloadTimeout = TimeSpan.FromMinutes(30),
+            RawCaptureStreamFactory = () => stream,
+            AfterSend = command =>
+            {
+                if (command.StartsWith("SYSTem:STORage:SD:GET", StringComparison.Ordinal))
+                {
+                    clock.Advance(TimeSpan.FromMinutes(20));
+                }
+            },
+        };
+        using var destination = new MemoryStream();
+
+        var result = await new SdCardOperations(host)
+            .DownloadSdCardFileAsync("data.bin", destination)
+            .WaitAsync(ParkedTestBudget);
+
+        Assert.Equal(4 * OneChunkAMinuteStream.ChunkSize, result.SizeInBytes);
+    }
+
+    [Fact]
     public async Task DownloadSdCardFileAsync_StuckAfterTheBudget_IsAbandonedOneDeadlineAfterItsLastBytes()
     {
         // The other side of the test above: bytes that arrived earlier give a stuck transfer one
@@ -3942,9 +3972,10 @@ public partial class SdCardOperationsCollaboratorTests
     /// <summary>
     /// A file that arrives in one chunk for each minute of <paramref name="clock"/>, which the reads
     /// themselves advance, and then the end-of-file marker or the reads of <paramref name="afterwards"/>.
+    /// Each chunk after the first takes <paramref name="laterGap"/> instead, when there is one.
     /// </summary>
-    private sealed class OneChunkAMinuteStream(FakeTimeProvider clock, int chunks, Stream? afterwards = null)
-        : MemoryStream
+    private sealed class OneChunkAMinuteStream(
+        FakeTimeProvider clock, int chunks, Stream? afterwards = null, TimeSpan? laterGap = null) : MemoryStream
     {
         public const int ChunkSize = 1000;
 
@@ -3961,8 +3992,7 @@ public partial class SdCardOperationsCollaboratorTests
                 return _afterwards.ReadAsync(buffer, offset, count, cancellationToken);
             }
 
-            _read++;
-            clock.Advance(TimeSpan.FromMinutes(1));
+            clock.Advance(_read++ > 0 && laterGap is { } gap ? gap : TimeSpan.FromMinutes(1));
             cancellationToken.ThrowIfCancellationRequested();
             buffer.AsSpan(offset, ChunkSize).Fill((byte)'x');
             return Task.FromResult(ChunkSize);

@@ -3616,14 +3616,15 @@ internal sealed class SdCardOperations
                         {
                             // Each attempt gets what is left of the budget, never a fresh full
                             // one: retries must not be able to push the wait for the file past
-                            // the deadline the caller was promised. Only its bytes move that.
+                            // the deadline the caller was promised. Only its bytes start it again.
                             bytesReceived = await receiver.ReceiveAsync(
                                 destinationStream,
                                 fileName,
                                 received,
                                 timeout: RemainingBudget(budget, clock.GetElapsedTime(startedAt)),
                                 cancellationToken: ct,
-                                listedFileSizeBytes: listedFileSizeBytes).ConfigureAwait(false);
+                                listedFileSizeBytes: listedFileSizeBytes,
+                                timeoutAfterBytes: budget).ConfigureAwait(false);
                             break;
                         }
                         // A read the link's loss failed is the closed transport it is, with what

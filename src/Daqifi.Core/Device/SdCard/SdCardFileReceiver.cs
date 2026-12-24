@@ -645,9 +645,8 @@ internal sealed class SdCardFileReceiver
     /// <param name="fileName">The file name, used for progress reporting.</param>
     /// <param name="progress">Optional progress reporter.</param>
     /// <param name="timeout">
-    /// Maximum time to wait for the next bytes of the file, up to its listed size. It starts again
-    /// each time some arrive. If it elapses before the EOF marker is received, a
-    /// <see cref="SdCardTransferStalledException"/> is thrown.
+    /// Maximum time to wait for the first bytes of the file. If it elapses before the EOF marker is
+    /// received, a <see cref="SdCardTransferStalledException"/> is thrown.
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="listedFileSizeBytes">
@@ -664,6 +663,10 @@ internal sealed class SdCardFileReceiver
     /// <c>null</c> (no listing available) there is nothing to judge the length against: a short
     /// transfer cannot be detected, and a file whose own content holds the marker text raises
     /// <see cref="SdCardAmbiguousTransferException"/> instead of returning a truncated file.
+    /// </param>
+    /// <param name="timeoutAfterBytes">
+    /// Maximum time to wait for more of the file, up to its listed size, each time some of it has
+    /// arrived. Defaults to <paramref name="timeout"/>.
     /// </param>
     /// <returns>The total number of file bytes written (excluding the EOF marker).</returns>
     /// <exception cref="SdCardTransferStalledException">
@@ -714,7 +717,8 @@ internal sealed class SdCardFileReceiver
         IProgress<SdCardTransferProgress>? progress = null,
         TimeSpan? timeout = null,
         CancellationToken cancellationToken = default,
-        long? listedFileSizeBytes = null)
+        long? listedFileSizeBytes = null,
+        TimeSpan? timeoutAfterBytes = null)
 #pragma warning restore CA1068
     {
         ArgumentNullException.ThrowIfNull(destinationStream);
@@ -1179,6 +1183,7 @@ internal sealed class SdCardFileReceiver
                 // The deadline is for a transfer that is stuck, not for a large file.
                 if (totalBytesReceived <= mostFileBytes)
                 {
+                    effectiveTimeout = timeoutAfterBytes ?? effectiveTimeout;
                     timeoutCts.CancelAfter(effectiveTimeout);
                 }
 
