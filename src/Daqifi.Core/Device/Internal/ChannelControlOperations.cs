@@ -849,10 +849,7 @@ internal sealed class ChannelControlOperations
                 + $"so the value is unknown and the channel's recorded voltage is unchanged. It answered: {DescribeLines(lines)}");
         }
 
-        if (LineParsing.TryParseFirst<double>(lines, static (string? line, out double volts) =>
-                double.TryParse(line?.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out volts)
-                && double.IsFinite(volts),
-            out var readbackVolts))
+        if (LineParsing.TryParseFirst<double>(lines, TryParseReadbackVolts, out var readbackVolts))
         {
             _host.WithChannelsLock(() =>
             {
@@ -865,6 +862,23 @@ internal sealed class ChannelControlOperations
 
         throw new InvalidOperationException(
             $"The device's readback of analog output {channelNumber} was not a voltage. It answered: {DescribeLines(lines)}");
+    }
+
+    /// <summary>
+    /// Reads an analog-output readback. The device prints volts with a decimal point at a voltage
+    /// precision of 1 to 10, and whole millivolts, with none, at precision 0.
+    /// </summary>
+    private static bool TryParseReadbackVolts(string? line, out double volts)
+    {
+        var text = line?.Trim();
+        if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var millivolts))
+        {
+            volts = millivolts / 1000.0;
+            return true;
+        }
+
+        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out volts)
+            && double.IsFinite(volts);
     }
 
     private static string DescribeLines(IReadOnlyList<string> lines)
