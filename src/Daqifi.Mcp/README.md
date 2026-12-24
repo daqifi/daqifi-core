@@ -67,7 +67,8 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > Both live tools start the device's stream only if nothing is streaming yet, and stop it again
 > afterwards; a session that was already running is read and left alone. Neither works while the
 > device is logging to its SD card — the data goes to the card instead of to this machine, so those
-> calls are refused with that explanation rather than returning nothing.
+> calls are refused with that explanation rather than returning nothing. When the data stops before
+> the end of a capture, or never comes, its `warning` says so.
 >
 > **Driving an output while you measure.** A capture holds the device for its whole window, so a
 > separate `set_digital_output` can only land before it or after it — never inside the rows.

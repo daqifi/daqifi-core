@@ -38,7 +38,8 @@ public static class DaqifiPrompts
             standardDeviation, which is the noise. Then look in the csvPath file for anything periodic (mains
             hum at 50/60 Hz is the usual suspect); if you cannot open files, capture again without exportCsv
             and use the rows. Compare measuredRateHz and deviceClockRateHz with the rate you asked for
-            before you trust a frequency you read out of the data.
+            before you trust a frequency you read out of the data. If the result has a warning, the data
+            stopped before the capture ended: tell me.
             """;
 
     [McpServerPrompt(Name = "start_sd_log", Title = "Log to the SD card")]

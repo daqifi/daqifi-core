@@ -27,6 +27,15 @@
     "outputSchema": {
       "type": "object",
       "properties": {
+        "warning": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "longestSilenceMs": {
+          "type": "integer"
+        },
         "deviceId": {
           "type": "string"
         },
@@ -681,6 +690,15 @@
         "capture": {
           "type": "object",
           "properties": {
+            "warning": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "longestSilenceMs": {
+              "type": "integer"
+            },
             "deviceId": {
               "type": "string"
             },
