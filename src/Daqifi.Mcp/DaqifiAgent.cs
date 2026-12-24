@@ -1970,6 +1970,9 @@ public sealed class DaqifiAgent
     /// </summary>
     private static string NewCaptureId() => $"cap-{Guid.NewGuid().ToString("N")[..12]}";
 
+    /// <summary>The free space of the disk with a folder. A test sets it, so that no disk has to be filled.</summary>
+    internal Func<string, long?> FreeDiskBytes { get; set; } = BackgroundCapture.FreeDiskBytes;
+
     internal static string CapturePath(string captureId) =>
         Path.Combine(Path.GetTempPath(), $"daqifi_{captureId}.csv");
 
@@ -1983,7 +1986,8 @@ public sealed class DaqifiAgent
     {
         var device = Require(deviceId);
         var capture = new BackgroundCapture(
-            NewCaptureId(), deviceId, device, ClampLiveWindow(durationMs, MinCaptureDurationMs, MaxBackgroundCaptureDurationMs));
+            NewCaptureId(), deviceId, device, ClampLiveWindow(durationMs, MinCaptureDurationMs, MaxBackgroundCaptureDurationMs),
+            FreeDiskBytes);
         if (!_running.TryAdd(deviceId, capture))
         {
             throw Busy(_running.GetValueOrDefault(deviceId), deviceId);
