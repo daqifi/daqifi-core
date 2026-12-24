@@ -337,23 +337,25 @@ public class DigitalPinToolContractTests
         Assert.Empty(device.Sent);
     }
 
-    [Fact]
-    public async Task SetDigitalOutput_OnAnInputChannel_SwitchesDirectionBeforeDrivingIt()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SetDigitalOutput_OnAnInputChannel_NeverDrivesTheLevelItHadBefore(bool high)
     {
-        // One tool call is documented as enough to drive a pin. The order is the contract: a
-        // value written while the pin is still an input goes nowhere.
+        // One tool call is documented as enough to drive a pin. The order is the contract: the
+        // firmware stores a value for a pin that is an input, and the change to output drives what
+        // is stored. A direction sent first would drive the old level until the value arrives.
         var (agent, device) = AgentHarness.WithConnectedDevice();
+        await agent.SetDigitalOutputAsync(AgentHarness.DeviceId, 1, !high);
+        await agent.SetDigitalDirectionAsync(AgentHarness.DeviceId, 1, WireDigitalDirection.Input);
         device.ClearSent();
 
-        var result = await agent.SetDigitalOutputAsync(AgentHarness.DeviceId, 1, high: true);
+        var result = await agent.SetDigitalOutputAsync(AgentHarness.DeviceId, 1, high);
 
         Assert.Equal(WireChannelDirection.Output, result.Direction);
-
-        var direction = device.Sent.ToList().IndexOf(ScpiMessageProducer.SetDioPortDirection(1, ChannelDirection.Output).Data);
-        var value = device.Sent.ToList().IndexOf(ScpiMessageProducer.SetDioPortState(1, true).Data);
-        Assert.True(direction >= 0, "the direction command was never sent");
-        Assert.True(value >= 0, "the value command was never sent");
-        Assert.True(direction < value, "the value was driven before the pin was an output");
+        Assert.Equal(
+            [ScpiMessageProducer.SetDioPortState(1, high).Data, ScpiMessageProducer.SetDioPortDirection(1, ChannelDirection.Output).Data],
+            device.Sent);
     }
 
     [Fact]

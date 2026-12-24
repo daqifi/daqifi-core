@@ -567,9 +567,8 @@ public sealed class DaqifiAgent
         var device = Require(deviceId);
         var ch = RequireDigitalChannel(device, channel);
 
-        // Direction-then-value is the sequence that must not be split: another tool call landing
-        // between them could flip the pin back to input before the value is driven. The PWM check
-        // runs inside the same exclusive section for the same reason — see SetDigitalDirectionAsync.
+        // Value-then-direction is the sequence that must not be split: another tool call landing
+        // between them could change the value before the pin drives it. The PWM check runs inside the same exclusive section for the same reason — see SetDigitalDirectionAsync.
         return await device.RunExclusiveAsync(ct =>
         {
             ct.ThrowIfCancellationRequested();
@@ -581,17 +580,19 @@ public sealed class DaqifiAgent
     }
 
     /// <summary>
-    /// Direction, then value — the order every digital write here uses. Call it inside the
-    /// device's exclusive section, after <see cref="RequirePwmDisabled"/>.
+    /// Value, then direction — the order every digital write here uses. The firmware stores a value
+    /// for a pin that is an input, and drives the stored value when the pin becomes an output, so the
+    /// other order would first drive the level the pin had before. Call it inside the device's
+    /// exclusive section, after <see cref="RequirePwmDisabled"/>.
     /// </summary>
     private static void DriveDigitalOutput(IStreamingDevice streaming, IDigitalChannel channel, bool high)
     {
+        streaming.SetDioValue(channel, high);
+
         if (channel.Direction != ChannelDirection.Output)
         {
             streaming.SetDioDirection(channel, ChannelDirection.Output);
         }
-
-        streaming.SetDioValue(channel, high);
     }
 
     /// <summary>
