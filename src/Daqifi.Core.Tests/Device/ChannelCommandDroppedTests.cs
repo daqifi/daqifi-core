@@ -4,6 +4,7 @@ using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
+using Daqifi.Core.Internal;
 using System.Collections.Concurrent;
 using System.Text;
 
@@ -783,6 +784,74 @@ public class ChannelCommandDroppedTests
         Assert.Equal("AI0 AI1", device.Enabled);
     }
 
+    [Fact]
+    public async Task Reboot_AnotherOperationKeepsTheDevice_ThrowsAndLeavesTheConnectionOpen()
+    {
+        using var device = await HeldDevice.CreateAsync();
+        device.StartStreaming();
+        device.BusyWait = TimeSpan.FromMilliseconds(200);
+
+        Exception? error = null;
+        await device.WhileHeldAsync(() => error = Record.Exception(device.Reboot));
+
+        Assert.IsType<TimeoutException>(error);
+        Assert.True(device.IsConnected);
+        Assert.True(device.IsStreaming);
+        device.Send(new ScpiMessage("MARKER"));
+        Assert.DoesNotContain(
+            ScpiMessageProducer.RebootDevice.Data.Trim(), device.SentUpTo(new ScpiMessage("MARKER")));
+    }
+
+    [Fact]
+    public async Task Reboot_AnotherOperationEndsInTime_SendsTheStopAndTheRebootBeforeTheDisconnect()
+    {
+        using var device = await HeldDevice.CreateAsync();
+        device.StartStreaming();
+
+        Task? reboot = null;
+        await device.WhileHeldAsync(() =>
+        {
+            reboot = Task.Run(device.Reboot);
+            Assert.False(reboot.Wait(TimeSpan.FromMilliseconds(100)));
+        });
+        await reboot!.WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(
+            ScpiMessageProducer.StopStreaming.Data.Trim(),
+            device.SentUpTo(ScpiMessageProducer.RebootDevice)[^1]);
+        Assert.False(device.IsConnected);
+    }
+
+    [Fact]
+    public async Task AnalogOutputSetDuringAReadback_IsRecordedAfterWhatWasRead()
+    {
+        using var device = await HeldDevice.CreateAsync();
+        var values = new List<double>();
+        device.Output.SampleReceived += (_, e) => values.Add(e.Sample.Value);
+
+        // The pin is still at 0 V when it is read, and another caller sets it before the readback ends.
+        var isSet = false;
+        device.Answer = () =>
+        {
+            if (!isSet)
+            {
+                isSet = true;
+                CallerContextFree.Run(() =>
+                {
+                    device.SetAnalogOutput(device.Output, 5);
+                    return Task.CompletedTask;
+                }).Wait();
+            }
+
+            return ["0.000", "0,\"No error\""];
+        };
+
+        Assert.Equal(0, await device.GetAnalogOutputAsync(device.Output));
+
+        Assert.Equal(5, device.Output.OutputVoltage);
+        Assert.Equal([0, 5], values);
+    }
+
     /// <summary>
     /// A connected device with analog channel 0 enabled and PWM running on digital channel 4, whose
     /// operation lock a test can hold.
@@ -801,7 +870,36 @@ public class ChannelCommandDroppedTests
 
         internal override int MaxDeferredSends => _backlogCap;
 
+        internal override TimeSpan RebootBusyWait => BusyWait;
+
+        public TimeSpan BusyWait { get; set; } = TimeSpan.FromSeconds(10);
+
+        /// <summary>The commands that reached the wire up to <paramref name="last"/>, in order.</summary>
+        public List<string> SentUpTo(IOutboundMessage<string> last) => _written.UpTo(last.Data.Trim());
+
         public bool FailNextSend { get; set; }
+
+        /// <summary>What the device answers to each text query. Without it, nothing answers.</summary>
+        public Func<IReadOnlyList<string>>? Answer { get; set; }
+
+        protected override Task<IReadOnlyList<string>> ExecuteTextCommandAsync(
+            Action setupAction,
+            TimeSpan? responseTimeout = null,
+            TimeSpan? completionTimeout = null,
+            Func<CancellationToken, Task>? prepareAsync = null,
+            Func<Task>? finalizeAsync = null,
+            bool keepBlankLines = false,
+            CancellationToken cancellationToken = default)
+        {
+            if (Answer is null)
+            {
+                return base.ExecuteTextCommandAsync(
+                    setupAction, responseTimeout, completionTimeout, prepareAsync, finalizeAsync, keepBlankLines, cancellationToken);
+            }
+
+            setupAction();
+            return Task.FromResult(Answer());
+        }
 
         public IAnalogOutputChannel Output => Channels.OfType<IAnalogOutputChannel>().Single();
 

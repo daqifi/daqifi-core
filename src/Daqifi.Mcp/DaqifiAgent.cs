@@ -567,9 +567,8 @@ public sealed class DaqifiAgent
         var device = Require(deviceId);
         var ch = RequireDigitalChannel(device, channel);
 
-        // Direction-then-value is the sequence that must not be split: another tool call landing
-        // between them could flip the pin back to input before the value is driven. The PWM check
-        // runs inside the same exclusive section for the same reason — see SetDigitalDirectionAsync.
+        // Value-then-direction is the sequence that must not be split: another tool call landing
+        // between them could change the value before the pin drives it. The PWM check runs inside the same exclusive section for the same reason — see SetDigitalDirectionAsync.
         return await device.RunExclusiveAsync(ct =>
         {
             ct.ThrowIfCancellationRequested();
@@ -581,17 +580,19 @@ public sealed class DaqifiAgent
     }
 
     /// <summary>
-    /// Direction, then value — the order every digital write here uses. Call it inside the
-    /// device's exclusive section, after <see cref="RequirePwmDisabled"/>.
+    /// Value, then direction — the order every digital write here uses. The firmware stores a value
+    /// for a pin that is an input, and drives the stored value when the pin becomes an output, so the
+    /// other order would first drive the level the pin had before. Call it inside the device's
+    /// exclusive section, after <see cref="RequirePwmDisabled"/>.
     /// </summary>
     private static void DriveDigitalOutput(IStreamingDevice streaming, IDigitalChannel channel, bool high)
     {
+        streaming.SetDioValue(channel, high);
+
         if (channel.Direction != ChannelDirection.Output)
         {
             streaming.SetDioDirection(channel, ChannelDirection.Output);
         }
-
-        streaming.SetDioValue(channel, high);
     }
 
     /// <summary>
@@ -616,6 +617,17 @@ public sealed class DaqifiAgent
             // nothing has been set yet), so a caller-supplied frequencyHz of 0 just means "use
             // that value" rather than requiring special-casing here.
             var desiredFrequencyHz = frequencyHz != 0 ? frequencyHz : device.PwmFrequencyHz;
+
+            // The frequency is checked before the duty goes out. Core checks it too, but only in
+            // SetPwmFrequency below: by then a running output has already moved to the new duty, and
+            // the caller is told that the call was refused.
+            var floorHz = device.PwmFrequencyFloorHz;
+            if (desiredFrequencyHz < floorHz || desiredFrequencyHz > DaqifiStreamingDevice.MaximumPwmFrequencyHz)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(frequencyHz), desiredFrequencyHz,
+                    $"PWM frequency must be {floorHz}-{DaqifiStreamingDevice.MaximumPwmFrequencyHz} Hz.");
+            }
 
             try
             {
@@ -648,8 +660,9 @@ public sealed class DaqifiAgent
     }
 
     /// <summary>
-    /// Stops PWM output on a digital channel. The pin is left high-impedance; use
-    /// set_digital_direction / set_digital_output to drive it digitally again. Deliberately sent
+    /// Stops PWM output on a digital channel. A pin whose direction is output is then driven low: at
+    /// once on firmware 3.10.0 and newer, and on older firmware at the next write to it or the next
+    /// streaming tick, high-impedance until then. Deliberately sent
     /// for every digital channel, including one that is not <see cref="IDigitalChannel.IsPwmCapable"/>:
     /// that is Core's only recovery command for a channel the firmware flagged PWM-active before
     /// failing its capability check (e.g. via a raw command outside Core's guard), so skipping the
@@ -2032,6 +2045,12 @@ public sealed class DaqifiAgent
                 // difference between a step being rolled back and being left asserted for a
                 // caller who has stopped listening.
                 ct.ThrowIfCancellationRequested();
+
+                if (startStream && outcome.SampleCount == 0)
+                {
+                    await ThrowIfTheStreamDidNotStartAsync(device, deviceId, ct).ConfigureAwait(false);
+                }
+
                 completed = true;
             }
             finally
@@ -2101,6 +2120,43 @@ public sealed class DaqifiAgent
                 sampleRateHz);
         }, cancellationToken).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Asks a device that sent no sample in the whole window whether it streams at all, and fails
+    /// the call when it says that it does not. An empty result would read like a dead input.
+    /// </summary>
+    /// <remarks>
+    /// Asked only after an empty window. A question during a stream costs samples, so a capture that
+    /// got any is not disturbed. A device that streams, or that does not answer the question, gets
+    /// its empty result: a slow stream can have nothing to send in a short window.
+    /// </remarks>
+    private static async Task ThrowIfTheStreamDidNotStartAsync(
+        DaqifiStreamingDevice device, string deviceId, CancellationToken cancellationToken)
+    {
+        var (isStreaming, _) = await device.QueryStreamingStateAsync(StreamingStateTimeout, cancellationToken)
+            .ConfigureAwait(false);
+        if (isStreaming != false)
+        {
+            return;
+        }
+
+        // The start was the last command that could fail, so the newest entry is its refusal.
+        var errors = await device.DrainErrorQueueAsync(StartRefusalQueueReads, cancellationToken).ConfigureAwait(false);
+        var reason = errors.Count > 0
+            ? $" It reported: {errors[^1]}."
+            : " It gave no reason.";
+
+        throw new InvalidOperationException(
+            $"Device '{deviceId}' did not start to stream, so no samples arrived.{reason} It can refuse while its "
+            + "power is off (standby), while an SD card transfer is still running, or with no analog channel "
+            + "enabled. Correct that and try again.");
+    }
+
+    /// <summary>How long the device has for its answer whether it streams.</summary>
+    private static readonly TimeSpan StreamingStateTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>The most entries read from the error queue to find out why a start was refused.</summary>
+    private const int StartRefusalQueueReads = 16;
 
     /// <summary>
     /// Refuses a live read while the device is recording to its SD card. A card recording routes

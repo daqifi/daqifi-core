@@ -44,7 +44,11 @@ public interface IFirmwareUpdateService
     /// <para>
     /// When <paramref name="target"/> names no board and more than one HID bootloader device is
     /// present, the board to update is ambiguous and the update stops with an
-    /// <see cref="AmbiguousBootloaderTargetException"/> before any flash is erased (#837).
+    /// <see cref="AmbiguousBootloaderTargetException"/> before any flash is erased (#837). A
+    /// bootloader that was present before <paramref name="device"/> rebooted is another board and is
+    /// never taken, unless <paramref name="device"/> is a
+    /// <see cref="Daqifi.Core.Device.BootloaderSessionDevice"/>. When it cannot be read which
+    /// bootloaders are present, the update stops before the reboot.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentException">

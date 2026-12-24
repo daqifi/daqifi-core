@@ -80,6 +80,13 @@ public sealed record ChannelAcquisitionStatistics
     public required DateTime LastReceivedAt { get; init; }
 
     /// <summary>
+    /// Gets the time between the first and the most recent sample, without a change of the
+    /// computer's clock that fell between them. <c>null</c> on a record that was not made by
+    /// <see cref="AcquisitionStatistics"/>.
+    /// </summary>
+    internal TimeSpan? ReceivedSpan { get; init; }
+
+    /// <summary>
     /// Gets the smallest gap between a sample's timestamp and the latest timestamp seen before it (device
     /// clock). Firmware that stamps several samples with the same tick value reports
     /// <see cref="TimeSpan.Zero"/> here, which is a true statement about the timestamps rather than a
@@ -171,11 +178,14 @@ public sealed record ChannelAcquisitionStatistics
     /// the host clock: <c>(SampleCount - 1) / (LastReceivedAt - FirstReceivedAt)</c>.
     /// </summary>
     /// <remarks>
+    /// A change of the computer's clock during the window (daylight saving, or set by hand) is not
+    /// counted as time that passed, so the rate stays right although the two readings are an hour
+    /// closer together or further apart.
     /// This is the answer to "am I really getting 1 kHz?". It is measured over the whole window,
     /// so transport batching — a USB or WiFi stack handing over several frames at once — averages
     /// out rather than showing up as a rate error, but genuinely missing samples do not.
     /// </remarks>
-    public double MeasuredSampleRateHz => Rate(SampleCount, LastReceivedAt - FirstReceivedAt);
+    public double MeasuredSampleRateHz => Rate(SampleCount, ReceivedSpan ?? LastReceivedAt - FirstReceivedAt);
 
     /// <summary>
     /// Gets the sample rate the device's own timestamps claim, in Hz:

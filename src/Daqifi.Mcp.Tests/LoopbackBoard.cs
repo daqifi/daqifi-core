@@ -55,6 +55,14 @@ internal sealed class LoopbackBoard : IAsyncDisposable
     /// <summary>The answer to <c>SYSTem:StreamData?</c>; none when null.</summary>
     public string? StreamingAnswer { get; set; }
 
+    /// <summary>
+    /// What the board puts in its error queue instead of starting a stream; it then says that it is
+    /// not streaming. Null for a board that takes the start and sends nothing.
+    /// </summary>
+    public string? StartRefusal { get; init; }
+
+    private string? _queuedError;
+
     /// <summary>Whether another program starts a stream as soon as the card has been listed.</summary>
     public bool StreamsAfterListing { get; init; }
 
@@ -146,6 +154,18 @@ internal sealed class LoopbackBoard : IAsyncDisposable
         if (command == "SYSTem:STORage:SD:LIST?" && StreamsAfterListing)
         {
             StreamingAnswer = "1";
+        }
+
+        if (command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal))
+        {
+            StreamingAnswer = StartRefusal is null ? "1" : "0";
+            _queuedError = StartRefusal;
+        }
+
+        if (command == "SYSTem:ERRor?" && _queuedError is { } error)
+        {
+            _queuedError = null;
+            return Encoding.ASCII.GetBytes(error + "\r\n");
         }
 
         if (command == "SYSTem:SYSInfoPB?")
