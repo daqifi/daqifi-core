@@ -438,6 +438,60 @@ public class TimestampProcessorTests
         Assert.InRange(second.SecondsBetweenMessages, -32.27, -32.25);
     }
 
+    /// <summary>
+    /// A stream at 100 Hz, then a stall of the transport of <paramref name="stallSeconds"/>, then
+    /// the frames the board had buffered, which arrive in one burst. Leaves the counter
+    /// <paramref name="beforeWrapSeconds"/> before its wrap.
+    /// </summary>
+    private static (TimestampProcessor Processor, TimestampResult Last, uint Counter) StallThenBurst(
+        double stallSeconds, double beforeWrapSeconds)
+    {
+        var (processor, clock) = Create42MHzProcessor();
+        var step = Ticks42MHz(0.01);
+        var counter = uint.MaxValue - Ticks42MHz(beforeWrapSeconds) - 150 * step + 1;
+        var last = processor.ProcessTimestamp(TestDeviceId, counter);
+        for (var i = 0; i < 150; i++)
+        {
+            clock.Advance(i < 100 ? TimeSpan.FromSeconds(0.01) : i == 100 ? TimeSpan.FromSeconds(stallSeconds) : TimeSpan.Zero);
+            last = processor.ProcessTimestamp(TestDeviceId, counter += step);
+            Assert.InRange(last.SecondsBetweenMessages, 0.0099, 0.0101);
+        }
+
+        return (processor, last, counter);
+    }
+
+    [Theory]
+    [InlineData(52)]
+    [InlineData(70)]
+    [InlineData(100)]
+    public void ProcessTimestamp_GapAcrossWrapInTheBurstAfterALongStall_GivesForwardStep(double gapSeconds)
+    {
+        // The board drops frames while the transport is stalled, and the frames on both sides of
+        // that gap arrive in one burst, with no host time between them. The host time shows in the
+        // stall before the burst: the device time is 180 s behind it, so the counter went on.
+        var (processor, last, counter) = StallThenBurst(stallSeconds: 180, beforeWrapSeconds: 1);
+
+        var afterGap = processor.ProcessTimestamp(TestDeviceId, unchecked(counter + Ticks42MHz(gapSeconds)));
+
+        Assert.True(afterGap.WasRollover);
+        Assert.InRange((afterGap.Timestamp - last.Timestamp).TotalSeconds, gapSeconds - 0.001, gapSeconds + 0.001);
+        Assert.InRange(afterGap.SecondsBetweenMessages, gapSeconds - 0.001, gapSeconds + 0.001);
+    }
+
+    [Theory]
+    [InlineData(180, 0.002)] // an old frame in the burst after a long stall
+    [InlineData(180, 0.9)]
+    [InlineData(5, 20.0)]    // a short stall cannot hide a gap of 82 s
+    [InlineData(0, 20.0)]
+    public void ProcessTimestamp_OlderFrameInABurst_StillGivesNegativeStep(double stallSeconds, double olderSeconds)
+    {
+        var (processor, last, counter) = StallThenBurst(stallSeconds, beforeWrapSeconds: 1);
+
+        var older = processor.ProcessTimestamp(TestDeviceId, counter - Ticks42MHz(olderSeconds));
+
+        Assert.InRange((older.Timestamp - last.Timestamp).TotalSeconds, -olderSeconds - 0.001, -olderSeconds + 0.001);
+    }
+
     [Theory]
     [InlineData(0.0)]
     [InlineData(0.001)]
