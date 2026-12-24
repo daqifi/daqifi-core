@@ -1248,7 +1248,7 @@ internal sealed class SdCardOperations
             throw connection.Lost(ex);
         }
 
-        if (owner == DeviceStreamOwner.OtherClient)
+        if (owner is DeviceStreamOwner.OtherClient or DeviceStreamOwner.SdCard)
         {
             throw new SdCardInUseByOtherClientException();
         }

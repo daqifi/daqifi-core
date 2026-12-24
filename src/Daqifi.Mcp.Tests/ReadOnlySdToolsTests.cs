@@ -76,10 +76,12 @@ public class ReadOnlySdToolsIdleBoardTests
     }
 
     // Without --read-only too: the list of files is not what somebody expects to end a test.
-    [Fact]
-    public async Task WhileAnotherProgramRecords_TheCardIsNotRead_AndTheErrorSaysWhatToDo()
+    [Theory]
+    [InlineData("0")] // It streams over USB.
+    [InlineData("2")] // It records to its card.
+    public async Task WhileAnotherProgramStreamsOrRecords_TheCardIsNotRead_AndTheErrorSaysWhatToDo(string streamsTo)
     {
-        await using var board = new LoopbackBoard { StreamingAnswer = "1" };
+        await using var board = new LoopbackBoard { StreamingAnswer = "1", StreamInterfaceAnswer = streamsTo };
         var agent = board.NewAgent(readOnly: false);
         await agent.ConnectAsync(LoopbackBoard.DeviceId, CancellationToken.None);
         board.ForgetCommands();

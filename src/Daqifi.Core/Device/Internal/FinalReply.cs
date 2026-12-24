@@ -17,4 +17,10 @@ internal enum FinalReply
 
     /// <summary>The bare <c>0</c> or <c>1</c> that answers <c>SYSTem:STORage:SD:ENAble?</c>.</summary>
     SdState,
+
+    /// <summary>
+    /// A bare number, or bytes of a stream frame. For a question of
+    /// <see cref="DaqifiStreamingDevice.GetStreamOwnerAsync"/> on a connection that is not initialized.
+    /// </summary>
+    NumberOrFrame,
 }

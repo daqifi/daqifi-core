@@ -3154,18 +3154,30 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
         if (line.Trim() is "0" or "1")
         {
-            return _replyLedger.SettleSdStateReply() && finalReply == FinalReply.SdState;
+            var isLastSdState = _replyLedger.SettleSdStateReply();
+            return finalReply == FinalReply.NumberOrFrame || (isLastSdState && finalReply == FinalReply.SdState);
         }
 
-        if (IdentificationReply.TryRead(line) == null)
+        if (!IdentificationReply.IsIn(line))
         {
-            return false;
+            return finalReply == FinalReply.NumberOrFrame && (TryReadNumber(line) != null || HasFrameBytes(line));
         }
 
         // A late reply to an earlier *IDN? says the same thing, so any one ends the exchange.
         _replyLedger.SettleIdentificationReply();
         return finalReply == FinalReply.Identification;
     }
+
+    /// <summary>Reads a line that is a bare number, or gives <c>null</c>.</summary>
+    private protected static int? TryReadNumber(string line) =>
+        int.TryParse(line.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : null;
+
+    /// <summary>
+    /// Whether a line has bytes of a stream frame in it. Each frame has a control character, the tag of
+    /// its time stamp, and the console sends none but tab and escape.
+    /// </summary>
+    private protected static bool HasFrameBytes(string line) =>
+        line.Any(character => character < ' ' && character is not ('\t' or '\e'));
 
     /// <summary>
     /// The most <c>*IDN?</c> questions one <see cref="WaitForEarlierRepliesAsync"/> sends.
@@ -3228,7 +3240,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             responseTimeout: firstReplyTimeout,
             completionTimeout: nextReplyTimeout,
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        return lines.Count(line => IdentificationReply.TryRead(line) != null) >= questions;
+        return lines.Count(IdentificationReply.IsIn) >= questions;
     }
 
     /// <summary>

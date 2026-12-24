@@ -9,6 +9,7 @@ Daqifi.Core.Device.DaqifiStreamingDevice.GetStreamOwnerAsync(System.Threading.Ca
 Daqifi.Core.Device.DeviceStreamOwner
 Daqifi.Core.Device.DeviceStreamOwner.None = 1 -> Daqifi.Core.Device.DeviceStreamOwner
 Daqifi.Core.Device.DeviceStreamOwner.OtherClient = 3 -> Daqifi.Core.Device.DeviceStreamOwner
+Daqifi.Core.Device.DeviceStreamOwner.SdCard = 4 -> Daqifi.Core.Device.DeviceStreamOwner
 Daqifi.Core.Device.DeviceStreamOwner.ThisConnection = 2 -> Daqifi.Core.Device.DeviceStreamOwner
 Daqifi.Core.Device.DeviceStreamOwner.Unknown = 0 -> Daqifi.Core.Device.DeviceStreamOwner
 Daqifi.Core.Device.SdCard.SdCardInUseByOtherClientException

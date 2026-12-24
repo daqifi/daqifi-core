@@ -15,7 +15,6 @@ using Daqifi.Core.Internal;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -1161,9 +1160,17 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// not ask for it alone; they are the same connection for the device.
     /// </para>
     /// <para>
+    /// On a connection that <see cref="DaqifiDevice.InitializeAsync"/> has not initialized, this can be
+    /// asked too (<see cref="DeviceConnectionOptions.InitializeDevice"/> off). Then
+    /// <see cref="DaqifiDevice.InitializeAsync"/> takes the device over, and a disconnect leaves it as it
+    /// is. There, frames that come behind the first answer count as
+    /// <see cref="DeviceStreamOwner.ThisConnection"/>.
+    /// </para>
+    /// <para>
     /// The operations on the SD card ask this before their stream stop. They are refused with
-    /// <see cref="SdCardInUseByOtherClientException"/> for <see cref="DeviceStreamOwner.OtherClient"/>,
-    /// and with <see cref="SdCardOperationException"/> for <see cref="DeviceStreamOwner.Unknown"/>.
+    /// <see cref="SdCardInUseByOtherClientException"/> for <see cref="DeviceStreamOwner.OtherClient"/>
+    /// and <see cref="DeviceStreamOwner.SdCard"/>, and with <see cref="SdCardOperationException"/> for
+    /// <see cref="DeviceStreamOwner.Unknown"/>.
     /// </para>
     /// </remarks>
     /// <param name="cancellationToken">A cancellation token to observe.</param>
@@ -1224,6 +1231,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         var isStreaming = await AskNumberOnceAsync(ScpiMessageProducer.GetStreamingState, cancellationToken)
             .ConfigureAwait(false);
+        if (isStreaming == FramesInstead)
+        {
+            return DeviceStreamOwner.ThisConnection;
+        }
+
         if (isStreaming != null)
         {
             NoteEarlierRepliesAreIn();
@@ -1236,36 +1248,56 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         // While it streams, the device answers with the interface the stream goes to, also when the
         // start left the choice to the device.
-        var destination = (StreamInterface?)await AskNumberOnceAsync(
-            ScpiMessageProducer.GetStreamInterface, cancellationToken).ConfigureAwait(false);
+        var destination = await AskNumberOnceAsync(ScpiMessageProducer.GetStreamInterface, cancellationToken)
+            .ConfigureAwait(false);
+        if (destination == FramesInstead)
+        {
+            return DeviceStreamOwner.ThisConnection;
+        }
 
         // Data that goes to this link has no other receiver. A recording is this object's when it
         // started one. Everything else is not this connection's to stop.
-        return destination switch
+        return (StreamInterface?)destination switch
         {
             null or > StreamInterface.All => DeviceStreamOwner.Unknown,
             StreamInterface.Usb when IsUsbConnection => DeviceStreamOwner.ThisConnection,
             StreamInterface.Wifi when !IsUsbConnection => DeviceStreamOwner.ThisConnection,
             StreamInterface.SdCard when IsLoggingToSdCard => DeviceStreamOwner.ThisConnection,
+            // The firmware's 3 is USB and the card at the same time.
+            StreamInterface.SdCard or StreamInterface.All => DeviceStreamOwner.SdCard,
             _ => DeviceStreamOwner.OtherClient,
         };
     }
+
+    /// <summary>What <see cref="AskNumberOnceAsync"/> gives when stream frames came and no number did.</summary>
+    private const int FramesInstead = -1;
 
     /// <summary>
     /// Asks a question whose answer is a number, one time. <c>null</c> when the answer did not come in
     /// time, or when more than one number came.
     /// </summary>
+    /// <remarks>
+    /// On a connection that is not initialized, frames are an answer too: <see cref="FramesInstead"/>. The
+    /// device puts replies and frames into one queue for each link, so what comes behind the reply to
+    /// <c>*IDN?</c> was sent after that question, and no other operation has asked for binary data yet.
+    /// Frames that waited in the device since an earlier stream come ahead of that reply.
+    /// </remarks>
     private async Task<int?> AskNumberOnceAsync(IOutboundMessage<string> question, CancellationToken cancellationToken)
     {
+        // The device repeats the question until a connect has switched that off. The echo is a line, so
+        // the time for the answer starts again behind it, and the answer has to end the exchange.
+        var isInitialized = State == DeviceState.Ready;
+        using var scope = isInitialized ? null : EndExchangesOn(FinalReply.NumberOrFrame);
         var lines = await ExecuteTextCommandAsync(
             () => Send(question),
             responseTimeout: StreamOwnerResponseTimeout,
+            completionTimeout: isInitialized ? null : StreamOwnerResponseTimeout,
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
         int? answer = null;
         foreach (var line in lines)
         {
-            if (!int.TryParse(line.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+            if (TryReadNumber(line) is not { } number)
             {
                 continue;
             }
@@ -1278,7 +1310,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             answer = number;
         }
 
-        return answer;
+        return answer ?? (!isInitialized && lines.Any(HasFrameBytes) ? FramesInstead : null);
     }
 
     /// <summary>

@@ -45,6 +45,15 @@ internal static partial class IdentificationReply
             : null;
     }
 
+    /// <summary>
+    /// Whether <paramref name="text"/> holds a reply at all. Firmware before 3.5.0 has a <c>0</c> for the
+    /// serial, so its reply does not say which board it is, but it is the answer to the question.
+    /// </summary>
+    internal static bool IsIn(string text) => AnyReplyPattern().IsMatch(text);
+
+    [GeneratedRegex("DAQiFi,[^,]{1,16},[0-9A-Fa-f]{1,16},", RegexOptions.CultureInvariant)]
+    private static partial Regex AnyReplyPattern();
+
     // The comma after the serial is what shows that the serial is complete.
     [GeneratedRegex("DAQiFi,(?<model>[A-Za-z0-9]{1,16}),(?<serial>[0-9A-Fa-f]{16}),", RegexOptions.CultureInvariant)]
     private static partial Regex ReplyPattern();

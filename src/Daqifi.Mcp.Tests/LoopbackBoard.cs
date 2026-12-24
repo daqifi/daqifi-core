@@ -58,6 +58,9 @@ internal sealed class LoopbackBoard : IAsyncDisposable
     /// <summary>The answer to <c>SYSTem:StreamData?</c>; none when null.</summary>
     public string? StreamingAnswer { get; set; }
 
+    /// <summary>Where the stream goes: 0 is USB, so another program, because this server is on WiFi; 2 is the SD card.</summary>
+    public string StreamInterfaceAnswer { get; init; } = "0";
+
     /// <summary>
     /// What the board puts in its error queue instead of starting a stream; it then says that it is
     /// not streaming. Null for a board that takes the start and sends nothing.
@@ -188,8 +191,7 @@ internal sealed class LoopbackBoard : IAsyncDisposable
         var text = command switch
         {
             AskIfBusy => StreamingAnswer,
-            // To USB, so to another program: this server is on WiFi.
-            "SYSTem:STReam:INTerface?" => "0",
+            "SYSTem:STReam:INTerface?" => StreamInterfaceAnswer,
             AskWhichBoard => "DAQiFi,Nq1,000000000000004D,01-02",
             "SYSTem:ECHO?" => "-1",
             "SYSTem:STORage:SD:LIST?" => "Daqifi/log.bin 3\r\n__END_OF_LIST__ OK",

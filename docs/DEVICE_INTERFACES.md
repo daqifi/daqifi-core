@@ -576,9 +576,38 @@ await device.InitializeAsync();
 | `SYSTem:STReam:INTerface` (USB routing) | sent | **skipped** — would steal the stream |
 | `SYSTem:SYSInfoPB?` + capability query (+ `SYSTem:STReam:START?` on firmware 3.9.0+) | sent | sent — read-only |
 
+**To ask before you take over**, connect without the initialization, ask, and then go on or close:
+
+```csharp
+var options = new DeviceConnectionOptions { InitializeDevice = false };
+await using var device = await DaqifiDeviceFactory.ConnectTcpAsync(ip, DaqifiDeviceFactory.DefaultTcpDataPort, options);
+
+var owner = await device.GetStreamOwnerAsync();   // Only questions. Nothing on the board changes.
+var isFree = owner is DeviceStreamOwner.None or DeviceStreamOwner.ThisConnection;
+if (!isFree && !UserWantsToTakeOver(owner))
+{
+    return;                                       // Closes the link. The board goes on as it was.
+}
+
+await device.InitializeAsync();                   // Takes control, as a connect with the default options does.
+```
+
+| `GetStreamOwnerAsync()` | What the board does |
+|---|---|
+| `None` | It does not stream. |
+| `ThisConnection` | Its stream comes to this link, so no other program gets it. For example, a program ended without a stop. |
+| `OtherClient` | It streams to the other link. |
+| `SdCard` | It records to its SD card, and this connection did not start that. It can be a log that the same user started earlier. |
+| `Unknown` | It gave no clear answer in time. This is not an error, and `InitializeAsync()` can still work. |
+
+Leave `PreserveActiveStream` off for this: an observing session that is `Ready` cannot take control later.
+WiFi takes one client. While another program is connected over WiFi, the board closes a second WiFi
+connection, so there is nothing to ask. Another program can still start a stream after the answer.
+
 **The SD card operations ask first.** List, download, delete, format, storage query and log start all
-have to stop the device's stream. When another client streams or records, they change nothing and throw
-`SdCardInUseByOtherClientException`, a `SdCardBusyException`. This holds also when this object started a
+have to stop the device's stream. When another client streams, or the board records and this connection
+did not start that, they change nothing and throw `SdCardInUseByOtherClientException`, a
+`SdCardBusyException`. This holds also when this object started a
 stream and the other client has taken it over since. A device that does not say whose stream it runs is
 left alone too, and the operation throws `SdCardOperationException`. So does an answer that takes longer
 than a second; right after a stop of this object, which can close a log first, the device has seven. When

@@ -144,7 +144,8 @@ await using var device = await DaqifiDeviceFactory.ConnectTcpAsync("192.168.1.10
 > default connect sequence stops it — so connecting to a device another session is already streaming
 > silently ends that session's data. Use `DeviceConnectionOptions.Observing` for a secondary session
 > that only needs to look, and `DaqifiDeviceRegistry` to avoid opening the same unit twice in one
-> process. See
+> process. To ask first whose stream runs, connect with `InitializeDevice = false`, call
+> `GetStreamOwnerAsync()`, and then `InitializeAsync()` to take over or a dispose to leave it alone. See
 > [Connecting stops any stream already running](https://github.com/daqifi/daqifi-core/blob/main/docs/DEVICE_INTERFACES.md#connecting-stops-any-stream-already-running).
 
 ### Device discovery

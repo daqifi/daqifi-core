@@ -68,6 +68,15 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// <summary>Whether the board answers when it is asked which board it is.</summary>
     public bool AnswersIdentification { get; set; } = true;
 
+    /// <summary>What the board says it is. Before firmware 3.5.0 it had a 0 for the serial number.</summary>
+    public string Identification { get; init; } = "DAQiFi,Nq1,00000000000004D2,01-02";
+
+    /// <summary>Whether the board repeats each command and sends a prompt, as it does until a connect ends that.</summary>
+    public bool Echoes { get; set; }
+
+    /// <summary>How many frames of an earlier stream the board still has to send ahead of its next answer.</summary>
+    public int FramesThatWait { get; set; }
+
     /// <summary>Whether the board answers when it is asked where its stream goes.</summary>
     public bool AnswersStreamInterface { get; init; } = true;
 
@@ -304,9 +313,15 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         }
     }
 
-    private void Answer(string question, string answer) => Send(
-        Encoding.ASCII.GetBytes(answer + "\r\n"),
-        _answerDelays.TryGetValue(question, out var delays) && delays.TryDequeue(out var delayMs) ? delayMs : 0);
+    private void Answer(string question, string answer)
+    {
+        var old = FramesThatWait;
+        FramesThatWait = 0;
+        SendSamples(value: 10, old);
+        Send(
+            Encoding.ASCII.GetBytes(answer + "\r\n"),
+            _answerDelays.TryGetValue(question, out var delays) && delays.TryDequeue(out var delayMs) ? delayMs : 0);
+    }
 
     public override void Write(byte[] buffer, int offset, int count)
     {
@@ -315,8 +330,18 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         {
             foreach (var command in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
             {
+                Echoes &= command != "SYSTem:ECHO -1";
+                if (Echoes)
+                {
+                    Send(command + "\r\n");
+                }
+
                 Execute(command);
                 _commands.Add(command);
+                if (Echoes)
+                {
+                    Send("DAQIFI> ");
+                }
             }
         }
     }
@@ -428,7 +453,7 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         }
         else if (command == "*IDN?" && AnswersIdentification)
         {
-            Answer(command, "DAQiFi,Nq1,00000000000004D2,01-02");
+            Answer(command, Identification);
         }
         else if (command == "SYSTem:SYSInfoPB?")
         {

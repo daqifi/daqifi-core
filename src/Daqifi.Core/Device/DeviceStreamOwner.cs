@@ -20,8 +20,13 @@ public enum DeviceStreamOwner
     ThisConnection = 2,
 
     /// <summary>
-    /// The device streams to another connection, or records to its SD card and this connection did
-    /// not start that. A stop would end what another program does.
+    /// The device streams to another connection. A stop would end what another program does.
     /// </summary>
     OtherClient = 3,
+
+    /// <summary>
+    /// The device records to its SD card, and this connection did not start that. A stop would end the
+    /// recording. Another program can have started it, or this one on an earlier connection.
+    /// </summary>
+    SdCard = 4,
 }
