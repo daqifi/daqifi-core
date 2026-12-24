@@ -99,9 +99,8 @@ public class AnalogOutputChannelTests
         var at = new DateTime(2026, 8, 13, 12, 0, 0, DateTimeKind.Local);
 
         channel.Stage(3.25);
-        var latched = Latch(channel, at);
+        Latch(channel, 3.25, Take(channel), at);
 
-        Assert.True(latched);
         Assert.Equal(3.25, channel.OutputVoltage);
         Assert.Null(channel.PendingVoltage);
         Assert.Equal(new[] { 3.25 }, samples);
@@ -109,32 +108,19 @@ public class AnalogOutputChannelTests
     }
 
     [Fact]
-    public void Latch_WithNothingStaged_ChangesNothing()
-    {
-        var channel = new AnalogOutputChannel(0);
-        channel.Stage(1.0);
-        Latch(channel, DateTime.Now);
-
-        var samples = Subscribe(channel);
-        var latched = Latch(channel, DateTime.Now);
-
-        Assert.False(latched);
-        Assert.Equal(1.0, channel.OutputVoltage);
-        Assert.Empty(samples);
-    }
-
-    [Fact]
-    public void Stage_Twice_LatchesOnlyTheLatestValue()
+    public void Latch_KeepsAValueStagedAfterTheOneThatWasSent()
     {
         var channel = new AnalogOutputChannel(0);
         var samples = Subscribe(channel);
 
         channel.Stage(1.0);
+        var sent = Take(channel);
         channel.Stage(2.0);
-        Latch(channel, DateTime.Now);
+        Latch(channel, 1.0, sent, DateTime.Now);
 
-        Assert.Equal(new[] { 2.0 }, samples);
-        Assert.Equal(2.0, channel.OutputVoltage);
+        Assert.Equal(new[] { 1.0 }, samples);
+        Assert.Equal(1.0, channel.OutputVoltage);
+        Assert.Equal(2.0, channel.PendingVoltage);
     }
 
     [Fact]
@@ -174,18 +160,14 @@ public class AnalogOutputChannelTests
         Assert.Equal("value", ex.ParamName);
     }
 
-    /// <summary>Latches the channel and announces the change, as the device does.</summary>
-    /// <returns>Whether anything was staged.</returns>
-    private static bool Latch(AnalogOutputChannel channel, DateTime timestamp)
-    {
-        if (channel.Latch(timestamp) is not { } change)
-        {
-            return false;
-        }
+    /// <summary>Takes the staged voltage, as a latch does when it sends it.</summary>
+    private static AnalogOutputChannel.StagedVoltage? Take(AnalogOutputChannel channel)
+        => channel.TakeStaged(operation: new object(), replaces: false);
 
-        channel.RaiseSampleReceived(change);
-        return true;
-    }
+    /// <summary>Latches a staged voltage that was sent, and announces it, as the device does.</summary>
+    private static void Latch(
+        AnalogOutputChannel channel, double sent, AnalogOutputChannel.StagedVoltage? staged, DateTime timestamp)
+        => channel.RaiseSampleReceived(channel.Latch(sent, staged, timestamp));
 
     /// <summary>
     /// Collects the values announced through <see cref="IChannel.SampleReceived"/>, which is how

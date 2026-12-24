@@ -9,8 +9,8 @@ namespace Daqifi.Core.Channel;
 /// message declares the fields but never fills them in.
 /// </summary>
 /// <remarks>
-/// A write is a two-step device operation: staging a voltage records it on the device without
-/// changing the pin, and a latch applies every staged channel at once. This class models both, so
+/// A write has two steps: staging a voltage records it here without changing the pin, and a latch
+/// sends every staged voltage to the device. This class models both, so
 /// <see cref="OutputVoltage"/> only ever reports a voltage the hardware is actually driving and
 /// <see cref="PendingVoltage"/> reports one that is waiting.
 /// <para>
@@ -52,7 +52,7 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
     private double _minimumVoltage;
     private double _maximumVoltage;
     private bool _rangeIsAssumed;
-    private double? _pendingVoltage;
+    private StagedVoltage? _staged;
 
     /// <inheritdoc />
     public int ChannelNumber { get; }
@@ -125,7 +125,7 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
     /// <inheritdoc />
     public double? PendingVoltage
     {
-        get { lock (_lock) { return _pendingVoltage; } }
+        get { lock (_lock) { return _staged?.Voltage; } }
     }
 
     /// <inheritdoc />
@@ -210,40 +210,83 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
     }
 
     /// <summary>
-    /// Records a voltage as staged on the device but not yet driven on the pin.
+    /// Records a voltage as staged but not yet driven on the pin. The device is not told: it would
+    /// drive the pin at once.
     /// </summary>
     internal void Stage(double voltage)
     {
         lock (_lock)
         {
-            _pendingVoltage = voltage;
+            _staged = new StagedVoltage(voltage);
         }
     }
 
     /// <summary>
-    /// Promotes the staged voltage (if any) to the driven value. Returns what the caller has to
-    /// pass to <see cref="RaiseSampleReceived"/>, or <see langword="null"/> if nothing was pending.
+    /// Takes the staged voltage for an operation that sends or replaces it, so that no other one
+    /// sends it too. It stays in <see cref="PendingVoltage"/> until <see cref="Latch"/>, because the
+    /// operation can be held back.
     /// </summary>
-    /// <remarks>
-    /// Raising is left to the caller because one latch changes every staged output, and the
-    /// subscribers must not run until all of them have been updated (#1314).
-    /// </remarks>
-    internal SampleReceivedEventArgs? Latch(DateTime timestamp)
+    /// <param name="operation">What takes it.</param>
+    /// <param name="replaces">
+    /// Whether the operation writes another voltage in its place. It then takes the staged voltage
+    /// from an earlier operation too, which must not give it back after that.
+    /// </param>
+    /// <returns><c>null</c> when nothing is staged that the operation can take.</returns>
+    internal StagedVoltage? TakeStaged(object operation, bool replaces)
     {
-        double staged;
-
         lock (_lock)
         {
-            if (_pendingVoltage is null)
+            if (_staged is null || (_staged.TakenBy is not null && !replaces))
             {
                 return null;
             }
 
-            staged = _pendingVoltage.Value;
-            _pendingVoltage = null;
+            _staged.TakenBy = operation;
+            return _staged;
+        }
+    }
+
+    /// <summary>
+    /// Gives back a staged voltage that <paramref name="operation"/> took and did not latch, for the
+    /// next latch to send. Does nothing if another operation has taken it since, or if another
+    /// voltage has been staged since.
+    /// </summary>
+    internal void GiveBack(StagedVoltage staged, object operation)
+    {
+        lock (_lock)
+        {
+            if (ReferenceEquals(staged.TakenBy, operation))
+            {
+                staged.TakenBy = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Records a voltage that was sent to the device and latched as the driven value. Returns what
+    /// the caller has to pass to <see cref="RaiseSampleReceived"/>.
+    /// </summary>
+    /// <param name="voltage">The voltage that was sent.</param>
+    /// <param name="staged">
+    /// What <see cref="TakeStaged"/> gave for it. It is no longer pending; a voltage staged since then
+    /// still is, also when it is the same one.
+    /// </param>
+    /// <param name="timestamp">When it was latched.</param>
+    /// <remarks>
+    /// Raising is left to the caller because one latch changes every staged output, and the
+    /// subscribers must not run until all of them have been updated (#1314).
+    /// </remarks>
+    internal SampleReceivedEventArgs Latch(double voltage, StagedVoltage? staged, DateTime timestamp)
+    {
+        lock (_lock)
+        {
+            if (ReferenceEquals(_staged, staged))
+            {
+                _staged = null;
+            }
         }
 
-        return SetActiveSample(new DataSample(timestamp, staged));
+        return SetActiveSample(new DataSample(timestamp, voltage));
     }
 
     /// <summary>
@@ -282,6 +325,19 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
 
     /// <summary>Returns the channel name.</summary>
     public override string ToString() => Name;
+
+    /// <summary>One staging of a voltage. Two stagings of the same voltage are two of these.</summary>
+    internal sealed class StagedVoltage(double voltage)
+    {
+        /// <summary>Gets the voltage.</summary>
+        internal double Voltage { get; } = voltage;
+
+        /// <summary>
+        /// Gets or sets the operation that sends or replaces it, or <c>null</c> when none does yet.
+        /// Guarded by the lock of the channel.
+        /// </summary>
+        internal object? TakenBy { get; set; }
+    }
 
     private static void ValidateResolutionBits(int resolutionBits, string parameterName)
     {

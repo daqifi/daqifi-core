@@ -34,7 +34,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `disable_pwm_output` | Stop PWM on a channel (pin is left high-impedance). |
 | `list_analog_outputs` | The DAC channels with the voltage range each accepts and the value it is driving. |
 | `set_analog_output` | Drive a DAC channel to a voltage (**Nyquist 3 only**); range-checked before it is sent. |
-| `latch_analog_outputs` | Apply the voltages staged with `set_analog_output latch=false`, together. |
+| `latch_analog_outputs` | Apply the voltages staged with `set_analog_output latch=false`, one channel after the other. |
 | `get_analog_output` | Ask the device what a DAC channel is holding. |
 | `set_sample_rate` | Set sample rate in Hz (ceiling depends on the enabled channel count; over-cap requests are rejected). Refused while the device is streaming or logging; call `stop_sd_logging` first. |
 | `read_channel_values` | Latest value on every enabled channel, with the timestamp it was sampled at. |
@@ -104,10 +104,10 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > **Analog output is Nyquist 3 hardware.** On any other board `set_analog_output` is refused
 > outright, because the firmware would otherwise discard the command without saying so and the call
 > would look like a success. `set_analog_output` applies the voltage immediately unless you pass
-> `latch=false`, which stages it instead so several channels can be made to change together on one
-> `latch_analog_outputs`. Neither the staged value nor `get_analog_output` is a measurement of the
-> pin — the DAC has no readback path, so the device answers with the value it was last told to
-> drive.
+> `latch=false`, which stages it in this server instead, so several channels can be changed with one
+> `latch_analog_outputs`. They change shortly after each other, not at the same instant. Neither
+> the staged value nor `get_analog_output` is a measurement of the pin — the DAC has no readback
+> path, so the device answers with the value it was last told to drive.
 
 ### Names, ids and units
 

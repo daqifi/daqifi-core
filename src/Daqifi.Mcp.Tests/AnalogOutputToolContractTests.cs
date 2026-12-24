@@ -93,7 +93,8 @@ public class AnalogOutputToolContractTests
         // that read this as "done" would report a voltage the hardware is not carrying.
         Assert.Equal(4.0, result.Output.PendingVolts);
         Assert.Null(result.Output.Volts);
-        Assert.Equal(new[] { ScpiMessageProducer.SetAnalogOutputVoltage(0, 4.0).Data }, device.Sent);
+        // The device moves the pin as soon as it gets the voltage, so it must not have it yet.
+        Assert.Empty(device.Sent);
     }
 
     [Fact]
@@ -102,11 +103,17 @@ public class AnalogOutputToolContractTests
         var (agent, device) = AgentHarness.WithConnectedDevice(analogOutputs: 2);
         await agent.SetAnalogOutputAsync(AgentHarness.DeviceId, 0, 1.5, latch: false);
         await agent.SetAnalogOutputAsync(AgentHarness.DeviceId, 1, 7.5, latch: false);
-        device.ClearSent();
 
         var result = await agent.LatchAnalogOutputsAsync(AgentHarness.DeviceId);
 
-        Assert.Equal(new[] { ScpiMessageProducer.UpdateDacOutputs.Data }, device.Sent);
+        Assert.Equal(
+            new[]
+            {
+                ScpiMessageProducer.SetAnalogOutputVoltage(0, 1.5).Data,
+                ScpiMessageProducer.SetAnalogOutputVoltage(1, 7.5).Data,
+                ScpiMessageProducer.UpdateDacOutputs.Data,
+            },
+            device.Sent);
         Assert.Equal(new double?[] { 1.5, 7.5 }, result.Outputs.Select(o => o.Volts));
         Assert.All(result.Outputs, o => Assert.Null(o.PendingVolts));
     }
