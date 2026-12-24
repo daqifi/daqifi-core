@@ -42,6 +42,7 @@ A stop without a confirmed end has one of three results, because the caller has 
 ## Decisions
 
 - 2026-12-24, by the maintainer, for the app: when another program uses the board, CONNECT asks "Take over / Cancel", and Cancel is the default. Taking over does what CONNECT did before. An automatic reconnect never asks and never takes over. INV-STREAM-6 and INV-RECON-6 are what Core needs for this. The texts for the person belong to the app. This decision does not approve the slice.
+- 2026-12-24, by the maintainer, for the app: CONNECT asks the same question when the board writes a log to its SD card, also when no program is connected. This decision does not approve the slice.
 
 ## Scenarios
 
@@ -59,6 +60,7 @@ A stop without a confirmed end has one of three results, because the caller has 
 | Another client streams or logs | The program connects, asks who uses the board, and cancels | The stream or log of the other client goes on. Nothing on the board changed. |
 | Another client streams or logs | The program connects, asks who uses the board, and takes over | The board stops, and the program has the board. |
 | The board does not say who uses it | The program connects and asks who uses the board | The connect fails and nothing on the board changed. The program can try again. |
+| The board writes a log, and no other program is connected | The program connects, asks who uses the board, and cancels | The log goes on. |
 | This program streams | The program enables a channel | Core refuses, and the channels stay as they are. |
 | This program streams | Another client stops the board, or the link goes mute | Stream Went Quiet. The program knows from when its data is missing. |
 | Core sent the start, and no frame and no answer came | The program waits for the result | Stream Start Unconfirmed. The board can be streaming, so the program does not treat it as refused. It asks again or stops the board. |
