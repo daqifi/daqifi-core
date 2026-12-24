@@ -1061,7 +1061,8 @@ internal sealed class ChannelControlOperations
     /// Nothing is sent for the analog inputs of a device that has described none.
     /// </remarks>
     /// <param name="sendNow">Sends without holding back.</param>
-    internal void SendEnabledChannelsNow(Action<IOutboundMessage<string>> sendNow)
+    /// <param name="digitalToo">Whether the digital port goes out too.</param>
+    internal void SendEnabledChannelsNow(Action<IOutboundMessage<string>> sendNow, bool digitalToo)
     {
         lock (_commandGate)
         {
@@ -1070,7 +1071,7 @@ internal sealed class ChannelControlOperations
                 sendNow(ScpiMessageProducer.EnableAdcChannels(AdcEnableMask(_enabledAnalog.Recorded)));
             }
 
-            if (_enabledDigital.Recorded.Count > 0)
+            if (digitalToo && _enabledDigital.Recorded.Count > 0)
             {
                 sendNow(ScpiMessageProducer.EnableDioPorts);
             }

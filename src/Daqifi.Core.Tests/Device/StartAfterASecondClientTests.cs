@@ -35,7 +35,7 @@ public class StartAfterASecondClientTests
     [InlineData(false)]
     public async Task StartStreaming_AfterASecondClientChangedTheChannels_StreamsTheChannelsOfThisConnection(bool usb)
     {
-        var board = new SdBoardDouble { IsUsbConnection = usb };
+        var board = new SdBoardDouble { IsUsbConnection = usb, Firmware = "3.9.0" };
         using var device = await ConnectWithAnalog0AndDigital0Async(board);
         board.AnalogMask = 0b10;
         board.DigitalEnabled = false;
@@ -49,28 +49,116 @@ public class StartAfterASecondClientTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task StartStreaming_WhileASecondClientStreams_StreamsTheChannelsOfThisConnection(bool usb)
+    [InlineData("3.5.0")]
+    [InlineData("3.8.0")]
+    [InlineData("3.9.0")]
+    [InlineData("3.10.0")]
+    public async Task StartStreaming_WhileASecondClientStreams_LeavesThatStreamAsItIs(string firmware)
     {
-        // The board refuses the channels while it streams.
-        var board = new SdBoardDouble { IsUsbConnection = usb };
+        var board = new SdBoardDouble { Firmware = firmware };
         using var device = await ConnectWithAnalog0AndDigital0Async(board);
         board.AnalogMask = 0b10;
+        board.DigitalEnabled = false;
+        board.Format = 1;
+        board.Interface = StreamInterface.Wifi;
         board.IsStreaming = true;
 
         device.StartStreaming();
         await board.Received("SYSTem:StartStreamData");
 
+        Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands);
         Assert.True(board.IsStreaming);
-        Assert.Equal(0b01u, board.AnalogMask);
+        Assert.Equal(0b10u, board.AnalogMask);
+        Assert.False(board.DigitalEnabled);
+        Assert.Equal(1, board.Format);
+        Assert.Equal(StreamInterface.Wifi, board.Interface);
+    }
+
+    [Theory]
+    [InlineData(true, "3.5.0")]
+    [InlineData(true, "3.8.0")]
+    [InlineData(true, "3.9.0")]
+    [InlineData(true, "3.10.0")]
+    [InlineData(false, "3.9.0")]
+    [InlineData(false, "3.10.0")]
+    public async Task StartStreaming_WhileASecondClientLogsToTheCard_LeavesThatLogAsItIs(bool usb, string firmware)
+    {
+        var board = new SdBoardDouble { IsUsbConnection = usb, Firmware = firmware };
+        using var device = await ConnectWithAnalog0AndDigital0Async(board);
+        LogForASecondClient(board);
+
+        device.StartStreaming();
+        await board.Received("SYSTem:StartStreamData");
+
+        Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands);
+        AssertTheSecondClientStillLogs(board);
+    }
+
+    [Theory]
+    [InlineData(true, "3.5.0")]
+    [InlineData(true, "3.10.0")]
+    [InlineData(false, "3.10.0")]
+    public async Task StartStreamingAsync_WhileASecondClientLogsToTheCard_SaysSo(bool usb, string firmware)
+    {
+        var board = new SdBoardDouble { IsUsbConnection = usb, Firmware = firmware };
+        using var device = await ConnectWithAnalog0AndDigital0Async(board);
+        LogForASecondClient(board);
+
+        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound));
+
+        Assert.Contains("Another client is using the device", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(-200, failure.ErrorCode);
+        Assert.False(device.IsStreaming);
         Assert.Equal(0, board.QueuedErrors);
+        AssertTheSecondClientStillLogs(board);
+    }
+
+    [Theory]
+    [InlineData("3.5.0")]
+    [InlineData("3.10.0")]
+    public async Task StartStreamingAsync_OverUsbWhileASecondClientStreamsOverWifi_SaysSo(string firmware)
+    {
+        var board = new SdBoardDouble { Firmware = firmware };
+        using var device = await ConnectWithAnalog0AndDigital0Async(board);
+        board.AnalogMask = 0b10;
+        board.Interface = StreamInterface.Wifi;
+        board.IsStreaming = true;
+
+        var failure = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound));
+
+        Assert.Contains("Another client is using the device", failure.Message, StringComparison.Ordinal);
+        Assert.False(device.IsStreaming);
+        Assert.True(board.IsStreaming);
+        Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands);
+    }
+
+    private static void LogForASecondClient(SdBoardDouble board)
+    {
+        board.AnalogMask = 0b10;
+        board.DigitalEnabled = false;
+        board.Format = 2;
+        board.SdEnabled = true;
+        board.Interface = StreamInterface.SdCard;
+        board.IsStreaming = true;
+    }
+
+    private static void AssertTheSecondClientStillLogs(SdBoardDouble board)
+    {
+        Assert.True(board.IsStreaming);
+        Assert.True(board.SdEnabled);
+        Assert.Equal(StreamInterface.SdCard, board.Interface);
+        Assert.Equal(2, board.Format);
+        Assert.Equal(0b10u, board.AnalogMask);
+        Assert.False(board.DigitalEnabled);
+        Assert.Equal(SdBoardDouble.Recording, board.Card);
     }
 
     [Fact]
     public async Task StartStreaming_OverUsbAfterASecondClientStreamedOverWifi_StreamsProtobufToUsb()
     {
-        var board = new SdBoardDouble();
+        var board = new SdBoardDouble { Firmware = "3.9.0" };
         using var device = await ConnectWithAnalog0AndDigital0Async(board);
         board.Format = 1;
         board.Interface = StreamInterface.Wifi;
@@ -101,7 +189,7 @@ public class StartAfterASecondClientTests
     [InlineData(false)]
     public async Task StartStreaming_SendsTheseCommands(bool usb)
     {
-        var board = new SdBoardDouble { IsUsbConnection = usb };
+        var board = new SdBoardDouble { IsUsbConnection = usb, Firmware = "3.9.0" };
         using var device = await ConnectWithAnalog0AndDigital0Async(board);
         var before = board.Commands.Count;
 
@@ -110,7 +198,6 @@ public class StartAfterASecondClientTests
 
         Assert.Equal(
             [
-                "SYSTem:StopStreamData",
                 "SYSTem:STReam:FORmat 0",
                 "ENAble:VOLTage:DC 1",
                 "DIO:PORt:ENAble 1",
@@ -118,6 +205,21 @@ public class StartAfterASecondClientTests
                 "SYSTem:STORage:SD:ENAble 0",
                 "SYSTem:StartStreamData 100",
             ],
+            CommandsFrom(board, before));
+    }
+
+    [Fact]
+    public async Task StartStreaming_OnFirmwareThatTakesSettingsDuringAStream_SendsOnlyTheAnalogInputs()
+    {
+        var board = new SdBoardDouble { Firmware = "3.8.0" };
+        using var device = await ConnectWithAnalog0AndDigital0Async(board);
+        var before = board.Commands.Count;
+
+        device.StartStreaming();
+        await board.Received("SYSTem:StartStreamData");
+
+        Assert.Equal(
+            ["ENAble:VOLTage:DC 1", "SYSTem:STORage:SD:ENAble 0", "SYSTem:StartStreamData 100"],
             CommandsFrom(board, before));
     }
 
@@ -182,7 +284,7 @@ public class StartAfterASecondClientTests
     [Fact]
     public async Task StartStreaming_OverUsbAfterTheCallerSelectedWifi_StreamsToWifi()
     {
-        var board = new SdBoardDouble();
+        var board = new SdBoardDouble { Firmware = "3.9.0" };
         using var device = await ConnectWithAnalog0AndDigital0Async(board);
         device.Send(ScpiMessageProducer.SetStreamInterface(StreamInterface.Wifi));
         device.Send(ScpiMessageProducer.DisableStorageSd);

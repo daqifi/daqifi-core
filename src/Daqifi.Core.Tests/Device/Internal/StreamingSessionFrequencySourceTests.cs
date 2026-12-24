@@ -205,6 +205,8 @@ public class StreamingSessionFrequencySourceTests
 
         public bool IsUsbConnection => false;
 
+        public bool RefusesSettingsDuringStream => true;
+
         public Task SwitchSdLoggingOffBeforeStartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
         public void ReportSdCardInDoubt(Exception refusal, bool startWasHeldBack)

@@ -116,11 +116,11 @@ public class DeviceCommandFailedException : DaqifiDeviceException
     /// something other than the error queue.
     /// </summary>
     private DeviceCommandFailedException(
-        string command, string? deviceResponse, string message, Exception? innerException = null)
+        string command, string? deviceResponse, string message, Exception? innerException = null, int? errorCode = null)
         : base(message, ToLines(deviceResponse), innerException)
     {
         Command = command;
-        ErrorCode = null;
+        ErrorCode = errorCode;
     }
 
     /// <summary>
@@ -146,6 +146,20 @@ public class DeviceCommandFailedException : DaqifiDeviceException
             deviceResponse,
             $"The device {what} after '{command}' (it answered {deviceResponse}). "
             + "The command did not take effect.");
+
+    /// <summary>
+    /// The device refused a start, or a setting that goes ahead of it, and streams all the same.
+    /// </summary>
+    /// <param name="command">The start command.</param>
+    /// <param name="errorCode">The SCPI error code the device reported.</param>
+    /// <param name="deviceResponse">The raw line it said that in.</param>
+    internal static DeviceCommandFailedException InUseByAnotherClient(string command, int errorCode, string deviceResponse)
+        => new(
+            command,
+            deviceResponse,
+            $"Another client is using the device: it is streaming or recording, and it refused '{command}' or a "
+            + $"setting for it with SCPI error {errorCode} ({deviceResponse}). Stop the other client, then start again.",
+            errorCode: errorCode);
 
     /// <summary>
     /// The command never reached the device.

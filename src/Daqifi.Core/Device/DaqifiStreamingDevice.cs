@@ -65,9 +65,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// How many <c>SYSTem:ERRor?</c> queries <see cref="StartStreamingAsync"/> will spend
     /// looking for a refusal of the start. Far below <see cref="DaqifiDevice.DrainErrorQueueAsync"/>'s
     /// own default: this runs on a device that may yet begin streaming, so the exchange count is
-    /// bounded tightly rather than generously.
+    /// bounded tightly rather than generously. A device that another client uses can refuse six
+    /// commands of one start, and the last reply says that the queue is empty.
     /// </summary>
-    private const int StartConfirmationErrorQueueReads = 4;
+    private const int StartConfirmationErrorQueueReads = 7;
 
     /// <summary>
     /// How often a device that gave no readable answer is asked whether it is streaming.
@@ -596,6 +597,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <summary>The SCPI error of a command the firmware could not carry out, for whatever reason.</summary>
     private const int ExecutionErrorCode = -200;
 
+    /// <summary>The SCPI error of a command that the state of the device rules out.</summary>
+    private const int SettingsConflictErrorCode = -221;
+
     /// <summary>The SCPI error of a command the firmware does not have.</summary>
     private const int UndefinedHeaderErrorCode = -113;
 
@@ -660,14 +664,21 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// stream and then reads the device's verdict on the start; this overload sends no text
     /// command and so can do neither.
     /// <para>
-    /// A stop, the enabled channels, the protobuf format and the stream interface are sent first,
-    /// because a second client can have changed them or can be streaming. After the caller selected
-    /// WiFi over USB, that is the interface that is sent. After it selected the card, the format and
-    /// the interface are not sent, because the caller set them up together with the card. Another client
-    /// can undo that set-up, and the stream is then not written to the card, with no error. So such a
-    /// caller must be the only client from the set-up until the start has gone out. On an observing
-    /// connection (<see cref="DaqifiDevice.PreserveActiveStream"/>) these settings of the device stay
-    /// as they are.
+    /// The enabled analog inputs are sent first, because a second client can have changed them, and from
+    /// firmware 3.9.0 on also the digital port, the protobuf format and the stream interface. After the
+    /// caller selected WiFi over USB, that is the interface that is sent. After it selected the card, the
+    /// format and the interface are not sent, because the caller set them up together with the card.
+    /// Another client can undo that set-up, and the stream is then not written to the card, with no error.
+    /// So such a caller must be the only client from the set-up until the start has gone out. On an
+    /// observing connection (<see cref="DaqifiDevice.PreserveActiveStream"/>) these settings of the device
+    /// stay as they are.
+    /// </para>
+    /// <para>
+    /// No stop is sent. While another client streams or records, the device refuses these settings.
+    /// It also refuses the start during an SD log. A start during a live stream restarts that stream
+    /// with the channels of the other client and the rate of this one, so its samples can come to this
+    /// connection and are then taken for the enabled channels. So do not start while another client
+    /// streams. <see cref="StartStreamingAsync"/> reports a refusal; this overload does not.
     /// </para>
     /// <para>
     /// SD logging is switched off first (<c>SYSTem:STORage:SD:ENAble 0</c>). Over USB, firmware
@@ -722,7 +733,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// Asking is a text exchange, which stops the reader decoding protobuf frames for its
     /// duration, so it runs only once the device has had its chance to send a frame and has sent
     /// none. A stream that is delivering data is never interrupted by it. When the device refused
-    /// the start, its error code is in the exception; when it accepted it but reports that it is
+    /// the start, its error code is in the exception, and the message says so when the device streams
+    /// all the same, which it then does for another client; when it accepted it but reports that it is
     /// not streaming, <see cref="DeviceCommandFailedException.ErrorCode"/> is <c>null</c>.
     /// </para>
     /// <para>
@@ -967,6 +979,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         if (refusal != null && isOfTheStart)
         {
+            await ThrowIfAnotherClientStreamsAsync(refusal).ConfigureAwait(false);
             ThrowRefused(refusal);
         }
 
@@ -1001,6 +1014,36 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         throw DeviceCommandFailedException.Contradicted(
             command, "reports that it is not streaming", reply!);
+
+        // The device refuses a busy one's settings with these codes too, and says nothing about the
+        // cause. A device that streams although it refused this start does so for somebody else.
+        async Task ThrowIfAnotherClientStreamsAsync(string error)
+        {
+            if (!ScpiResponseClassifier.TryParseSystemErrorReplyCode(error, out var code)
+                || code is not (ExecutionErrorCode or SettingsConflictErrorCode))
+            {
+                return;
+            }
+
+            try
+            {
+                (var streams, _) = await QueryStreamingStateAsync(
+                    StartedStateResponseTimeout, cancellationToken).ConfigureAwait(false);
+                if (streams != true)
+                {
+                    return;
+                }
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                SafeTrace(() =>
+                    $"[{nameof(StartStreamingAsync)}] The start was refused and the device could not be asked why: {ex.Message}");
+                return;
+            }
+
+            MarkStartRefusedOrThrowIfSessionEnded(session);
+            throw DeviceCommandFailedException.InUseByAnotherClient(command, code, error);
+        }
 
         [DoesNotReturn]
         void ThrowRefused(string error)
@@ -2661,6 +2704,12 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     bool IStreamingSessionHost.IsUsbConnection => IsUsbConnection;
 
+    bool IStreamingSessionHost.RefusesSettingsDuringStream => RefusesSettingsDuringStream;
+
+    private bool RefusesSettingsDuringStream =>
+        FirmwareVersion.TryParse(Metadata.FirmwareVersion, out var firmware)
+        && firmware >= DeviceFeatureRequirements.SettingsRefusedDuringStreamMinFirmware;
+
     void IStreamingSessionHost.Send<T>(IOutboundMessage<T> message) => Send(message);
 
     void IStreamingSessionHost.SendNow<T>(IOutboundMessage<T> message) =>
@@ -2695,7 +2744,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     ITrackedSend IStreamingSessionHost.TrackAdcEnableMask(uint mask) => _channelControl.RawAdcMask(mask);
 
     void IStreamingSessionHost.SendEnabledChannelsNow() =>
-        _channelControl.SendEnabledChannelsNow(((IOperationSerializationHost)this).SendNow);
+        _channelControl.SendEnabledChannelsNow(((IOperationSerializationHost)this).SendNow, RefusesSettingsDuringStream);
 
     IReadOnlyList<IChannel> IStreamingSessionHost.SnapshotChannels() => GetChannelsSnapshot();
 

@@ -19,7 +19,9 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 /// with <c>SD:ENAble</c> at 1, each start that is not a WiFi one empties the file <c>SD:FILE</c>
 /// names and writes to it, and while a file is being sent <c>SD:ENAble 0</c> and a start are refused.
 /// With interface 0, a start goes to the link it came from. From 3.10.0, one that goes to WiFi is
-/// refused with <c>-221</c> while <c>SD:ENAble</c> is 1.
+/// refused with <c>-221</c> while <c>SD:ENAble</c> is 1. While it streams, it refuses the analog
+/// inputs, and from 3.9.0 the format, the interface and the digital port. While it writes a log, it
+/// refuses <c>SD:ENAble 0</c> and a start too.
 /// </summary>
 internal sealed class SdBoardDouble : Stream, IStreamTransport
 {
@@ -123,6 +125,31 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         {
             _sendingFile = true;
         }
+    }
+
+    /// <summary>Whether the board writes a log, for this link or for another client.</summary>
+    private bool WritesALog => IsStreaming && SdEnabled && Interface is StreamInterface.SdCard or StreamInterface.All;
+
+    /// <summary>Whether <paramref name="command"/> is refused because the board streams.</summary>
+    private bool IsRefusedDuringTheStream(string command)
+    {
+        if (!IsStreaming)
+        {
+            return false;
+        }
+
+        if (WritesALog
+            && (command == "SYSTem:STORage:SD:ENAble 0"
+                || command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        return command.StartsWith("ENAble:VOLTage:DC ", StringComparison.Ordinal)
+            || (Version.Parse(Firmware) >= new Version(3, 9, 0)
+                && (command.StartsWith("SYSTem:STReam:FORmat ", StringComparison.Ordinal)
+                    || command.StartsWith("SYSTem:STReam:INTerface ", StringComparison.Ordinal)
+                    || command.StartsWith("DIO:PORt:ENAble ", StringComparison.Ordinal)));
     }
 
     /// <summary>Whether a start would stream over WiFi.</summary>
@@ -287,6 +314,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
             return;
         }
 
+        if (IsRefusedDuringTheStream(command))
+        {
+            _errors.Enqueue("-200,\"Execution error\"");
+            return;
+        }
+
         if (command.StartsWith("SYSTem:STORage:SD:ENAble ", StringComparison.Ordinal))
         {
             SdEnabled = argument == "1";
@@ -307,21 +340,13 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         {
             Format = int.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
         }
-        else if (command.StartsWith("ENAble:VOLTage:DC ", StringComparison.Ordinal)
-            || command.StartsWith("DIO:PORt:ENAble ", StringComparison.Ordinal))
+        else if (command.StartsWith("DIO:PORt:ENAble ", StringComparison.Ordinal))
         {
-            if (IsStreaming)
-            {
-                _errors.Enqueue("-200,\"Execution error\"");
-            }
-            else if (command.StartsWith("DIO", StringComparison.Ordinal))
-            {
-                DigitalEnabled = argument == "1";
-            }
-            else
-            {
-                AnalogMask = uint.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
-            }
+            DigitalEnabled = argument == "1";
+        }
+        else if (command.StartsWith("ENAble:VOLTage:DC ", StringComparison.Ordinal))
+        {
+            AnalogMask = uint.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
         }
         else if (command.StartsWith("SYSTem:STORage:SD:FILE ", StringComparison.Ordinal) && !FindsCard)
         {

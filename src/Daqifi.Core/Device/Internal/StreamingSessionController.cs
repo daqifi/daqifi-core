@@ -270,8 +270,10 @@ internal sealed class StreamingSessionController
     /// channels.
     /// </para>
     /// <para>
-    /// The device refuses these settings while it streams, and would then start with those of the
-    /// other client. So a stop goes out first. A start ends a running stream in any case.
+    /// No stop goes out first: it would end the stream or the SD log of another client. The device
+    /// refuses the channels during one, but firmware before 3.9.0 takes the rest and would change
+    /// the file that is being written. So the rest goes only to firmware that refuses it too
+    /// (<see cref="IStreamingSessionHost.RefusesSettingsDuringStream"/>).
     /// </para>
     /// <para>
     /// A caller that selected the card has set the format and the interface up for it, so those stay.
@@ -282,8 +284,7 @@ internal sealed class StreamingSessionController
     {
         if (!_host.PreserveActiveStream)
         {
-            _host.SendNow(ScpiMessageProducer.StopStreaming);
-            if (!CardSelectedForLiveStream)
+            if (!CardSelectedForLiveStream && _host.RefusesSettingsDuringStream)
             {
                 _host.SendNow(ScpiMessageProducer.SetProtobufStreamFormat);
             }
@@ -321,8 +322,9 @@ internal sealed class StreamingSessionController
     /// selected. So interface 0 goes out first: with it, a start streams to the link it came from, and
     /// the firmware takes it while the card is busy too. Interface 1 would do the same for this start,
     /// but from 3.10.0 on the board keeps it as the user's choice, and sends a later USB stream to
-    /// WiFi. A USB connection selects its interface when it is initialized, and again here, because a
-    /// second client can have changed it since. That is the one its caller selected, if it did.
+    /// WiFi. A USB connection selects its interface when it is initialized, and from firmware 3.9.0 on
+    /// again here, because a second client can have changed it since. That is the one its caller
+    /// selected, if it did.
     /// </para>
     /// <para>
     /// Not sent after the caller selected the card too
@@ -337,7 +339,7 @@ internal sealed class StreamingSessionController
             {
                 _host.SendNow(ScpiMessageProducer.SetStreamInterface(StreamInterface.Usb));
             }
-            else if (!_host.PreserveActiveStream)
+            else if (!_host.PreserveActiveStream && _host.RefusesSettingsDuringStream)
             {
                 _host.SendNow(ScpiMessageProducer.SetStreamInterface(_liveStreamInterface));
             }
