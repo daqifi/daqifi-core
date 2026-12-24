@@ -159,6 +159,54 @@ public enum WireVersionCheck
     Unavailable,
 }
 
+/// <summary>How far a capture got.</summary>
+public enum WireCaptureState
+{
+    /// <summary>Data is still being recorded.</summary>
+    [JsonStringEnumMemberName("running")]
+    Running,
+
+    /// <summary>It ran for the time it was asked to.</summary>
+    [JsonStringEnumMemberName("complete")]
+    Complete,
+
+    /// <summary>It was ended early, by <c>stop_capture</c> or a disconnect.</summary>
+    [JsonStringEnumMemberName("stopped")]
+    Stopped,
+
+    /// <summary>Something ended it, such as an unplugged device or a full disk.</summary>
+    [JsonStringEnumMemberName("failed")]
+    Failed,
+}
+
+/// <summary>Which side of a threshold an event is on.</summary>
+public enum WireThresholdSide
+{
+    /// <summary>Values higher than the threshold.</summary>
+    [JsonStringEnumMemberName("above")]
+    Above,
+
+    /// <summary>Values lower than the threshold.</summary>
+    [JsonStringEnumMemberName("below")]
+    Below,
+}
+
+/// <summary>Whether the file of a kept capture is still what this server wrote.</summary>
+public enum WireCaptureFile
+{
+    /// <summary>The file has the hash it was written with.</summary>
+    [JsonStringEnumMemberName("unchanged")]
+    Unchanged,
+
+    /// <summary>The file has other content now.</summary>
+    [JsonStringEnumMemberName("changed")]
+    Changed,
+
+    /// <summary>The file is gone.</summary>
+    [JsonStringEnumMemberName("missing")]
+    Missing,
+}
+
 /// <summary>
 /// Maps Core's enums to the wire's and back. A Core member with no arm here throws rather than
 /// reaching a client under a made-up name; <c>WireEnumContractTests</c> walks every Core member, so

@@ -28,10 +28,11 @@ public readonly record struct SampleRow(long TimestampTicks, string ChannelKey, 
     /// Core's sources never hand over local ticks: a live sample is stamped with host local time,
     /// and they convert it to UTC first. Local ticks cannot tell apart the two occurrences of the
     /// hour that repeats when daylight-saving time ends, so the first would be read an hour late;
-    /// the <see cref="DateTime"/> still can, until its ticks are taken. They convert the whole
-    /// recording with the UTC offset of its first sample: its times are one start time plus the
-    /// elapsed device time, so they do not follow a daylight-saving change. An SD-card sample whose
-    /// session start time is UTC or unspecified keeps that kind.
+    /// the <see cref="DateTime"/> still can, until its ticks are taken. They convert a whole
+    /// stream session with the UTC offset of its start: its times are one start time plus the
+    /// elapsed device time, so they do not follow a daylight-saving change. A live stream that
+    /// starts again within a recording is a new session. An SD-card sample whose session start time
+    /// is UTC or unspecified keeps that kind.
     /// </para>
     /// <para>
     /// <see cref="DateTimeKind.Unspecified"/> ticks are written as wall-clock times in
@@ -49,7 +50,7 @@ public readonly record struct SampleRow(long TimestampTicks, string ChannelKey, 
     /// <param name="value">The value of the sample.</param>
     /// <param name="localToUtc">The host's conversion of a local time to UTC.</param>
     /// <param name="localOffset">
-    /// The UTC offset of the recording's local times, or <see langword="null"/> until the first one
+    /// The UTC offset of the session's local times, or <see langword="null"/> until the first one
     /// sets it.
     /// </param>
     internal static SampleRow At(

@@ -25,6 +25,9 @@ public class WireEnumContractTests
         Assert.Equal(["input", "output"], Names<WireDigitalDirection>());
         Assert.Equal(["protobuf", "json", "csv"], Names<WireSdLogFormat>());
         Assert.Equal(["ok", "disabled", "unavailable"], Names<WireVersionCheck>());
+        Assert.Equal(["unchanged", "changed", "missing"], Names<WireCaptureFile>());
+        Assert.Equal(["above", "below"], Names<WireThresholdSide>());
+        Assert.Equal(["running", "complete", "stopped", "failed"], Names<WireCaptureState>());
     }
 
     [Fact]
