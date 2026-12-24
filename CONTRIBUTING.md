@@ -104,17 +104,18 @@ breaking change, and ADR 0002 says what that costs.
 
 #### Adding a member to a public interface
 
-A new member on an interface that has shipped breaks everyone who implements it. The build does not
-notice; `dotnet pack` fails with `CP0006`. In order of preference:
+A new member without a body, on an interface that has shipped, breaks everyone who implements it.
+The build does not notice; `dotnet pack` fails with `CP0006`. In order of preference:
 
 1. Add the member to the class only.
-2. Add a small interface for the capability, as `IWifiLinkStatusProvider` and `IDeviceIdentification` do.
+2. Add a small new interface for the capability, as `IWifiLinkStatusProvider` and
+   `IDeviceIdentification` do.
 3. Add it to the interface with a default body that throws `NotSupportedException`, as
-   `IWifiLinkStatusProvider.GetActiveIpAddressAsync` does. `IStreamingDevice` is the exception: a test
-   refuses a default body on any of its `...Async` members.
+   `IWifiLinkStatusProvider.GetActiveIpAddressAsync` does. For an `...Async` member of
+   `IStreamingDevice` this way is closed too, because a test refuses a default body there: use 1 or 2.
 
-`BootloaderSessionDevice` implements every `IStreamingDevice` member itself and does nothing in each,
-so add yours there too.
+`BootloaderSessionDevice` implements every `IStreamingDevice` member as a harmless no-op, and a test
+calls each one. Add yours there too.
 
 [docs/migration/2.0.md](docs/migration/2.0.md) covers 1.x to 2.0 only, so a later break gets no row in
 it. A rename or removal can still leave it pointing at a name that is gone:

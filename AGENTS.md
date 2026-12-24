@@ -37,10 +37,11 @@ Decisions that are closed: [docs/adr/](docs/adr/).
 
 ```bash
 dotnet build src/Daqifi.Core.Tests/Daqifi.Core.Tests.csproj
-dotnet test src/Daqifi.Core.Tests/Daqifi.Core.Tests.csproj --no-build --filter "FullyQualifiedName~SdCardCsv"
+dotnet test src/Daqifi.Core.Tests/Daqifi.Core.Tests.csproj --filter "FullyQualifiedName~StreamFrameDecoder"
 ```
 
-A filtered run takes seconds, all Core tests about a minute. Warnings are errors. No test needs a board;
+A filtered run takes seconds, all Core tests about a minute. Tests of one class can be spread over several
+files, so search the tests for its name before you choose the filter. Warnings are errors. No test needs a board;
 those that can use one skip themselves unless an environment variable names it. An added or changed MCP
 tool changes a snapshot; accept it with
 `DAQIFI_UPDATE_MCP_SNAPSHOT=1 dotnet test src/Daqifi.Mcp.Tests --filter FullyQualifiedName~ToolsListSnapshotTests`.
