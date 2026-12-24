@@ -1487,12 +1487,15 @@ await device.RunExclusiveAsync(_ =>
 
 // Bodies can be async and can return a value. Text queries nest freely inside —
 // the lock is reentrant on the same logical flow.
-var files = await device.RunExclusiveAsync(async ct =>
+var (space, files) = await device.RunExclusiveAsync(async ct =>
 {
-    await sd.StartSdCardLoggingAsync(cancellationToken: ct);
-    return await sd.GetSdCardFilesAsync(ct);
+    var storage = await sd.GetSdCardStorageAsync(ct);
+    return (storage, await sd.GetSdCardFilesAsync(ct));
 });
 ```
+
+The lock does not lift the rules of the calls inside it: while an SD log runs,
+`GetSdCardStorageAsync` and `GetSdCardFilesAsync` throw `SdCardBusyException`, in a body as well.
 
 While the body runs, other threads' `Send()` calls are deferred (they still return immediately) and
 other threads' text queries wait. Keep bodies short, and do not start background work inside one:
