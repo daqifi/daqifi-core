@@ -717,7 +717,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <see cref="StopSdCardLoggingAsync"/>: it sends the same commands in the same order, so the
     /// card is free and the device is configured for live streaming again.
     /// <para>
-    /// A live stream whose frames come in is stopped at once. When none has come for two seconds, or
+    /// A live stream whose frames come in is stopped at once. When none has come for 0.3 seconds, or
     /// none at all, the device can have refused the start, or another client can have taken it over
     /// since. The device is then asked where its stream goes, which this waits for: a few hundred
     /// milliseconds, or up to 2.5 seconds when the device gives no answer. Only when it says that the
@@ -755,7 +755,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         && IsConnected
         && !SendsAreHeldBack
         && (_frameDecoder.AdmittedStreamFrameCount == 0
-            || Clock.GetElapsedTime(Volatile.Read(ref _lastInboundFrameAt)).TotalMilliseconds > MaxStartConfirmationMs);
+            || Clock.GetElapsedTime(Volatile.Read(ref _lastInboundFrameAt)) > FreshFrameLimit);
+
+    /// <summary>
+    /// How old the last frame can be for <see cref="StopStreaming"/> to take it for proof. An answer of
+    /// the device is as old when the stop goes out behind it: the exchange waits that long for its end.
+    /// </summary>
+    private static readonly TimeSpan FreshFrameLimit = TimeSpan.FromMilliseconds(300);
 
     /// <summary>Asks the device whose stream it runs, and waits for the answer.</summary>
     /// <remarks>
@@ -790,7 +796,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// The device is asked first whose stream it runs. When another client streams or records, this
     /// throws <see cref="DeviceInUseByOtherClientException"/> and changes nothing; when the device gives
     /// no answer, <see cref="DeviceCommandFailedException"/>, and the call can be repeated. A stream that
-    /// was left behind on this connection is stopped. Another client can still start in the short time
+    /// was left behind on this connection is stopped, but its frames can hide the answer: then call
+    /// <see cref="StopStreamingAsync"/>, or connect again, and start again. Another client can still start in the short time
     /// between the answer and the start. The start then takes that stream over.
     /// </para>
     /// <para>

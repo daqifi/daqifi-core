@@ -593,7 +593,7 @@ send it to this connection, where the values are taken for those of other channe
 throws `DeviceCommandFailedException`, and you can try again. `StartStreaming()` cannot ask. Use it only
 where no other program can use the device.
 
-`StopStreaming()` sends the stop at once while frames come in. When none has come for two seconds, or none
+`StopStreaming()` sends the stop at once while frames come in. When none has come for 0.3 seconds, or none
 at all, it asks first, and sends no stop when the device streams or records for another client. A device
 that gives no answer is stopped. `StopStreamingAsync()` always stops the device.
 

@@ -156,8 +156,8 @@ public class DeviceCommandFailedException : DaqifiDeviceException
             command,
             null,
             $"The device did not say whether it streams or records for another program, and '{command}' could take "
-            + "that over. It was not sent, and nothing was changed. Try again. If this happens again, disconnect the "
-            + "device and connect it again.");
+            + "that over. It was not sent, and nothing was changed. Try again. If this happens again, a stream can "
+            + "have been left running here: disconnect the device and connect it again, which stops it.");
 
     /// <summary>
     /// The command never reached the device.

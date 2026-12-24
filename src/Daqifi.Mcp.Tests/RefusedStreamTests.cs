@@ -53,8 +53,8 @@ public class RefusedStreamTests
     /// under the wrong channels. Nothing goes out but the question, also not the pin of a stimulus.
     /// </summary>
     [Theory]
-    [InlineData("1", "0", "Another program is streaming or recording")]
-    [InlineData("1", "2", "Another program is streaming or recording")]
+    [InlineData("1", "0", "Another program streams or records")]
+    [InlineData("1", "2", "Another program streams or records")]
     [InlineData(null, "0", "did not say whether another program")]
     public async Task ALiveCapture_WhileTheBoardMayStreamForAnotherProgram_OnlyAsks(
         string? streams, string streamsTo, string message)

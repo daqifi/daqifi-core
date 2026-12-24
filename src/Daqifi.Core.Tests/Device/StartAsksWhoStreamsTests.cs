@@ -88,7 +88,24 @@ public class StartAsksWhoStreamsTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task StartStreamingAsync_AfterAStreamWasLeftOnThisConnection_StopsItAndTakesNoneOfItsFrames(bool usb)
+    public async Task StartStreamingAsync_AfterAStreamWasLeftOnThisConnection_StopsItFirst(bool usb)
+    {
+        var board = new SdBoardDouble { IsUsbConnection = usb, Firmware = "3.10.0" };
+        using var device = await ConnectWithAnalog0Async(board);
+        StreamForAnotherClient(board, usb ? StreamInterface.Usb : StreamInterface.Wifi);
+
+        await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
+
+        Assert.Equal(0, board.TakenOverStreams);
+        Assert.Equal(0b01u, board.AnalogMask);
+        Assert.True(board.IsStreaming);
+    }
+
+    /// <summary>The frames hide the answer, so the start is refused. The two ways out are in the message.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartStreamingAsync_WhenTheFramesOfALeftStreamHideTheAnswer_WorksAfterAConfirmedStop(bool usb)
     {
         var board = new SdBoardDouble { IsUsbConnection = usb, Firmware = "3.10.0" };
         using var device = await ConnectWithAnalog0Async(board);
@@ -112,6 +129,12 @@ public class StartAsksWhoStreamsTests
 
         try
         {
+            var refused = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+                () => device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound));
+            Assert.Contains("disconnect the device and connect it again", refused.Message, StringComparison.Ordinal);
+            Assert.True(board.IsStreaming);
+
+            await device.StopStreamingAsync().WaitAsync(SdBoardDouble.Bound);
             await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
             Assert.True(SpinWait.SpinUntil(() => raw.Count >= 5, SdBoardDouble.Bound), "No samples came.");
         }
@@ -247,6 +270,75 @@ public class StartAsksWhoStreamsTests
             device.StopStreaming();
             return Task.CompletedTask;
         }).WaitAsync(SdBoardDouble.Bound);
+
+        Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands);
+        Assert.True(board.IsStreaming);
+    }
+
+    /// <summary>
+    /// The board goes on when the program that started the stream closes. Nobody can stop it there then,
+    /// so the message names the way out, and the way out must work.
+    /// </summary>
+    [Theory]
+    [InlineData(true, StreamInterface.Wifi, false)]
+    [InlineData(true, StreamInterface.Wifi, true)]
+    [InlineData(true, StreamInterface.SdCard, false)]
+    [InlineData(false, StreamInterface.Usb, false)]
+    [InlineData(false, StreamInterface.Usb, true)]
+    [InlineData(false, StreamInterface.SdCard, false)]
+    public async Task StartStreamingAsync_AfterAStreamWithoutAnOwner_WorksOnceTheUserHasConnectedAgain(
+        bool usb, StreamInterface streamsTo, bool sameObject)
+    {
+        var board = new SdBoardDouble { IsUsbConnection = usb, Firmware = "3.10.0" };
+        using var first = await ConnectWithAnalog0Async(board);
+        StreamForAnotherClient(board, streamsTo);
+        var refused = await Assert.ThrowsAsync<DeviceInUseByOtherClientException>(
+            () => first.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound));
+        Assert.Contains("disconnect and connect again", refused.Message, StringComparison.Ordinal);
+
+        first.Disconnect();
+        Assert.True(board.IsStreaming);
+        SdBoardDevice? other = null;
+        if (sameObject)
+        {
+            first.Connect();
+            await first.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
+        }
+        else
+        {
+            other = await board.ConnectInitializedDeviceAsync();
+        }
+
+        using (other)
+        {
+            var device = other ?? first;
+            Assert.False(board.IsStreaming);
+            device.EnableChannel(device.Channels.First(channel => channel.Type == ChannelType.Analog));
+            await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
+
+            Assert.True(board.IsStreaming);
+            Assert.Equal(0b01u, board.AnalogMask);
+            Assert.Equal(0, board.TakenOverStreams);
+        }
+    }
+
+    [Fact]
+    public async Task StopStreaming_AfterAnotherClientTookTheStreamOver_LeavesItRunning()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.0" };
+        using var device = await ConnectWithAnalog0Async(board);
+        var samples = 0;
+        device.Channels.First(channel => channel.Type == ChannelType.Analog).SampleReceived +=
+            (_, _) => Interlocked.Increment(ref samples);
+        device.StartStreaming();
+        await board.Received("SYSTem:StartStreamData");
+        board.SendSamples(value: 88, count: 5);
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref samples) > 0, SdBoardDouble.Bound));
+        StreamForAnotherClient(board, StreamInterface.Wifi);
+        await Task.Delay(TimeSpan.FromMilliseconds(500));
+
+        device.StopStreaming();
+        device.Disconnect();
 
         Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands);
         Assert.True(board.IsStreaming);

@@ -20,9 +20,9 @@ public class DeviceInUseByOtherClientException : DeviceCommandFailedException
         : base(
             command,
             null,
-            $"Another program is streaming or recording on this device, so '{command}' was not sent. Nothing was "
-            + "changed. Let it end, or stop it in that program, then start again. If no other program uses the "
-            + "device, a stream was left running: disconnect and connect again, which stops it.",
+            "Another program streams or records on this device, or it closed and left its stream running. Nothing "
+            + "was changed. If no other program uses the device, disconnect and connect again: that stops the "
+            + $"stream. If one does, stop it there first, then start again. ('{command}' was not sent.)",
             null)
     {
     }

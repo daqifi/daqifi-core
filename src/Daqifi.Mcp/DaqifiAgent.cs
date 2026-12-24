@@ -2149,16 +2149,17 @@ public sealed class DaqifiAgent
         catch (DeviceInUseByOtherClientException ex)
         {
             throw new InvalidOperationException(
-                $"Another program is streaming or recording on device '{deviceId}', and a live capture would "
-                + "end that. Nothing was changed. Let it end, or stop it in the program that started it, then "
-                + "try again. Only if the user wants to end it from here, call disconnect_device and then "
-                + "connect_device: connecting stops it.", ex);
+                $"Another program streams or records on device '{deviceId}', or it closed and left its stream "
+                + "running, and a live capture would end that. Nothing was changed. Ask the user. If no other "
+                + "program uses the device, or the user wants to end it from here, call disconnect_device and "
+                + "then connect_device: connecting stops it. Otherwise stop it in that program, then try again.", ex);
         }
         catch (DeviceCommandFailedException ex)
         {
             throw new InvalidOperationException(
                 $"Device '{deviceId}' did not say whether another program streams or records on it, so no "
-                + "capture was started. Nothing was changed. Try again.", ex);
+                + "capture was started. Nothing was changed. Try again. If this happens again, ask the user, then "
+                + "call disconnect_device and connect_device: connecting stops what is running.", ex);
         }
     }
 
