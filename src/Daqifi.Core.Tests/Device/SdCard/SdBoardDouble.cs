@@ -100,6 +100,9 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 
     public int CutBehindPart { get; set; }
 
+    /// <summary>How many answers to it went out in one piece.</summary>
+    public int CompleteStreamStates { get; private set; }
+
     /// <summary>How many frames of an earlier stream the board still has to send ahead of its next answer.</summary>
     public int FramesThatWait { get; set; }
 
@@ -539,6 +542,7 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
             if (CutStreamStates-- <= 0)
             {
                 Answer(command, string.Concat(parts));
+                CompleteStreamStates++;
                 return;
             }
 
@@ -690,11 +694,15 @@ internal sealed class SdBoardDevice(SdBoardDouble board) : DaqifiStreamingDevice
     /// <summary>What a command that is refused does before its caller hears of it.</summary>
     public Action? OnRefusal { get; set; }
 
+    /// <summary>What happens before a send returns to its caller.</summary>
+    public Action? BeforeSendReturns { get; set; }
+
     public override void Send<T>(IOutboundMessage<T> message)
     {
         try
         {
             base.Send(message);
+            BeforeSendReturns?.Invoke();
         }
         catch
         {

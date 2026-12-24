@@ -3177,6 +3177,13 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         return finalReply == FinalReply.Identification;
     }
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// The question about the stream goes out only when no earlier answer to it can still come in; see
+    /// <see cref="WaitForEarlierStreamStateAsync"/>.
+    /// </remarks>
+    bool ITextExchangeHost.TerminatorCanComeEarly => _finalReply.Value == FinalReply.StreamState;
+
     /// <summary>
     /// The most <c>*IDN?</c> questions one <see cref="WaitForEarlierRepliesAsync"/> sends.
     /// </summary>

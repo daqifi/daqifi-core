@@ -141,8 +141,7 @@ public class StreamOwnerAtConnectTests
         await using var device = board.ConnectDevice();
         await using var frames = new Frames(board, value);
 
-        Assert.Equal(
-            DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        await AssertOwnerAsync(DeviceStreamOwner.ThisConnection, board, device);
         Assert.All(board.Commands, command => Assert.EndsWith("?", command));
 
         await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
@@ -173,26 +172,65 @@ public class StreamOwnerAtConnectTests
         Assert.True(board.IsStreaming);
     }
 
-    /// <summary>The firmware writes an answer in parts. A frame between two of them must not change what it says.</summary>
+    /// <summary>
+    /// On a busy computer the answer is in before the send returns. The frames never pause, so to wait
+    /// for a quiet line would wait until the time limit.
+    /// </summary>
     [Theory]
-    [InlineData(0, StreamInterface.All, false)]
-    [InlineData(1, StreamInterface.All, false)]
-    [InlineData(2, StreamInterface.All, false)]
-    [InlineData(2, StreamInterface.Usb, true)] // Up to the cut, it says a stream to this link only.
-    public async Task AFrameInsideTheAnswer_IsAskedAgain(int cutBehindPart, StreamInterface streamsTo, bool sdEnabled)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAnswerThatIsInBeforeTheSendReturns_IsTakenAmongTheFrames(bool overUsb)
     {
-        var board = BoardOf(overUsb: true, isStreaming: true, streamsTo);
+        var board = BoardOf(overUsb, isStreaming: true, overUsb ? StreamInterface.Usb : StreamInterface.Wifi);
+        await using var device = board.ConnectDevice();
+        await using var frames = new Frames(board, value: 5);
+        device.BeforeSendReturns = () => Thread.Sleep(200);
+
+        await AssertOwnerAsync(DeviceStreamOwner.ThisConnection, board, device);
+    }
+
+    /// <summary>
+    /// The firmware writes an answer in parts. A frame between two of them must not change what it says.
+    /// The board sends that frame itself, always at the same place, and nothing else.
+    /// </summary>
+    [Theory]
+    [InlineData(true, 0, StreamInterface.All, false)]
+    [InlineData(true, 1, StreamInterface.All, false)]
+    [InlineData(true, 2, StreamInterface.All, false)]
+    [InlineData(true, 2, StreamInterface.Usb, true)] // Up to the cut, it says a stream to this link only.
+    [InlineData(false, 0, StreamInterface.SdCard, true)]
+    [InlineData(false, 2, StreamInterface.SdCard, true)]
+    public async Task AFrameInsideTheAnswer_IsAskedAgain(
+        bool overUsb, int cutBehindPart, StreamInterface streamsTo, bool sdEnabled)
+    {
+        var board = BoardOf(overUsb, isStreaming: true, streamsTo);
         board.SdEnabled = sdEnabled;
         board.CutStreamStates = 3;
         board.CutBehindPart = cutBehindPart;
         await using var device = board.ConnectDevice();
-        await using var frames = new Frames(board, value: 1);
 
-        Assert.Equal(DeviceStreamOwner.SdCard, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        await AssertOwnerAsync(DeviceStreamOwner.SdCard, board, device);
 
+        Assert.Equal(4, board.Commands.Count(command => command == SdBoardDouble.StreamStateQuestion));
+        Assert.Equal(1, board.CompleteStreamStates);
+    }
+
+    /// <summary>No complete answer until the time is over never means that the board is free.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AFrameInsideEachAnswer_IsUnknown(bool overUsb)
+    {
+        var board = BoardOf(overUsb, isStreaming: true, overUsb ? StreamInterface.Usb : StreamInterface.Wifi);
         board.CutStreamStates = int.MaxValue;
-        Assert.Equal(DeviceStreamOwner.Unknown, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        board.CutBehindPart = 2;
+        await using var device = board.ConnectDevice();
+
+        await AssertOwnerAsync(DeviceStreamOwner.Unknown, board, device);
+
+        Assert.Equal(0, board.CompleteStreamStates);
         Assert.All(board.Commands, command => Assert.EndsWith("?", command));
+        Assert.True(board.IsStreaming);
     }
 
     /// <summary>To connect again by itself, Core asks nothing. A program that asks first can leave such a board alone.</summary>
@@ -322,6 +360,17 @@ public class StreamOwnerAtConnectTests
         await using var device = await board.ConnectInitializedDeviceAsync();
 
         Assert.Single(await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
+    }
+
+    /// <summary>Asks, and says on a failure whether the board gave an answer that could be read.</summary>
+    private static async Task AssertOwnerAsync(DeviceStreamOwner expected, SdBoardDouble board, SdBoardDevice device)
+    {
+        var owner = await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound);
+
+        var questions = board.Commands.Count(command => command == SdBoardDouble.StreamStateQuestion);
+        Assert.True(
+            owner == expected,
+            $"Expected {expected}, got {owner} after {questions} question(s) and {board.CompleteStreamStates} complete answer(s).");
     }
 
     /// <summary>A board as a new connection finds it: it repeats what it gets.</summary>

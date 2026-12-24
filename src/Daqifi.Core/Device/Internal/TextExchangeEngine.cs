@@ -712,6 +712,7 @@ internal sealed class TextExchangeEngine
                 bool TryFindTerminator(int from, int to)
                 {
                     var candidates = new List<string>();
+                    var canComeEarly = _host.TerminatorCanComeEarly;
                     lock (collectedLinesGate)
                     {
                         var start = Math.Max(from, staleLineCount);
@@ -719,7 +720,7 @@ internal sealed class TextExchangeEngine
                         for (var i = start; i < end; i++)
                         {
                             var collected = collectedLines[i];
-                            if (collected.Text.Length == 0 || ArrivedBeforeSend(i, collected))
+                            if (collected.Text.Length == 0 || (!canComeEarly && ArrivedBeforeSend(i, collected)))
                             {
                                 continue;
                             }
