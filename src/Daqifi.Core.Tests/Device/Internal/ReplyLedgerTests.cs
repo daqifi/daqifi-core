@@ -1,3 +1,4 @@
+using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device.Internal;
 
 namespace Daqifi.Core.Tests.Device.Internal;
@@ -16,6 +17,22 @@ public class ReplyLedgerTests
 
         Assert.False(ledger.SettleErrorQueueReply());
         Assert.False(ledger.SettleSdStateReply());
+    }
+
+    /// <summary>A connect behind the question about the stream still ends on its last reply, and does not wait.</summary>
+    [Fact]
+    public void TheQuestionAboutTheStream_IsOwedOnItsOwn()
+    {
+        var ledger = new ReplyLedger();
+        ledger.RecordSent(ScpiMessageProducer.GetStreamState.Data);
+        ledger.RecordSent(AskErrorQueue);
+
+        Assert.True(ledger.OwesStreamState);
+        Assert.Equal(0, ledger.IdentificationRepliesOwed);
+        Assert.True(ledger.SettleErrorQueueReply());
+
+        ledger.SettleStreamStateReply();
+        Assert.False(ledger.OwesStreamState);
     }
 
     [Theory]
