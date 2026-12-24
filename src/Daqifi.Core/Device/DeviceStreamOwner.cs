@@ -6,15 +6,16 @@ namespace Daqifi.Core.Device;
 /// </summary>
 public enum DeviceStreamOwner
 {
-    /// <summary>The device did not say whether it streams.</summary>
+    /// <summary>The device did not say whether it streams, or where its stream goes.</summary>
     Unknown = 0,
 
     /// <summary>The device does not stream.</summary>
     None = 1,
 
     /// <summary>
-    /// The stream was started on this connection, or its data comes to this connection. The second
-    /// can be a stream that an earlier connection of this program left behind.
+    /// The data of the stream comes to this connection, or the device records to its SD card and this
+    /// connection started that. The first can be a stream that an earlier connection of this program
+    /// left behind.
     /// </summary>
     ThisConnection = 2,
 

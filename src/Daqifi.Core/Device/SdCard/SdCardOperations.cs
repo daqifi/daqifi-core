@@ -1225,12 +1225,13 @@ internal sealed class SdCardOperations
     /// </summary>
     /// <remarks>
     /// A stream that comes to this connection, but that this object has no record of, does not refuse
-    /// it, and neither does a device that gives no readable answer: that is the stale flag the stop is
-    /// there for (issue #118).
+    /// it: that is the stale flag the stop is there for (issue #118). A device that gives no readable
+    /// answer does, because it can stream for another client.
     /// </remarks>
     /// <param name="connection">The connection the operation is bound to, when it has one.</param>
     /// <param name="cancellationToken">A cancellation token to observe.</param>
     /// <exception cref="SdCardInUseByOtherClientException">Another client streams or records.</exception>
+    /// <exception cref="SdCardOperationException">The device did not say whose stream it runs.</exception>
     /// <exception cref="SdCardBusyException">A log or a format got the bus during the question.</exception>
     private async Task EnsureNoOtherClientStreamsAsync(
         SdOperationConnection? connection, CancellationToken cancellationToken)
@@ -1248,6 +1249,15 @@ internal sealed class SdCardOperations
         if (owner == DeviceStreamOwner.OtherClient)
         {
             throw new SdCardInUseByOtherClientException();
+        }
+
+        if (owner == DeviceStreamOwner.Unknown)
+        {
+            throw new SdCardOperationException(
+                "The device did not say whether it streams or records for another program, and this SD card "
+                + "operation would end that. Nothing was changed. Try again. If this happens again, "
+                + "disconnect the device and connect it again.",
+                Array.Empty<string>());
         }
 
         // A log of this device can have started during the question, and the stop would end it.
@@ -1675,6 +1685,12 @@ internal sealed class SdCardOperations
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
 
         using var fileOperation = EnterFileOperation();
+
+        // Only a stream of this object is stopped, further down. Another client can have taken it over.
+        if (_host.IsStreaming)
+        {
+            await EnsureNoOtherClientStreamsAsync(connection, cancellationToken).ConfigureAwait(false);
+        }
 
         SdCardCrcProtectionResult result = default;
         try

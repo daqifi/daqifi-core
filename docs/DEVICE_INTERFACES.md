@@ -578,9 +578,11 @@ await device.InitializeAsync();
 
 **The SD card operations ask first.** List, download, delete, format, storage query and log start all
 have to stop the device's stream. When another client streams or records, they change nothing and throw
-`SdCardInUseByOtherClientException`, a `SdCardBusyException`. To take the device over on purpose, call
-`StopStreamingAsync()`, which stops it whoever started the stream, and then do the operation again. To
-ask the same question yourself, use `GetStreamOwnerAsync()`, which only reads.
+`SdCardInUseByOtherClientException`, a `SdCardBusyException`. This holds also when this object started a
+stream and the other client has taken it over since. A device that does not say whose stream it runs is
+left alone too: the operation throws `SdCardOperationException`, and you can try again. To take the
+device over on purpose, call `StopStreamingAsync()`, which stops it whoever started the stream, and then
+do the operation again. To ask the same question yourself, use `GetStreamOwnerAsync()`, which only reads.
 
 The observing session is fully usable for status, metadata, and channel inspection, and reaches
 `DeviceState.Ready` exactly as a normal connection does. What it is **not** is configured to stream:

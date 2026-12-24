@@ -13,7 +13,8 @@ namespace Daqifi.Core.Device.SdCard;
 /// The device has one stream, and it has to be stopped before the card can be listed, read, measured,
 /// changed or logged to. When another program streams or records on the device, these operations
 /// change nothing and throw <see cref="SdCardInUseByOtherClientException"/>, a
-/// <see cref="SdCardBusyException"/>.
+/// <see cref="SdCardBusyException"/>. A device that does not say whose stream it runs is left alone
+/// too: they throw <see cref="SdCardOperationException"/> then, and can be tried again.
 /// </remarks>
 public interface ISdCardOperations
 {
