@@ -58,8 +58,7 @@ A stop without a confirmed end has one of three results, because the caller has 
 | Another client streams, and the caller wants the board | The program stops the board, then starts | Stream Stopped, then Stream Started. |
 | Another client streams or logs | The program connects, asks who uses the board, and cancels | The stream or log of the other client goes on. Nothing on the board changed. |
 | Another client streams or logs | The program connects, asks who uses the board, and takes over | The board stops, and the program has the board. |
-| Stream frames arrive on a new connection before any start, and the board gives no text answer | The program connects | The stream goes to this link, so no other client has it. The connect goes on. |
-| No frames arrive and the board does not say who uses it | The program connects and asks who uses the board | The connect fails and nothing on the board changed. The program can try again. |
+| The board does not say who uses it | The program connects and asks who uses the board | The connect fails and nothing on the board changed. The program can try again. |
 | This program streams | The program enables a channel | Core refuses, and the channels stay as they are. |
 | This program streams | Another client stops the board, or the link goes mute | Stream Went Quiet. The program knows from when its data is missing. |
 | Core sent the start, and no frame and no answer came | The program waits for the result | Stream Start Unconfirmed. The board can be streaming, so the program does not treat it as refused. It asks again or stops the board. |
@@ -70,6 +69,7 @@ A stop without a confirmed end has one of three results, because the caller has 
 
 - [ ] What does a connect do for a caller that does not ask, such as a script or the MCP server? Today it takes the board over. Recommendation: keep that for a live stream. Refuse, with a way to continue, when the board writes a log.
 - [ ] What does a connect report when the board does not say who uses it? Recommendation: the connect fails, says that the board did not answer, and changes nothing. The caller can try again.
+- [ ] Do stream frames on a new connection prove that no other client has the stream? The frames can hide the text answer of the board. But they can also be old ones that waited in the USB buffer of the board while another client took the stream over. Recommendation: count them only when they cannot be old: they still arrive at the end of the question, and their board time goes on for longer than the buffer can hold. Until a test on a board shows this, the owner is unknown.
 - [ ] A test tool can leave a test pattern on the board, and the board then sends invented values. Must a live start switch it off? Recommendation: yes, because it decides what a sample means (INV-STREAM-3).
 - [ ] May a release send a stop when the owner is unknown? "Unknown" means here that no frames arrive now and the board gives no answer. Three choices:
   - No (recommended). It keeps INV-STREAM-1. The price is that a stream of our own can go on, for example over a slow WiFi link, and the caller has to be told.
