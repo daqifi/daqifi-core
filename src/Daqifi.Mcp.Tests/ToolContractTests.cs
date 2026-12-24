@@ -448,6 +448,25 @@ public class PwmToolContractTests
         Assert.DoesNotContain(device.Sent, c => c.StartsWith("PWM:CHannel:FREQuency", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(5)]
+    [InlineData(50_001)]
+    public async Task SetPwmOutput_WithARefusedFrequency_LeavesARunningOutputAlone(int frequencyHz)
+    {
+        // The firmware applies a new duty to a running output at once, so a duty that goes out
+        // before the frequency is checked moves the pin on a call that reports a refusal.
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        await agent.SetPwmOutputAsync(AgentHarness.DeviceId, 4, dutyCyclePercent: 50, frequencyHz: 1000);
+        device.ClearSent();
+
+        var ex = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => agent.SetPwmOutputAsync(AgentHarness.DeviceId, 4, dutyCyclePercent: 90, frequencyHz));
+
+        Assert.Equal("frequencyHz", ex.ParamName);
+        Assert.Contains("PWM frequency must be 6-50000 Hz", ex.Message);
+        Assert.Empty(device.Sent);
+    }
+
     [Fact]
     public async Task SetPwmOutput_OnANonCapableChannel_IsRefusedBeforeTheChannelIsArmed()
     {
