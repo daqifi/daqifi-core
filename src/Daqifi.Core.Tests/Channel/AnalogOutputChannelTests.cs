@@ -99,7 +99,7 @@ public class AnalogOutputChannelTests
         var at = new DateTime(2026, 8, 13, 12, 0, 0, DateTimeKind.Local);
 
         channel.Stage(3.25);
-        Latch(channel, 3.25, at);
+        Latch(channel, 3.25, Take(channel), at);
 
         Assert.Equal(3.25, channel.OutputVoltage);
         Assert.Null(channel.PendingVoltage);
@@ -114,8 +114,9 @@ public class AnalogOutputChannelTests
         var samples = Subscribe(channel);
 
         channel.Stage(1.0);
+        var sent = Take(channel);
         channel.Stage(2.0);
-        Latch(channel, 1.0, DateTime.Now);
+        Latch(channel, 1.0, sent, DateTime.Now);
 
         Assert.Equal(new[] { 1.0 }, samples);
         Assert.Equal(1.0, channel.OutputVoltage);
@@ -159,9 +160,14 @@ public class AnalogOutputChannelTests
         Assert.Equal("value", ex.ParamName);
     }
 
+    /// <summary>Takes the staged voltage, as a latch does when it sends it.</summary>
+    private static AnalogOutputChannel.StagedVoltage? Take(AnalogOutputChannel channel)
+        => channel.TakeStaged(operation: new object(), replaces: false);
+
     /// <summary>Latches a staged voltage that was sent, and announces it, as the device does.</summary>
-    private static void Latch(AnalogOutputChannel channel, double sent, DateTime timestamp)
-        => channel.RaiseSampleReceived(channel.Latch(sent, staged: sent, timestamp));
+    private static void Latch(
+        AnalogOutputChannel channel, double sent, AnalogOutputChannel.StagedVoltage? staged, DateTime timestamp)
+        => channel.RaiseSampleReceived(channel.Latch(sent, staged, timestamp));
 
     /// <summary>
     /// Collects the values announced through <see cref="IChannel.SampleReceived"/>, which is how

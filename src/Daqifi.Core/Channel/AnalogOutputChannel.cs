@@ -52,7 +52,7 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
     private double _minimumVoltage;
     private double _maximumVoltage;
     private bool _rangeIsAssumed;
-    private double? _pendingVoltage;
+    private StagedVoltage? _staged;
 
     /// <inheritdoc />
     public int ChannelNumber { get; }
@@ -125,7 +125,7 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
     /// <inheritdoc />
     public double? PendingVoltage
     {
-        get { lock (_lock) { return _pendingVoltage; } }
+        get { lock (_lock) { return _staged?.Voltage; } }
     }
 
     /// <inheritdoc />
@@ -217,7 +217,48 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
     {
         lock (_lock)
         {
-            _pendingVoltage = voltage;
+            _staged = new StagedVoltage(voltage);
+        }
+    }
+
+    /// <summary>
+    /// Takes the staged voltage for an operation that sends or replaces it, so that no other one
+    /// sends it too. It stays in <see cref="PendingVoltage"/> until <see cref="Latch"/>, because the
+    /// operation can be held back.
+    /// </summary>
+    /// <param name="operation">What takes it.</param>
+    /// <param name="replaces">
+    /// Whether the operation writes another voltage in its place. It then takes the staged voltage
+    /// from an earlier operation too, which must not give it back after that.
+    /// </param>
+    /// <returns><c>null</c> when nothing is staged that the operation can take.</returns>
+    internal StagedVoltage? TakeStaged(object operation, bool replaces)
+    {
+        lock (_lock)
+        {
+            if (_staged is null || (_staged.TakenBy is not null && !replaces))
+            {
+                return null;
+            }
+
+            _staged.TakenBy = operation;
+            return _staged;
+        }
+    }
+
+    /// <summary>
+    /// Gives back a staged voltage that <paramref name="operation"/> took and did not latch, for the
+    /// next latch to send. Does nothing if another operation has taken it since, or if another
+    /// voltage has been staged since.
+    /// </summary>
+    internal void GiveBack(StagedVoltage staged, object operation)
+    {
+        lock (_lock)
+        {
+            if (ReferenceEquals(staged.TakenBy, operation))
+            {
+                staged.TakenBy = null;
+            }
         }
     }
 
@@ -227,20 +268,21 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
     /// </summary>
     /// <param name="voltage">The voltage that was sent.</param>
     /// <param name="staged">
-    /// What was staged when it was sent. It is no longer pending; a value staged since then still is.
+    /// What <see cref="TakeStaged"/> gave for it. It is no longer pending; a voltage staged since then
+    /// still is, also when it is the same one.
     /// </param>
     /// <param name="timestamp">When it was latched.</param>
     /// <remarks>
     /// Raising is left to the caller because one latch changes every staged output, and the
     /// subscribers must not run until all of them have been updated (#1314).
     /// </remarks>
-    internal SampleReceivedEventArgs Latch(double voltage, double? staged, DateTime timestamp)
+    internal SampleReceivedEventArgs Latch(double voltage, StagedVoltage? staged, DateTime timestamp)
     {
         lock (_lock)
         {
-            if (_pendingVoltage == staged)
+            if (ReferenceEquals(_staged, staged))
             {
-                _pendingVoltage = null;
+                _staged = null;
             }
         }
 
@@ -283,6 +325,19 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
 
     /// <summary>Returns the channel name.</summary>
     public override string ToString() => Name;
+
+    /// <summary>One staging of a voltage. Two stagings of the same voltage are two of these.</summary>
+    internal sealed class StagedVoltage(double voltage)
+    {
+        /// <summary>Gets the voltage.</summary>
+        internal double Voltage { get; } = voltage;
+
+        /// <summary>
+        /// Gets or sets the operation that sends or replaces it, or <c>null</c> when none does yet.
+        /// Guarded by the lock of the channel.
+        /// </summary>
+        internal object? TakenBy { get; set; }
+    }
 
     private static void ValidateResolutionBits(int resolutionBits, string parameterName)
     {

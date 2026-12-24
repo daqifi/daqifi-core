@@ -777,42 +777,78 @@ internal sealed class ChannelControlOperations
         {
             // What went out, which is not what is staged by the time the latch does: it can be held
             // back behind another operation, and a command held back can be dropped.
-            var sent = new List<(AnalogOutputChannel Output, double Voltage, double? Staged)>();
-            foreach (var channel in _host.SnapshotChannels())
-            {
-                if (channel is not AnalogOutputChannel output)
-                {
-                    continue;
-                }
+            var sent = new List<(AnalogOutputChannel Output, double Voltage, AnalogOutputChannel.StagedVoltage? Staged)>();
 
-                var staged = output.PendingVoltage;
-                if ((ReferenceEquals(output, written) ? voltage : staged) is { } applied)
-                {
-                    new TrackedCommand(() => sent.Add((output, applied, staged))).Send(
-                        _host, ScpiMessageProducer.SetAnalogOutputVoltage(output.ChannelNumber, applied));
-                }
-            }
-
-            // Every output that was sent then reflects what the hardware is driving. The subscribers
-            // run after that, so none sees some outputs updated and others not, and one that throws
-            // cannot leave the rest behind (#1314).
-            new TrackedCommand(() =>
+            // What this call took. A later call does not send it again, and it is staged again if this
+            // one's commands do not go out.
+            var operation = new object();
+            var taken = new List<(AnalogOutputChannel Output, AnalogOutputChannel.StagedVoltage Staged)>();
+            try
             {
-                var latchedAt = DateTime.Now;
-                _host.WithChannelsLock(() =>
+                foreach (var channel in _host.SnapshotChannels())
                 {
-                    var changes = new List<Action>();
-                    foreach (var (output, applied, staged) in sent)
+                    if (channel is not AnalogOutputChannel output)
                     {
-                        var change = output.Latch(applied, staged, latchedAt);
-                        changes.Add(() => output.RaiseSampleReceived(change));
+                        continue;
                     }
 
-                    NoteChanges(changes);
-                });
+                    var isWritten = ReferenceEquals(output, written);
+                    var staged = output.TakeStaged(operation, replaces: isWritten);
+                    if (staged is not null)
+                    {
+                        taken.Add((output, staged));
+                    }
 
-                RaiseStateChanges();
-            }).Send(_host, ScpiMessageProducer.UpdateDacOutputs);
+                    if ((isWritten ? voltage : staged?.Voltage) is { } applied)
+                    {
+                        new TrackedCommand(
+                            () => sent.Add((output, applied, staged)),
+                            notSent: () =>
+                            {
+                                if (staged is not null)
+                                {
+                                    output.GiveBack(staged, operation);
+                                }
+                            }).Send(_host, ScpiMessageProducer.SetAnalogOutputVoltage(output.ChannelNumber, applied));
+                    }
+                }
+
+                // Every output that was sent then reflects what the hardware is driving. The subscribers
+                // run after that, so none sees some outputs updated and others not, and one that throws
+                // cannot leave the rest behind (#1314).
+                new TrackedCommand(
+                    () =>
+                    {
+                        var latchedAt = DateTime.Now;
+                        _host.WithChannelsLock(() =>
+                        {
+                            var changes = new List<Action>();
+                            foreach (var (output, applied, staged) in sent)
+                            {
+                                var change = output.Latch(applied, staged, latchedAt);
+                                changes.Add(() => output.RaiseSampleReceived(change));
+                            }
+
+                            NoteChanges(changes);
+                        });
+
+                        RaiseStateChanges();
+                    },
+                    notSent: GiveAllBack).Send(_host, ScpiMessageProducer.UpdateDacOutputs);
+            }
+            catch
+            {
+                GiveAllBack();
+                throw;
+            }
+
+            void GiveAllBack()
+            {
+                foreach (var (output, staged) in taken)
+                {
+                    output.GiveBack(staged, operation);
+                }
+            }
         }
     }
 

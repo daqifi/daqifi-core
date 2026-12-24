@@ -4,6 +4,8 @@ using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
+using System.Collections.Concurrent;
+using System.Text;
 
 namespace Daqifi.Core.Tests.Device;
 
@@ -215,6 +217,134 @@ public class ChannelCommandDroppedTests
         // The latch that went out carried 2.5; the pin never got 4.0.
         Assert.Equal(2.5, device.Output.OutputVoltage);
         Assert.Equal(4.0, device.Output.PendingVoltage);
+    }
+
+    [Fact]
+    public async Task ALatchBehindAHeldBackDirectWrite_DoesNotSendTheVoltageThatWasReplaced()
+    {
+        using var device = await HeldDevice.CreateAsync();
+        device.StageAnalogOutput(device.Output, 1.5);
+
+        await device.WhileHeldAsync(() =>
+        {
+            device.SetAnalogOutput(device.Output, 2.5);
+            device.LatchAnalogOutputs();
+            Assert.Equal(1.5, device.Output.PendingVoltage); // nothing has gone out yet
+        });
+
+        Assert.Equal(["SOURce:VOLTage:LEVel 0,2.5", "CONFigure:DAC:UPDATE", "CONFigure:DAC:UPDATE"], device.DacCommandsSent());
+        Assert.Equal(2.5, device.Output.OutputVoltage);
+        Assert.Null(device.Output.PendingVoltage);
+    }
+
+    [Fact]
+    public async Task TheSameVoltageStagedAgainBehindAHeldBackWrite_WaitsForTheNextLatch()
+    {
+        using var device = await HeldDevice.CreateAsync();
+        device.StageAnalogOutput(device.Output, 1.5);
+
+        await device.WhileHeldAsync(() =>
+        {
+            device.SetAnalogOutput(device.Output, 2.5);
+            device.StageAnalogOutput(device.Output, 1.5);
+        });
+
+        Assert.Equal(2.5, device.Output.OutputVoltage);
+        Assert.Equal(1.5, device.Output.PendingVoltage);
+
+        device.LatchAnalogOutputs();
+
+        Assert.Equal(
+            ["SOURce:VOLTage:LEVel 0,2.5", "CONFigure:DAC:UPDATE", "SOURce:VOLTage:LEVel 0,1.5", "CONFigure:DAC:UPDATE"],
+            device.DacCommandsSent());
+        Assert.Equal(1.5, device.Output.OutputVoltage);
+        Assert.Null(device.Output.PendingVoltage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AWriteThatIsDropped_GivesTheStagedVoltageBackToTheNextLatch(bool direct)
+    {
+        using var device = await HeldDevice.CreateAsync();
+        device.StageAnalogOutput(device.Output, 1.5);
+
+        await device.WhileHeldAsync(() =>
+        {
+            if (direct)
+            {
+                device.SetAnalogOutput(device.Output, 2.5);
+            }
+            else
+            {
+                device.LatchAnalogOutputs();
+            }
+
+            device.DropWhatIsHeldBack();
+        });
+        Assert.Equal(1.5, device.Output.PendingVoltage);
+
+        device.LatchAnalogOutputs();
+
+        Assert.Equal(["SOURce:VOLTage:LEVel 0,1.5", "CONFigure:DAC:UPDATE"], device.DacCommandsSent());
+        Assert.Equal(1.5, device.Output.OutputVoltage);
+        Assert.Null(device.Output.PendingVoltage);
+    }
+
+    [Fact]
+    public async Task AWriteThatIsDropped_DoesNotReplaceAVoltageStagedSince()
+    {
+        using var device = await HeldDevice.CreateAsync();
+        device.StageAnalogOutput(device.Output, 1.5);
+
+        await device.WhileHeldAsync(() =>
+        {
+            device.LatchAnalogOutputs();
+            device.StageAnalogOutput(device.Output, 4.0);
+            device.DropWhatIsHeldBack();
+        });
+        Assert.Equal(4.0, device.Output.PendingVoltage);
+
+        device.LatchAnalogOutputs();
+
+        Assert.Equal(["SOURce:VOLTage:LEVel 0,4", "CONFigure:DAC:UPDATE"], device.DacCommandsSent());
+        Assert.Null(device.Output.PendingVoltage);
+    }
+
+    [Fact]
+    public async Task ALatchThatIsDropped_DoesNotGiveBackAVoltageThatADirectWriteReplaced()
+    {
+        // The two commands of the direct write push the two of the latch out.
+        using var device = await HeldDevice.CreateAsync(backlogCap: 2);
+        device.StageAnalogOutput(device.Output, 1.5);
+
+        await device.WhileHeldAsync(() =>
+        {
+            device.LatchAnalogOutputs();
+            device.SetAnalogOutput(device.Output, 2.5);
+        });
+        Assert.Null(device.Output.PendingVoltage);
+
+        device.LatchAnalogOutputs();
+
+        Assert.Equal(["SOURce:VOLTage:LEVel 0,2.5", "CONFigure:DAC:UPDATE", "CONFigure:DAC:UPDATE"], device.DacCommandsSent());
+        Assert.Equal(2.5, device.Output.OutputVoltage);
+    }
+
+    [Fact]
+    public async Task AVoltageThatIsDroppedWithoutItsLatch_IsStagedAgain()
+    {
+        using var device = await HeldDevice.CreateAsync(backlogCap: 1);
+        device.StageAnalogOutput(device.Output, 1.5);
+
+        await device.WhileHeldAsync(device.LatchAnalogOutputs);
+        Assert.Equal(1.5, device.Output.PendingVoltage);
+        Assert.Null(device.Output.OutputVoltage);
+
+        device.LatchAnalogOutputs();
+
+        Assert.Equal(["CONFigure:DAC:UPDATE", "SOURce:VOLTage:LEVel 0,1.5", "CONFigure:DAC:UPDATE"], device.DacCommandsSent());
+        Assert.Equal(1.5, device.Output.OutputVoltage);
     }
 
     [Fact]
@@ -660,11 +790,13 @@ public class ChannelCommandDroppedTests
     private sealed class HeldDevice : DaqifiStreamingDevice
     {
         private readonly int _backlogCap;
+        private readonly WrittenCommands _written;
 
-        private HeldDevice(int backlogCap)
-            : base("Held", new NullTransport())
+        private HeldDevice(int backlogCap, WrittenCommands written)
+            : base("Held", new NullTransport(written))
         {
             _backlogCap = backlogCap;
+            _written = written;
         }
 
         internal override int MaxDeferredSends => _backlogCap;
@@ -704,7 +836,7 @@ public class ChannelCommandDroppedTests
                 """,
                 out var document));
 
-            var device = new HeldDevice(backlogCap);
+            var device = new HeldDevice(backlogCap, new WrittenCommands());
             await device.ConnectAsync();
             device.UpdateMetadata(metadata => metadata.WithCapabilityDocument(document!));
             device.SyncAnalogOutputChannelsFromCapabilities();
@@ -736,6 +868,13 @@ public class ChannelCommandDroppedTests
 
             release.SetResult();
             await operation;
+        }
+
+        /// <summary>The analog output commands that reached the wire, in order.</summary>
+        public string[] DacCommandsSent()
+        {
+            Send(new ScpiMessage("MARKER"));
+            return [.. _written.UpTo("MARKER").Where(c => c.Contains("VOLTage:LEVel") || c.Contains(":DAC:"))];
         }
 
         /// <summary>Delivers a stream frame with these analog counts.</summary>
@@ -770,11 +909,36 @@ public class ChannelCommandDroppedTests
         }
     }
 
-    private sealed class NullTransport : IStreamTransport
+    /// <summary>Keeps the commands written, in place of a device. There is never anything to read.</summary>
+    private sealed class WrittenCommands : MemoryStream
+    {
+        private readonly BlockingCollection<string> _commands = [];
+
+        /// <summary>Takes the commands written up to <paramref name="marker"/>, and waits for it.</summary>
+        public List<string> UpTo(string marker)
+        {
+            var commands = new List<string>();
+            while (true)
+            {
+                Assert.True(_commands.TryTake(out var command, TimeSpan.FromSeconds(20)), "The marker was not written.");
+                if (command == marker)
+                {
+                    return commands;
+                }
+
+                commands.Add(command);
+            }
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+            => _commands.Add(Encoding.ASCII.GetString(buffer, offset, count).Trim());
+    }
+
+    private sealed class NullTransport(Stream stream) : IStreamTransport
     {
         public bool IsUsbConnection => false;
 
-        public Stream Stream { get; } = Stream.Null;
+        public Stream Stream => stream;
 
         public bool IsConnected { get; private set; }
 

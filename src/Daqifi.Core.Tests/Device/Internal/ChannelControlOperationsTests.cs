@@ -829,6 +829,33 @@ public class ChannelControlOperationsTests
     }
 
     [Fact]
+    public void LatchAnalogOutputs_ThatFailsHalfWay_LeavesEveryVoltageStaged()
+    {
+        var a = new AnalogOutputChannel(0);
+        var b = new AnalogOutputChannel(1);
+        var host = new FakeHost(a, b);
+        var ops = new ChannelControlOperations(host);
+        ops.StageAnalogOutput(a, 1.0);
+        ops.StageAnalogOutput(b, 2.0);
+
+        host.OnSend = () => host.SendFailure = new IOException("gone");
+        Assert.Throws<IOException>(ops.LatchAnalogOutputs);
+
+        Assert.Equal(1.0, a.PendingVoltage);
+        Assert.Equal(2.0, b.PendingVoltage);
+
+        host.OnSend = null;
+        host.SendFailure = null;
+        ops.LatchAnalogOutputs();
+
+        Assert.Equal(
+            ["send:SOURce:VOLTage:LEVel 0,1", "send:SOURce:VOLTage:LEVel 1,2", "send:CONFigure:DAC:UPDATE"],
+            host.Calls.Skip(1));
+        Assert.Equal(1.0, a.OutputVoltage);
+        Assert.Equal(2.0, b.OutputVoltage);
+    }
+
+    [Fact]
     public async Task GetAnalogOutputAsync_ParsesVoltageAndUpdatesModelledChannel()
     {
         var output = new AnalogOutputChannel(2, minimumVoltage: 0.0, maximumVoltage: 5.0);
