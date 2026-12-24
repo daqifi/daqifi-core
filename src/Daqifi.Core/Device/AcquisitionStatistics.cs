@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using Daqifi.Core.Channel;
 
 namespace Daqifi.Core.Device;
@@ -85,6 +86,13 @@ public sealed class AcquisitionStatistics : IDisposable
     private static readonly Func<DateTime> SystemClock = () => DateTime.Now;
 
     /// <summary>
+    /// How far the host clock must move away from the steady clock between two samples to count as
+    /// a step. Well above what a time server corrects in small amounts and above a slow thread,
+    /// and below any daylight-saving change.
+    /// </summary>
+    private static readonly long SmallestClockStepTicks = TimeSpan.FromSeconds(1).Ticks;
+
+    /// <summary>
     /// Guards every mutable field below. Held for the duration of a record, which is a handful of
     /// comparisons on already-extracted values — no channel property is read and no event is
     /// raised while it is held.
@@ -100,6 +108,13 @@ public sealed class AcquisitionStatistics : IDisposable
         new Dictionary<(ChannelType Type, int Number), ChannelState>();
 
     private readonly Func<DateTime> _clock;
+
+    /// <summary>
+    /// Time since some fixed moment, which a change of the computer's clock does not move. Used
+    /// only to find such a change: this clock stops on some systems while the computer sleeps, so
+    /// it cannot measure the window by itself.
+    /// </summary>
+    private readonly Func<TimeSpan> _steadyClock;
 
     /// <summary>
     /// The device this instance attached to, or <c>null</c> when it is fed by hand. Held only to
@@ -118,6 +133,21 @@ public sealed class AcquisitionStatistics : IDisposable
     private long _totalSampleCount;
     private DateTime _firstReceivedAt;
     private DateTime _lastReceivedAt;
+    private long _firstReceivedTicks;
+    private long _lastReceivedTicks;
+    private TimeSpan _lastSteady;
+
+    /// <summary>
+    /// How far the host clock was moved in this window, in ticks. Taken off every reading that a
+    /// span is measured with, so a step of the clock is not counted as time that passed.
+    /// </summary>
+    private long _clockStepTicks;
+
+    /// <summary>
+    /// How far the host clock was moved since the stream took its reading for its first timestamp,
+    /// in ticks. Not the same as <see cref="_clockStepTicks"/> once a stream starts after a step.
+    /// </summary>
+    private long _streamStepTicks;
     private long _minLatencyTicks;
     private long _maxLatencyTicks;
 
@@ -133,7 +163,7 @@ public sealed class AcquisitionStatistics : IDisposable
     /// or <see cref="Record(IChannel, IDataSample)"/>, subscribing to nothing.
     /// </summary>
     public AcquisitionStatistics()
-        : this(null, null)
+        : this(null, null, null)
     {
     }
 
@@ -148,7 +178,7 @@ public sealed class AcquisitionStatistics : IDisposable
     /// <param name="device">The device whose channels to observe.</param>
     /// <exception cref="ArgumentNullException"><paramref name="device"/> is <c>null</c>.</exception>
     public AcquisitionStatistics(IStreamingDevice device)
-        : this(device ?? throw new ArgumentNullException(nameof(device)), null)
+        : this(device ?? throw new ArgumentNullException(nameof(device)), null, null)
     {
     }
 
@@ -158,9 +188,18 @@ public sealed class AcquisitionStatistics : IDisposable
     /// </summary>
     /// <param name="device">The device to attach to, or <c>null</c> to record only what is handed over.</param>
     /// <param name="clock">The host clock to read, or <c>null</c> for <see cref="DateTime.Now"/>.</param>
-    internal AcquisitionStatistics(IStreamingDevice? device, Func<DateTime>? clock)
+    /// <param name="steadyClock">
+    /// The clock that a step of <paramref name="clock"/> does not move, or <c>null</c> for the
+    /// monotonic system clock, or for <paramref name="clock"/> itself when that is given.
+    /// </param>
+    internal AcquisitionStatistics(
+        IStreamingDevice? device, Func<DateTime>? clock, Func<TimeSpan>? steadyClock = null)
     {
         _clock = clock ?? SystemClock;
+        _steadyClock = steadyClock
+            ?? (clock is null
+                ? static () => Stopwatch.GetElapsedTime(0)
+                : () => new TimeSpan(clock().Ticks));
         _startedAt = _clock();
         _device = device;
 
@@ -200,6 +239,7 @@ public sealed class AcquisitionStatistics : IDisposable
                     LatestSampleTimestamp = state.LatestTimestamp,
                     FirstReceivedAt = state.FirstReceivedAt,
                     LastReceivedAt = state.LastReceivedAt,
+                    ReceivedSpan = new TimeSpan(state.LastReceivedTicks - state.FirstReceivedTicks),
                     MinimumSampleInterval = new TimeSpan(state.MinIntervalTicks),
                     MaximumSampleInterval = new TimeSpan(state.MaxIntervalTicks),
                     OutOfOrderSampleCount = state.OutOfOrderCount,
@@ -234,6 +274,7 @@ public sealed class AcquisitionStatistics : IDisposable
                 TotalSampleCount = _totalSampleCount,
                 FirstReceivedAt = hasSamples ? _firstReceivedAt : DateTime.MinValue,
                 LastReceivedAt = hasSamples ? _lastReceivedAt : DateTime.MinValue,
+                ReceivedSpan = new TimeSpan(_lastReceivedTicks - _firstReceivedTicks),
                 MinimumLatency = hasSamples ? new TimeSpan(_minLatencyTicks) : TimeSpan.Zero,
                 MaximumLatency = hasSamples ? new TimeSpan(_maxLatencyTicks) : TimeSpan.Zero,
                 MeanLatency = hasSamples ? new TimeSpan((long)(_latencyTicksSum / _totalSampleCount)) : TimeSpan.Zero,
@@ -256,6 +297,10 @@ public sealed class AcquisitionStatistics : IDisposable
             _totalSampleCount = 0;
             _firstReceivedAt = default;
             _lastReceivedAt = default;
+            _firstReceivedTicks = 0;
+            _lastReceivedTicks = 0;
+            _clockStepTicks = 0;
+            _streamStepTicks = 0;
             _minLatencyTicks = 0;
             _maxLatencyTicks = 0;
             _latencyTicksSum = 0.0;
@@ -459,6 +504,7 @@ public sealed class AcquisitionStatistics : IDisposable
         double value, ChannelScaling? scaling)
     {
         var now = _clock();
+        var steady = _steadyClock();
 
         lock (_lock)
         {
@@ -466,6 +512,14 @@ public sealed class AcquisitionStatistics : IDisposable
             {
                 return;
             }
+
+            if (_totalSampleCount > 0)
+            {
+                FollowClockStep(now, steady, timestamp);
+            }
+
+            _lastSteady = steady;
+            var receivedTicks = now.Ticks - _clockStepTicks;
 
             var key = (type, number);
             if (!_channels.TryGetValue(key, out var state))
@@ -497,6 +551,7 @@ public sealed class AcquisitionStatistics : IDisposable
                 state.EarliestTimestamp = timestamp;
                 state.LatestTimestamp = timestamp;
                 state.FirstReceivedAt = now;
+                state.FirstReceivedTicks = receivedTicks;
             }
             else
             {
@@ -522,12 +577,24 @@ public sealed class AcquisitionStatistics : IDisposable
             }
 
             state.LastReceivedAt = now;
+            state.LastReceivedTicks = receivedTicks;
             state.SampleCount++;
 
-            var latencyTicks = now.Ticks - timestamp.Ticks;
+            // A stream's timestamps count on from the host clock as it read at its first frame. So
+            // after a step they match the reading without the step, until a new stream starts and
+            // matches the clock as it reads now. From then on only later steps are taken off.
+            var latencyTicks = now.Ticks - _streamStepTicks - timestamp.Ticks;
+            var newStreamLatencyTicks = now.Ticks - timestamp.Ticks;
+            if (Math.Abs(newStreamLatencyTicks) < Math.Abs(latencyTicks))
+            {
+                _streamStepTicks = 0;
+                latencyTicks = newStreamLatencyTicks;
+            }
+
             if (_totalSampleCount == 0)
             {
                 _firstReceivedAt = now;
+                _firstReceivedTicks = receivedTicks;
                 _minLatencyTicks = latencyTicks;
                 _maxLatencyTicks = latencyTicks;
             }
@@ -546,7 +613,37 @@ public sealed class AcquisitionStatistics : IDisposable
 
             _latencyTicksSum += latencyTicks;
             _lastReceivedAt = now;
+            _lastReceivedTicks = receivedTicks;
             _totalSampleCount++;
+        }
+    }
+
+    /// <summary>
+    /// Finds out whether the computer's clock was changed since the last sample (daylight saving,
+    /// or set by hand), and if so takes the change out of the time this window measures.
+    /// </summary>
+    /// <remarks>
+    /// The host clock behind the steady clock is always a step back. The host clock ahead of it is
+    /// a step forward, or a computer that slept while the steady clock stood still. The sample
+    /// tells the two apart: a device that kept running through the sleep has a timestamp that moved
+    /// on with the host clock, while a step moves the host clock away from it.
+    /// </remarks>
+    /// <param name="now">The host clock when this sample was recorded.</param>
+    /// <param name="steady">The steady clock at the same moment.</param>
+    /// <param name="timestamp">The sample's device-derived timestamp.</param>
+    private void FollowClockStep(DateTime now, TimeSpan steady, DateTime timestamp)
+    {
+        var stepTicks = now.Ticks - _lastReceivedAt.Ticks - (steady - _lastSteady).Ticks;
+        if (Math.Abs(stepTicks) < SmallestClockStepTicks)
+        {
+            return;
+        }
+
+        var latencyTicks = now.Ticks - _streamStepTicks - timestamp.Ticks;
+        if (stepTicks < 0 || Math.Abs(latencyTicks - stepTicks) < Math.Abs(latencyTicks))
+        {
+            _clockStepTicks += stepTicks;
+            _streamStepTicks += stepTicks;
         }
     }
 
@@ -617,6 +714,10 @@ public sealed class AcquisitionStatistics : IDisposable
 
         internal DateTime FirstReceivedAt;
         internal DateTime LastReceivedAt;
+
+        /// <summary>The same two readings without the steps of the host clock, in ticks.</summary>
+        internal long FirstReceivedTicks;
+        internal long LastReceivedTicks;
         internal long MinIntervalTicks;
         internal long MaxIntervalTicks;
 

@@ -94,6 +94,16 @@ internal sealed class LifecycleGate
     /// </remarks>
     private readonly AsyncLocal<Operation?> _operation = new();
 
+    /// <summary>The operation that holds the lock now, on whatever flow. Null while nobody does.</summary>
+    private volatile Operation? _holder;
+
+    /// <summary>
+    /// The last holder a teardown waited out in vain. The next teardown gets no second full wait for
+    /// the same one: <see cref="DaqifiDevice.Disconnect"/> and then <see cref="DaqifiDevice.Dispose()"/>
+    /// behind one wedged open took twice the budget (issue #1320).
+    /// </summary>
+    private volatile Operation? _givenUpHolder;
+
     /// <summary>One holding of the lock, and what is to be done when it ends.</summary>
     private sealed class Operation
     {
@@ -197,11 +207,21 @@ internal sealed class LifecycleGate
     /// built a process-wide port quarantine around it in
     /// <see cref="Daqifi.Core.Device.Discovery.SerialDeviceFinder"/> — so waiting on it forever
     /// would turn <c>Dispose</c> into a permanent block. Abandoning the stuck operation is the
-    /// house answer to uncancellable native I/O here.
+    /// house answer to uncancellable native I/O here. A holder that has already used up one such
+    /// wait gets no other: a teardown then only checks whether the gate is free.
     /// </para>
     /// </remarks>
-    private TimeSpan ContentionWait(LifecycleContention onContention) =>
-        onContention == LifecycleContention.Abandon ? _teardownTimeout() : _connectTimeout();
+    /// <param name="onContention">What the caller does when the gate stays taken.</param>
+    /// <param name="holder">The holder the wait is for, as it was when the wait began.</param>
+    private TimeSpan ContentionWait(LifecycleContention onContention, Operation? holder)
+    {
+        if (onContention != LifecycleContention.Abandon)
+        {
+            return _connectTimeout();
+        }
+
+        return holder != null && ReferenceEquals(holder, _givenUpHolder) ? TimeSpan.Zero : _teardownTimeout();
+    }
 
     /// <summary>
     /// Builds the failure for a connect that could not have the gate to itself.
@@ -220,8 +240,21 @@ internal sealed class LifecycleGate
             + "was still in progress. Nothing was opened; retry once it has finished.");
     }
 
-    /// <summary>Reports a teardown that gave up waiting for a stuck lifecycle operation.</summary>
-    private void LogAbandonedTeardown(TimeSpan timeout) =>
+    /// <summary>Remembers and reports a teardown that gave up waiting for a stuck lifecycle operation.</summary>
+    /// <param name="timeout">How long it waited. Zero for a holder that was reported before.</param>
+    /// <param name="holder">The holder it waited for from the start; a later one did not get the full wait.</param>
+    private void GiveUpTeardown(TimeSpan timeout, Operation? holder)
+    {
+        if (ReferenceEquals(holder, _givenUpHolder) && holder != null)
+        {
+            return;
+        }
+
+        if (ReferenceEquals(holder, _holder))
+        {
+            _givenUpHolder = holder;
+        }
+
         SafeLog(() => _logger.LogError(
             "[Lifecycle] Device '{DeviceName}' could not take the connect/disconnect lock "
             + "within {TimeoutSeconds}s, so nothing was torn down. A connect is most likely "
@@ -229,6 +262,7 @@ internal sealed class LifecycleGate
             + "returns.",
             _deviceName(),
             timeout.TotalSeconds));
+    }
 
     /// <summary>
     /// Runs <paramref name="action"/> once the current flow does not hold the gate: right away, or
@@ -274,7 +308,8 @@ internal sealed class LifecycleGate
             return true;
         }
 
-        var timeout = ContentionWait(onContention);
+        var holder = _holder;
+        var timeout = ContentionWait(onContention, holder);
         var acquired = false;
 
         try
@@ -292,14 +327,14 @@ internal sealed class LifecycleGate
         {
             if (onContention == LifecycleContention.Abandon)
             {
-                LogAbandonedTeardown(timeout);
+                GiveUpTeardown(timeout, holder);
                 return false;
             }
 
             throw LifecycleTimeout(timeout);
         }
 
-        var holding = _operation.Value = new Operation();
+        var holding = _operation.Value = _holder = new Operation();
         try
         {
             operation();
@@ -330,7 +365,8 @@ internal sealed class LifecycleGate
             return true;
         }
 
-        var timeout = ContentionWait(onContention);
+        var holder = _holder;
+        var timeout = ContentionWait(onContention, holder);
         var isTeardown = onContention == LifecycleContention.Abandon;
         var acquired = false;
 
@@ -365,14 +401,14 @@ internal sealed class LifecycleGate
         {
             if (isTeardown)
             {
-                LogAbandonedTeardown(timeout);
+                GiveUpTeardown(timeout, holder);
                 return false;
             }
 
             throw LifecycleTimeout(timeout);
         }
 
-        var holding = _operation.Value = new Operation();
+        var holding = _operation.Value = _holder = new Operation();
         try
         {
             await operation().ConfigureAwait(false);
@@ -392,6 +428,7 @@ internal sealed class LifecycleGate
     {
         _operation.Value = null;
         var deferred = holding.End();
+        _holder = null;
         ReleaseLifecycleLock();
 
         foreach (var action in deferred)

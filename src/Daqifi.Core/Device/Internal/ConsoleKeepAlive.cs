@@ -1,3 +1,4 @@
+using Daqifi.Core.Internal;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Threading;
@@ -31,6 +32,12 @@ internal interface IConsoleKeepAliveHost
     /// it says whether frames arrived between two reads.
     /// </summary>
     long InboundFrameCount { get; }
+
+    /// <summary>
+    /// A count that changes whenever the device sends anything: a frame, or an answer to somebody
+    /// else's query. Only compared with itself.
+    /// </summary>
+    long InboundReadCount { get; }
 
     /// <summary>
     /// Whether a keep-alive may go out now: a session is up, it is not being initialized or torn
@@ -92,7 +99,8 @@ internal interface IConsoleKeepAliveHost
 /// <para>
 /// <see cref="MissedRepliesBeforeLost"/> keep-alives in a row that go out and get no answer mean
 /// the console is gone even though the transport still accepts writes, and the session is
-/// reported lost through the path a transport drop takes.
+/// reported lost through the path a transport drop takes. Anything the device sends between two of
+/// them starts the count again.
 /// </para>
 /// </remarks>
 internal sealed class ConsoleKeepAlive
@@ -173,7 +181,8 @@ internal sealed class ConsoleKeepAlive
             // On the default scheduler, whatever context the caller is on: Start runs inside a state
             // change or a property setter, possibly on a UI thread, and a loop whose first step is
             // posted back to a busy context would not start its timer until that context is free.
-            _loop = Task.Run(() => RunAsync(interval, session.Token), CancellationToken.None);
+            // Without the caller's operation lock, which every later keep-alive would then run past.
+            _loop = CallerContextFree.Run(() => RunAsync(interval, session.Token));
         }
     }
 
@@ -196,6 +205,7 @@ internal sealed class ConsoleKeepAlive
         var framesSeen = _host.InboundFrameCount;
         var missedReplies = 0;
         object? missedOn = null;
+        var receivedAtMiss = 0L;
 
         try
         {
@@ -227,6 +237,7 @@ internal sealed class ConsoleKeepAlive
                     continue;
                 }
 
+                var receivedBefore = _host.InboundReadCount;
                 var (answered, sentOn) = await SendOnceAsync(decidedAt, framesSeen, cancellationToken).ConfigureAwait(false);
                 if (answered == true)
                 {
@@ -234,13 +245,16 @@ internal sealed class ConsoleKeepAlive
                 }
                 else if (answered == false)
                 {
-                    // Misses count in a row only on one connection: a miss on a connection that
-                    // replaced the one the last miss went to starts the count again.
-                    if (sentOn is null || !ReferenceEquals(sentOn, missedOn))
+                    // Misses count in a row only on one connection, and only while the device is
+                    // silent: a miss on a connection that replaced the one the last miss went to
+                    // starts the count again, and so does one after the device sent something.
+                    if (sentOn is null || !ReferenceEquals(sentOn, missedOn) || receivedBefore != receivedAtMiss)
                     {
                         missedReplies = 0;
                         missedOn = sentOn;
                     }
+
+                    receivedAtMiss = _host.InboundReadCount;
 
                     if (++missedReplies >= MissedRepliesBeforeLost && sentOn is not null)
                     {

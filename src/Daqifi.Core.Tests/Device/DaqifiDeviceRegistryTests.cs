@@ -577,6 +577,27 @@ public class DaqifiDeviceRegistryTests
         Assert.True(device.IsConnected);
     }
 
+    [Theory]
+    [InlineData(DuplicateDeviceAction.KeepExisting)]
+    [InlineData(DuplicateDeviceAction.Cancel)]
+    [InlineData(DuplicateDeviceAction.SwitchToNew)]
+    public void Register_SameDeviceInstanceUnderTheKeyOfAnotherDevice_LeavesBothRegistered(DuplicateDeviceAction policy)
+    {
+        using var registry = new DaqifiDeviceRegistry { DuplicatePolicy = _ => policy };
+        var device = ConnectedDevice("a", "DAQ-1");
+        var other = ConnectedDevice("b", "DAQ-2");
+        var first = registry.Register(device, key: "A");
+        registry.Register(other, key: "B");
+
+        var again = registry.Register(device, key: "B");
+
+        Assert.Equal(DeviceRegistrationOutcome.Registered, again.Outcome);
+        Assert.Same(first.Registration, again.Registration);
+        Assert.Equal(2, registry.Count);
+        Assert.True(device.IsConnected);
+        Assert.True(other.IsConnected);
+    }
+
     [Fact]
     public void Register_NullDevice_Throws()
     {

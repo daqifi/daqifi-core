@@ -1,3 +1,6 @@
+using System.ComponentModel;
+using System.Reflection;
+using System.Text.Json;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Mcp.Tools;
 using ModelContextProtocol;
@@ -253,6 +256,165 @@ public class SdCardToolContractTests
         Assert.Contains("set_sample_rate", ex.Message);
         Assert.Null(device.StartedSession);
     }
+
+    // Firmware before 3.10.0 empties a file of that name and says nothing. The tool is annotated as
+    // not destructive, so no client asks the user first.
+    [Theory]
+    [InlineData("test.bin", "test.bin")]
+    [InlineData("TEST.bin", "test.bin")]
+    // The device picks the folder when the first one is full.
+    [InlineData("test.bin", "P001/test.bin")]
+    // When a log gets too large, it goes on in test-1.bin, and that replaces a file too.
+    [InlineData("test.bin", "test-1.bin")]
+    [InlineData("TEST.bin", "P001/test-9999.bin")]
+    [InlineData("test", "test-2")]
+    // To the file system of the board a backslash is a separator too.
+    [InlineData("\\test.bin", "test.bin")]
+    public async Task StartSdLogging_WithTheNameOfAFileOnTheCard_IsRefusedAndSaysWhatToDo(string name, string onTheCard)
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFiles.Add(new SdCardFileInfo(Path.GetFileName(onTheCard)) { RelativePath = onTheCard });
+
+        var ex = await Record.ExceptionAsync(
+            () => agent.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None));
+
+        Assert.Null(device.StartedSession);
+        Assert.IsType<InvalidOperationException>(ex);
+        Assert.Contains($"'{onTheCard}'", ex.Message);
+        Assert.Contains("another fileName", ex.Message);
+        Assert.Contains("delete_sd_file", ex.Message);
+    }
+
+    // The file system of the board drops these characters, so the first four names are test.bin there,
+    // and the log "data." goes on in "data-1.", which is data-1.
+    [Theory]
+    [InlineData("test.bin.", "test.bin")]
+    [InlineData("test.bin ", "test.bin")]
+    [InlineData("test.bin/", "test.bin")]
+    [InlineData("test.bin\t2", "test.bin")]
+    [InlineData("data.", "data-1")]
+    public async Task StartSdLogging_WithANameThatTheBoardShortens_IsRefused(string name, string onTheCard)
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFiles.Add(new SdCardFileInfo(onTheCard));
+
+        var ex = await Record.ExceptionAsync(
+            () => agent.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None));
+
+        Assert.Null(device.StartedSession);
+        Assert.IsType<InvalidOperationException>(ex);
+        Assert.Contains("was not started", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("run 1.2.bin", "run 1.bin")]
+    // A date is no part number: a log has at most 9999 parts.
+    [InlineData("test.bin", "test-20261101.bin")]
+    [InlineData("test.bin", "test-01.bin")]
+    [InlineData("test.bin", "test-1.csv")]
+    [InlineData("test.bin", "test2.bin")]
+    [InlineData("test-1.bin", "test.bin")]
+    public async Task StartSdLogging_BesideAFileThatTheLogCannotReplace_Starts(string name, string onTheCard)
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFiles.Add(new SdCardFileInfo(onTheCard));
+
+        await agent.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None);
+
+        Assert.Equal(name, device.StartedSession?.FileName);
+    }
+
+    [Theory]
+    [InlineData(WireSdLogFormat.Protobuf, ".bin")]
+    [InlineData(WireSdLogFormat.Json, ".json")]
+    [InlineData(WireSdLogFormat.Csv, ".csv")]
+    public async Task StartSdLogging_WithoutAName_StartsWithTheDateAndTime(WireSdLogFormat format, string extension)
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SetTimeProviderForTesting(new ClockAt(new DateTimeOffset(2026, 11, 1, 1, 30, 0, TimeSpan.Zero)));
+
+        var result = await agent.StartLoggingAsync(AgentHarness.DeviceId, null, format, CancellationToken.None);
+
+        Assert.Equal("log_20261101_013000" + extension, device.StartedSession?.FileName);
+        Assert.Equal("log_20261101_013000" + extension, result.FileName);
+    }
+
+    // The clock goes back at the end of summer time, or the card was in another board.
+    [Fact]
+    public async Task StartSdLogging_WithoutAName_TakesATimeThatIsNotOnTheCard()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SetTimeProviderForTesting(new ClockAt(new DateTimeOffset(2026, 11, 1, 1, 30, 0, TimeSpan.Zero)));
+        device.SdFiles.Add(new SdCardFileInfo("log_20261101_013000.bin"));
+        device.SdFiles.Add(new SdCardFileInfo("log_20261101_013001-1.bin") { RelativePath = "P001/log_20261101_013001-1.bin" });
+
+        var result = await agent.StartLoggingAsync(
+            AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
+
+        Assert.Equal("log_20261101_013002.bin", device.StartedSession?.FileName);
+        Assert.Equal("log_20261101_013002.bin", result.FileName);
+    }
+
+    [Theory]
+    [InlineData("test.bin")]
+    [InlineData(null)]
+    public async Task StartSdLogging_WhenTheCardCannotBeListed_IsRefused(string? name)
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFailure = new SdCardListIncompleteException(Array.Empty<string>());
+
+        await Assert.ThrowsAsync<SdCardListIncompleteException>(
+            () => agent.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None));
+
+        Assert.Null(device.StartedSession);
+    }
+
+    // "Log overnight": without these the assistant reports a success, and the user closes it.
+    [Fact]
+    public async Task StartSdLogging_SaysWhenTheLogEnds()
+    {
+        var (agent, _) = AgentHarness.WithConnectedDevice();
+
+        var result = await agent.StartLoggingAsync(
+            AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
+
+        Assert.Contains("when this server closes", JsonSerializer.Serialize(result));
+        Assert.Contains("when this server closes", ToolDescription(nameof(DaqifiTools.StartSdLogging)));
+    }
+
+    // Core sends no stop when a connection ends.
+    [Fact]
+    public async Task DisconnectDevice_DuringALog_SaysThatTheBoardGoesOn()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        await agent.StartLoggingAsync(AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
+
+        var result = await agent.DisconnectAsync(AgentHarness.DeviceId);
+
+        Assert.True(((ISdCardOperations)device).IsLoggingToSdCard);
+        Assert.Contains("goes on recording", JsonSerializer.Serialize(result));
+        Assert.Contains("goes on recording", ToolDescription(nameof(DaqifiTools.DisconnectDevice)));
+    }
+
+    [Fact]
+    public async Task DisconnectDevice_WithoutALog_SaysNothingAboutOne()
+    {
+        var (agent, _) = AgentHarness.WithConnectedDevice();
+
+        var result = await agent.DisconnectAsync(AgentHarness.DeviceId);
+
+        Assert.DoesNotContain("recording", JsonSerializer.Serialize(result));
+    }
+
+    private sealed class ClockAt(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+
+        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+    }
+
+    private static string ToolDescription(string method) =>
+        typeof(DaqifiTools).GetMethod(method)!.GetCustomAttribute<DescriptionAttribute>()!.Description;
 
     [Fact]
     public async Task StopSdLogging_EndsTheSessionAndTheStatusSaysSo()

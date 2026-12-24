@@ -1482,6 +1482,36 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     internal bool HasDeferredSends => _operations.HasDeferredSends;
 
     /// <summary>
+    /// Waits until every message that is held back at the time of the call is done with: it has gone
+    /// out, or it was dropped and never will.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="Send{T}"/>, and every command built on it, returns at once also when the message
+    /// is held back behind another caller's exclusive operation. This is how a caller that needs
+    /// its commands behind it, to start a stream with the channels it has just chosen for example,
+    /// knows that they are. When the task completes, Core's record of the device (the channels that
+    /// are enabled, for example) reflects them.
+    /// </para>
+    /// <para>
+    /// It completes at once when nothing is held back, and does not wait for a message sent after
+    /// the call. It also completes when the connection ends, because the messages that are held back
+    /// are dropped then. "Gone out" is what it is for any <see cref="Send{T}"/>: handed on to be
+    /// written, with no answer of the device awaited. It does not say which messages were dropped;
+    /// see <see cref="DroppedDeferredSendCount"/>.
+    /// </para>
+    /// </remarks>
+    /// <param name="cancellationToken">Ends the wait. The messages stay held back and still go out.</param>
+    /// <returns>A task that completes when none of these messages is held back any more.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Called inside an exclusive operation while messages are held back behind it. They go out when
+    /// that operation ends, so the wait would never end.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public Task WhenHeldBackSendsSettledAsync(CancellationToken cancellationToken = default) =>
+        _operations.WhenDeferredSendsSettledAsync(cancellationToken);
+
+    /// <summary>
     /// How long the text exchange lets the outbound queue drain before it takes the stream.
     /// </summary>
     /// <remarks>
@@ -2299,9 +2329,14 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// exchange that holds past the timeout drops to the shutting-down validation
     /// path inside the exchange.
     /// </summary>
+    /// <remarks>
+    /// No wait when an earlier teardown already closed the session: no exchange can still use it, and
+    /// a <see cref="Dispose()"/> after a <see cref="Disconnect"/> that gave up on a stuck operation
+    /// would wait for the same operation a second time (issue #1228).
+    /// </remarks>
     /// <returns><c>true</c> when the lock was acquired and must be released after teardown.</returns>
     private bool AcquireTextExchangeLockForTeardown() =>
-        _operations.TryAcquireForTeardown(TextExchangeTeardownWait);
+        !IsSessionClosed && _operations.TryAcquireForTeardown(TextExchangeTeardownWait);
 
     /// <inheritdoc cref="AcquireTextExchangeLockForTeardown"/>
     /// <param name="cancellationToken">
@@ -2310,7 +2345,15 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// on its own — the same outcome as letting the wait time out.
     /// </param>
     private Task<bool> AcquireTextExchangeLockForTeardownAsync(CancellationToken cancellationToken) =>
-        _operations.TryAcquireForTeardownAsync(TextExchangeTeardownWait, cancellationToken);
+        IsSessionClosed
+            ? Task.FromResult(false)
+            : _operations.TryAcquireForTeardownAsync(TextExchangeTeardownWait, cancellationToken);
+
+    /// <summary>
+    /// Whether a teardown has nothing left to close: no reader, no writer and no open transport.
+    /// </summary>
+    private bool IsSessionClosed =>
+        _messageConsumer == null && _messageProducer == null && _transport?.IsConnected != true;
 
     /// <summary>
     /// Unsubscribes, disposes (which stops) and drops the message producer/consumer. Shared by
@@ -2546,6 +2589,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// first. Read by the console keep-alive (issue #1105) to tell how long the link has been quiet.
     /// </summary>
     internal long LastSendTimestamp => Volatile.Read(ref _lastSendTimestamp);
+
+    /// <summary>
+    /// A count that changes whenever the reader of this connection got data from the device: a
+    /// frame, an answer, anything. Read by the console keep-alive.
+    /// </summary>
+    internal long InboundReadCount => (_messageConsumer as StreamMessageConsumer<WireMessage>)?.ReadsWithData ?? 0;
 
     /// <summary>
     /// Puts a message on its way to the device immediately — the body <see cref="Send{T}"/> runs
@@ -3107,8 +3156,58 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             return _replyLedger.SettleSdStateReply() && finalReply == FinalReply.SdState;
         }
 
-        // A late reply to an earlier *IDN? says the same thing, so this one is not counted.
-        return finalReply == FinalReply.Identification && IdentificationReply.TryRead(line) != null;
+        if (IdentificationReply.TryRead(line) == null)
+        {
+            return false;
+        }
+
+        // A late reply to an earlier *IDN? says the same thing, so any one ends the exchange.
+        _replyLedger.SettleIdentificationReply();
+        return finalReply == FinalReply.Identification;
+    }
+
+    /// <summary>
+    /// The most <c>*IDN?</c> questions one <see cref="WaitForEarlierRepliesAsync"/> sends.
+    /// </summary>
+    private const int MaxIdentificationQuestions = 8;
+
+    /// <summary>
+    /// Waits until no reply to a question sent before this call can still come in, for a caller that
+    /// must not take a late number for the answer to its own question.
+    /// </summary>
+    /// <remarks>
+    /// The device answers in order, and no number looks like a reply to <c>*IDN?</c>. So this asks that
+    /// once more than the connection still owes replies to it: when as many have come in, at least one
+    /// is new, and everything asked before is answered or lost. The caller has to hold the device.
+    /// </remarks>
+    /// <param name="responseTimeout">How long the device has for the next reply.</param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <returns>
+    /// <c>false</c> when the replies did not come. After a few times in a row, nothing more is asked
+    /// until the next connection.
+    /// </returns>
+    internal async Task<bool> WaitForEarlierRepliesAsync(TimeSpan responseTimeout, CancellationToken cancellationToken)
+    {
+        var questions = _replyLedger.IdentificationRepliesOwed + 1;
+        if (questions > MaxIdentificationQuestions)
+        {
+            return false;
+        }
+
+        // The only reply is the last one. Of several, the exchange has to wait for all.
+        using var scope = questions == 1 ? EndExchangesOn(FinalReply.Identification) : null;
+        var lines = await ExecuteTextCommandAsync(
+            () =>
+            {
+                for (var i = 0; i < questions; i++)
+                {
+                    Send(ScpiMessageProducer.GetDeviceIdentity);
+                }
+            },
+            responseTimeout: responseTimeout,
+            completionTimeout: responseTimeout,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        return lines.Count(line => IdentificationReply.TryRead(line) != null) >= questions;
     }
 
     /// <summary>

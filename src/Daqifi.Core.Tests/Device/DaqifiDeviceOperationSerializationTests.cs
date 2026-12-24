@@ -198,6 +198,48 @@ public class DaqifiDeviceOperationSerializationTests
         await operation.WaitAsync(DeadlockBudget);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Dispose_AfterADisconnectThatDidNotGetTheLock_DoesNotWaitForTheSameOperationAgain(bool async)
+    {
+        // #1228: the first teardown has closed everything, so there is nothing left to protect from
+        // the operation that still runs. A second courtesy wait only held the caller 10 s longer.
+        using var transport = new RecordingTransport();
+        var device = new DaqifiDevice("Twice Torn-down Device", transport);
+        device.Connect();
+
+        var entered = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var operation = Task.Run(() => device.RunExclusiveAsync(async _ =>
+        {
+            entered.SetResult();
+            await release.Task;
+        }));
+        await entered.Task.WaitAsync(DeadlockBudget);
+
+        using var shortWait = new CancellationTokenSource();
+        await shortWait.CancelAsync();
+        await device.DisconnectAsync(shortWait.Token).WaitAsync(DeadlockBudget);
+
+        var sw = Stopwatch.StartNew();
+        if (async)
+        {
+            await device.DisposeAsync();
+        }
+        else
+        {
+            device.Dispose();
+        }
+
+        sw.Stop();
+        Assert.True(sw.Elapsed < UnderTheTeardownWait,
+            $"Dispose took {sw.ElapsedMilliseconds} ms; it waited again for the operation Disconnect gave up on.");
+
+        release.SetResult();
+        await operation.WaitAsync(DeadlockBudget);
+    }
+
     [Fact]
     public async Task Disconnect_WhileAnExclusiveOperationRuns_WaitsForItToFinish()
     {
