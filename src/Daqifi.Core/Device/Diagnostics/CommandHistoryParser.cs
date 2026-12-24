@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 
 namespace Daqifi.Core.Device.Diagnostics;
 
@@ -43,7 +44,7 @@ internal static class CommandHistoryParser
 
             var line = rawLine.Trim();
 
-            if (line.Equals(NoHistoryMarker, StringComparison.OrdinalIgnoreCase))
+            if (IsNoHistoryMarker(line))
             {
                 return Array.Empty<string>();
             }
@@ -72,4 +73,16 @@ internal static class CommandHistoryParser
 
         return commands;
     }
+
+    /// <summary>
+    /// Whether a reply contains the line the device answers when it remembers no commands. It is
+    /// what tells an empty history from a reply that never came.
+    /// </summary>
+    /// <param name="lines">Raw response lines from the device.</param>
+    /// <returns><c>true</c> when the device said that it has no history.</returns>
+    internal static bool HasNoHistoryMarker(IEnumerable<string> lines) =>
+        lines.Any(static line => IsNoHistoryMarker(line));
+
+    private static bool IsNoHistoryMarker(string? line) =>
+        line != null && line.Trim().Equals(NoHistoryMarker, StringComparison.OrdinalIgnoreCase);
 }

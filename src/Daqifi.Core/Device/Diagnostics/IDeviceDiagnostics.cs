@@ -70,6 +70,7 @@ public interface IDeviceDiagnostics
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
     /// <returns>The remembered commands, oldest first; empty when there is no history.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="DeviceDiagnosticsException">Thrown when the device returned an error, or answered with no history at all. Firmware 3.10.0 and newer refuses the query during a stream; stop streaming and query again.</exception>
     Task<IReadOnlyList<string>> GetCommandHistoryAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
