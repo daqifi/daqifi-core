@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text;
+using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.SdCard;
+using Google.Protobuf;
 
 namespace Daqifi.Mcp.Tests;
 
@@ -344,6 +346,286 @@ public class SdCardCsvExportTests : IDisposable
         Assert.Contains("zero samples", ex.Message);
         Assert.Contains("raw file is still available", ex.Message);
         Assert.Equal(new[] { path }, Directory.GetFiles(_directory));
+    }
+}
+
+/// <summary>
+/// Tests for what the CSV of <c>download_sd_file</c> says about its own gaps: which channels a log
+/// holds when the file does not name them, and rows the parser could not read.
+/// </summary>
+public class SdCardDownloadChannelTests : IDisposable
+{
+    private const string LogName = "log_20260812_120000.bin";
+
+    private readonly string _directory =
+        Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"daqifi_mcp_test_{Guid.NewGuid():N}")).FullName;
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_directory, recursive: true); } catch { /* best effort */ }
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>
+    /// Writes a <c>.bin</c> log the way firmware 3.9.1 does: a header with no enabled-channel mask,
+    /// then one message per tick that holds only the values. A frame with no values is a tick that
+    /// holds the digital port alone.
+    /// </summary>
+    private string WriteBinLog(params int[][] frames)
+    {
+        var path = Path.Combine(_directory, $"{Guid.NewGuid():N}.bin");
+        using var stream = File.Create(path);
+        new DaqifiOutMessage { TimestampFreq = 1000, AnalogInPortNum = 4 }.WriteDelimitedTo(stream);
+
+        var tick = 1000u;
+        foreach (var frame in frames)
+        {
+            var message = new DaqifiOutMessage { MsgTimeStamp = tick += 10 };
+            message.AnalogInData.AddRange(frame);
+            if (frame.Length == 0)
+            {
+                message.DigitalData = ByteString.CopyFrom(1);
+            }
+
+            message.WriteDelimitedTo(stream);
+        }
+
+        return path;
+    }
+
+    /// <summary>
+    /// An agent with one device whose channel N reads N + 1 millivolts per ADC code, so a value
+    /// shows whose calibration it was scaled with.
+    /// </summary>
+    private static (DaqifiAgent Agent, FakeStreamingDevice Device) WithCalibratedDevice()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice(analogResolution: 1000);
+        var status = new DaqifiOutMessage { AnalogInPortNum = 4, AnalogInRes = 1000, DigitalPortNum = 8 };
+        status.AnalogInCalM.AddRange([1, 2, 3, 4]);
+        status.AnalogInCalB.AddRange([0, 0, 0, 0]);
+        status.AnalogInIntScaleM.AddRange([1, 1, 1, 1]);
+        status.AnalogInPortRange.AddRange([1, 1, 1, 1]);
+        device.PopulateChannelsFromStatus(status);
+        return (agent, device);
+    }
+
+    private static async Task RecordAsync(DaqifiAgent agent, string fileName, params int[] channels)
+    {
+        await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, channels);
+        await agent.StartLoggingAsync(AgentHarness.DeviceId, fileName, WireSdLogFormat.Protobuf, CancellationToken.None);
+        await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+    }
+
+    private static Task<SdDownloadReport> DownloadAsync(
+        DaqifiAgent agent, FakeStreamingDevice device, string fileName, string localPath)
+    {
+        device.SdFiles.Clear();
+        device.SdFiles.Add(new SdCardFileInfo(fileName));
+        device.DownloadPath = localPath;
+        return agent.DownloadSdFileAsync(AgentHarness.DeviceId, fileName, exportCsv: true, CancellationToken.None);
+    }
+
+    /// <summary>One channel's column in millivolts, one value per row.</summary>
+    private static double[] Millivolts(SdDownloadReport report, string channel)
+    {
+        var lines = File.ReadAllLines(report.CsvPath!);
+        var index = Array.FindIndex(lines[0].Split(','), h => h.EndsWith($":{channel} (V)", StringComparison.Ordinal));
+        Assert.True(index >= 0, $"No column for {channel} in: {lines[0]}");
+        return lines.Skip(1)
+            .Select(l => l.Split(',')[index])
+            .Select(cell => cell.Length == 0
+                ? double.NaN
+                : Math.Round(double.Parse(cell, CultureInfo.InvariantCulture) * 1000, 6))
+            .ToArray();
+    }
+
+    [Fact]
+    public async Task LogThisServerStarted_IsNamedAndScaledByTheChannelsItRecorded()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, LogName, 1, 3);
+
+        // The channels enabled now are not those of the log.
+        await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, new[] { 0 });
+        var report = await DownloadAsync(agent, device, LogName, WriteBinLog([10, 100], [11, 101]));
+
+        Assert.Equal([20, 22], Millivolts(report, "AI1"));
+        Assert.Equal([400, 404], Millivolts(report, "AI3"));
+        Assert.Null(report.CsvError);
+    }
+
+    [Fact]
+    public async Task LogWhoseChannelsNobodyKnows_SaysTheColumnsAreByPosition()
+    {
+        var (agent, device) = WithCalibratedDevice();
+
+        var report = await DownloadAsync(agent, device, LogName, WriteBinLog([10, 100], [11, 101]));
+
+        Assert.NotNull(report.CsvPath);
+        Assert.NotNull(report.CsvError);
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    // The parse looks for the configuration in the first 512 messages only. Values that start later
+    // are exported all the same.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(600)]
+    public async Task AnalogValuesThatStartLateInTheLog_AreStillReportedAsByPosition(int digitalOnlyTicks)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        int[][] frames = [.. Enumerable.Repeat(Array.Empty<int>(), digitalOnlyTicks), [10]];
+
+        var report = await DownloadAsync(agent, device, LogName, WriteBinLog(frames));
+
+        Assert.Equal(10, Millivolts(report, "AI0")[^1]);
+        Assert.NotNull(report.CsvError);
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    [Fact]
+    public async Task LogWithOnlyDigitalValues_NeedsNoWarning()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        int[][] frames = [.. Enumerable.Repeat(Array.Empty<int>(), 600)];
+
+        var report = await DownloadAsync(agent, device, LogName, WriteBinLog(frames));
+
+        Assert.Equal(600, report.SampleCount);
+        Assert.Null(report.CsvError);
+    }
+
+    // The session is named after its first readings, so only the export sees the later one.
+    [Fact]
+    public async Task LaterReadingThatNamesNoChannels_IsReported()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        var path = Path.Combine(_directory, "mixed.json");
+        var named = string.Concat(Enumerable.Range(0, 600)
+            .Select(i => $"{{\"ts\":{1000 + i},\"ai\":[{{\"ch\":0,\"val\":10}}]}}\n"));
+        File.WriteAllText(path, named + "{\"ts\":2000,\"analog\":[10]}\n");
+
+        var report = await DownloadAsync(agent, device, "log_20260812_120000.json", path);
+
+        Assert.Equal(601, report.SampleCount);
+        Assert.NotNull(report.CsvError);
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    [Fact]
+    public async Task LogThatNamesItsChannels_NeedsNoWarning()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        var path = Path.Combine(_directory, "named.bin");
+        using (var stream = File.Create(path))
+        {
+            new DaqifiOutMessage
+            {
+                TimestampFreq = 1000,
+                AnalogInPortNum = 4,
+                AnalogInPortEnabled = ByteString.CopyFrom(0b1000),
+            }.WriteDelimitedTo(stream);
+            var message = new DaqifiOutMessage { MsgTimeStamp = 1010 };
+            message.AnalogInData.Add(10);
+            message.WriteDelimitedTo(stream);
+        }
+
+        var report = await DownloadAsync(agent, device, LogName, path);
+
+        Assert.Equal([40], Millivolts(report, "AI3"));
+        Assert.Null(report.CsvError);
+    }
+
+    // The set belongs to one recording, not to a name: a file this server deleted, or a start that
+    // failed after it may have replaced the file, leaves nothing known about that name.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChannelsOfARecordingThatIsGone_AreNotUsedForALaterFile(bool failedStart)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "run.bin", 1, 3);
+
+        if (failedStart)
+        {
+            device.SdFailure = new TimeoutException("no answer");
+            await Assert.ThrowsAsync<TimeoutException>(() => agent.StartLoggingAsync(
+                AgentHarness.DeviceId, "run.bin", WireSdLogFormat.Protobuf, CancellationToken.None));
+            device.SdFailure = null;
+        }
+        else
+        {
+            device.SdFiles.Add(new SdCardFileInfo("run.bin"));
+            await agent.DeleteSdFileAsync(AgentHarness.DeviceId, "run.bin", CancellationToken.None);
+        }
+
+        var report = await DownloadAsync(agent, device, "run.bin", WriteBinLog([10, 100]));
+
+        Assert.NotNull(report.CsvError);
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    // Another program can record over the name. A file with more values per entry than channels
+    // were recorded is not the recording this server started.
+    [Fact]
+    public async Task ChannelsThatDoNotFitTheFile_AreNotUsed()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "run.bin", 3);
+
+        var report = await DownloadAsync(agent, device, "run.bin", WriteBinLog([10, 100]));
+
+        Assert.Equal([10], Millivolts(report, "AI0"));
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    // The parse learns the width from the first entry with values, and a tick can miss a channel.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(600)]
+    public async Task ChannelsThatDoNotFitALaterEntry_AreNotUsed(int narrowTicks)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "run.bin", 3);
+        int[][] frames = [.. Enumerable.Repeat(new[] { 10 }, narrowTicks), [11, 100]];
+
+        var report = await DownloadAsync(agent, device, "run.bin", WriteBinLog(frames));
+
+        Assert.Equal([.. Enumerable.Repeat(10d, narrowTicks), 11], Millivolts(report, "AI0"));
+        Assert.Equal(200, Millivolts(report, "AI1")[^1]);
+        Assert.Equal(narrowTicks + 1, report.SampleCount);
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    [Fact]
+    public async Task ValuesLeftOutBecauseTheirChannelsAreNotKnown_AreReported()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, LogName, 1, 3);
+
+        // Firmware leaves out a channel with no sample on that tick, and 3.9.1 does not say which.
+        var report = await DownloadAsync(agent, device, LogName, WriteBinLog([10, 100], [11], [12, 102]));
+
+        Assert.Equal([20, 24], Millivolts(report, "AI1"));
+        Assert.Contains("1 row(s)", report.CsvError);
+    }
+
+    [Theory]
+    [InlineData("1000,1.0\n1100,garbage\n1200,3.0\n", "1 row(s)")]
+    [InlineData("1000,1.0\n1100,2.0\n12", "end of")]
+    public async Task RowsTheParserLeftOut_AreReported(string rows, string expected)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        var path = Path.Combine(_directory, "damaged.csv");
+        File.WriteAllText(path, "# Timestamp Tick Rate: 100 Hz\nain0_ts,ain0_val\n" + rows);
+
+        var report = await DownloadAsync(agent, device, "log_20260812_120000.csv", path);
+
+        Assert.Equal(2, report.SampleCount);
+        Assert.NotNull(report.CsvPath);
+        Assert.NotNull(report.CsvError);
+        Assert.Contains("incomplete", report.CsvError);
+        Assert.Contains(expected, report.CsvError);
     }
 }
 

@@ -284,7 +284,14 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
 
         _logging = true;
         StartedSession = new SdCardRecording(
-            string.IsNullOrWhiteSpace(fileName) ? "log_20260813_000000" : fileName!, format);
+            string.IsNullOrWhiteSpace(fileName) ? "log_20260813_000000" : fileName!, format)
+        {
+            AnalogChannelNumbers = GetChannelsSnapshot()
+                .Where(c => c.Type == ChannelType.Analog && c.Direction == ChannelDirection.Input && c.IsEnabled)
+                .Select(c => c.ChannelNumber)
+                .Order()
+                .ToList(),
+        };
         return Task.FromResult(StartedSession);
     }
 
@@ -295,6 +302,9 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
     }
 
     internal List<string> DownloadedFiles { get; } = new();
+
+    /// <summary>The local file a download reports. By default a path where there is no file.</summary>
+    internal string DownloadPath { get; set; } = Path.Combine(Path.GetTempPath(), "fake-download.bin");
 
     Task<SdCardDownloadResult> ISdCardOperations.DownloadSdCardFileAsync(
         string fileName, IProgress<SdCardTransferProgress>? progress, CancellationToken cancellationToken)
@@ -308,7 +318,7 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
         return Task.FromResult(new SdCardDownloadResult
         {
             FileName = fileName,
-            FilePath = Path.Combine(Path.GetTempPath(), "fake-download.bin"),
+            FilePath = DownloadPath,
             SizeInBytes = 0,
             Duration = TimeSpan.Zero,
         });

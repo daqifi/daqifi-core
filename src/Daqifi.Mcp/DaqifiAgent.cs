@@ -57,6 +57,13 @@ public sealed class DaqifiAgent
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     /// <summary>
+    /// The analog channels of each SD log this server started, by <see cref="RecordingKey"/>.
+    /// Firmware 3.9.1 and older do not write them into a <c>.bin</c> log, so nobody else knows them.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, IReadOnlyList<int>> _recordedChannels =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Which digital channels have had a PWM duty cycle actually commanded through
     /// <see cref="SetPwmOutputAsync"/> this session, as opposed to Core's uncommanded
     /// <see cref="DigitalChannel"/> default (#450). Keyed by channel identity so a fresh
@@ -927,10 +934,19 @@ public sealed class DaqifiAgent
                     "with a value at or below the maximum before starting SD-card logging.");
             }
 
+            // A start replaces a file of the same name, and one that then fails may have done so
+            // already: from here on the channels recorded for that name are not known.
+            if (!string.IsNullOrWhiteSpace(fileName))
+            {
+                _recordedChannels.TryRemove(RecordingKey(device, deviceId, fileName), out _);
+            }
+
             // Core owns the naming convention and reports the effective on-card filename back to
             // us, so we no longer duplicate the log_{timestamp} generation here.
             var session = await sd.StartSdCardLoggingAsync(fileName, fmt, ct)
                 .ConfigureAwait(false);
+
+            _recordedChannels[RecordingKey(device, deviceId, session.FileName)] = session.AnalogChannelNumbers;
 
             return new StartLoggingResult(
                 deviceId, session.FileName, session.Format.ToWire(), device.SampleRateHz, EnabledAnalog(device));
@@ -1059,7 +1075,9 @@ public sealed class DaqifiAgent
             try
             {
                 (csvPath, rowCount, sampleCount, csvError) =
-                    await ExportCsvAsync(localPath, name, liveConfig, device.Name, cancellationToken).ConfigureAwait(false);
+                    await ExportCsvAsync(
+                        localPath, name, liveConfig, device.Name, cancellationToken,
+                        _recordedChannels.GetValueOrDefault(RecordingKey(device, deviceId, name))).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -1130,6 +1148,7 @@ public sealed class DaqifiAgent
             throw rewritten;
         }
 
+        _recordedChannels.TryRemove(RecordingKey(device, deviceId, name), out _);
         return new SdDeleteResult(deviceId, name);
     }
 
@@ -1292,21 +1311,36 @@ public sealed class DaqifiAgent
     /// <summary>
     /// Parses a downloaded log and writes a CSV next to it, returning the CSV path, the two counts
     /// the caller reports (CSV lines and log entries), and a warning when the CSV was written but
-    /// is known to be incomplete.
+    /// is known to be incomplete or its channels are not known.
     /// </summary>
+    /// <param name="localPath">The downloaded file.</param>
+    /// <param name="deviceFileName">The file's name on the card.</param>
+    /// <param name="liveConfig">The connected device's configuration, for what the log leaves out.</param>
+    /// <param name="deviceName">The device name to build the column names from.</param>
+    /// <param name="cancellationToken">Cancels the export.</param>
+    /// <param name="recordedChannels">
+    /// The analog channels the log was started with, or <c>null</c> when this server did not start it.
+    /// </param>
     internal static async Task<(string CsvPath, long Rows, long Samples, string? Warning)> ExportCsvAsync(
         string localPath,
         string deviceFileName,
         SdCardDeviceConfiguration? liveConfig,
         string? deviceName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<int>? recordedChannels = null)
     {
         // Format comes from the DEVICE-side name, not the local one: the local file is a temp file
         // Core minted, and deriving the format from it would make the parse depend on a name the
         // caller never chose.
         var format = SdCardLogFile.DetectFormat(deviceFileName);
 
-        var parseOptions = new SdCardParseOptions { ConfigurationOverride = liveConfig };
+        var progress = new LastParseProgress();
+        var parseOptions = new SdCardParseOptions
+        {
+            ConfigurationOverride = liveConfig,
+            AnalogChannelNumbers = recordedChannels is { Count: > 0 } ? recordedChannels : null,
+            Progress = progress,
+        };
 
         var stream = new FileStream(
             localPath, FileMode.Open, FileAccess.Read, FileShare.Read,
@@ -1317,6 +1351,15 @@ public sealed class DaqifiAgent
             var session = await SdCardLogFile
                 .ParseWithFormatAsync(stream, Path.GetFileName(deviceFileName), format, parseOptions, cancellationToken)
                 .ConfigureAwait(false);
+
+            // More values in an entry than channels were recorded: another program has since written
+            // a file of this name, so what this server recorded says nothing about it. The parse has
+            // seen only the start of the log here; the export below looks at the rest.
+            if (parseOptions.AnalogChannelNumbers is { } known && session.ObservedAnalogValueCount > known.Count)
+            {
+                return await ExportCsvAsync(localPath, deviceFileName, liveConfig, deviceName, cancellationToken)
+                    .ConfigureAwait(false);
+            }
 
             // Core's adapter, not a local one: the file's own status message wins and the live
             // device fills in when the log carries none, which is what AsSampleSource does. Zero
@@ -1373,6 +1416,14 @@ public sealed class DaqifiAgent
                 throw;
             }
 
+            // The same check as above, for a wider entry that came later in the log.
+            if (parseOptions.AnalogChannelNumbers is { } listed && source.WidestAnalogEntry > listed.Count)
+            {
+                TryDelete(csvPath);
+                return await ExportCsvAsync(localPath, deviceFileName, liveConfig, deviceName, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             // Reported rather than thrown, and the CSV is kept: the columns that did map are real
             // data. Silence is the one unacceptable option — an agent analysing a CSV that quietly
             // lost channels has no way to notice.
@@ -1400,8 +1451,53 @@ public sealed class DaqifiAgent
                 warning = warning is null ? unmapped : $"{warning} {unmapped}";
             }
 
+            // The parser leaves out a row it cannot read and goes on, so the counts above look
+            // like those of a whole file.
+            if (progress.Last is { RowsSkipped: > 0 } or { TruncatedFinalRow: true })
+            {
+                var skipped = "The CSV is incomplete:"
+                    + (progress.Last.RowsSkipped > 0
+                        ? $" {progress.Last.RowsSkipped} row(s) of '{deviceFileName}' could not be read completely."
+                        : string.Empty)
+                    + (progress.Last.TruncatedFinalRow
+                        ? $" The last row at the end of '{deviceFileName}' was cut off and was left out."
+                        : string.Empty);
+                warning = warning is null ? skipped : $"{warning} {skipped}";
+            }
+
+            // Nothing names the channels, so Core took the values as AI0, AI1... by position, for
+            // the column names and for the calibration. That can be wrong without looking wrong. Asked
+            // of what the export wrote: the values can start after the part the parse looked at.
+            if (source.HasUnnamedAnalogValues || (session.AnalogChannelNumbers is null && source.WidestAnalogEntry > 0))
+            {
+                var unnamed =
+                    $"'{deviceFileName}' does not say which analog channels some or all of its values are from, and this "
+                    + "server did not record them. The CSV takes those values as AI0, AI1, ... in order, for the column names "
+                    + "and for the calibration. They are correct only if the channels enabled for the recording started at AI0 "
+                    + "with no gaps.";
+                warning = warning is null ? unnamed : $"{warning} {unnamed}";
+            }
+
             return (csvPath, source.RowCount, source.SampleCount, warning);
         }
+    }
+
+    /// <summary>
+    /// Names one recording: the board, by its serial number when it stated one so that a reconnect
+    /// under another id still finds it, and the file on its card.
+    /// </summary>
+    private static string RecordingKey(DaqifiDevice device, string deviceId, string fileName) =>
+        $"{KnownSerialNumber(device.Metadata.SerialNumber) ?? deviceId}\n{fileName.Trim()}";
+
+    /// <summary>
+    /// Keeps the last parse report, which carries the totals of the file. <see cref="Progress{T}"/>
+    /// would deliver it later, on another thread.
+    /// </summary>
+    private sealed class LastParseProgress : IProgress<SdCardParseProgress>
+    {
+        public SdCardParseProgress? Last { get; private set; }
+
+        public void Report(SdCardParseProgress value) => Last = value;
     }
 
     private static void TryDelete(string path)

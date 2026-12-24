@@ -391,6 +391,9 @@ public sealed class SdCardLogSampleSource : ISampleSource
                     "log with the configuration of the device that recorded it.");
             }
 
+            WidestAnalogEntry = Math.Max(WidestAnalogEntry, values.Count);
+            HasUnnamedAnalogValues |= values.Count > 0 && entry.AnalogChannelNumbers is null;
+
             var overflow = values.Count - _analogKeys.Length;
             if (overflow > DroppedAnalogColumns)
             {
@@ -469,6 +472,18 @@ public sealed class SdCardLogSampleSource : ISampleSource
     /// which writes every entry by position.
     /// </remarks>
     public long UnmappedAnalogValueCount { get; private set; }
+
+    /// <summary>
+    /// Gets the largest number of analog values a single entry carried. Unlike
+    /// <see cref="SdCardLogSession.ObservedAnalogValueCount"/> it comes from the whole log, not from
+    /// its first messages.
+    /// </summary>
+    internal int WidestAnalogEntry { get; private set; }
+
+    /// <summary>
+    /// Gets whether an entry carried analog values and named no channels for them.
+    /// </summary>
+    internal bool HasUnnamedAnalogValues { get; private set; }
 
     /// <summary>
     /// Gets whether value <c>i</c> of an entry belongs in column <c>i</c>, for each of its
