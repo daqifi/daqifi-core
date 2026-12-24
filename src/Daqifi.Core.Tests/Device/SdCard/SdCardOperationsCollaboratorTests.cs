@@ -2119,6 +2119,87 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.Contains("send:" + FormatCard, host.Calls);
     }
 
+    [Theory]
+    [InlineData("list")]
+    [InlineData("storage")]
+    public async Task ALogStartedWhileACardQueryWaitsOutANoCardRecheck_IsNotEndedByTheNextQuery(string operation)
+    {
+        // Between two of its exchanges a list or storage query does not hold the device lock, so a log
+        // can start there. The next exchange switches SD storage on and off again, and firmware before
+        // 3.10.0 ends the recording on that, with no error.
+        var clock = new FakeTimeProvider();
+        var host = FormatHost();
+        host.TimeProvider = clock;
+        host.SdNoCardRecheckDelay = TimeSpan.FromMinutes(1);
+        host.EnqueueResponse("Error !! No SD Card Detected", "**ERROR: -200,\"Execution error\"", NoErrorTerminator);
+        var ops = new SdCardOperations(host);
+
+        var query = RunFileOperationAsync(ops, operation);
+        Assert.False(query.IsCompleted);
+
+        await StartLogAsync(ops, clock);
+        Assert.False(query.IsCompleted);
+        var before = host.Calls.Count;
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var failure = await Xunit.Record.ExceptionAsync(() => query.WaitAsync(ParkedTestBudget));
+
+        Assert.DoesNotContain(host.Calls.Skip(before), call => call.StartsWith("send:", StringComparison.Ordinal));
+        Assert.IsType<SdCardBusyException>(failure);
+        Assert.True(host.IsLoggingToSdCard);
+    }
+
+    [Theory]
+    [InlineData("list")]
+    [InlineData("storage")]
+    [InlineData("delete")]
+    [InlineData("download")]
+    public async Task ALogStartedWhileAFileOperationWaitsForTheDevice_IsNotEndedByThatOperation(string operation)
+    {
+        // The operation passed its guard and then waited for the device behind a log start.
+        var clock = new FakeTimeProvider();
+        var host = FormatHost();
+        host.TimeProvider = clock;
+        var ops = new SdCardOperations(host);
+        var callsUpToTheLog = 0;
+        host.BeforeExclusive = async () =>
+        {
+            host.BeforeExclusive = null;
+            await StartLogAsync(ops, clock);
+            callsUpToTheLog = host.Calls.Count;
+        };
+
+        var failure = await Xunit.Record.ExceptionAsync(
+            () => RunFileOperationAsync(ops, operation).WaitAsync(ParkedTestBudget));
+
+        Assert.NotEqual(0, callsUpToTheLog);
+        Assert.DoesNotContain(host.Calls.Skip(callsUpToTheLog), call => call.StartsWith("send:", StringComparison.Ordinal));
+        Assert.IsType<SdCardBusyException>(failure);
+        Assert.True(host.IsLoggingToSdCard);
+    }
+
+    /// <summary>Starts a log, with the clock moved on only as far as the start itself waits.</summary>
+    private static async Task StartLogAsync(SdCardOperations ops, FakeTimeProvider clock)
+    {
+        var start = ops.StartSdCardLoggingAsync("a.bin");
+        for (var step = 0; step < 500 && !start.IsCompleted; step++)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+            await Task.Delay(1);
+        }
+
+        await start.WaitAsync(ParkedTestBudget);
+    }
+
+    private static Task RunFileOperationAsync(SdCardOperations ops, string operation) => operation switch
+    {
+        "list" => ops.GetSdCardFilesAsync(),
+        "storage" => ops.GetSdCardStorageAsync(),
+        "delete" => ops.DeleteSdCardFileAsync("b.bin"),
+        "download" => ops.DownloadSdCardFileAsync("b.bin", new MemoryStream()),
+        _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null)
+    };
+
     [Fact]
     public async Task FormatSdCardAsync_ConnectionReplacedWhileTheFormatRuns_DoesNotResumeTheStreamOnTheNewConnection()
     {
@@ -4214,6 +4295,12 @@ public partial class SdCardOperationsCollaboratorTests
         /// </summary>
         public Action? AfterRawCapture { get; set; }
 
+        /// <summary>
+        /// Runs ahead of each exclusive block, standing in for the caller that had the device lock
+        /// while this one waited for it.
+        /// </summary>
+        public Func<Task>? BeforeExclusive { get; set; }
+
         private int _exclusiveDepth;
         private readonly List<Action> _heldForOtherCallers = new();
 
@@ -4226,6 +4313,11 @@ public partial class SdCardOperationsCollaboratorTests
             Func<CancellationToken, Task> operation,
             CancellationToken cancellationToken = default)
         {
+            if (BeforeExclusive != null)
+            {
+                await BeforeExclusive().ConfigureAwait(false);
+            }
+
             Record("exclusive:begin");
             _exclusiveDepth++;
             try
