@@ -453,8 +453,14 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// </summary>
     /// <remarks>
     /// Sends the reboot command and then tears down the local connection, since the device
-    /// drops its link while restarting. Reconnect once the device is back online.
+    /// drops its link while restarting. Reconnect once the device is back online. A running stream
+    /// is stopped first, because the device can refuse a reboot during one. Nothing here reads the
+    /// device's answer: use <see cref="RebootAsync"/> to know that it did go to restart.
     /// </remarks>
+    /// <exception cref="TimeoutException">
+    /// Another operation had the device for 10 seconds. Nothing was sent, and the connection is still
+    /// open.
+    /// </exception>
     void Reboot();
 
     /// <summary>
