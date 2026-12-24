@@ -62,6 +62,7 @@ public class ReadOnlyConnectTests
                 "CONFigure:CAPabilities:APIVersion?",
                 "CONFigure:CAPabilities:JSON?",
                 "SYSTem:STReam:START?",
+                "PWM:CHannel:ENable? 0",
             ],
             await board.NextSessionAsync());
     }
