@@ -477,7 +477,7 @@ public class ReconnectSupervisorReplugTests
             return Presence(probe);
         }
 
-        public void ConnectCore(int sessionEpoch)
+        public void ConnectCore(int sessionEpoch, Func<bool> isStillWanted)
         {
             var attempt = Interlocked.Increment(ref _connectCount);
             Interlocked.CompareExchange(ref _probeCountAtFirstConnect, ProbeCount, -1);
@@ -487,7 +487,7 @@ public class ReconnectSupervisorReplugTests
             }
         }
 
-        public void DisconnectCore(DeviceState finalState) =>
+        public void DisconnectCore(DeviceState finalState, Func<bool> isStillWanted) =>
             Volatile.Write(ref _lastDisconnectState, (int)finalState);
 
         public Task InitializeAsync(CancellationToken cancellationToken)

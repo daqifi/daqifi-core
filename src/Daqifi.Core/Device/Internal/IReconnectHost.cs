@@ -98,12 +98,21 @@ internal interface IReconnectHost
     /// <c>Connect()</c> performs — the loop must not cancel itself.
     /// </summary>
     /// <param name="sessionEpoch">The session epoch the loop is running for.</param>
-    void ConnectCore(int sessionEpoch);
+    /// <param name="isStillWanted">
+    /// Asked under the lock a caller's own connect or disconnect also takes. Nothing is opened when
+    /// it returns <c>false</c>.
+    /// </param>
+    void ConnectCore(int sessionEpoch, Func<bool> isStillWanted);
 
     /// <summary>
     /// Tears the session down and settles the device on <paramref name="finalState"/>.
     /// </summary>
-    void DisconnectCore(DeviceState finalState);
+    /// <param name="finalState">The state to settle on.</param>
+    /// <param name="isStillWanted">
+    /// Asked under the lock a caller's own connect or disconnect also takes. Nothing is torn down
+    /// and the state is left alone when it returns <c>false</c>.
+    /// </param>
+    void DisconnectCore(DeviceState finalState, Func<bool> isStillWanted);
 
     /// <summary>
     /// Re-runs the device's initialization handshake on a freshly reopened transport. Virtual on
