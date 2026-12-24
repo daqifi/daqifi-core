@@ -210,6 +210,40 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         Assert.Equal(2, (await _agent.MeasureCaptureAsync(id, null, 0, null, 1)).RowCount);
     }
 
+    [Fact]
+    public async Task ADiskThatIsNearlyFull_RefusesTheStart()
+    {
+        _agent.FreeDiskBytes = _ => BackgroundCapture.DiskReserveBytes - 1;
+
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => _agent.StartCaptureAsync(Id, AnHourMs));
+
+        Assert.Contains("999 MB free", refused.Message);
+        Assert.Contains("was not started", refused.Message);
+        Assert.DoesNotContain(_device.Sent, c => c.StartsWith(ScpiMessageProducer.StartStreaming(1).Data[..^1], StringComparison.Ordinal));
+    }
+
+    // A capture that nobody watches must not take the last of the disk.
+    [Fact]
+    public async Task ADiskThatFillsUp_EndsTheCaptureAndKeepsItsRows()
+    {
+        long? free = null;
+        _agent.FreeDiskBytes = _ => free;
+        var id = (await StartAsync()).Capture!.CaptureId!;
+        free = 0;
+        await Task.Delay(1100); // the disk is looked at once a second
+        Send(2, 9.0);
+
+        var ended = await EndedAsync(id);
+
+        Assert.Equal((WireCaptureState.Failed, WireCaptureFile.Unchanged), (ended.State, ended.File));
+        Assert.Contains("ended early", ended.Error);
+        Assert.Equal(2, ended.Capture!.RowCount);
+    }
+
+    [Fact]
+    public void TheDiskOfTheCaptures_CanBeRead() =>
+        Assert.True(BackgroundCapture.FreeDiskBytes(Path.GetDirectoryName(DaqifiAgent.CapturePath("x"))!) > 0);
+
     // A device that lets go ends the stream without an exception. The capture had an hour to go.
     [Fact]
     public async Task AStreamThatEndsByItself_IsNotACompleteCapture()

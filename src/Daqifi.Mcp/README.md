@@ -87,8 +87,9 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > disk, can it not be queried. The capture holds the device: until it ends, the tools that need the
 > device are refused with the capture's ID. Disconnecting, or closing the server, stops it and finishes
 > the file. A row of four analog channels is about 115 bytes, so an hour at 1 kHz is about 400 MB in
-> the temp directory. A query reads all of it, so expect seconds for an hour and about a minute for a
-> day.
+> the temp directory. A capture does not start, and a running one ends as `failed` with its rows kept,
+> when less than 1 GB of that disk is free. A query reads all of the file, so expect seconds for an hour
+> and about a minute for a day.
 >
 > **Ask the file, do not read it.** `measure_capture` gives the statistics of any window, with the
 > times of the minimum and maximum, or of up to 100 equal slices of it. `find_capture_events` checks

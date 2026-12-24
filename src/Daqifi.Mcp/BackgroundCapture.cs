@@ -15,12 +15,18 @@ namespace Daqifi.Mcp;
 /// </remarks>
 internal sealed class BackgroundCapture : ILiveSampleSink
 {
+    /// <summary>What a capture leaves free on the disk, for the rest of the computer.</summary>
+    internal const long DiskReserveBytes = 1_000_000_000;
+
+    private static readonly TimeSpan DiskCheckInterval = TimeSpan.FromSeconds(1);
+
     private readonly Lock _lock = new();
     private readonly CancellationTokenSource _stop = new();
     private readonly TaskCompletionSource _firstSample = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Stopwatch _clock = new();
     private readonly DaqifiStreamingDevice _device;
     private readonly string _path;
+    private readonly Func<string, long?> _freeDiskBytes;
 
     private CaptureFile? _file;
     private SampleRowSink? _sink;
@@ -32,14 +38,16 @@ internal sealed class BackgroundCapture : ILiveSampleSink
     private TimeSpan _firstSampleAt;
     private TimeSpan _lastSampleAt;
     private TimeSpan _longestSilence;
+    private TimeSpan _diskCheckedAt;
 
-    internal BackgroundCapture(string id, string deviceId, DaqifiStreamingDevice device, TimeSpan window)
+    internal BackgroundCapture(string id, string deviceId, DaqifiStreamingDevice device, TimeSpan window, Func<string, long?> freeDiskBytes)
     {
         Id = id;
         DeviceId = deviceId;
         _device = device;
         Window = window;
         _path = DaqifiAgent.CapturePath(id);
+        _freeDiskBytes = freeDiskBytes;
     }
 
     internal string Id { get; }
@@ -62,6 +70,7 @@ internal sealed class BackgroundCapture : ILiveSampleSink
     /// <summary>Opens the file. Called with the device held, so the setup stays true to the end.</summary>
     internal BackgroundCapture Begin(DaqifiAgent.LiveSetup setup)
     {
+        CheckDisk("was not started");
         lock (_lock)
         {
             _setup = setup;
@@ -89,6 +98,12 @@ internal sealed class BackgroundCapture : ILiveSampleSink
             if (_firstSample.TrySetResult())
             {
                 _firstSampleAt = _lastSampleAt;
+            }
+
+            if (now - _diskCheckedAt >= DiskCheckInterval)
+            {
+                _diskCheckedAt = now;
+                CheckDisk("ended early. Its rows so far are kept");
             }
 
             _latest!.Add(sample);
@@ -170,6 +185,35 @@ internal sealed class BackgroundCapture : ILiveSampleSink
             CsvPath = empty ? null : _path,
             CsvError = empty ? "No samples have arrived." : null,
         };
+    }
+
+    /// <summary>
+    /// Ends the capture before the disk is full: a day of samples can fill one, and then everything
+    /// else on the computer fails with it.
+    /// </summary>
+    private void CheckDisk(string outcome)
+    {
+        var folder = Path.GetDirectoryName(_path)!;
+        if (_freeDiskBytes(folder) is { } free && free < DiskReserveBytes)
+        {
+            throw new IOException(
+                $"The disk with {folder} has {free / 1_000_000} MB free. A capture leaves {DiskReserveBytes / 1_000_000} MB, "
+                + $"so this one {outcome}. Delete capture files you no longer need, or use a lower rate or fewer channels.");
+        }
+    }
+
+    /// <summary>The free space of the disk that has <paramref name="folder"/>, or null when it cannot be told.</summary>
+    internal static long? FreeDiskBytes(string folder)
+    {
+        try
+        {
+            // Windows knows drives by their root. Elsewhere a folder can be on another disk than the root.
+            return new DriveInfo(OperatingSystem.IsWindows() ? Path.GetPathRoot(folder)! : folder).AvailableFreeSpace;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     private static TimeSpan Longer(TimeSpan a, TimeSpan b) => a > b ? a : b;

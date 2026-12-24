@@ -279,7 +279,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.CaptureSamplesAsync(deviceId, durationMs, maxRows, exportCsv, cancellationToken));
 
     [McpServerTool(Name = "start_capture", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Start a capture that goes on in the background, for up to 24 hours, and return its captureId. Every row goes to a CSV file on this machine. get_capture shows the statistics so far; stop_capture ends it and keeps the data. Until then other tools that need the device are refused: configure channels, labels and rate first. It also ends when this server does. Refused in --read-only.")]
+    [Description("Start a capture that goes on in the background, for up to 24 hours, and return its captureId. Every row goes to a CSV file on this machine. get_capture shows the statistics so far; stop_capture ends it and keeps the data. Until then other tools that need the device are refused: configure channels, labels and rate first. It also ends when this server does, or when less than 1 GB of disk is free. Refused in --read-only.")]
     public static Task<StoredCapture> StartCapture(
         DaqifiAgent agent,
         [Description("The deviceId to capture from.")] string deviceId,
