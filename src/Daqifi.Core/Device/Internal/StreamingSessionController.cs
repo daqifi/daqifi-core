@@ -253,6 +253,9 @@ internal sealed class StreamingSessionController
     /// </summary>
     private volatile bool _cardSelectedForLiveStream;
 
+    /// <inheritdoc cref="_cardSelectedForLiveStream"/>
+    internal bool CardSelectedForLiveStream => _cardSelectedForLiveStream;
+
     /// <summary>
     /// Switches SD logging off ahead of a live stream that is not meant for the card.
     /// </summary>

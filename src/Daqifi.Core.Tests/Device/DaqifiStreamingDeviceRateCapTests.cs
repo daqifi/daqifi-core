@@ -4,6 +4,7 @@ using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
+using Daqifi.Core.Communication;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -210,8 +211,8 @@ public class DaqifiStreamingDeviceRateCapTests
     public async Task StartStreamingAsync_ChannelSetUnchanged_DoesNotPayForASecondCapabilityRead()
     {
         // A text exchange costs about a second on the bench device. The cap only falls as analog
-        // inputs are enabled, so a set no larger than the one the document was read for cannot
-        // have a cap above the known one, and there is nothing to learn by asking again.
+        // inputs are enabled, so with none that was not enabled at the read it cannot be below the
+        // known one, and there is nothing to learn by asking again.
         var device = CreateTransportDevice(currentMaximumRateHz: null);
         device.CapabilityDocumentOnRead = BenchDocument(TwoChannelCapHz);
         device.SendFrameOnStart = true;
@@ -245,6 +246,104 @@ public class DaqifiStreamingDeviceRateCapTests
 
         Assert.Equal(2, device.CapabilityDocumentReads);
         Assert.Equal(3518, device.SampleRateHz);
+    }
+
+    [Theory]
+    [InlineData(new[] { 4 }, new[] { 0 })]
+    [InlineData(new[] { 4, 8, 10, 12, 14 }, new[] { 0 })]
+    public async Task StartStreamingAsync_OtherInputsEnabledInsteadWithoutGrowingInNumber_ReadsTheCapabilityDocumentAgain(
+        int[] dedicatedInputs, int[] sharedInputs)
+    {
+        // On an NQ1, AI4, 8, 10, 12 and 14 have a converter of their own and the other inputs share
+        // one. A shared input lowers the cap more, so one of them can have a lower cap than several
+        // dedicated ones.
+        var device = CreateTransportDevice(currentMaximumRateHz: null);
+        device.CapabilityDocumentOnRead = BenchDocument(8634);
+        device.SendFrameOnStart = true;
+        EnableAnalog(device, dedicatedInputs);
+        device.SampleRateHz = 10000;
+
+        await device.StartStreamingAsync();
+        Assert.Equal(8634, device.SampleRateHz);
+
+        await device.StopStreamingAsync();
+        DisableAnalog(device, dedicatedInputs);
+        EnableAnalog(device, sharedInputs);
+        device.CapabilityDocumentOnRead = BenchDocument(7746);
+        await device.StartStreamingAsync();
+
+        Assert.Equal(7746, device.SampleRateHz);
+        Assert.Equal(2, device.CapabilityDocumentReads);
+    }
+
+    [Fact]
+    public async Task StartStreamingAsync_InputsOnlyDisabled_DoesNotPayForASecondCapabilityRead()
+    {
+        // The known cap is at worst lower than it has to be, which is not worth a second.
+        var device = CreateTransportDevice(currentMaximumRateHz: null);
+        device.CapabilityDocumentOnRead = BenchDocument(TwoChannelCapHz);
+        device.SendFrameOnStart = true;
+        EnableAnalog(device, 0, 1);
+
+        await device.StartStreamingAsync();
+        await device.StopStreamingAsync();
+        DisableAnalog(device, 0);
+        await device.StartStreamingAsync();
+
+        Assert.Equal(1, device.CapabilityDocumentReads);
+    }
+
+    [Fact]
+    public async Task StartStreamingAsync_SdCardAddedToTheStream_ReadsTheCapabilityDocumentAgain()
+    {
+        // Writing the card as well as USB lowers the cap of the same channel set.
+        var device = CreateTransportDevice(currentMaximumRateHz: null);
+        device.CapabilityDocumentOnRead = BenchDocument(8788);
+        device.SendFrameOnStart = true;
+        EnableAnalog(device, 4);
+        device.SampleRateHz = 10000;
+
+        await device.StartStreamingAsync();
+        Assert.Equal(8788, device.SampleRateHz);
+
+        await device.StopStreamingAsync();
+        device.SendThroughCore(ScpiMessageProducer.SetStreamInterface(StreamInterface.All));
+        device.CapabilityDocumentOnRead = BenchDocument(6061);
+        await device.StartStreamingAsync();
+
+        Assert.Equal(6061, device.SampleRateHz);
+        Assert.Equal(2, device.CapabilityDocumentReads);
+
+        // The same stream again has nothing to learn.
+        await device.StopStreamingAsync();
+        await device.StartStreamingAsync();
+        Assert.Equal(2, device.CapabilityDocumentReads);
+    }
+
+    [Fact]
+    public async Task StartStreamingAsync_SdCardAddedWhileTheReadWasOut_ReadsAgainBeforeThisStartSends()
+    {
+        var device = CreateTransportDevice(currentMaximumRateHz: null);
+        device.CapabilityDocumentOnRead = BenchDocument(8788);
+        device.SendFrameOnStart = true;
+        EnableAnalog(device, 4);
+        device.SampleRateHz = 10000;
+        device.DuringCapabilityRead = () =>
+        {
+            if (device.CapabilityDocumentReads == 1)
+            {
+                device.SendThroughCore(ScpiMessageProducer.SetStreamInterface(StreamInterface.All));
+            }
+            else
+            {
+                device.CapabilityDocumentOnRead = BenchDocument(6061);
+            }
+        };
+
+        await device.StartStreamingAsync();
+
+        Assert.Equal(6061, device.SampleRateHz);
+        Assert.Equal(2, device.CapabilityDocumentReads);
     }
 
     [Fact]
@@ -372,6 +471,15 @@ public class DaqifiStreamingDeviceRateCapTests
         }
     }
 
+    private static void DisableAnalog(DaqifiStreamingDevice device, params int[] channelNumbers)
+    {
+        foreach (var channelNumber in channelNumbers)
+        {
+            device.DisableChannel(device.Channels.First(
+                c => c.Type == ChannelType.Analog && c.ChannelNumber == channelNumber));
+        }
+    }
+
     /// <summary>
     /// A connected NQ1 with sixteen analog and sixteen digital channels populated, the board
     /// ceiling at 22000 Hz, and the capability document stating
@@ -460,6 +568,9 @@ public class DaqifiStreamingDeviceRateCapTests
         }
 
         public List<IOutboundMessage<string>> SentMessages { get; } = new();
+
+        /// <summary>Sends through the production path, which is where Core tracks a raw command.</summary>
+        public void SendThroughCore<T>(IOutboundMessage<T> message) => base.Send(message);
 
         public override void Send<T>(IOutboundMessage<T> message)
         {

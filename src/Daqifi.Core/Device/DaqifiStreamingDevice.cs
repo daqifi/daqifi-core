@@ -135,11 +135,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </summary>
     /// <remarks>
     /// The device computes its rate cap for the set enabled at the moment of the read, so the
-    /// count says whether the cap still describes the device — see
+    /// inputs say whether the cap still describes the device — see
     /// <see cref="RefreshSampleRateCapAsync"/>. The document is kept beside it because any other
     /// read (initialization on a reconnect, or a caller's own
     /// <see cref="DaqifiDevice.ReadCapabilityDocumentAsync"/>) replaces the cap without updating
-    /// the count; a count left describing a larger set than the cap was read for would then
+    /// the inputs; a record left describing a larger set than the cap was read for would then
     /// wave through a start the cap no longer covers. When the metadata holds a different
     /// document from the one recorded here, the record is about a cap that is gone.
     /// </remarks>
@@ -150,7 +150,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </summary>
     private const int MaxCapabilityReadsPerStart = 3;
 
-    private sealed record CapabilityRead(CapabilityDocument? Document, int AnalogInputCount);
+    private sealed record CapabilityRead(CapabilityDocument? Document, HashSet<int> AnalogInputs, bool StreamsToSdCard);
 
     /// <summary>
     /// Raised when a stream frame or its analog payload was withheld from consumers. For
@@ -771,14 +771,16 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// no-op and because the read is a text exchange that would interrupt the live stream.
     /// </para>
     /// <para>
-    /// <b>Why only when the analog-input count has grown.</b> A text exchange on the bench NQ1
-    /// costs about a second, which is far too much to add to every start. It is also only ever
-    /// needed in one direction: the cap falls as analog inputs are enabled, so a set no larger
-    /// than the one the document was read for has a true cap no lower than the known one, and
-    /// clamping to the known figure is safe — at worst conservative. A set that has <i>grown</i>
-    /// is the one case where the known figure can be too high, which is exactly the case that
-    /// produces a dead stream, and that is when the read is paid for. In practice that is the
-    /// first start after channels are enabled, and not the ones after it.
+    /// <b>Why only when something was added.</b> A text exchange on the bench NQ1 costs about a
+    /// second, which is far too much to add to every start. It is also only ever needed in one
+    /// direction: the cap falls as analog inputs are enabled, so when every input now enabled was
+    /// enabled at the read, the true cap is no lower than the known one, and clamping to the
+    /// known figure is safe — at worst conservative. An input that was <i>not</i> enabled then is
+    /// where the known figure can be too high, which is exactly the case that produces a dead
+    /// stream, and that is when the read is paid for. The number of inputs does not tell: one that
+    /// shares a converter lowers the cap more than one with a converter of its own. A stream that
+    /// goes to the SD card too has a lower cap as well. In practice the read is paid for on the
+    /// first start after channels are enabled, and not on the ones after it.
     /// </para>
     /// </remarks>
     /// <param name="cancellationToken">A cancellation token to observe while reading.</param>
@@ -791,7 +793,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         if (_lastCapabilityRead is { } lastRead
             && ReferenceEquals(lastRead.Document, Metadata.CapabilityDocument)
-            && EnabledAnalogInputCount() <= lastRead.AnalogInputCount)
+            && EnabledAnalogInputs().IsSubsetOf(lastRead.AnalogInputs)
+            && (lastRead.StreamsToSdCard || !_session.CardSelectedForLiveStream))
         {
             return;
         }
@@ -806,9 +809,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             for (var read = 1; read <= MaxCapabilityReadsPerStart; read++)
             {
                 var channelStateBefore = ChannelStateVersion;
-                var analogInputsQueried = EnabledAnalogInputCount();
+                var analogInputsQueried = EnabledAnalogInputs();
+                var toSdCardQueried = _session.CardSelectedForLiveStream;
                 var document = await ReadCapabilityDocumentAsync(cancellationToken).ConfigureAwait(false);
-                if (ChannelStateVersion != channelStateBefore)
+                if (ChannelStateVersion != channelStateBefore || _session.CardSelectedForLiveStream != toSdCardQueried)
                 {
                     continue;
                 }
@@ -822,7 +826,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                 // on the next start.
                 if (document is not null || Metadata.CapabilityDocument is null)
                 {
-                    _lastCapabilityRead = new CapabilityRead(document, analogInputsQueried);
+                    _lastCapabilityRead = new CapabilityRead(document, analogInputsQueried, toSdCardQueried);
                 }
 
                 break;
@@ -1181,16 +1185,18 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     /// <summary>
-    /// How many analog <i>input</i> channels are enabled right now, counting an enable that is held
-    /// back, which a start goes out behind — the one figure the device's sample-rate cap moves with.
+    /// The numbers of the analog <i>input</i> channels enabled right now, with an enable that is held
+    /// back, which a start goes out behind — what the device's sample-rate cap moves with.
     /// </summary>
     /// <remarks>
     /// Analog outputs are not streamed and digital pins are captured on the analog sample tick
     /// rather than driving one of their own, which is why neither counts here; see
     /// <see cref="SampleRateCap"/>.
     /// </remarks>
-    private int EnabledAnalogInputCount() => GetChannelsSnapshot().Count(channel =>
-        channel.Type == ChannelType.Analog && _channelControl.IsEnabledAheadOfNextSend(channel));
+    private HashSet<int> EnabledAnalogInputs() => GetChannelsSnapshot()
+        .Where(channel => channel.Type == ChannelType.Analog && _channelControl.IsEnabledAheadOfNextSend(channel))
+        .Select(channel => channel.ChannelNumber)
+        .ToHashSet();
 
     /// <inheritdoc />
     /// <remarks>
