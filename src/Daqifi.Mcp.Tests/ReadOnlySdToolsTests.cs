@@ -81,7 +81,7 @@ public class ReadOnlySdToolsIdleBoardTests
     [InlineData("2")] // It records to its card.
     public async Task WhileAnotherProgramStreamsOrRecords_TheCardIsNotRead_AndTheErrorSaysWhatToDo(string streamsTo)
     {
-        await using var board = new LoopbackBoard { StreamingAnswer = "1", StreamInterfaceAnswer = streamsTo };
+        await using var board = new LoopbackBoard { StreamingAnswer = "1", StreamsTo = streamsTo };
         var agent = board.NewAgent(readOnly: false);
         await agent.ConnectAsync(LoopbackBoard.DeviceId, CancellationToken.None);
         board.ForgetCommands();

@@ -58,8 +58,11 @@ internal sealed class LoopbackBoard : IAsyncDisposable
     /// <summary>The answer to <c>SYSTem:StreamData?</c>; none when null.</summary>
     public string? StreamingAnswer { get; set; }
 
-    /// <summary>Where the stream goes: 0 is USB, so another program, because this server is on WiFi; 2 is the SD card.</summary>
-    public string StreamInterfaceAnswer { get; init; } = "0";
+    /// <summary>
+    /// The answer to <c>SYSTem:STReam:INTerface?</c>: 0 is USB, 1 is WiFi, 2 is the SD card. By default
+    /// USB, so another program: this server is on WiFi.
+    /// </summary>
+    public string StreamsTo { get; init; } = "0";
 
     /// <summary>
     /// What the board puts in its error queue instead of starting a stream; it then says that it is
@@ -191,7 +194,7 @@ internal sealed class LoopbackBoard : IAsyncDisposable
         var text = command switch
         {
             AskIfBusy => StreamingAnswer,
-            "SYSTem:STReam:INTerface?" => StreamInterfaceAnswer,
+            "SYSTem:STReam:INTerface?" => StreamsTo,
             AskWhichBoard => "DAQiFi,Nq1,000000000000004D,01-02",
             "SYSTem:ECHO?" => "-1",
             "SYSTem:STORage:SD:LIST?" => "Daqifi/log.bin 3\r\n__END_OF_LIST__ OK",
