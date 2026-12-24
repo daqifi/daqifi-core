@@ -1,4 +1,5 @@
 using Daqifi.Core.Device.Internal;
+using Daqifi.Core.Internal;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -305,7 +306,10 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
 
             _cts = new CancellationTokenSource();
             var token = _cts.Token;
-            _loopTask = Task.Run(() => ScanLoopAfterAsync(previousLoop, token));
+
+            // The handlers of every later pass run on this loop. They must not take part in an
+            // operation on a device that the caller happens to hold now.
+            _loopTask = CallerContextFree.Run(() => ScanLoopAfterAsync(previousLoop, token));
             TransitionTo(ScanLifecycle.Running);
         }
     }
