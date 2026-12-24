@@ -77,6 +77,15 @@ Before you write another fake board, look at these: `src/Daqifi.Core.Tests/Devic
 - [`ConfigureAwait(false)`](CONTRIBUTING.md#awaits-in-daqificore-must-be-configureawaitfalse) in `Daqifi.Core`.
 - [File-scoped namespaces, no underscores in public names](CONTRIBUTING.md#code-style-is-enforced-by-the-build-not-by-review).
 
+## Intended behavior
+
+Before you change how Core starts or stops a stream, reconnects, or logs to the SD card, read the rules in
+[model/slices/](model/slices/). If your change alters a rule, a scenario or an outcome, change the slice in the
+same pull request and leave its status at `draft`; only the maintainer approves it. A parser, an exporter, a
+refactoring or a fix that keeps an existing rule needs no slice. Details:
+[When to change the model](model/README.md#when-to-change-the-model). If you rename a test that
+`model/evidence.md` cites, run `python3 .github/scripts/check-model-evidence.py`.
+
 ## Do not touch
 
 - `src/Daqifi.Core/Communication/Messages/DaqifiOutMessage.cs`: [generated](CONTRIBUTING.md#regenerating-daqifioutmessage).
