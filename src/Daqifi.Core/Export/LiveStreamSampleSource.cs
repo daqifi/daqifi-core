@@ -282,6 +282,7 @@ public sealed class LiveStreamSampleSource : ISampleSource
     {
         long? previousTicks = null;
         TimeSpan? localOffset = null;
+        DateTime sessionStart = default;
 
         await foreach (var live in _samples.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
@@ -292,6 +293,13 @@ public sealed class LiveStreamSampleSource : ISampleSource
             {
                 UnmappedSampleCount++;
                 continue;
+            }
+
+            // A stream that stops and starts again within the recording reads the clock of the host again.
+            if (live.Sample is DataSample { SessionStart: var start } && start != default && start != sessionStart)
+            {
+                sessionStart = start;
+                localOffset = start - LocalToUtc(start);
             }
 
             var row = SampleRow.At(live.Sample.Timestamp, key, live.Sample.ScaledValue, LocalToUtc, ref localOffset);
