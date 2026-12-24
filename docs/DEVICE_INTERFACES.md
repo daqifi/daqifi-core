@@ -1511,6 +1511,10 @@ this pin", "set that duty cycle"), where a superseded instruction is worth less 
 costs. Discards are counted by `device.DroppedDeferredSendCount`; a non-zero and growing value means
 you are commanding faster than the operation in progress can let the commands out.
 
+To know that deferred commands are done with, await `device.WhenHeldBackSendsSettledAsync()`. It
+completes when every message deferred at the time of the call has gone out or was dropped, and when
+the connection ends.
+
 `RunExclusiveAsync` is per device. Two devices always run in parallel — there is no global lock.
 
 ### 3. Connect / Disconnect / Dispose serialize themselves, but do not wait forever
