@@ -103,6 +103,31 @@ public class StreamStallEventsTests
     }
 
     [Fact]
+    public async Task StartSentAgainEachSecond_DoesNotHideTheStallOrItsEnd()
+    {
+        using var device = new BoardDevice(new SdBoardDouble { IsUsbConnection = false });
+        Watch(device);
+        device.StartStreaming();
+        device.SendFrame();
+
+        await RetryAsync(seconds: 30);
+        Assert.Equal(["stalled"], Events());
+
+        device.SendFrame();
+        await RetryAsync(seconds: 3);
+        Assert.Equal(["stalled", "resumed"], Events());
+
+        async Task RetryAsync(int seconds)
+        {
+            for (var second = 0; second < seconds; second++)
+            {
+                device.Send(ScpiMessageProducer.StartStreaming(100));
+                await PumpAsync(seconds: 1);
+            }
+        }
+    }
+
+    [Fact]
     public async Task StartSentAgainAtASlowRate_GivesTheSlowStreamItsTime()
     {
         using var device = new BoardDevice(new SdBoardDouble { IsUsbConnection = false });

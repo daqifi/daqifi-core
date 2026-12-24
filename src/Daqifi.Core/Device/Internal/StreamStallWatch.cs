@@ -100,28 +100,22 @@ internal sealed class StreamStallWatch(IStreamStallHost host)
         {
             await Task.Delay(CheckInterval, clock).ConfigureAwait(false);
 
-            // The session is asked last: a stop that lands in between makes the silence count for nothing.
+            // The session is asked after the frames: a stop that lands in between makes the silence count for nothing.
             var frames = host.InboundFrameCount;
-            var silentTime = clock.GetElapsedTime(quietSince);
+            var lookedAt = clock.GetTimestamp();
             var isRunning = host.IsRunning(watched.Session);
             lock (_gate)
             {
-                if (watched.Restart is { } restart)
-                {
-                    // The board gets its time again, at the new rate. A silence that has been
-                    // reported goes on: only a frame ends it.
-                    watched.Restart = null;
-                    limit = restart.Limit;
-                    if (!stalled)
-                    {
-                        quietSince = restart.SentAt;
-                    }
-
-                    continue;
-                }
-
+                var restart = watched.Restart;
+                watched.Restart = null;
                 if (!isRunning)
                 {
+                    if (restart is not null)
+                    {
+                        // The start is not recorded yet, or a stop has followed it. The next look tells.
+                        continue;
+                    }
+
                     if (ReferenceEquals(_watched, watched))
                     {
                         _watched = null;
@@ -129,8 +123,22 @@ internal sealed class StreamStallWatch(IStreamStallHost host)
 
                     return;
                 }
+
+                if (restart is not null)
+                {
+                    // At a higher rate the frames of the slower one were not due yet, so the board gets
+                    // its time again. Otherwise the silence goes on: a caller that sends the start each
+                    // second must hear of it too. One that has been reported goes on until a frame.
+                    if (!stalled && restart.Limit < limit)
+                    {
+                        quietSince = restart.SentAt;
+                    }
+
+                    limit = restart.Limit;
+                }
             }
 
+            var silentTime = clock.GetElapsedTime(quietSince, lookedAt);
             if (frames != framesSeen)
             {
                 framesSeen = frames;
