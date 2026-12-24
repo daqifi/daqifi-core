@@ -141,52 +141,41 @@ internal sealed class BackgroundCapture : ILiveSampleSink
         }
     }
 
-    /// <summary>The longest time without a sample so far, also the time since the last one.</summary>
-    internal long LongestSilenceMs
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return Math.Max(_longestSilenceMs, _clock.ElapsedMilliseconds - _lastSampleAt);
-            }
-        }
-    }
-
-    /// <summary>The newest sample of each channel. Null until the capture has begun.</summary>
-    internal IReadOnlyList<ChannelReading>? Latest()
+    /// <summary>What the capture has so far, all of it at one moment.</summary>
+    internal StoredCapture Report(WireCaptureState state, string? error)
     {
         lock (_lock)
         {
-            return _latest is { } latest ? DaqifiAgent.ToReadings(latest, _setup) : null;
-        }
-    }
-
-    /// <summary>What the capture has so far.</summary>
-    internal CaptureResult? Snapshot()
-    {
-        lock (_lock)
-        {
-            if (_sink is not { } sink)
+            return new StoredCapture(
+                Id, state, error, File: null, Math.Max(_longestSilenceMs, _clock.ElapsedMilliseconds - _lastSampleAt), Figures())
             {
-                return null;
-            }
-
-            var run = new DaqifiAgent.LiveRun<SampleRowSink>(
-                sink,
-                _setup,
-                new LiveCaptureOutcome(
-                    sink.SampleCount, _clock.Elapsed, TimeSpan.FromMilliseconds(_lastSampleAt - _firstSampleAt)),
-                ((ILiveSampleSource)_device).DroppedLiveSampleCount - _droppedBefore,
-                _device.SampleRateHz);
-            var empty = sink.SampleCount == 0;
-            return DaqifiAgent.ToCaptureResult(DeviceId, run, rows: []) with
-            {
-                CaptureId = Id,
-                Sha256 = _sha256,
-                CsvPath = empty ? null : _path,
-                CsvError = empty ? "No samples have arrived." : null,
+                Latest = state == WireCaptureState.Running && _latest is { } latest ? DaqifiAgent.ToReadings(latest, _setup) : null,
             };
         }
+    }
+
+    /// <summary>The statistics so far. Called with the lock held.</summary>
+    private CaptureResult? Figures()
+    {
+        if (_sink is not { } sink)
+        {
+            return null;
+        }
+
+        var run = new DaqifiAgent.LiveRun<SampleRowSink>(
+            sink,
+            _setup,
+            new LiveCaptureOutcome(
+                sink.SampleCount, _clock.Elapsed, TimeSpan.FromMilliseconds(_lastSampleAt - _firstSampleAt)),
+            ((ILiveSampleSource)_device).DroppedLiveSampleCount - _droppedBefore,
+            _device.SampleRateHz);
+        var empty = sink.SampleCount == 0;
+        return DaqifiAgent.ToCaptureResult(DeviceId, run, rows: []) with
+        {
+            CaptureId = Id,
+            Sha256 = _sha256,
+            CsvPath = empty ? null : _path,
+            CsvError = empty ? "No samples have arrived." : null,
+        };
     }
 }

@@ -1775,7 +1775,7 @@ public sealed class DaqifiAgent
                 key.Label,
                 key.Number,
                 key.Type.ToWire(),
-                sample?.ScaledValue,
+                sample is { ScaledValue: var value } && double.IsFinite(value) ? value : null, // JSON has no NaN
                 sample?.Timestamp,
                 sample?.DeviceTimestamp,
                 sample?.RawValue,
@@ -1916,8 +1916,7 @@ public sealed class DaqifiAgent
             : WireCaptureState.Complete;
 
         // Kept before it stops running, so that get_capture finds it in one place or the other.
-        _captures[capture.Id] = new StoredCapture(
-            capture.Id, state, error, File: null, capture.LongestSilenceMs, capture.Snapshot());
+        _captures[capture.Id] = capture.Report(state, error);
         _running.TryRemove(capture.DeviceId, out _);
     }
 
@@ -1978,11 +1977,7 @@ public sealed class DaqifiAgent
     {
         if (_running.Values.FirstOrDefault(c => c.Id == captureId) is { } running)
         {
-            return new StoredCapture(
-                captureId, WireCaptureState.Running, Error: null, File: null, running.LongestSilenceMs, running.Snapshot())
-            {
-                Latest = running.Latest(),
-            };
+            return running.Report(WireCaptureState.Running, error: null);
         }
 
         if (_captures.TryGetValue(captureId, out var stored))

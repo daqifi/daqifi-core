@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Producers;
+using Daqifi.Mcp.Tools;
 
 namespace Daqifi.Mcp.Tests;
 
@@ -64,6 +66,50 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         Assert.Equal(T0.AddMilliseconds(3), newest.Timestamp);
 
         Assert.Null((await _agent.StopCaptureAsync(started.CaptureId).WaitAsync(Bound)).Latest);
+    }
+
+    // JSON has no NaN, and one bad channel must not hide how the others are doing.
+    [Theory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public async Task AValueThatIsNotANumber_StillGivesAnAnswer(double value)
+    {
+        var started = await StartAsync();
+        Send(2, value);
+        await UntilAsync(started, c => c.Statistics[0].SampleCount == 3);
+
+        var running = await _agent.GetCaptureAsync(started.CaptureId);
+
+        JsonSerializer.Serialize(running, ToolRegistration.SerializerOptions);
+        var newest = Assert.Single(running.Latest!);
+        Assert.Null(newest.Value);
+        Assert.Equal(T0.AddMilliseconds(2), newest.Timestamp);
+    }
+
+    [Fact]
+    public async Task OneAnswer_DescribesOneMoment()
+    {
+        var started = await StartAsync();
+        using var stop = new CancellationTokenSource();
+        var ramp = Task.Run(() =>
+        {
+            for (var i = 2; !stop.IsCancellationRequested; i++)
+            {
+                Send(i, i);
+            }
+        });
+
+        for (var i = 0; i < 500; i++)
+        {
+            var running = await _agent.GetCaptureAsync(started.CaptureId);
+            if (running.Latest![0].Value is { } newest)
+            {
+                Assert.InRange(newest, running.Capture!.Statistics[0].Minimum!.Value, running.Capture.Statistics[0].Maximum!.Value);
+            }
+        }
+
+        await stop.CancelAsync();
+        await ramp;
     }
 
     [Fact]
