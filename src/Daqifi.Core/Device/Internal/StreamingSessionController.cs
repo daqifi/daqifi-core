@@ -372,7 +372,15 @@ internal sealed class StreamingSessionController
         else
         {
             CommitRate(rate);
+            _host.NoteStreamOut(session, rate.Hz);
         }
+    }
+
+    /// <summary>Whether <paramref name="session"/> is both recorded and what the device is doing.</summary>
+    internal bool IsRunning(StreamingSession session)
+    {
+        var state = Volatile.Read(ref _state);
+        return ReferenceEquals(state.Recorded, session) && ReferenceEquals(state.OnDevice, session);
     }
 
     /// <summary>
