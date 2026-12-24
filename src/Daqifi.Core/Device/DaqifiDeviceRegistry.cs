@@ -1,5 +1,5 @@
 using Daqifi.Core.Device.Discovery;
-using Daqifi.Core.Device.Internal;
+using Daqifi.Core.Internal;
 
 namespace Daqifi.Core.Device;
 

@@ -19,6 +19,9 @@ internal sealed class LoopbackBoard : IAsyncDisposable
     /// <summary>The question whether a stream or recording runs.</summary>
     public const string AskIfBusy = "SYSTem:StreamData?";
 
+    /// <summary>Asked before a question whose late answer could be taken for another one's.</summary>
+    public const string AskWhichBoard = "*IDN?";
+
     /// <summary>An agent that has discovered this board as <see cref="DeviceId"/>.</summary>
     public DaqifiAgent NewAgent(bool readOnly)
     {
@@ -185,6 +188,9 @@ internal sealed class LoopbackBoard : IAsyncDisposable
         var text = command switch
         {
             AskIfBusy => StreamingAnswer,
+            // To USB, so to another program: this server is on WiFi.
+            "SYSTem:STReam:INTerface?" => "0",
+            AskWhichBoard => "DAQiFi,Nq1,000000000000004D,01-02",
             "SYSTem:ECHO?" => "-1",
             "SYSTem:STORage:SD:LIST?" => "Daqifi/log.bin 3\r\n__END_OF_LIST__ OK",
             "SYSTem:STORage:SD:SPACe?" => "750,1000",

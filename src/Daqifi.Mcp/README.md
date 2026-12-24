@@ -26,7 +26,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `disconnect_device` | Disconnect and release a device. An SD log is not stopped: the board goes on recording until the next connect. |
 | `get_device_status` | Connection state, streaming/logging flags, sample rate, enabled channels. |
 | `list_channels` | All channels with type/enabled/direction; analog channels also carry the ADC resolution and port range the device declared. |
-| `configure_analog_channels` | Enable exactly the given analog channels; disable the rest. |
+| `configure_analog_channels` | Enable exactly the given analog channels; disable the rest. `maxSampleRateHz` in the result is the highest rate this set allows. |
 | `configure_digital_channels` | Enable exactly the given digital channels; disable the rest. |
 | `set_digital_direction` | Set a digital channel to `input` or `output`. |
 | `set_digital_output` | Drive a digital channel high or low (switches it to output if needed). |
@@ -36,7 +36,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `set_analog_output` | Drive a DAC channel to a voltage (**Nyquist 3 only**); range-checked before it is sent. |
 | `latch_analog_outputs` | Apply the voltages staged with `set_analog_output latch=false`, one channel after the other. |
 | `get_analog_output` | Ask the device what a DAC channel is holding. |
-| `set_sample_rate` | Set sample rate in Hz (ceiling depends on the enabled channel count; over-cap requests are rejected). Refused while the device is streaming or logging; call `stop_sd_logging` first. |
+| `set_sample_rate` | Set sample rate in Hz (`configure_analog_channels` reports the ceiling; over-cap requests are rejected). Refused while the device is streaming or logging; call `stop_sd_logging` first. |
 | `read_channel_values` | Latest value on every enabled channel, with the timestamp it was sampled at. |
 | `capture_samples` | A block of live data: statistics per channel, and one row per sample tick with one column per channel. `exportCsv` puts the rows in a file instead. |
 | `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
@@ -129,11 +129,10 @@ unit has taken the old address, connecting is refused rather than handing back t
 
 ## Resources
 
-The server also publishes the **specifications of each board** as MCP resources. What a device
-cannot tell you about itself is how fast it can go — there is no capability field for the
-single-channel sample-rate ceiling, so without this an agent finds it by provoking a rejection —
-or whether its analog inputs sample simultaneously, which decides whether two values in one
-captured row share an instant. An unconnected device cannot answer anything at all, and "which
+The server also publishes the **specifications of each board** as MCP resources. A connected device
+reports the highest rate for the channels that are enabled (`maxSampleRateHz` from
+`configure_analog_channels`). It does not report whether its analog inputs sample simultaneously,
+which decides whether two values in one captured row share an instant. An unconnected device cannot answer anything at all, and "which
 board do I need for ±10 V?" is a fair question to put to this server.
 
 | Resource | Board |
@@ -238,7 +237,9 @@ same reason `get_device_status` does not report another program's stream or reco
 `download_sd_file` change no file, but the card can only be read by stopping whatever the board is
 streaming or recording. So with the flag each first asks the board (`SYSTem:StreamData?`), and is
 refused if it is busy or gives no readable answer. A stream or recording that another program starts
-in the moment after the answer is still ended. Over USB each also switches the board's WiFi off while
+in the moment after the answer is still ended. Without the flag these tools, `delete_sd_file` and
+`start_sd_logging` are also refused while another program streams or records; to end that from here,
+disconnect the device and connect it again. Over USB each also switches the board's WiFi off while
 it reads and on again afterwards. The download writes its two files into this machine's temp directory.
 
 `list_analog_outputs` and `get_analog_output` work and change nothing.

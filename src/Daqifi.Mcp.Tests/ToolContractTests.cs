@@ -179,6 +179,35 @@ public class AnalogConfigurationToolContractTests
         Assert.True(device.CapabilityReads > before);
     }
 
+    // The number reported has to be the number set_sample_rate enforces, or an agent plans on it
+    // and is refused.
+    [Theory]
+    [InlineData(new[] { 0 }, null, 20_000)]
+    [InlineData(new[] { 0, 1, 2, 3 }, null, 5_000)]
+    [InlineData(new[] { 0, 1, 2, 3 }, 1_000, 1_000)]
+    public async Task ConfigureAnalogChannels_ReportsTheHighestRateThatIsAccepted(
+        int[] channels, int? serverLimitHz, int expectedHz)
+    {
+        var (agent, _) = AgentHarness.WithConnectedDevice(maxSampleRateHz: serverLimitHz);
+
+        var result = await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, channels);
+
+        Assert.Equal(expectedHz, result.MaxSampleRateHz);
+        await agent.SetSampleRateAsync(AgentHarness.DeviceId, result.MaxSampleRateHz);
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => agent.SetSampleRateAsync(AgentHarness.DeviceId, result.MaxSampleRateHz + 1));
+    }
+
+    [Fact]
+    public async Task ConfigureAnalogChannels_WithNoChannel_ReportsNoCapacity()
+    {
+        var (agent, _) = AgentHarness.WithConnectedDevice();
+
+        var result = await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, []);
+
+        Assert.Equal(0, result.MaxSampleRateHz);
+    }
+
     [Fact]
     public async Task WideningTheChannelSet_LowersALiveRateThatNoLongerFits()
     {

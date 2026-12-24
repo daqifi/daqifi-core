@@ -7,7 +7,7 @@ using Daqifi.Core.Tests.TestSupport;
 
 namespace Daqifi.Core.Tests.Device.Discovery;
 
-// The hang-simulation tests mutate process-wide state (PortClaims via
+// The hang-simulation tests mutate process-wide state (SerialPortProbeClaims via
 // ResetPortQuarantineForTests, QuarantineRetryTtlMs). A dedicated xUnit collection
 // keeps them serialized relative to any other test class that joins it; xUnit
 // already serializes tests WITHIN a class. Any future test class that constructs
@@ -674,7 +674,7 @@ public class SerialDeviceFinderTests
     //
     // Bench-measured on a real Nq1 (fw 3.7.2, USB, macOS): a pass that ends by
     // TIMEOUT or CALLER CANCELLATION abandons its in-flight probe but leaves the
-    // PortClaims entry behind with Probe.IsCompleted == false. Pre-fix, every
+    // claim behind with Probe.IsCompleted == false. Pre-fix, every
     // subsequent pass took the `return null` path in ~1ms (proof the port was never
     // opened — a real pass costs ~800ms) until the probe finally unwound ~490ms
     // later. A caller that retries promptly — Daqifi.Mcp's DaqifiAgent builds a
