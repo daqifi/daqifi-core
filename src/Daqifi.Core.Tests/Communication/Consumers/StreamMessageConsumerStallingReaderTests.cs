@@ -340,6 +340,58 @@ public class StreamMessageConsumerStallingReaderTests
             $"Start() self-joined for {quickest.TotalMilliseconds:0} ms; it must refuse immediately rather than wait out the grace period.");
     }
 
+    [Theory]
+    [InlineData("Stop")]
+    [InlineData("StopSafely")]
+    [InlineData("Dispose")]
+    public async Task Stopping_FromAMessageHandler_DoesNotWaitForItsOwnThread(string how)
+    {
+        var limit = TimeSpan.FromMilliseconds(500);
+        var quickest = await QuickestRun.OfAsync(limit, () =>
+        {
+            // "Stop after this message" is an ordinary thing for a handler to do, and it runs on the
+            // consumer thread, which cannot exit before the handler returns.
+            using var stream = new SingleLineThenIdleStream("hello\r\n");
+            using var consumer = new StreamMessageConsumer<string>(stream, new LineBasedMessageParser());
+            using var finished = new ManualResetEventSlim(false);
+            var elapsedMs = -1L;
+
+            consumer.MessageReceived += (_, _) =>
+            {
+                var stopwatch = Stopwatch.StartNew();
+                switch (how)
+                {
+                    case "Stop":
+                        consumer.Stop();
+                        break;
+                    case "StopSafely":
+                        consumer.StopSafely();
+                        break;
+                    default:
+                        consumer.Dispose();
+                        break;
+                }
+
+                elapsedMs = stopwatch.ElapsedMilliseconds;
+                finished.Set();
+            };
+
+            consumer.Start();
+            Assert.True(finished.Wait(TimeSpan.FromSeconds(15)));
+
+            Assert.False(consumer.IsRunning);
+            WaitUntil.That(
+                () => !IsConsumerThreadAlive(consumer),
+                "the reader did not exit after its handler stopped it",
+                TimeSpan.FromSeconds(15));
+            return Task.FromResult(TimeSpan.FromMilliseconds(elapsedMs));
+        });
+
+        Assert.True(
+            quickest < limit,
+            $"{how}() waited {quickest.TotalMilliseconds:0} ms for the thread it was called on.");
+    }
+
     [Fact]
     public async Task ProcessMessages_OverIdleTcpConnection_IsSilentAndStopsPromptly()
     {
