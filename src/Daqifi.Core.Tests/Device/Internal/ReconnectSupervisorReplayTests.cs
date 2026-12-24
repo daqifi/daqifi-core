@@ -148,7 +148,7 @@ public class ReconnectSupervisorReplayTests
 
         public bool? IsEndpointPresent() => null;
 
-        public void ConnectCore(int sessionEpoch)
+        public void ConnectCore(int sessionEpoch, Func<bool> isStillWanted)
         {
             var attempt = Interlocked.Increment(ref _connectAttempts);
             if (attempt == 1)
@@ -164,7 +164,7 @@ public class ReconnectSupervisorReplayTests
             throw new IOException("The device is not answering.");
         }
 
-        public void DisconnectCore(DeviceState finalState)
+        public void DisconnectCore(DeviceState finalState, Func<bool> isStillWanted)
         {
         }
 

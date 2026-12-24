@@ -1629,11 +1629,23 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// The epoch the session is built for. A drop found during the connect belongs to it, and not to
     /// a caller who has superseded this connect and is waiting for it to finish.
     /// </param>
-    private void ConnectCore(int sessionEpoch)
+    /// <param name="isStillWanted">
+    /// Asked once this connect has its turn; when it says no, nothing is opened. For the reconnect
+    /// loop, whose caller may have connected or disconnected while it waited.
+    /// </param>
+    private void ConnectCore(int sessionEpoch, Func<bool>? isStillWanted = null)
     {
         try
         {
-            _lifecycleGate.Run(() => ConnectCoreUnsynchronized(sessionEpoch), LifecycleContention.Fail);
+            _lifecycleGate.Run(
+                () =>
+                {
+                    if (isStillWanted?.Invoke() != false)
+                    {
+                        ConnectCoreUnsynchronized(sessionEpoch);
+                    }
+                },
+                LifecycleContention.Fail);
         }
         catch
         {
@@ -1700,7 +1712,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             + "closing the connection it established.",
             Name));
 
-        DisconnectCore(DeviceState.Disconnected);
+        // The caller may have connected again since, and that connection is theirs to keep.
+        DisconnectCore(
+            DeviceState.Disconnected,
+            () => _callerWantsDisconnected || _state == DeviceState.Disposed);
     }
 
     private void ConnectCoreUnsynchronized(int sessionEpoch)
@@ -2074,16 +2089,31 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// the reconnect loop performs between attempts, which must not look to consumers like the
     /// session ended on purpose.
     /// </param>
-    private void DisconnectCore(DeviceState finalState)
+    /// <param name="isStillWanted">
+    /// For a teardown nobody asked for by name: whether the caller has left it to be done. Asked
+    /// once this call holds the lifecycle ownership a caller's own connect or disconnect needs too,
+    /// so neither can land between the answer and the teardown. When it says no, the session and
+    /// the state are the caller's and are left alone. <c>null</c> always tears down.
+    /// </param>
+    private void DisconnectCore(DeviceState finalState, Func<bool>? isStillWanted = null)
     {
         if (_lifecycleGate.Run(
-                () => DisconnectCoreUnsynchronized(finalState),
+                () =>
+                {
+                    if (isStillWanted?.Invoke() != false)
+                    {
+                        DisconnectCoreUnsynchronized(finalState, isStillWanted);
+                    }
+                },
                 LifecycleContention.Abandon))
         {
             return;
         }
 
-        MarkDisconnectedWithoutTeardown(finalState);
+        if (isStillWanted?.Invoke() != false)
+        {
+            MarkDisconnectedWithoutTeardown(finalState);
+        }
     }
 
     /// <inheritdoc cref="DisconnectCore"/>
@@ -2126,7 +2156,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         }
     }
 
-    private void DisconnectCoreUnsynchronized(DeviceState finalState)
+    private void DisconnectCoreUnsynchronized(DeviceState finalState, Func<bool>? isStillWanted = null)
     {
         if (!BeginTeardown())
         {
@@ -2144,7 +2174,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         }
         finally
         {
-            FinishDisconnect(lockAcquired, finalState);
+            // A caller can have moved on during the teardown, from a handler of Disconnecting or by
+            // waiting for it to end. The reconnect loop's own outcome is then no longer true.
+            FinishDisconnect(
+                lockAcquired,
+                isStillWanted?.Invoke() == false ? DeviceState.Disconnected : finalState);
         }
     }
 
@@ -3972,10 +4006,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         _transport is SerialStreamTransport serial ? serial.TryObserveReturningPort() : null;
 
     /// <inheritdoc />
-    void IReconnectHost.ConnectCore(int sessionEpoch) => ConnectCore(sessionEpoch);
+    void IReconnectHost.ConnectCore(int sessionEpoch, Func<bool> isStillWanted) =>
+        ConnectCore(sessionEpoch, isStillWanted);
 
     /// <inheritdoc />
-    void IReconnectHost.DisconnectCore(DeviceState finalState) => DisconnectCore(finalState);
+    void IReconnectHost.DisconnectCore(DeviceState finalState, Func<bool> isStillWanted) =>
+        DisconnectCore(finalState, isStillWanted);
 
     /// <inheritdoc />
     Task IReconnectHost.InitializeAsync(CancellationToken cancellationToken) =>

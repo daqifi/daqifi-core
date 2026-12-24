@@ -1359,6 +1359,201 @@ public class DeviceReconnectTests
     }
 
     [Fact]
+    public async Task AHandlerThatDisconnectsOnReconnectAttempt_IsNotOverruledByThatAttempt()
+    {
+        using var transport = new ScriptedReconnectTransport();
+        using var device = new ScriptedStreamingDevice("Stopped From The Event Device", transport);
+        device.ReconnectOptions = FastPolicy();
+
+        ConnectAndInitialize(device);
+
+        var connectsBeforeDrop = transport.ConnectCount;
+        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
+        device.ReconnectAttempt += (_, _) => device.Disconnect();
+
+        transport.SimulateDrop();
+
+        Assert.True((await failed).WasCanceled);
+        WaitUntil.That(() => !device.IsReconnecting, "the reconnect loop never finished", EventTimeout);
+
+        Assert.Equal(DeviceState.Disconnected, device.State);
+        Assert.Equal(connectsBeforeDrop, transport.ConnectCount);
+        Assert.False(transport.IsConnected);
+    }
+
+    [Fact]
+    public async Task AHandlerThatConnectsOnReconnectAttempt_KeepsItsConnection()
+    {
+        using var transport = new ScriptedReconnectTransport();
+        using var device = new ScriptedStreamingDevice("Connected From The Event Device", transport);
+        device.ReconnectOptions = FastPolicy();
+
+        ConnectAndInitialize(device);
+
+        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
+        device.ReconnectAttempt += (_, _) => device.Connect();
+
+        transport.SimulateDrop();
+
+        Assert.True((await failed).WasCanceled);
+        WaitUntil.That(() => !device.IsReconnecting, "the reconnect loop never finished", EventTimeout);
+
+        Assert.Equal(DeviceState.Connected, device.State);
+        Assert.True(transport.IsConnected);
+    }
+
+    [Fact]
+    public async Task AHandlerThatDisconnectsWhileAFailedAttemptIsTornDown_IsNotOverruled()
+    {
+        // The attempt got a connection and failed after it, so the next one starts by closing a live
+        // session. That raises Disconnecting from inside the loop's own teardown.
+        using var transport = new ScriptedReconnectTransport();
+        using var device = new ScriptedStreamingDevice("Stopped Mid Teardown Device", transport)
+        {
+            InitializeFailure = attempt => attempt > 1 ? new TimeoutException("no answer") : null
+        };
+        device.ReconnectOptions = FastPolicy();
+
+        ConnectAndInitialize(device);
+
+        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
+        device.StateChanged += (_, e) =>
+        {
+            if (e.CurrentState == DeviceState.Disconnecting)
+            {
+                device.Disconnect();
+            }
+        };
+
+        transport.SimulateDrop();
+
+        Assert.True((await failed).WasCanceled);
+        WaitUntil.That(() => !device.IsReconnecting, "the reconnect loop never finished", EventTimeout);
+
+        Assert.Equal(DeviceState.Disconnected, device.State);
+        Assert.False(transport.IsConnected);
+    }
+
+    // The next four put the caller's call at the exact point where the loop has decided to act and
+    // has not taken the lifecycle lock yet. The device reads its lock timeout there.
+
+    [Fact]
+    public async Task ACallerDisconnectJustBeforeTheLoopGivesUp_IsNotReplacedByFailed()
+    {
+        using var transport = new ScriptedReconnectTransport();
+        using var device = new ScriptedStreamingDevice("Closed At The End Device", transport);
+        device.ReconnectOptions = FastPolicy(maxAttempts: 1);
+
+        ConnectAndInitialize(device);
+
+        var connectsBeforeDrop = transport.ConnectCount;
+        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
+        device.BeforeTeardownWait = Once(
+            () => transport.ConnectCount > connectsBeforeDrop,
+            device.Disconnect);
+
+        transport.FailNextConnects(int.MaxValue);
+        transport.SimulateDrop();
+
+        await failed;
+        WaitUntil.That(() => !device.IsReconnecting, "the reconnect loop never finished", EventTimeout);
+
+        Assert.Equal(DeviceState.Disconnected, device.State);
+    }
+
+    [Fact]
+    public async Task ACallerSessionBuiltJustBeforeTheLoopConnects_IsLeftAlone()
+    {
+        using var transport = new ScriptedReconnectTransport();
+        using var device = new ScriptedStreamingDevice("Connected First Device", transport);
+        device.ReconnectOptions = FastPolicy();
+
+        ConnectAndInitialize(device);
+
+        var connectsBeforeDrop = transport.ConnectCount;
+        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
+        var stateAfterCallerConnect = DeviceState.Disconnected;
+        device.BeforeConnectWait = Once(
+            () => device.State == DeviceState.Retrying,
+            () =>
+            {
+                ConnectAndInitialize(device);
+                stateAfterCallerConnect = device.State;
+            });
+
+        transport.SimulateDrop();
+
+        Assert.True((await failed).WasCanceled);
+        WaitUntil.That(() => !device.IsReconnecting, "the reconnect loop never finished", EventTimeout);
+
+        Assert.Equal(connectsBeforeDrop + 1, transport.ConnectCount);
+        Assert.Equal(stateAfterCallerConnect, device.State);
+        Assert.True(transport.IsConnected);
+    }
+
+    [Fact]
+    public async Task ACallerWhoConnectsAgainWhileTheLoopUnwindsForTheirDisconnect_KeepsTheConnection()
+    {
+        using var transport = new ScriptedReconnectTransport();
+        using var device = new ScriptedBaseDevice("Closed And Reopened Device", transport);
+        device.ReconnectOptions = FastPolicy();
+
+        device.Connect();
+        await device.InitializeAsync();
+
+        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
+        using var initializeGate = new ManualResetEventSlim(false);
+        device.InitializeEntered.Reset();
+        device.InitializeGate = initializeGate;
+
+        transport.SimulateDrop();
+        Assert.True(device.InitializeEntered.Wait(EventTimeout), "the reconnect never initialized the device");
+
+        device.Disconnect();
+        device.BeforeTeardownWait = Once(() => true, device.Connect);
+        initializeGate.Set();
+
+        Assert.True((await failed).WasCanceled);
+        WaitUntil.That(() => !device.IsReconnecting, "the reconnect loop never finished", EventTimeout);
+
+        Assert.Equal(DeviceState.Connected, device.State);
+        Assert.True(transport.IsConnected);
+    }
+
+    [Fact]
+    public async Task ACallerWhoConnectsAgainWhileAnAbandonedConnectIsClosed_KeepsTheConnection()
+    {
+        using var transport = new ScriptedReconnectTransport();
+        using var device = new ScriptedStreamingDevice("Reopened After Wedge Device", transport)
+        {
+            TeardownLockTimeoutOverride = TimeSpan.FromMilliseconds(300)
+        };
+        device.ReconnectOptions = FastPolicy();
+
+        ConnectAndInitialize(device);
+
+        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
+        var connectGate = transport.BlockConnects(WedgedConnectLimit);
+        transport.ConnectEntered.Reset();
+
+        transport.SimulateDrop();
+        Assert.True(
+            transport.ConnectEntered.Wait(EventTimeout),
+            "the reconnect never reached the transport's connect");
+
+        // Gives up on the wedged connect, which is then the one to close what it opened.
+        device.Disconnect();
+        device.BeforeTeardownWait = Once(() => true, device.Connect);
+        connectGate.Set();
+
+        Assert.True((await failed).WasCanceled);
+        WaitUntil.That(() => !device.IsReconnecting, "the reconnect loop never finished", EventTimeout);
+
+        Assert.Equal(DeviceState.Connected, device.State);
+        Assert.True(transport.IsConnected);
+    }
+
+    [Fact]
     public void SettingReconnectOptionsToNull_IsRejected()
     {
         using var transport = new ScriptedReconnectTransport();
@@ -1751,6 +1946,20 @@ public class DeviceReconnectTests
         });
     }
 
+    /// <summary>Runs <paramref name="action"/> the first time <paramref name="when"/> holds, and never again.</summary>
+    private static Action Once(Func<bool> when, Action action)
+    {
+        var done = false;
+        return () =>
+        {
+            if (!done && when())
+            {
+                done = true;
+                action();
+            }
+        };
+    }
+
     /// <summary>Builds a single-channel analog frame carrying a device-clock timestamp.</summary>
     private static DaqifiOutMessage AnalogFrame(uint deviceTimestamp, float value)
     {
@@ -1799,8 +2008,17 @@ public class DeviceReconnectTests
         /// </summary>
         public TimeSpan? LifecycleLockTimeoutOverride { get; init; }
 
-        internal override TimeSpan LifecycleLockTimeout =>
-            LifecycleLockTimeoutOverride ?? base.LifecycleLockTimeout;
+        internal override TimeSpan LifecycleLockTimeout
+        {
+            get
+            {
+                BeforeConnectWait?.Invoke();
+                return LifecycleLockTimeoutOverride ?? base.LifecycleLockTimeout;
+            }
+        }
+
+        /// <summary>Runs on the connecting thread just before it waits for the lifecycle lock.</summary>
+        public Action? BeforeConnectWait { get; set; }
 
         /// <summary>
         /// Shortens the teardown-side wait so the abandon path is reachable without a thirty-second
@@ -1808,8 +2026,17 @@ public class DeviceReconnectTests
         /// </summary>
         public TimeSpan? TeardownLockTimeoutOverride { get; init; }
 
-        internal override TimeSpan TeardownLockTimeout =>
-            TeardownLockTimeoutOverride ?? base.TeardownLockTimeout;
+        internal override TimeSpan TeardownLockTimeout
+        {
+            get
+            {
+                BeforeTeardownWait?.Invoke();
+                return TeardownLockTimeoutOverride ?? base.TeardownLockTimeout;
+            }
+        }
+
+        /// <summary>Runs on the thread tearing down just before it waits for the lifecycle lock.</summary>
+        public Action? BeforeTeardownWait { get; set; }
 
         /// <summary>Number of analog channels the scripted device reports.</summary>
         public int AnalogChannelCount { get; init; } = 4;
@@ -1957,6 +2184,18 @@ public class DeviceReconnectTests
 
         /// <summary>Parks initialization after its entry checks until set.</summary>
         public ManualResetEventSlim? InitializeGate { get; set; }
+
+        /// <summary>Runs on the thread tearing down just before it waits for the lifecycle lock.</summary>
+        public Action? BeforeTeardownWait { get; set; }
+
+        internal override TimeSpan TeardownLockTimeout
+        {
+            get
+            {
+                BeforeTeardownWait?.Invoke();
+                return base.TeardownLockTimeout;
+            }
+        }
 
         public int InitializeCount => Volatile.Read(ref _initializeCount);
 

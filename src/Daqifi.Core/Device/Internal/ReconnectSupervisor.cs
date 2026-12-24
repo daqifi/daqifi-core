@@ -20,7 +20,8 @@ namespace Daqifi.Core.Device.Internal;
 /// <para>
 /// <b>The session epoch is the load-bearing idea.</b> A caller's <c>Connect</c>, <c>Disconnect</c>
 /// or <c>Dispose</c> bumps it; the loop captures it when it starts and re-checks it before every
-/// step that touches device state. That is what lets a teardown return immediately instead of
+/// step that touches device state, and once more under the device's lifecycle lock when that step
+/// opens or closes the connection. That is what lets a teardown return immediately instead of
 /// blocking on a loop that may be calling back into it, and it is why cancellation alone is not
 /// enough — an attempt already inside a blocking transport connect runs to completion regardless,
 /// so the loop has to be able to discover afterwards that the session it just built is not wanted.
@@ -304,8 +305,9 @@ internal sealed class ReconnectSupervisor
                 // Tear down what is left of the dead session first: the producer and consumer
                 // are still bound to a stream that is gone, and Connect() only rebuilds them
                 // once they have been nulled. Reported as Retrying, not Disconnected — nobody
-                // asked for this teardown.
-                _host.DisconnectCore(DeviceState.Retrying);
+                // asked for this teardown. Not when a handler of the event above, or another thread,
+                // connected or disconnected meanwhile.
+                _host.DisconnectCore(DeviceState.Retrying, () => !IsSessionStale(epoch));
 
                 // A USB board that was unplugged takes its serial port with it. With a replug
                 // wait set, an attempt does not try to open a port that is not there; it waits
@@ -345,7 +347,7 @@ internal sealed class ReconnectSupervisor
 
                 cancellationToken.ThrowIfCancellationRequested();
 
-                _host.ConnectCore(epoch);
+                _host.ConnectCore(epoch, () => !IsSessionStale(epoch));
 
                 // Connect() blocks for as long as opening the port takes, so a caller can — and
                 // on a slow serial open, will — land squarely in the middle of it. There is now
@@ -547,7 +549,9 @@ internal sealed class ReconnectSupervisor
             return false;
         }
 
-        if (_host.CallerWantsDisconnected || _host.IsDisposed)
+        bool CallerWantsItDown() => _host.CallerWantsDisconnected || _host.IsDisposed;
+
+        if (CallerWantsItDown())
         {
             SafeLog(() => _host.Logger.LogInformation(
                 "[Reconnect] Device '{DeviceName}' was disconnected while a reconnect attempt was in flight; "
@@ -556,7 +560,7 @@ internal sealed class ReconnectSupervisor
 
             try
             {
-                _host.DisconnectCore(DeviceState.Disconnected);
+                _host.DisconnectCore(DeviceState.Disconnected, CallerWantsItDown);
             }
             catch (Exception ex)
             {
@@ -610,7 +614,9 @@ internal sealed class ReconnectSupervisor
             // An attempt can fail after the transport is back up (a re-initialization that
             // times out, say), so tear the half-built session down rather than leaving a live
             // handle and a running reader behind a terminal state.
-            _host.DisconnectCore(wasCanceled ? DeviceState.Lost : DeviceState.Failed);
+            _host.DisconnectCore(
+                wasCanceled ? DeviceState.Lost : DeviceState.Failed,
+                () => !IsSessionStale(epoch));
         }
 
         if (wasCanceled)
