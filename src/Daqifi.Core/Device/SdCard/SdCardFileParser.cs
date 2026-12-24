@@ -483,6 +483,7 @@ internal sealed class SdCardFileParser
         var progress = callerProgress == null ? null : new SkipCountingProgress(callerProgress, readProgress);
         var timestampReconstructor =
             SdCardTimestampReconstructor.ForTimestampFrequency(timestampFrequency);
+        var previousTimeWasDigital = false;
 
         var enumerator = openMessages(progress, ct).GetAsyncEnumerator(ct);
         await using (enumerator.ConfigureAwait(false))
@@ -563,11 +564,19 @@ internal sealed class SdCardFileParser
                     }
                 }
 
-                // Reconstruct timestamp
+                // Reconstruct timestamp. Firmware 3.9.1 and older stamp a digital sample when the
+                // pins are read, and write the ones left over from a backlog after newer analog
+                // samples. So, as in the CSV parser, the count can go back a little between a
+                // message with analog values and a digital-only one, and that is no wraparound.
                 var hasDeviceTimestamp = msg.MsgTimeStamp != 0 && timestampReconstructor.HasDeviceClock;
-                var timestamp = hasDeviceTimestamp
-                    ? timestampReconstructor.Advance(msg.MsgTimeStamp, baseTime)
-                    : baseTime;
+                var timestamp = baseTime;
+                if (hasDeviceTimestamp)
+                {
+                    var isDigitalTime = mergedKinds == StreamPayloadKinds.Digital;
+                    timestamp = timestampReconstructor.Advance(
+                        msg.MsgTimeStamp, baseTime, mayStepBack: isDigitalTime != previousTimeWasDigital);
+                    previousTimeWasDigital = isDigitalTime;
+                }
 
                 // Values whose channels are not known are left out: read by position, a short
                 // message's values land on the wrong channels (issue #1255). The clock above has

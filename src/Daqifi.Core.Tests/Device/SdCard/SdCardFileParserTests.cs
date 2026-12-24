@@ -464,6 +464,66 @@ public class SdCardFileParserTests
         Assert.InRange(diff2, 1.99, 2.01);
     }
 
+    [Fact]
+    public async Task ParseAsync_WithDigitalMessageStampedBeforeTheAnalogMessageAheadOfIt_KeepsTheTimeline()
+    {
+        // Arrange — 42 MHz clock, 100 Hz. Firmware 3.9.1 with three ticks waiting writes the analog
+        // samples first, and then the digital samples it had left, each with its own older stamp.
+        await AssertElapsedMillisecondsAsync(
+            [
+                CreateFrame(100, analog: true, digital: true),
+                CreateFrame(420_100, analog: true),
+                CreateFrame(840_100, analog: true),
+                CreateFrame(420_520, digital: true), // read 10 us after its tick
+                CreateFrame(840_520, digital: true),
+                CreateFrame(1_260_100, analog: true, digital: true)
+            ],
+            [0, 10, 20, 10.01, 20.01, 30]);
+    }
+
+    [Fact]
+    public async Task ParseAsync_WithCounterWraparound_KeepsTimeMovingForward()
+    {
+        // Arrange — the 32-bit counter goes past its maximum twice: between two messages of the
+        // same kind, and between an analog message and a digital-only one.
+        await AssertElapsedMillisecondsAsync(
+            [
+                CreateFrame(uint.MaxValue - 419_999, analog: true),
+                CreateFrame(0x0000_0001, analog: true),
+                CreateFrame(2_520_000_001, analog: true), // 60 s, more than half a turn
+                CreateFrame(uint.MaxValue - 419_999, analog: true),
+                CreateFrame(0x0000_0001, digital: true)
+            ],
+            [0, 10, 60_010, 102_261.126, 102_271.126]);
+    }
+
+    private static DaqifiOutMessage CreateFrame(uint timestamp, bool analog = false, bool digital = false) =>
+        SdCardTestFileBuilder.CreateStreamMessage(
+            timestamp,
+            analogFloatValues: analog ? [1.0f] : null,
+            digitalData: digital ? [0x01] : null);
+
+    private async Task AssertElapsedMillisecondsAsync(DaqifiOutMessage[] frames, double[] expected)
+    {
+        var start = new DateTime(2024, 6, 15, 12, 0, 0, DateTimeKind.Utc);
+        var builder = new SdCardTestFileBuilder()
+            .AddMessage(SdCardTestFileBuilder.CreateStatusMessage(timestampFreq: 42_000_000));
+        foreach (var frame in frames)
+        {
+            builder.AddMessage(frame);
+        }
+
+        using var stream = builder.Build();
+
+        // Act
+        var session = await _parser.ParseAsync(
+            stream, "log.bin", new SdCardParseOptions { SessionStartTime = start });
+
+        // Assert
+        var samples = await ToListAsync(session.Samples);
+        Assert.Equal(expected, samples.Select(s => Math.Round((s.Timestamp - start).TotalMilliseconds, 3)));
+    }
+
     #endregion
 
     #region Progress reporting
