@@ -684,11 +684,21 @@ public class WifiDeviceFinderTests
         /// The number of queries that were sent before this call: an empty datagram queues behind
         /// them, so nothing has to wait for a query that may never come.
         /// </summary>
+        /// <remarks>
+        /// The empty datagram is sent again until it is seen, because a datagram can be lost. On
+        /// Windows a receive that ends by its timeout, which happens here every 100 ms, can take one
+        /// with it. The first one that arrives gives the answer.
+        /// </remarks>
         public async Task<int> QueriesSoFarAsync()
         {
             using var sender = new UdpClient(AddressFamily.InterNetwork);
-            await sender.SendAsync(Array.Empty<byte>(), EndPoint);
-            return await _marker.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            for (var attempt = 0; attempt < 20 && !_marker.Task.IsCompleted; attempt++)
+            {
+                await sender.SendAsync(Array.Empty<byte>(), EndPoint);
+                await Task.WhenAny(_marker.Task, Task.Delay(TimeSpan.FromMilliseconds(500)));
+            }
+
+            return await _marker.Task.WaitAsync(TimeSpan.Zero);
         }
 
         private void Answer(byte[] reply, int lost)
