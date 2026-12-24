@@ -69,6 +69,8 @@ public class ToolAnnotationContractTests
         ("delete_sd_file", false, true, false),
         ("read_channel_values", false, false, false),
         ("capture_samples", false, false, false),
+        ("start_capture", false, false, false),
+        ("stop_capture", false, false, false),
         ("get_capture", true, false, false),
         ("measure_capture", true, false, false),
         ("find_capture_events", true, false, false),

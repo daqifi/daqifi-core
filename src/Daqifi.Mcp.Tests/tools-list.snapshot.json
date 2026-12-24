@@ -1195,16 +1195,41 @@
     "outputSchema": {
       "type": "object",
       "properties": {
-        "file": {
+        "captureId": {
+          "type": "string"
+        },
+        "state": {
           "type": "string",
+          "enum": [
+            "running",
+            "complete",
+            "stopped",
+            "failed"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ],
           "enum": [
             "unchanged",
             "changed",
-            "missing"
+            "missing",
+            null
           ]
         },
         "capture": {
-          "type": "object",
+          "type": [
+            "object",
+            "null"
+          ],
           "properties": {
             "warning": {
               "type": [
@@ -1416,6 +1441,9 @@
         }
       },
       "required": [
+        "captureId",
+        "state",
+        "error",
         "file",
         "capture"
       ]
@@ -2835,6 +2863,280 @@
     }
   },
   {
+    "name": "start_capture",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "durationMs": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "deviceId",
+        "durationMs"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "captureId": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "running",
+            "complete",
+            "stopped",
+            "failed"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "unchanged",
+            "changed",
+            "missing",
+            null
+          ]
+        },
+        "capture": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "warning": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "longestSilenceMs": {
+              "type": "integer"
+            },
+            "deviceId": {
+              "type": "string"
+            },
+            "sampleRateHz": {
+              "type": "integer"
+            },
+            "startedStream": {
+              "type": "boolean"
+            },
+            "durationMs": {
+              "type": "integer"
+            },
+            "rowCount": {
+              "type": "integer"
+            },
+            "sampleCount": {
+              "type": "integer"
+            },
+            "droppedSampleCount": {
+              "type": "integer"
+            },
+            "ignoredSampleCount": {
+              "type": "integer"
+            },
+            "measuredRateHz": {
+              "type": "number"
+            },
+            "deviceClockRateHz": {
+              "type": "number"
+            },
+            "rowSpanMs": {
+              "type": "number"
+            },
+            "rowLimitReached": {
+              "type": "boolean"
+            },
+            "statistics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "column": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "unit": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "sampleCount": {
+                    "type": "integer"
+                  },
+                  "nonFiniteSampleCount": {
+                    "type": "integer"
+                  },
+                  "minimum": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "minimumAtMs": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "maximum": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "maximumAtMs": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "mean": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "standardDeviation": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "column",
+                  "name",
+                  "unit",
+                  "sampleCount",
+                  "nonFiniteSampleCount",
+                  "minimum",
+                  "minimumAtMs",
+                  "maximum",
+                  "maximumAtMs",
+                  "mean",
+                  "standardDeviation"
+                ]
+              }
+            },
+            "captureId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "csvPath": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "csvError": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "deviceTimestampTicks": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "timestamp",
+                  "deviceTimestampTicks",
+                  "values"
+                ]
+              }
+            }
+          },
+          "required": [
+            "deviceId",
+            "sampleRateHz",
+            "startedStream",
+            "durationMs",
+            "rowCount",
+            "sampleCount",
+            "droppedSampleCount",
+            "ignoredSampleCount",
+            "measuredRateHz",
+            "deviceClockRateHz",
+            "rowSpanMs",
+            "rowLimitReached",
+            "statistics",
+            "captureId",
+            "sha256",
+            "csvPath",
+            "csvError",
+            "columns",
+            "rows"
+          ]
+        }
+      },
+      "required": [
+        "captureId",
+        "state",
+        "error",
+        "file",
+        "capture"
+      ]
+    }
+  },
+  {
     "name": "start_sd_logging",
     "inputSchema": {
       "type": "object",
@@ -2900,6 +3202,276 @@
         "sampleRateHz",
         "enabledAnalogChannels",
         "note"
+      ]
+    }
+  },
+  {
+    "name": "stop_capture",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "captureId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "captureId"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "captureId": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "running",
+            "complete",
+            "stopped",
+            "failed"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "unchanged",
+            "changed",
+            "missing",
+            null
+          ]
+        },
+        "capture": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "warning": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "longestSilenceMs": {
+              "type": "integer"
+            },
+            "deviceId": {
+              "type": "string"
+            },
+            "sampleRateHz": {
+              "type": "integer"
+            },
+            "startedStream": {
+              "type": "boolean"
+            },
+            "durationMs": {
+              "type": "integer"
+            },
+            "rowCount": {
+              "type": "integer"
+            },
+            "sampleCount": {
+              "type": "integer"
+            },
+            "droppedSampleCount": {
+              "type": "integer"
+            },
+            "ignoredSampleCount": {
+              "type": "integer"
+            },
+            "measuredRateHz": {
+              "type": "number"
+            },
+            "deviceClockRateHz": {
+              "type": "number"
+            },
+            "rowSpanMs": {
+              "type": "number"
+            },
+            "rowLimitReached": {
+              "type": "boolean"
+            },
+            "statistics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "column": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "unit": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "sampleCount": {
+                    "type": "integer"
+                  },
+                  "nonFiniteSampleCount": {
+                    "type": "integer"
+                  },
+                  "minimum": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "minimumAtMs": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "maximum": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "maximumAtMs": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "mean": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "standardDeviation": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "column",
+                  "name",
+                  "unit",
+                  "sampleCount",
+                  "nonFiniteSampleCount",
+                  "minimum",
+                  "minimumAtMs",
+                  "maximum",
+                  "maximumAtMs",
+                  "mean",
+                  "standardDeviation"
+                ]
+              }
+            },
+            "captureId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "csvPath": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "csvError": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "deviceTimestampTicks": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "timestamp",
+                  "deviceTimestampTicks",
+                  "values"
+                ]
+              }
+            }
+          },
+          "required": [
+            "deviceId",
+            "sampleRateHz",
+            "startedStream",
+            "durationMs",
+            "rowCount",
+            "sampleCount",
+            "droppedSampleCount",
+            "ignoredSampleCount",
+            "measuredRateHz",
+            "deviceClockRateHz",
+            "rowSpanMs",
+            "rowLimitReached",
+            "statistics",
+            "captureId",
+            "sha256",
+            "csvPath",
+            "csvError",
+            "columns",
+            "rows"
+          ]
+        }
+      },
+      "required": [
+        "captureId",
+        "state",
+        "error",
+        "file",
+        "capture"
       ]
     }
   },

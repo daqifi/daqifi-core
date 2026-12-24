@@ -628,15 +628,23 @@ public sealed record CaptureResult(
 
     /// <summary>
     /// The longest time this host waited for the next sample, also at the start and the end. The start
-    /// includes the wait for the stream to begin, about 100 ms when this call started it.
+    /// includes the wait for the stream to begin, about 100 ms when this call started it. A silence can
+    /// hide lost data that the rows do not show: a device clock that wrapped meanwhile makes the gap
+    /// look shorter.
     /// </summary>
     [JsonPropertyOrder(-1)]
     public long LongestSilenceMs { get; init; }
 }
 
-/// <summary>A capture this server kept, and whether its file is still the one it wrote.</summary>
-/// <param name="File">Compared with <see cref="CaptureResult.Sha256"/> by reading the file again.</param>
-public sealed record StoredCapture(WireCaptureFile File, CaptureResult Capture);
+/// <summary>A capture this server keeps: how far it got, and whether its file is still the one it wrote.</summary>
+/// <param name="Error">Why it failed, or null. The rows before the failure are kept.</param>
+/// <param name="File">
+/// Compared with <see cref="CaptureResult.Sha256"/> by reading the file again. Null when there is no
+/// finished file to compare.
+/// </param>
+/// <param name="Capture">The figures, so far while it is running. Null when it has not begun: it waits for another call to let go of the device, or failed before that.</param>
+public sealed record StoredCapture(
+    string CaptureId, WireCaptureState State, string? Error, WireCaptureFile? File, CaptureResult? Capture);
 
 /// <summary>The figures of a window of a kept capture. Times are milliseconds from its first row.</summary>
 /// <param name="StartMs">Where the window starts, after it was fitted to the capture.</param>

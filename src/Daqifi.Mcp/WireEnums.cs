@@ -159,6 +159,26 @@ public enum WireVersionCheck
     Unavailable,
 }
 
+/// <summary>How far a capture got.</summary>
+public enum WireCaptureState
+{
+    /// <summary>Data is still being recorded.</summary>
+    [JsonStringEnumMemberName("running")]
+    Running,
+
+    /// <summary>It ran for the time it was asked to.</summary>
+    [JsonStringEnumMemberName("complete")]
+    Complete,
+
+    /// <summary>It was ended early, by <c>stop_capture</c> or a disconnect.</summary>
+    [JsonStringEnumMemberName("stopped")]
+    Stopped,
+
+    /// <summary>Something ended it, such as an unplugged device or a full disk.</summary>
+    [JsonStringEnumMemberName("failed")]
+    Failed,
+}
+
 /// <summary>Which side of a threshold an event is on.</summary>
 public enum WireThresholdSide
 {
