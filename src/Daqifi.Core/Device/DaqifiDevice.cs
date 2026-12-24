@@ -3035,7 +3035,13 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 isShuttingDown: true);
         }
 
-        var capture = new TextReplyCapture(onLine, onLineProgress);
+        // These two go out while the stream of an earlier connection can still come to this one.
+        var capture = new TextReplyCapture(onLine, onLineProgress)
+        {
+            LinesAmongFrames = _finalReply.Value is FinalReply.StreamState or FinalReply.Identification
+                ? new LinesAmongFramesParser()
+                : null
+        };
         consumer.Reframe(() => parser.Capture = capture);
         var scope = new TextCaptureScope(consumer, parser, capture);
 
@@ -3159,8 +3165,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
         if (!IdentificationReply.IsIn(line) || (finalReply == FinalReply.StreamState && _replyLedger.IdentificationRepliesOwed == 0))
         {
-            // The start of an answer about the stream is enough for the exchange that waits for it: a
-            // frame has cut the rest. For another exchange, only a whole one is certain to be one.
+            // The start of an answer about the stream is enough for the exchange that waits for it:
+            // something has cut the rest. For another exchange, only a whole one is certain to be one.
             if (finalReply == FinalReply.StreamState
                     ? !IdentificationReply.HasStart(line)
                     : IdentificationReply.TryReadStreamState(line) == null)

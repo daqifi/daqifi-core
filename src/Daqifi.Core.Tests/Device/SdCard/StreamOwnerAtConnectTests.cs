@@ -190,8 +190,39 @@ public class StreamOwnerAtConnectTests
     }
 
     /// <summary>
-    /// The firmware writes an answer in parts. A frame between two of them must not change what it says.
-    /// The board sends that frame itself, always at the same place, and nothing else.
+    /// What a Nyquist 1 with firmware 3.10.0 sent over WiFi to a new connection, during the stream that an
+    /// earlier connection had started. The serial number is not the real one.
+    /// </summary>
+    [Theory]
+    [InlineData(RecordedAt1000Hz)]
+    [InlineData(RecordedAt3000Hz)]
+    public async Task ARecordedAnswerWithFramesBetweenItsParts_IsThisConnection_AtTheFirstQuestion(string recorded)
+    {
+        var board = BoardOf(overUsb: false, isStreaming: true, StreamInterface.Wifi);
+        board.RecordedStreamState = Convert.FromHexString(recorded);
+        await using var device = board.ConnectDevice();
+
+        await AssertOwnerAsync(DeviceStreamOwner.ThisConnection, board, device);
+
+        Assert.Equal(SdBoardDouble.StreamStateQuestion, Assert.Single(board.Commands));
+    }
+
+    internal const string RecordedAt1000Hz =
+        "07120114090883F2CECA07120112090893BAD1CA071201164441516946692C4E71312C30313233343536373839414243" +
+        "4445462C30312D30320908A382D4CA071201143B310908B3CAD6CA071201160908C392D9CA071201143B310908D3DADB" +
+        "CA071201163B300D0A0908E3A2DECA071201140908F3EAE0CA07120114";
+
+    internal const string RecordedAt3000Hz =
+        "0C1201140908E7F1B19D0C120114090897DFB29D0C1201124441516946690908C7CCB39D0C1201142C4E71312C303132" +
+        "333435363738394142434445462C30312D30320908F7B9B49D0C1201140908A7A7B59D0C1201140908D794B69D0C1201" +
+        "1209088782B79D0C1201120908B7EFB79D0C1201123B310908E7DCB89D0C120112090897CAB99D0C1201140908C7B7BA" +
+        "9D0C1201140908F7A4BB9D0C1201140908A792BC9D0C1201143B310908D7FFBC9D0C120114090887EDBD9D0C12011409" +
+        "08B7DABE9D0C1201140908E7C7BF9D0C120112090897B5C09D0C1201160908C7A2C19D0C1201140908F78FC29D0C1201" +
+        "143B300D0A0908A7FDC29D0C1201160908D7EAC39D0C120116";
+
+    /// <summary>
+    /// The firmware writes an answer in parts. A line of a stream in CSV between two of them must not change
+    /// what it says. The board sends that line itself, always at the same place, and nothing else.
     /// </summary>
     [Theory]
     [InlineData(true, 0, StreamInterface.All, false)]
@@ -200,7 +231,7 @@ public class StreamOwnerAtConnectTests
     [InlineData(true, 2, StreamInterface.Usb, true)] // Up to the cut, it says a stream to this link only.
     [InlineData(false, 0, StreamInterface.SdCard, true)]
     [InlineData(false, 2, StreamInterface.SdCard, true)]
-    public async Task AFrameInsideTheAnswer_IsAskedAgain(
+    public async Task ALineOfAStreamInsideTheAnswer_IsAskedAgain(
         bool overUsb, int cutBehindPart, StreamInterface streamsTo, bool sdEnabled)
     {
         var board = BoardOf(overUsb, isStreaming: true, streamsTo);
@@ -219,7 +250,7 @@ public class StreamOwnerAtConnectTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AFrameInsideEachAnswer_IsUnknown(bool overUsb)
+    public async Task ALineOfAStreamInsideEachAnswer_IsUnknown(bool overUsb)
     {
         var board = BoardOf(overUsb, isStreaming: true, overUsb ? StreamInterface.Usb : StreamInterface.Wifi);
         board.CutStreamStates = int.MaxValue;

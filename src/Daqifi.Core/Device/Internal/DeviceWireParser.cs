@@ -121,7 +121,10 @@ internal sealed class DeviceWireParser : IMessageParser<WireMessage>
         out int consumedBytes)
     {
         var messages = new List<IInboundMessage<WireMessage>>();
-        foreach (var line in _lineParser.ParseMessages(data, out consumedBytes))
+        var lines = capture.LinesAmongFrames is { } amongFrames
+            ? amongFrames.ParseMessages(data, out consumedBytes)
+            : _lineParser.ParseMessages(data, out consumedBytes);
+        foreach (var line in lines)
         {
             messages.Add(WireMessage.ForLine(line.Data, capture));
         }

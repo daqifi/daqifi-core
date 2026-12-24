@@ -57,7 +57,7 @@ internal static partial class IdentificationReply
     /// <summary>
     /// Whether <paramref name="text"/> holds the start of an answer to
     /// <see cref="ScpiMessageProducer.GetStreamState"/>. The rest can be missing: the firmware writes a
-    /// reply in parts, and a frame can come between two of them.
+    /// reply in parts, and a line of a stream in CSV or JSON can come between two of them.
     /// </summary>
     internal static bool HasStart(string text) => text.Contains("DAQiFi", StringComparison.Ordinal);
 
@@ -86,7 +86,7 @@ internal static partial class IdentificationReply
     private static partial Regex AnyReplyPattern();
 
     // Nothing but the answer may be in it: printable text with no comma or semicolon in the free parts.
-    // One that stops early, with no error, is one that a frame has cut.
+    // One that stops early, with no error, is one that a line of a stream has cut.
     [GeneratedRegex(
         "DAQiFi,[^,;\\x00-\\x1F\\x7F-\\uFFFF]{1,16},[0-9A-Fa-f]{1,16},[^,;\\x00-\\x1F\\x7F-\\uFFFF]{1,16};(?<streaming>[01])"
             + @"(;(?<interface>[0-3]);(?<sd>[01])\s*|(;(?<interface>[0-3]))?;?\*\*ERROR: -113.*)$",

@@ -95,12 +95,18 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     public const string StreamStateQuestion =
         "*IDN?;:SYSTem:StreamData?;:SYSTem:STReam:INTerface?;:SYSTem:STORage:SD:ENAble?";
 
-    /// <summary>How many of the next answers to it have a frame inside, and behind which part.</summary>
+    /// <summary>
+    /// How many of the next answers to it have a line of a CSV stream inside, and behind which part. Core
+    /// cannot take such a line out, as it can with a frame.
+    /// </summary>
     public int CutStreamStates { get; set; }
 
     public int CutBehindPart { get; set; }
 
-    /// <summary>How many answers to it went out in one piece.</summary>
+    /// <summary>Bytes that a real board sent around its answer. They go out in place of the answer of this one.</summary>
+    public byte[]? RecordedStreamState { get; set; }
+
+    /// <summary>How many answers to it had no line of a stream inside.</summary>
     public int CompleteStreamStates { get; private set; }
 
     /// <summary>How many frames of an earlier stream the board still has to send ahead of its next answer.</summary>
@@ -539,15 +545,23 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
             var sdState = Identification.Contains(",0,") ? "**ERROR: -113, \"Undefined header\"" : SdEnabled ? ";1" : ";0";
             var streamsTo = AnswersStreamInterface ? $";{(int)Interface}" : "**ERROR: -113, \"Undefined header\"\r\n";
             string[] parts = [Identification, IsStreaming ? ";1" : ";0", streamsTo, sdState];
-            if (CutStreamStates-- <= 0)
+            var isCut = CutStreamStates-- > 0;
+            CompleteStreamStates += isCut ? 0 : 1;
+            if (RecordedStreamState != null)
             {
-                Answer(command, string.Concat(parts));
-                CompleteStreamStates++;
+                Send(RecordedStreamState);
                 return;
             }
 
-            // A frame can come between two parts of a reply. This one has a length of 10, so it starts
-            // with a line break.
+            // Over WiFi, a board that streams to it sends frames between the parts of each such answer.
+            var framesBetween = !isCut && !IsUsbConnection && IsStreaming && Interface == StreamInterface.Wifi;
+            if (!isCut && !framesBetween)
+            {
+                Answer(command, string.Concat(parts));
+                return;
+            }
+
+            // This frame has a length of 10, so it starts with a line break.
             var frame = new DaqifiOutMessage { MsgTimeStamp = 3_000_000, AnalogInData = { 1, 1, 1 } };
             if (frame.CalculateSize() != '\n')
             {
@@ -556,10 +570,14 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 
             for (var part = 0; part < parts.Length; part++)
             {
-                Send(Encoding.ASCII.GetBytes(parts[part]));
-                if (part == CutBehindPart)
+                Send(parts[part]);
+                if (framesBetween)
                 {
                     Send(frame);
+                }
+                else if (part == CutBehindPart)
+                {
+                    Send("3000000,1\r\n");
                 }
             }
 

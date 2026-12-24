@@ -1433,8 +1433,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <summary>
     /// The question on a connection that is not initialized. The frames of a stream that was left on can
-    /// come to it, so all of the answer is one line that no frame can look like. When a frame has cut
-    /// that line, or none came, this asks again. An answer to an earlier question does not count.
+    /// come to it, so all of the answer is one line that no frame can look like. Whole frames inside it
+    /// are taken out. When that line is not complete, or none came, this asks again. An answer to an earlier question does not count.
     /// </summary>
     private async Task<DeviceStreamOwner> AskStreamOwnerOnNewConnectionAsync(CancellationToken cancellationToken)
     {
