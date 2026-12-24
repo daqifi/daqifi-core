@@ -32,7 +32,7 @@ A stop without a confirmed end has one of three results, because the caller has 
 
 ## Invariants
 
-- INV-STREAM-1 — Core never ends or changes the stream or log of another client, unless its caller asked for that. There is one exception, the release of a live stream: with no clear answer about the owner, Core sends the stop. Before the first frame Core asks the board, and only the answer "another client" holds the stop back. After the first frame Core does not ask, and it sends the stop at once.
+- INV-STREAM-1 — Core never ends or changes the stream or log of another client, unless its caller asked for that. There is one exception, the release of a live stream or a log: with no clear answer about the owner, Core sends the stop. When Core asks, only the answer "another client" holds the stop back. Before the first frame of a live stream Core asks. After the first frame Core does not ask, and it sends the stop at once.
 - INV-STREAM-2 — Before a live start, Core asks the board who owns the stream. The answers "another client" and "unknown" refuse the start.
 - INV-STREAM-3 — A live start sets everything on the board that decides what a sample means: channels, digital port, format and destination. None of these changes during the stream.
 - INV-STREAM-4 — Core reports a stream as started or stopped only when the board confirms it. With no answer after the command went out, the result is unconfirmed and the stream owner is unknown. It is never reported as refused or as stopped.

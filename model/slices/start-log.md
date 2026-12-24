@@ -23,8 +23,14 @@ need the stream to stop. The firmware before 3.10.0 empties a file when a log st
 - INV-LOG-4 — Core reports a log as started or ended only when the board confirms it. With no answer after the command went out, the result is unconfirmed, and it is never reported as refused or ended.
 
 INV-STREAM-1 in [start-stream.md](start-stream.md) applies here too: a log or a file operation does not
-take the board from another client. The three results of a stop without a confirmed end (withheld, not taken,
-unconfirmed) mean the same for a log.
+take the board from another client. Its one exception applies to the release of a log: with no clear answer about
+the owner, Core sends the stop. It does not apply to a file operation, which is refused then.
+
+The three results of a stop without a confirmed end (withheld, not taken, unconfirmed) mean the same for a log.
+
+## Decisions
+
+- 2026-12-24, by the maintainer, for Core: when a program releases its log and the board gives no clear answer about the owner, Core sends the stop, as for a live stream. The accepted cost is that the stop can end the recording of another program. A clear answer that another client has the board holds the stop back, where Core asks. This decision does not approve the slice.
 
 ## Scenarios
 
@@ -38,6 +44,7 @@ unconfirmed) mean the same for a log.
 | A log runs | The program stops it | Log Ended, when the board has closed the file. |
 | Core sent the start, and the answer is lost | The program waits for the result | Log Start Unconfirmed. Core sends a stop, so that no log runs that nobody knows about. The file can have a part of a log. |
 | The board says that another client has it | The program releases its log | Log Stop Withheld. Core sends no stop. |
+| The board does not say who has it | The program releases its log | Core sends the stop. This can end the stream or log of another client. |
 | Core sent the stop, and the board answers that it still records | The program waits for the result | Log Stop Not Taken. The log counts as running. |
 | Core sent the stop, and no answer came | The program waits for the result | Log Stop Unconfirmed. The program does not read the file as complete. |
 | The card has the file | The program downloads it | Log Downloaded, with every byte up to the end marker. |
@@ -45,6 +52,5 @@ unconfirmed) mean the same for a log.
 
 ## Open Questions
 
-- [ ] Does the release of a log send the stop when the board does not say who has it? The decisions of 2026-12-24 about this cover a live stream only. Recommendation: yes, the same answer as for a live stream, so that a caller learns one rule.
 - [ ] Who checks that the name is free? The MCP server does. A direct call to Core relies on the firmware, and firmware before 3.10.0 empties the file. Recommendation: Core checks, and a new option lets a caller replace the file ([daqifi-core#1130](https://github.com/daqifi/daqifi-core/issues/1130)).
 - [ ] Must `StopSdCardLoggingAsync` wait for the board? Recommendation: yes. `StopStreamingAsync` does already, and a program that reads the file next needs to know that it is closed.

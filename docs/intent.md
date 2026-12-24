@@ -48,7 +48,7 @@ Do not use "session" alone in a rule. In the code it can mean a connection or a 
 | Log Ended | The board confirmed that it closed the file of the log. |
 | Log Stop Unconfirmed | Core sent a stop, and no answer came. The file can still be open. |
 | Log Stop Not Taken | Core sent a stop, and the board answered that it still records. |
-| Log Stop Withheld | Core sent no stop, because the log is that of another client. |
+| Log Stop Withheld | Core sent no stop, because the board said that another client has it. |
 | Log Downloaded | All bytes of a file arrived. |
 | Log Download Failed | The download ended without all bytes. The file on the card is unchanged. |
 | Connection Lost | The connection ended and nobody asked for it. |
