@@ -4202,7 +4202,7 @@ public partial class SdCardOperationsCollaboratorTests
         public Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
         {
             OnStreamOwnerAsked?.Invoke();
-            return Task.FromResult(DeviceStreamOwner.None);
+            return Task.FromResult(DeviceStreamOwner.ThisConnection);
         }
 
         public void StartSdCardLogStream(int rateHz)

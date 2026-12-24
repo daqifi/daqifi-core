@@ -3814,7 +3814,7 @@ public partial class SdCardOperationsTests
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
-            => Task.FromResult(DeviceStreamOwner.None);
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
@@ -4017,7 +4017,7 @@ public partial class SdCardOperationsTests
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
-            => Task.FromResult(DeviceStreamOwner.None);
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         /// <summary>
         /// No SPI-bus settle wait by default. Every SD operation pays that period twice —
@@ -4347,7 +4347,7 @@ public partial class SdCardOperationsTests
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
-            => Task.FromResult(DeviceStreamOwner.None);
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
@@ -4522,7 +4522,7 @@ public partial class SdCardOperationsTests
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
-            => Task.FromResult(DeviceStreamOwner.None);
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
@@ -4712,7 +4712,7 @@ public partial class SdCardOperationsTests
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
-            => Task.FromResult(DeviceStreamOwner.None);
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
@@ -4829,7 +4829,7 @@ public partial class SdCardOperationsTests
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
-            => Task.FromResult(DeviceStreamOwner.None);
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
@@ -4937,7 +4937,7 @@ public partial class SdCardOperationsTests
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
-            => Task.FromResult(DeviceStreamOwner.None);
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
@@ -4969,7 +4969,7 @@ public partial class SdCardOperationsTests
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
-            => Task.FromResult(DeviceStreamOwner.None);
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
@@ -5068,7 +5068,7 @@ public partial class SdCardOperationsTests
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
-            => Task.FromResult(DeviceStreamOwner.None);
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
@@ -5111,7 +5111,7 @@ public partial class SdCardOperationsTests
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
-            => Task.FromResult(DeviceStreamOwner.None);
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         /// <inheritdoc cref="TestableSdCardStreamingDevice.SdInterfaceSettleDelay"/>
         internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;

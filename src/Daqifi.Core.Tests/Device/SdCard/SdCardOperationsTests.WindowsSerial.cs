@@ -113,7 +113,7 @@ public partial class SdCardOperationsTests
             => Task.FromResult<IReadOnlyList<string>>(["-1"]);
 
         internal override Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
-            => Task.FromResult(DeviceStreamOwner.None);
+            => Task.FromResult(DeviceStreamOwner.ThisConnection);
 
         /// <summary>Sends a query the board answers with two lines, and returns the lines.</summary>
         public Task<IReadOnlyList<string>> QueryAsync() => ExecuteTextCommandAsync(

@@ -1176,13 +1176,13 @@ public sealed class DaqifiAgent
 
     /// <summary>
     /// Under <c>--read-only</c>, refuses to read the card of a board that is streaming or recording,
-    /// or that does not say. Core stops the board before it reads the card, and that would end a
+    /// or that does not say. Core stops a running stream before it reads the card, and that would end a
     /// session another program started (issue #1237). Sends nothing without <c>--read-only</c>.
     /// </summary>
     /// <remarks>
-    /// Core asks the board too, and refuses when another client has it. It goes on when the board
-    /// gives no readable answer, or streams to this connection, and then stops the board, which this
-    /// mode must not do. A session that starts between Core's answer and its stop is still ended.
+    /// Core asks the board too, and refuses when another client has it or when the board gives no
+    /// readable answer. It goes on when the board streams to this connection, and stops the board
+    /// then, which this mode must not do.
     /// </remarks>
     private async Task RequireNoSessionToEndAsync(
         DaqifiStreamingDevice device, string deviceId, CancellationToken cancellationToken)

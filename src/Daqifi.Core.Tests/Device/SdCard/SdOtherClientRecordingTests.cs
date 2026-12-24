@@ -65,6 +65,7 @@ public class SdOtherClientRecordingTests
     [InlineData("format")]
     [InlineData("log")]
     [InlineData("crc")]
+    [InlineData("free space limit")]
     public async Task AnOperationOnTheCard_AfterAnotherClientTookTheStreamOver_IsRefusedAndTheirStreamGoesOn(string operation)
     {
         var board = new SdBoardDouble { Firmware = "3.10.1" };
@@ -82,25 +83,18 @@ public class SdOtherClientRecordingTests
 
     /// <summary>A frame of the stream before can be on its way still, and proves nothing.</summary>
     [Theory]
-    [InlineData(true, 20)]
-    [InlineData(false, 20)]
-    [InlineData(true, 500)]
-    [InlineData(false, 500)]
-    public async Task AnOperationOnTheCard_WhenALateFrameComesInAfterTheTakeOver_IsRefused(bool overUsb, int afterMs)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOperationOnTheCard_WhenALateFrameComesInAfterTheTakeOver_IsRefused(bool overUsb)
     {
-        var board = new SdBoardDouble
-        {
-            IsUsbConnection = overUsb,
-            Firmware = "3.10.1",
-            Interface = overUsb ? StreamInterface.Usb : StreamInterface.Wifi,
-        };
+        var board = BoardOf(overUsb);
         using var device = await board.ConnectInitializedDeviceAsync();
         await StreamToThisObjectAsync(board, device);
         board.Interface = overUsb ? StreamInterface.Wifi : StreamInterface.Usb;
         var sent = board.Commands.Count;
 
         var operation = Record.ExceptionAsync(() => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
-        await Task.Delay(afterMs);
+        await Task.Delay(20);
         board.SendSamples(value: 10, count: 1);
         var error = await operation;
 
@@ -109,29 +103,86 @@ public class SdOtherClientRecordingTests
         Assert.IsType<SdCardInUseByOtherClientException>(error);
     }
 
-    /// <summary>For a program that is alone on the board, a card operation during its preview goes on to work.</summary>
-    [Fact]
-    public async Task AnOperationOnTheCard_WhileTheStreamOfThisObjectComesIn_WorksAndTheStreamGoesOn()
+    /// <summary>A subscriber that blocks makes frames come out late, however long ago they were sent.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOperationOnTheCard_WhenABlockedCallbackLetsOldFramesOutAfterTheTakeOver_IsRefused(bool overUsb)
     {
-        var board = new SdBoardDouble { Firmware = "3.10.1" };
+        var board = BoardOf(overUsb);
         using var device = await board.ConnectInitializedDeviceAsync();
         await StreamToThisObjectAsync(board, device);
-        using var ended = new CancellationTokenSource();
-        var frames = SendFramesAsync(board, ended.Token);
-
-        try
+        using var blocked = new ManualResetEventSlim();
+        using var released = new ManualResetEventSlim();
+        device.StreamMessageReceived += (_, _) =>
         {
-            var files = await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound);
-
-            Assert.Single(files);
-            await board.Received("SYSTem:StartStreamData", times: 2);
-            Assert.True(device.IsStreaming);
-        }
-        finally
+            blocked.Set();
+            released.Wait(SdBoardDouble.Bound);
+        };
+        var deadline = Environment.TickCount64 + (long)SdBoardDouble.Bound.TotalMilliseconds;
+        while (!blocked.IsSet && Environment.TickCount64 < deadline)
         {
-            await ended.CancelAsync();
-            await frames.WaitAsync(SdBoardDouble.Bound);
+            board.SendSamples(value: 10, count: 1);
+            await Task.Delay(20);
         }
+
+        Assert.True(blocked.IsSet);
+        board.SendSamples(value: 10, count: 2);
+        board.Interface = overUsb ? StreamInterface.Wifi : StreamInterface.Usb;
+        var sent = board.Commands.Count;
+
+        var operation = Record.ExceptionAsync(() => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
+        await Task.Delay(1050);
+        released.Set();
+        var error = await operation;
+
+        Assert.True(board.IsStreaming);
+        Assert.All(board.Commands.Skip(sent), command => Assert.EndsWith("?", command));
+        Assert.IsType<SdCardInUseByOtherClientException>(error);
+    }
+
+    /// <summary>The board says that the stream comes to this connection, so it is paused and goes on after.</summary>
+    [Fact]
+    public async Task AnOperationOnTheCard_WhileTheBoardSaysThatItStreamsToThisObject_WorksAndTheStreamGoesOn()
+    {
+        var board = BoardOf(overUsb: true);
+        using var device = await board.ConnectInitializedDeviceAsync();
+        await StreamToThisObjectAsync(board, device);
+
+        var files = await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound);
+
+        Assert.Single(files);
+        await board.Received("SYSTem:StartStreamData", times: 2);
+        Assert.Contains("SYSTem:StopStreamData", board.Commands);
+        Assert.True(device.IsStreaming);
+    }
+
+    /// <summary>Another program can start a stream after the answer, and a stop without a need would end it.</summary>
+    [Theory]
+    [InlineData("list", false)]
+    [InlineData("list", true)]
+    [InlineData("storage", false)]
+    [InlineData("delete", false)]
+    [InlineData("log", false)]
+    [InlineData("log", true)]
+    [InlineData("crc", true)]
+    [InlineData("free space limit", true)]
+    public async Task AnOperationOnTheCard_WhileTheBoardSaysThatItDoesNotStream_SendsNoStop(
+        string operation, bool thisObjectSaysItStreams)
+    {
+        var board = BoardOf(overUsb: true);
+        using var device = await board.ConnectInitializedDeviceAsync();
+        if (thisObjectSaysItStreams)
+        {
+            await StreamToThisObjectAsync(board, device);
+            board.IsStreaming = false;
+        }
+
+        // What the board double answers to some of them is not looked at here.
+        await Record.ExceptionAsync(() => RunAsync(device, operation).WaitAsync(SdBoardDouble.Bound));
+
+        Assert.Contains("SYSTem:StreamData?", board.Commands);
+        Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands);
     }
 
     /// <summary>The way to take the board over: the operation is refused, but a stop is not.</summary>
@@ -173,27 +224,39 @@ public class SdOtherClientRecordingTests
     }
 
     /// <summary>
-    /// The frames of such a stream can hide each answer, or never let the question end. They are the
-    /// proof themselves: they come to this connection.
+    /// The frames of a stream can hide each answer. They are no proof, also not while this object says
+    /// that it streams. The way out is the stop of the caller.
     /// </summary>
-    [Fact]
-    public async Task AnOperationOnTheCard_WhileFramesHideTheAnswer_StopsTheStream()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOperationOnTheCard_WhileFramesHideTheAnswer_IsRefusedUntilTheCallerStopsTheStream(
+        bool thisObjectSaysItStreams)
     {
-        var board = new SdBoardDouble { Firmware = "3.10.1", StreamingStateAnswers = 0 };
+        var board = BoardOf(overUsb: true);
         using var device = await board.ConnectInitializedDeviceAsync();
+        if (thisObjectSaysItStreams)
+        {
+            await StreamToThisObjectAsync(board, device);
+        }
+
         board.IsStreaming = true;
+        board.StreamingStateAnswers = 0;
+        var sent = board.Commands.Count;
         using var ended = new CancellationTokenSource();
         var frames = SendFramesAsync(board, ended.Token);
 
         try
         {
-            Assert.Equal(
-                DeviceStreamOwner.ThisConnection,
-                await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
-            var files = await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound);
+            var error = await Record.ExceptionAsync(() => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
 
-            Assert.Single(files);
-            Assert.Contains("SYSTem:StopStreamData", board.Commands);
+            Assert.True(board.IsStreaming);
+            Assert.All(board.Commands.Skip(sent), command => Assert.EndsWith("?", command));
+            Assert.Contains("stop the stream first", Assert.IsType<SdCardOperationException>(error).Message);
+
+            board.StreamingStateAnswers = int.MaxValue;
+            await device.StopStreamingAsync().WaitAsync(SdBoardDouble.Bound);
+            Assert.Single(await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
         }
         finally
         {
@@ -225,7 +288,7 @@ public class SdOtherClientRecordingTests
 
         Assert.True(board.IsStreaming);
         Assert.All(board.Commands, command => Assert.EndsWith("?", command));
-        Assert.Contains("Nothing was changed. Try again.", Assert.IsType<SdCardOperationException>(error).Message);
+        Assert.Contains("Nothing was changed.", Assert.IsType<SdCardOperationException>(error).Message);
 
         board.StreamingStateAnswers = int.MaxValue;
         board.IsStreaming = false;
@@ -250,31 +313,6 @@ public class SdOtherClientRecordingTests
         Assert.Equal(expected, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
 
         Assert.All(board.Commands, command => Assert.EndsWith("?", command));
-    }
-
-    /// <summary>A question would cost the frames that come in during it.</summary>
-    [Fact]
-    public async Task GetStreamOwnerAsync_WhileTheStreamOfThisObjectComesIn_SendsNothing()
-    {
-        var board = new SdBoardDouble();
-        using var device = await board.ConnectInitializedDeviceAsync();
-        await StreamToThisObjectAsync(board, device);
-        var sent = board.Commands.Count;
-        using var ended = new CancellationTokenSource();
-        var frames = SendFramesAsync(board, ended.Token);
-
-        try
-        {
-            Assert.Equal(
-                DeviceStreamOwner.ThisConnection,
-                await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
-            Assert.Equal(sent, board.Commands.Count);
-        }
-        finally
-        {
-            await ended.CancelAsync();
-            await frames.WaitAsync(SdBoardDouble.Bound);
-        }
     }
 
     /// <summary>For example with no channel on: the board streams to this connection, but sends nothing.</summary>
@@ -302,6 +340,13 @@ public class SdOtherClientRecordingTests
             DeviceStreamOwner.ThisConnection,
             await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
     }
+
+    private static SdBoardDouble BoardOf(bool overUsb) => new()
+    {
+        IsUsbConnection = overUsb,
+        Firmware = "3.10.1",
+        Interface = overUsb ? StreamInterface.Usb : StreamInterface.Wifi,
+    };
 
     /// <summary>Starts a stream, and waits until a frame of it has come in.</summary>
     private static async Task StreamToThisObjectAsync(SdBoardDouble board, SdBoardDevice device)
@@ -338,6 +383,7 @@ public class SdOtherClientRecordingTests
         "format" => device.FormatSdCardAsync(),
         "log" => device.StartSdCardLoggingAsync("new.bin"),
         "crc" => device.SetSdCardCrcProtectionAsync(true),
+        "free space limit" => device.SetSdCardMinimumFreeSpaceAsync(1_000_000),
         _ => throw new ArgumentOutOfRangeException(nameof(operation)),
     };
 }

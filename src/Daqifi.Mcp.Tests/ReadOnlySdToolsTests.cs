@@ -94,14 +94,14 @@ internal sealed record SdTool(Func<DaqifiAgent, Task> Call, string[] Commands)
     internal static readonly SdTool List = new(
         agent => agent.ListSdFilesAsync(LoopbackBoard.DeviceId, CancellationToken.None),
         [
-            "SYSTem:StopStreamData", "SYSTem:ERRor?", "SYSTem:STORage:SD:ENAble 1",
+            "SYSTem:ERRor?", "SYSTem:STORage:SD:ENAble 1",
             "SYSTem:STORage:SD:LIST?", "SYSTem:STORage:SD:ENAble 0",
         ]);
 
     internal static readonly SdTool Storage = new(
         agent => agent.GetSdStorageAsync(LoopbackBoard.DeviceId, CancellationToken.None),
         [
-            "SYSTem:StopStreamData", "SYSTem:ERRor?", "SYSTem:STORage:SD:ENAble 1",
+            "SYSTem:ERRor?", "SYSTem:STORage:SD:ENAble 1",
             "SYSTem:STORage:SD:SPACe?", "SYSTem:STORage:SD:ENAble 0",
         ]);
 
