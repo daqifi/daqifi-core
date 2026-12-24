@@ -109,6 +109,19 @@ internal sealed class OperationSerializer : IDisposable
     /// </summary>
     private readonly record struct DeferredSend(Action Send, ITrackedSend? Tracked);
 
+    /// <summary>
+    /// The number of the send parked last. Sends are numbered from 1 in the order they are parked,
+    /// which is also the order they leave the backlog in. Guarded by <see cref="_deferralGate"/>, as
+    /// are the two fields below.
+    /// </summary>
+    private long _lastParked;
+
+    /// <summary>The number of the send being replayed, which is neither parked any more nor out yet.</summary>
+    private long? _replaying;
+
+    /// <summary>Who waits for the parked sends up to a number; see <see cref="WhenDeferredSendsSettledAsync"/>.</summary>
+    private readonly List<(long LastParked, TaskCompletionSource Settled)> _settleWaiters = [];
+
     /// <summary>Backing field for <see cref="DroppedDeferredSendCount"/>.</summary>
     private long _droppedDeferredSendCount;
 
@@ -242,6 +255,48 @@ internal sealed class OperationSerializer : IDisposable
             {
                 return _deferredSends != null;
             }
+        }
+    }
+
+    /// <inheritdoc cref="DaqifiDevice.WhenHeldBackSendsSettledAsync"/>
+    internal Task WhenDeferredSendsSettledAsync(CancellationToken cancellationToken)
+    {
+        TaskCompletionSource settled;
+        lock (_deferralGate)
+        {
+            if (FirstUnsettled > _lastParked)
+            {
+                return Task.CompletedTask;
+            }
+
+            if (HoldsOperationLock)
+            {
+                throw new InvalidOperationException(
+                    "The sends that are held back go out when this exclusive operation ends, so waiting for them "
+                    + "inside it would never end. Wait after the operation.");
+            }
+
+            settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _settleWaiters.Add((_lastParked, settled));
+        }
+
+        return settled.Task.WaitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// The number of the oldest send that is parked or being replayed, or one past the last when
+    /// there is none. The caller holds <see cref="_deferralGate"/>.
+    /// </summary>
+    private long FirstUnsettled => _replaying ?? (_lastParked - (_deferredSends?.Count ?? 0) + 1);
+
+    /// <summary>Ends every wait whose sends have all left the backlog.</summary>
+    private void ReleaseSettledWaiters()
+    {
+        lock (_deferralGate)
+        {
+            // Completed under the gate, which is safe because nothing continues on this thread.
+            var firstUnsettled = FirstUnsettled;
+            _settleWaiters.RemoveAll(waiter => waiter.LastParked < firstUnsettled && waiter.Settled.TrySetResult());
         }
     }
 
@@ -453,6 +508,7 @@ internal sealed class OperationSerializer : IDisposable
                     return;
                 }
 
+                _replaying = FirstUnsettled;
                 next = _deferredSends.Dequeue();
             }
 
@@ -460,6 +516,13 @@ internal sealed class OperationSerializer : IDisposable
             // the same gate. The backlog is still non-null, so a send arriving now parks behind
             // what is being replayed rather than overtaking it.
             ReplayDeferredSend(next);
+
+            lock (_deferralGate)
+            {
+                _replaying = null;
+            }
+
+            ReleaseSettledWaiters();
         }
 
         HandOffRemainingDrain();
@@ -558,6 +621,7 @@ internal sealed class OperationSerializer : IDisposable
         }
 
         DiscardDeferredSends(backlog ?? [], null);
+        ReleaseSettledWaiters();
     }
 
     /// <summary>
@@ -704,6 +768,7 @@ internal sealed class OperationSerializer : IDisposable
             }
 
             backlog.Enqueue(new DeferredSend(replay ?? (() => _host.SendNow(message)), tracked));
+            _lastParked++;
         }
 
         if (evicted != null)
@@ -711,6 +776,7 @@ internal sealed class OperationSerializer : IDisposable
             DiscardDeferredSends(evicted, new InvalidOperationException(
                 "It was held back while another operation had exclusive use of the "
                 + $"device, and the backlog of such commands overflowed its cap of {cap}."));
+            ReleaseSettledWaiters();
         }
 
         if (reportOverflow)
