@@ -1494,8 +1494,8 @@ var (space, files) = await device.RunExclusiveAsync(async ct =>
 });
 ```
 
-The lock does not lift the rules of the calls inside it: while an SD log runs, every other SD card
-operation throws `SdCardBusyException`, in a body as well.
+The lock does not lift the rules of the calls inside it: while an SD log runs,
+`GetSdCardStorageAsync` and `GetSdCardFilesAsync` throw `SdCardBusyException`, in a body as well.
 
 While the body runs, other threads' `Send()` calls are deferred (they still return immediately) and
 other threads' text queries wait. Keep bodies short, and do not start background work inside one:
