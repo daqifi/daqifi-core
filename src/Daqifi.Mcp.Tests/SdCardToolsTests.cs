@@ -370,6 +370,24 @@ public class SdCardCsvExportTests : IDisposable
         Assert.Equal(2, samples);
     }
 
+    // A part of a split log can start in the middle of a record. The firmware writes a JSON record on
+    // several lines.
+    [Theory]
+    [InlineData("run1-1.bin", "\"val\":9}]}\n{\"ts\":1000,\"ai\":[{\"ch\":0,\"val\":10}]}\n{\"ts\":2000,\"ai\":[{\"ch\":0,\"val\":11}]}\n")]
+    [InlineData("run1-1.csv", "\"ts\":900,\n\"ai\":[\n{\"ch\":0, \"val\":9}\n],\n}\n{\n\"ts\":1000,\n\"ai\":[\n{\"ch\":0, \"val\":10}\n]\n}\n{\n\"ts\":2000,\n\"ai\":[\n{\"ch\":0, \"val\":11}\n]\n}\n")]
+    [InlineData("run1-1.json", ".0,900,3.0\n1000,1.0,1000,3.0\n2000,2.0,2000,4.0\n")]
+    [InlineData("run1-1.json", ".0,900,3.0\r\n,,1000,3.0\r\n2000,2.0,2000,4.0\r\n")]
+    public async Task PartThatStartsInTheMiddleOfARecord_IsReadByItsNextLinesAndNotByItsName(string deviceFileName, string content)
+    {
+        var path = Path.Combine(_directory, "daqifi_deadbeef.tmp");
+        File.WriteAllText(path, content);
+
+        var (_, _, samples, _) = await DaqifiAgent.ExportCsvAsync(
+            path, deviceFileName, liveConfig: null, deviceName: null, CancellationToken.None);
+
+        Assert.Equal(2, samples);
+    }
+
     [Fact]
     public async Task FileThatIsNeitherTextNorProtobuf_IsNotReadByItsName()
     {

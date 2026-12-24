@@ -1417,7 +1417,7 @@ public sealed class DaqifiAgent
     private static SdCardLogFormat DetectFormat(string localPath, string deviceFileName)
     {
         using var stream = File.OpenRead(localPath);
-        var buffer = new byte[64];
+        var buffer = new byte[4096]; // several JSON records of a board with 16 channels
         var start = buffer.AsSpan(0, stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false));
         if (start.IsEmpty)
         {
@@ -1429,7 +1429,7 @@ public sealed class DaqifiAgent
         // A text log has no control characters but tabs and line ends. The first message of a protobuf
         // log always has some, in its field tags.
         var isText = true;
-        foreach (var value in start)
+        foreach (var value in start[..Math.Min(start.Length, 64)])
         {
             isText &= value >= 0x20 || value is (byte)'\t' or (byte)'\n' or (byte)'\r';
         }
@@ -1437,11 +1437,32 @@ public sealed class DaqifiAgent
         if (isText)
         {
             var text = Encoding.UTF8.GetString(start).TrimStart();
-            return text.StartsWith('{') ? SdCardLogFormat.Json
-                : text.StartsWith('#') ? SdCardLogFormat.Csv
-                // A part of a split log can start in the middle of a JSON object.
-                : nameIsKnown && named == SdCardLogFormat.Json ? SdCardLogFormat.Json
-                : SdCardLogFormat.Csv;
+            if (text.StartsWith('{'))
+            {
+                return SdCardLogFormat.Json;
+            }
+
+            if (text.StartsWith('#'))
+            {
+                return SdCardLogFormat.Csv;
+            }
+
+            // A part of a split log can start in the middle of a record, so its first line says
+            // nothing. The complete lines after it do.
+            foreach (var line in text.Split('\n').Skip(1).SkipLast(1).Select(l => l.Trim()))
+            {
+                if (line.StartsWith('{'))
+                {
+                    return SdCardLogFormat.Json;
+                }
+
+                if (line.Contains(',') && line.AsSpan().IndexOfAny("{}[]\":") < 0)
+                {
+                    return SdCardLogFormat.Csv;
+                }
+            }
+
+            return nameIsKnown && named == SdCardLogFormat.Json ? SdCardLogFormat.Json : SdCardLogFormat.Csv;
         }
 
         if (nameIsKnown && named == SdCardLogFormat.Protobuf)
