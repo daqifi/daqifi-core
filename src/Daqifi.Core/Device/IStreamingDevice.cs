@@ -294,8 +294,9 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// <remarks>
     /// Set the duty cycle (and, once per session, the shared frequency) before enabling — see
     /// <see cref="SetPwmDutyCycle"/> and <see cref="SetPwmFrequency"/>. While PWM is enabled the firmware
-    /// ignores digital direction/state writes for the channel at the hardware level. Disabling leaves the
-    /// pin transiently high-impedance, but the firmware keeps the channel's stored direction (mirrored by
+    /// ignores digital direction/state writes for the channel at the hardware level. Firmware
+    /// 3.10.0 and newer drives an output pin low as soon as PWM is disabled. Older firmware leaves the
+    /// pin transiently high-impedance, but it keeps the channel's stored direction (mirrored by
     /// <see cref="Channel.IChannel.Direction"/>), and any subsequent <see cref="SetDioValue"/> or
     /// <see cref="SetDioDirection"/> write — or the per-tick refresh while streaming — re-applies it and
     /// resumes driving, so no explicit direction resend is required first.

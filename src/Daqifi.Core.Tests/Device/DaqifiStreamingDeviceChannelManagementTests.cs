@@ -478,6 +478,7 @@ public class DaqifiStreamingDeviceChannelManagementTests
 
         var ex = Assert.Throws<InvalidOperationException>(() => device.SetDioDirection(channel, ChannelDirection.Output));
         Assert.Contains("SetPwmEnabled", ex.Message);
+        Assert.Contains("the disable_pwm_output tool", ex.Message);
         Assert.Empty(device.SentMessages);
     }
 

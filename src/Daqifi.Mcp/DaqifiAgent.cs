@@ -659,8 +659,9 @@ public sealed class DaqifiAgent
     }
 
     /// <summary>
-    /// Stops PWM output on a digital channel. The pin is left high-impedance; use
-    /// set_digital_direction / set_digital_output to drive it digitally again. Deliberately sent
+    /// Stops PWM output on a digital channel. A pin whose direction is output is then driven low: at
+    /// once on firmware 3.10.0 and newer, and on older firmware at the next write to it or the next
+    /// streaming tick, high-impedance until then. Deliberately sent
     /// for every digital channel, including one that is not <see cref="IDigitalChannel.IsPwmCapable"/>:
     /// that is Core's only recovery command for a channel the firmware flagged PWM-active before
     /// failing its capability check (e.g. via a raw command outside Core's guard), so skipping the

@@ -339,8 +339,12 @@ device.SetPwmEnabled(pwm, true);  // start
 
 device.SetPwmDutyCycle(pwm, 75);  // duty changes take effect live
 
-device.SetPwmEnabled(pwm, false); // stop — the pin is left high-impedance
+device.SetPwmEnabled(pwm, false); // stop — a pin set to output is then driven low (see below)
 ```
+
+After a stop, a pin whose `Direction` is `Output` goes back to a driven output, at low level: at once
+on firmware 3.10.0 and newer, and on older firmware at the next write to that pin or the next
+streaming tick, until which it is high-impedance. A pin whose direction is `Input` is released.
 
 `IDigitalChannel.Mode` gives the pin's one mode — `Input`, `Output` or `Pwm` — and changes only
 once the command has been sent. Core records PWM as off when a connection ends, because the device
@@ -367,7 +371,7 @@ var config = new NetworkConfiguration
 await device.UpdateNetworkConfigurationAsync(config);
 ```
 
-To show the settings the device has, read `device.Metadata.Ssid`, `WifiInfrastructureMode` (`WifiMode?`) and `WifiSecurityMode` (`WifiSecurityType?`). They come from the status message the device sends at connect; the two modes are `null` if it did not report them, or reported a value this version does not know. Applying a configuration does not change them, and the device never reports the password.
+To show the settings the device has, read `device.Metadata.Ssid`, `WifiInfrastructureMode` (`WifiMode?`) and `WifiSecurityMode` (`WifiSecurityType?`). They come from the status message the device sends at connect; the two modes are `null` if it did not report them, or reported a value this version does not know. `UpdateNetworkConfigurationAsync` sets all three to the values it applied, because the device sends no status message after the apply. The device never reports the password.
 
 On firmware v3.9.0 and later, `IWifiLinkStatusProvider` (also implemented by `DaqifiStreamingDevice`) reports whether the change actually took: `GetWifiLinkStateAsync()` returns the live link state (`Connected`, `AccessPointIdle`, `NoLink`, `Initializing`, `InitializationFault`, or `Unavailable` while WiFi is off or the device is in standby), and `GetActiveWifiModeAsync()` returns the mode the radio is running rather than the staged one (`null` when none is up). Over a WiFi connection the apply usually drops the control link, so poll these over USB. Older firmware gets a `FeatureNotSupportedException`; check `device.Supports(DeviceFeature.WifiLinkStatus)` first.
 

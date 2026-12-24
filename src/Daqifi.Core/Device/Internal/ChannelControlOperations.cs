@@ -532,7 +532,7 @@ internal sealed class ChannelControlOperations
         if (AheadOfNextSend(Pin(channel).Pwm))
         {
             throw new InvalidOperationException(
-                $"Channel {channel.ChannelNumber} has PWM enabled; digital direction/state commands are ignored by the firmware while PWM is running. Disable PWM on this channel first (SetPwmEnabled(channel, false); the MCP server exposes this as the disable_pwm tool).");
+                $"Channel {channel.ChannelNumber} has PWM enabled; digital direction/state commands are ignored by the firmware while PWM is running. Disable PWM on this channel first (SetPwmEnabled(channel, false); the MCP server exposes this as the disable_pwm_output tool).");
         }
     }
 
