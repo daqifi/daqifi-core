@@ -661,9 +661,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// command and so can do neither.
     /// <para>
     /// A stop, the enabled channels, the protobuf format and the stream interface are sent first,
-    /// because a second client can have changed them or can be streaming. A caller that has selected the card or, over
-    /// USB, WiFi keeps its interface, and with the card its format too. On an observing connection
-    /// (<see cref="DaqifiDevice.PreserveActiveStream"/>) these settings of the device stay as they are.
+    /// because a second client can have changed them or can be streaming. After the caller selected
+    /// WiFi over USB, that is the interface that is sent. After it selected the card, the format and
+    /// the interface are not sent, because the caller set them up together with the card. Another client
+    /// can undo that set-up, and the stream is then not written to the card, with no error. So such a
+    /// caller must be the only client from the set-up until the start has gone out. On an observing
+    /// connection (<see cref="DaqifiDevice.PreserveActiveStream"/>) these settings of the device stay
+    /// as they are.
     /// </para>
     /// <para>
     /// SD logging is switched off first (<c>SYSTem:STORage:SD:ENAble 0</c>). Over USB, firmware

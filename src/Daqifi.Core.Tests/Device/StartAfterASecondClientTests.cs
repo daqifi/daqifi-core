@@ -157,6 +157,29 @@ public class StartAfterASecondClientTests
     }
 
     [Fact]
+    public async Task StartStreaming_AfterASecondClientUndidTheCardSetUpOfTheCaller_DoesNotWriteTheCard()
+    {
+        // The limit that StartStreaming documents. Core does not switch the card on again: the other
+        // client can have named a file that has a recording in it.
+        var board = new SdBoardDouble();
+        using var device = await ConnectWithAnalog0AndDigital0Async(board);
+        device.Send(ScpiMessageProducer.EnableStorageSd);
+        device.Send(ScpiMessageProducer.SetStreamInterface(StreamInterface.All));
+        device.Send(ScpiMessageProducer.SetCsvStreamFormat);
+        await board.Received("SYSTem:STReam:FORmat 2");
+        board.SdEnabled = false;
+        board.Interface = StreamInterface.Usb;
+        board.Format = 0;
+
+        device.StartStreaming();
+        await board.Received("SYSTem:StartStreamData");
+
+        Assert.True(board.IsStreaming);
+        Assert.Equal(SdBoardDouble.Recording, board.Card);
+        Assert.Single(board.Commands, "SYSTem:STORage:SD:ENAble 1");
+    }
+
+    [Fact]
     public async Task StartStreaming_OverUsbAfterTheCallerSelectedWifi_StreamsToWifi()
     {
         var board = new SdBoardDouble();
