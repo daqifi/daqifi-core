@@ -219,6 +219,19 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
+    public async Task GetSdCardFilesAsync_WhenALogStartsDuringTheQuestionForOtherClients_LeavesTheLogRunning()
+    {
+        var host = new FakeHost();
+        host.OnStreamOwnerAsked = () => host.StartSdCardLogStream(100);
+        var ops = new SdCardOperations(host);
+
+        await Assert.ThrowsAsync<SdCardBusyException>(() => ops.GetSdCardFilesAsync());
+
+        Assert.True(host.IsLoggingToSdCard);
+        Assert.DoesNotContain("send:" + StopStreaming, host.Calls);
+    }
+
+    [Fact]
     public async Task GetSdCardFilesAsync_AsksForTheLongerCompletionWindow()
     {
         // The terminator can trail the last listing line by more than the 250ms default while the
@@ -4180,6 +4193,15 @@ public partial class SdCardOperationsCollaboratorTests
             Send(ScpiMessageProducer.StopStreaming);
             IsStreaming = false;
             return wasStreaming;
+        }
+
+        /// <summary>Runs while an operation asks whose stream the device runs.</summary>
+        public Action? OnStreamOwnerAsked { get; set; }
+
+        public Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
+        {
+            OnStreamOwnerAsked?.Invoke();
+            return Task.FromResult(DeviceStreamOwner.None);
         }
 
         public void StartSdCardLogStream(int rateHz)

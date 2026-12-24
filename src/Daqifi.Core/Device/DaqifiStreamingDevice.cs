@@ -15,6 +15,7 @@ using Daqifi.Core.Internal;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -1125,6 +1126,95 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         }
 
         return (null, error);
+    }
+
+    /// <summary>How long one question of <see cref="GetStreamOwnerAsync"/> can take.</summary>
+    private static readonly TimeSpan StreamOwnerQuestionLimit = TimeSpan.FromSeconds(4);
+
+    /// <summary>How long the device has for the first line of its answer to one.</summary>
+    private static readonly TimeSpan StreamOwnerResponseTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Asks the device whether it streams, and finds out whether that is a stream of this connection
+    /// or of another program. Changes nothing on the device.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A stream that this object started is known, so the device is not asked then. In the moment
+    /// after the answer another program can still start a stream.
+    /// </para>
+    /// <para>
+    /// The operations on the SD card ask this before their stream stop, and are refused with
+    /// <see cref="SdCardInUseByOtherClientException"/> for <see cref="DeviceStreamOwner.OtherClient"/>.
+    /// </para>
+    /// </remarks>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <returns>Whose stream the device runs.</returns>
+    /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
+    public async Task<DeviceStreamOwner> GetStreamOwnerAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureConnected();
+        return await AskStreamOwnerAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <see cref="GetStreamOwnerAsync"/> without its checks. A seam: a subclass that answers text
+    /// exchanges from a script answers this one here.
+    /// </summary>
+    internal virtual async Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
+    {
+        if (IsStreaming)
+        {
+            return DeviceStreamOwner.ThisConnection;
+        }
+
+        var owner = DeviceStreamOwner.Unknown;
+        await RunExclusiveAsync(
+            async ct =>
+            {
+                using var limit = new CancellationTokenSource(StreamOwnerQuestionLimit, Clock);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
+                try
+                {
+                    owner = await AskStreamOwnerCoreAsync(linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    // A silent device ends the exchange long before this. Only data that comes to
+                    // this connection without a pause keeps it open.
+                    owner = DeviceStreamOwner.ThisConnection;
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
+        return owner;
+    }
+
+    private async Task<DeviceStreamOwner> AskStreamOwnerCoreAsync(CancellationToken cancellationToken)
+    {
+        var (isStreaming, _) = await QueryStreamingStateAsync(
+            StreamOwnerResponseTimeout, cancellationToken).ConfigureAwait(false);
+        if (isStreaming != true)
+        {
+            return isStreaming == null ? DeviceStreamOwner.Unknown : DeviceStreamOwner.None;
+        }
+
+        // While it streams, the device answers with the interface the stream goes to, also when the
+        // start left the choice to the device.
+        var lines = await ExecuteTextCommandAsync(
+            () => Send(ScpiMessageProducer.GetStreamInterface),
+            responseTimeout: StreamOwnerResponseTimeout,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        var thisLink = ((int)(IsUsbConnection ? StreamInterface.Usb : StreamInterface.Wifi))
+            .ToString(CultureInfo.InvariantCulture);
+
+        // USB takes one program, and the device takes one WiFi client. So data that goes to this
+        // link has no other receiver. Everything else is not this connection's to stop, and neither
+        // is a stream the device does not say the destination of.
+        return lines.Any(line => line.Trim() == thisLink)
+            ? DeviceStreamOwner.ThisConnection
+            : DeviceStreamOwner.OtherClient;
     }
 
     /// <summary>
@@ -2535,6 +2625,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         _session.LowerInheritedFrequency(
             await ReadCurrentMaximumStreamingRateAsync(cancellationToken).ConfigureAwait(false));
     }
+
+    Task<DeviceStreamOwner> ISdCardOperationHost.AskStreamOwnerAsync(CancellationToken cancellationToken)
+        => AskStreamOwnerAsync(cancellationToken);
 
     TimeSpan ISdCardOperationHost.SdCardDownloadTimeout => SdCardDownloadTimeout;
 

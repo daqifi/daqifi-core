@@ -63,6 +63,9 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// <summary>How often the board still answers when it is asked whether it is streaming.</summary>
     public int StreamingStateAnswers { get; set; } = int.MaxValue;
 
+    /// <summary>Whether the board answers when it is asked where its stream goes.</summary>
+    public bool AnswersStreamInterface { get; init; } = true;
+
     /// <summary>Whether the board answers when it is asked for its SD state.</summary>
     public bool AnswersSdState { get; set; } = true;
 
@@ -355,6 +358,10 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         else if (command == "SYSTem:StreamData?" && StreamingStateAnswers-- > 0)
         {
             Send(IsStreaming ? "1\r\n" : "0\r\n");
+        }
+        else if (command == "SYSTem:STReam:INTerface?" && AnswersStreamInterface)
+        {
+            Send($"{(int)Interface}\r\n");
         }
         else if (command == "SYSTem:SYSInfoPB?")
         {

@@ -185,6 +185,8 @@ internal sealed class LoopbackBoard : IAsyncDisposable
         var text = command switch
         {
             AskIfBusy => StreamingAnswer,
+            // To USB, so to another program: this server is on WiFi.
+            "SYSTem:STReam:INTerface?" => "0",
             "SYSTem:ECHO?" => "-1",
             "SYSTem:STORage:SD:LIST?" => "Daqifi/log.bin 3\r\n__END_OF_LIST__ OK",
             "SYSTem:STORage:SD:SPACe?" => "750,1000",
