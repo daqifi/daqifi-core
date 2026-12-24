@@ -438,8 +438,9 @@ public interface ISdCardOperations
     /// closed transport and from an elapsed transfer deadline
     /// (<see cref="SdCardTransferStallReason.TransferTimeout"/>).
     /// Two time limits apply: no byte for 20 s (the idle timeout, which
-    /// <see cref="SdCardDownloadOptions.IdleTimeout"/> changes) and 30 minutes for the whole
-    /// download (the deadline).
+    /// <see cref="SdCardDownloadOptions.IdleTimeout"/> changes) and 30 minutes without more of the
+    /// file (the deadline). The deadline starts again each time bytes of the file arrive, so it
+    /// sets no limit on how long a large file takes.
     /// The deadline is enforced by the download itself, so it holds even when the transfer is
     /// parked in a call that cannot observe a cancellation token; the in-flight transfer is
     /// then abandoned rather than awaited (#399). An abandoned transfer still owns the

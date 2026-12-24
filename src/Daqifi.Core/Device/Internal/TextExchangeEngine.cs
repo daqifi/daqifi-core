@@ -98,7 +98,7 @@ internal sealed class TextExchangeEngine
     /// is therefore also what makes other flows' sends defer; they are replayed on the way out.
     /// </para>
     /// <para>
-    /// Captures can be long — an SD download's budget is 30 minutes — so a competing text
+    /// Captures can be long — an SD download of a large file can take hours — so a competing text
     /// exchange now waits that long rather than corrupting the transfer. Callers who cannot
     /// wait should pass a cancellation token: it is observed while queueing for the lock.
     /// </para>

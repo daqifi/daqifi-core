@@ -3685,6 +3685,99 @@ public partial class SdCardOperationsCollaboratorTests
     }
 
     [Fact]
+    public async Task DownloadSdCardFileAsync_DataStillArrivesAfterTheBudget_GetsTheWholeFile()
+    {
+        // A log of some hundred megabytes takes more than the 30 minutes of the budget. While its
+        // bytes keep arriving nothing is stuck, so neither of the two limits may end the transfer.
+        var clock = new FakeTimeProvider();
+        var stream = new OneChunkAMinuteStream(clock, chunks: 90);
+        var host = new FakeHost
+        {
+            TimeProvider = clock,
+            SdInterfaceSettleDelay = TimeSpan.Zero,
+            SdCardDownloadTimeout = TimeSpan.FromMinutes(30),
+            RawCaptureStreamFactory = () => stream,
+        };
+        using var destination = new MemoryStream();
+
+        var result = await new SdCardOperations(host)
+            .DownloadSdCardFileAsync("data.bin", destination)
+            .WaitAsync(ParkedTestBudget);
+
+        Assert.Equal(90 * OneChunkAMinuteStream.ChunkSize, result.SizeInBytes);
+        Assert.Equal(result.SizeInBytes, destination.Length);
+        Assert.True(result.Duration >= TimeSpan.FromMinutes(90));
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_ALateStart_LeavesTheFullBudgetForTheGapsBetweenBytes()
+    {
+        // Codex review on #1336: 20 minutes pass before the read, so 10 are left for the first bytes.
+        // Once those are here, a gap of 15 minutes is inside the budget again.
+        var clock = new FakeTimeProvider();
+        var stream = new OneChunkAMinuteStream(clock, chunks: 4, laterGap: TimeSpan.FromMinutes(15));
+        var host = new FakeHost
+        {
+            TimeProvider = clock,
+            SdInterfaceSettleDelay = TimeSpan.Zero,
+            SdCardDownloadTimeout = TimeSpan.FromMinutes(30),
+            RawCaptureStreamFactory = () => stream,
+            AfterSend = command =>
+            {
+                if (command.StartsWith("SYSTem:STORage:SD:GET", StringComparison.Ordinal))
+                {
+                    clock.Advance(TimeSpan.FromMinutes(20));
+                }
+            },
+        };
+        using var destination = new MemoryStream();
+
+        var result = await new SdCardOperations(host)
+            .DownloadSdCardFileAsync("data.bin", destination)
+            .WaitAsync(ParkedTestBudget);
+
+        Assert.Equal(4 * OneChunkAMinuteStream.ChunkSize, result.SizeInBytes);
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_StuckAfterTheBudget_IsAbandonedOneDeadlineAfterItsLastBytes()
+    {
+        // The other side of the test above: bytes that arrived earlier give a stuck transfer one
+        // more deadline, and not more.
+        var clock = new FakeTimeProvider();
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stream = new OneChunkAMinuteStream(clock, chunks: 90, new ParkedStream(entered, release.Task));
+        var host = new FakeHost
+        {
+            TimeProvider = clock,
+            SdInterfaceSettleDelay = TimeSpan.Zero,
+            SdCardDownloadTimeout = TimeSpan.FromMinutes(30),
+            RawCaptureStreamFactory = () => stream,
+        };
+
+        // Not disposed, as in the test above this pair: the worker outlives the call.
+        var download = new SdCardOperations(host).DownloadSdCardFileAsync("data.bin", new MemoryStream());
+
+        try
+        {
+            await Task.WhenAny(entered.Task, download).WaitAsync(ParkedTestBudget);
+            clock.Advance(TimeSpan.FromMinutes(30) + TimeSpan.FromSeconds(5));
+
+            var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
+                () => download.WaitAsync(ParkedTestBudget));
+            Assert.Equal(SdCardTransferStallReason.TransferTimeout, ex.Reason);
+            Assert.Equal(TimeSpan.FromMinutes(30) + TimeSpan.FromSeconds(5), ex.Timeout);
+            Assert.True(ex.BytesReceived > 89 * OneChunkAMinuteStream.ChunkSize, $"{ex.BytesReceived} bytes");
+        }
+        finally
+        {
+            release.TrySetResult(true);
+            _ = download.ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
+        }
+    }
+
+    [Fact]
     public async Task DownloadSdCardFileAsync_OverWifiWithoutTheFeature_ThrowsBeforeTouchingTheWire()
     {
         var host = new FakeHost
@@ -3915,6 +4008,36 @@ public partial class SdCardOperationsCollaboratorTests
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    /// <summary>
+    /// A file that arrives in one chunk for each minute of <paramref name="clock"/>, which the reads
+    /// themselves advance, and then the end-of-file marker or the reads of <paramref name="afterwards"/>.
+    /// Each chunk after the first takes <paramref name="laterGap"/> instead, when there is one.
+    /// </summary>
+    private sealed class OneChunkAMinuteStream(
+        FakeTimeProvider clock, int chunks, Stream? afterwards = null, TimeSpan? laterGap = null) : MemoryStream
+    {
+        public const int ChunkSize = 1000;
+
+        private readonly Stream _afterwards =
+            afterwards ?? new MemoryStream(Encoding.ASCII.GetBytes("__END_OF_FILE__"));
+
+        private int _read;
+
+        public override Task<int> ReadAsync(
+            byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            if (_read == chunks)
+            {
+                return _afterwards.ReadAsync(buffer, offset, count, cancellationToken);
+            }
+
+            clock.Advance(_read++ > 0 && laterGap is { } gap ? gap : TimeSpan.FromMinutes(1));
+            cancellationToken.ThrowIfCancellationRequested();
+            buffer.AsSpan(offset, ChunkSize).Fill((byte)'x');
+            return Task.FromResult(ChunkSize);
+        }
     }
 
     /// <summary>Reports inline, unlike <see cref="Progress{T}"/>, which posts to the thread pool.</summary>

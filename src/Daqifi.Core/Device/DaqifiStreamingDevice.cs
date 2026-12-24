@@ -2115,11 +2115,12 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         EventRaiser.Raise(LowSdSpaceWarning, this, e, nameof(LowSdSpaceWarning), TraceSubscriberError);
 
     /// <summary>
-    /// Overall wall-clock budget for one
+    /// How long one
     /// <see cref="DownloadSdCardFileAsync(string, Stream, IProgress{SdCardTransferProgress}?, CancellationToken)"/>
-    /// call, covering every GET attempt. This is the per-transfer limit the receiver has
-    /// always applied; what #399 changed is that the download now enforces it itself instead
-    /// of trusting whatever the transfer is parked in to notice a cancellation token.
+    /// call may go on with no more of the file arriving, covering every GET attempt. This is the
+    /// per-transfer limit the receiver has always applied; what #399 changed is that the
+    /// download now enforces it itself instead of trusting whatever the transfer is parked in
+    /// to notice a cancellation token.
     /// </summary>
     /// <remarks>Virtual only as a test seam — a 30-minute budget is not unit-testable.</remarks>
     internal virtual TimeSpan SdCardDownloadTimeout => TimeSpan.FromMinutes(30);

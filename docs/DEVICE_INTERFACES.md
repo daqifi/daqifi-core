@@ -1496,7 +1496,7 @@ a `Task.Run` launched from the body inherits the flow's ownership of the lock, s
 
 The deferred backlog is capped at `DaqifiDevice.DefaultMaximumDeferredSends` (1024) messages and
 overflows **drop-oldest**. This only matters for the genuinely long exclusive operations — an SD card
-download is allowed thirty minutes, a firmware update longer — where a UI or agent polling at even
+download of a large file can take hours, a firmware update many minutes — where a UI or agent polling at even
 10 Hz would otherwise park tens of thousands of commands and then fire all of them at the device at
 once. Keeping the newest is the right way round for the level-setting commands that get parked ("set
 this pin", "set that duty cycle"), where a superseded instruction is worth less than the memory it
