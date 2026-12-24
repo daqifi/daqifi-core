@@ -438,8 +438,8 @@ public class DriveAndCaptureContractTests
         var stop = sent.IndexOf(StopStream);
         Assert.True(start >= 0 && stop > start, $"the capture never ran its own stream: {string.Join(" | ", sent)}");
 
-        // Baseline before the stream starts: output, then low — the same order set_digital_output uses.
-        Assert.Equal(new[] { Output, Low }, sent.Take(start).Where(IsPinCommand));
+        // Baseline before the stream starts: low, then output — the same order set_digital_output uses.
+        Assert.Equal(new[] { Low, Output }, sent.Take(start).Where(IsPinCommand));
         // The pulse, and nothing else on the pin, between the start and the stop.
         Assert.Equal(new[] { High, Low }, sent.Skip(start).Take(stop - start).Where(IsPinCommand));
         Assert.DoesNotContain(sent.Skip(stop), IsPinCommand);
@@ -469,7 +469,7 @@ public class DriveAndCaptureContractTests
             Id, Pin, high: false, delayMs: 50, pulseWidthMs: 0, NeverMs, RowBudget, CancellationToken.None)
             .WaitAsync(Bound);
 
-        Assert.Equal(new[] { Output, High, Low }, device.Sent.Where(IsPinCommand));
+        Assert.Equal(new[] { High, Output, Low }, device.Sent.Where(IsPinCommand));
         Assert.Null(result.PulseWidthMs);
         Assert.NotNull(result.EdgeIssuedAtMs);
         Assert.Null(result.ReleaseIssuedAtMs);
@@ -503,7 +503,7 @@ public class DriveAndCaptureContractTests
             Id, Pin, high: true, delayMs: 20, pulseWidthMs: 20, NeverMs, RowBudget, CancellationToken.None)
             .WaitAsync(Bound);
 
-        Assert.Equal(new[] { Output, Low, High, Low }, heldTheDevice.Select(w => w.Command));
+        Assert.Equal(new[] { Low, Output, High, Low }, heldTheDevice.Select(w => w.Command));
         Assert.All(heldTheDevice, w => Assert.True(w.Held, $"{w.Command} was sent from a flow that does not hold the device"));
     }
 
@@ -527,7 +527,7 @@ public class DriveAndCaptureContractTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call.WaitAsync(Bound));
 
         var sent = device.Sent.ToList();
-        Assert.Equal(new[] { Output, Low, High, Low }, sent.Where(IsPinCommand));
+        Assert.Equal(new[] { Low, Output, High, Low }, sent.Where(IsPinCommand));
         Assert.True(sent.LastIndexOf(Low) < sent.IndexOf(StopStream), "the stream was stopped before the pin was released");
         Assert.False(device.IsStreaming);
     }
@@ -557,7 +557,7 @@ public class DriveAndCaptureContractTests
         Assert.Equal("the edge write failed", ex.Message);
         // The double records a command only once it was accepted, so the failed High is absent
         // and the second Low is the pin being put back.
-        Assert.Equal(new[] { Output, Low, Low }, device.Sent.Where(IsPinCommand));
+        Assert.Equal(new[] { Low, Output, Low }, device.Sent.Where(IsPinCommand));
     }
 
     // The very last thing the call does — stopping the stream it started — failed, after a step
@@ -581,7 +581,7 @@ public class DriveAndCaptureContractTests
                 .WaitAsync(Bound));
 
         Assert.Equal("the stream would not stop", ex.Message);
-        Assert.Equal(new[] { Output, Low, High, Low }, device.Sent.Where(IsPinCommand));
+        Assert.Equal(new[] { Low, Output, High, Low }, device.Sent.Where(IsPinCommand));
     }
 
     // A pulse's release failed with the row budget and the window both wide open. Nothing else was
@@ -601,7 +601,7 @@ public class DriveAndCaptureContractTests
         // The write's own failure — not the cancellation the capture was stopped with.
         Assert.Equal("the release failed", ex.Message);
         var sent = device.Sent.ToList();
-        Assert.Equal(new[] { Output, Low, High, Low }, sent.Where(IsPinCommand));
+        Assert.Equal(new[] { Low, Output, High, Low }, sent.Where(IsPinCommand));
         Assert.True(sent.LastIndexOf(Low) < sent.IndexOf(StopStream), "the stream was stopped before the pin was released");
         Assert.False(device.IsStreaming);
     }
@@ -623,7 +623,7 @@ public class DriveAndCaptureContractTests
 
         Assert.Equal("the release failed", ex.Message);
         var sent = device.Sent.ToList();
-        Assert.Equal(new[] { Output, Low, High, Low }, sent.Where(IsPinCommand));
+        Assert.Equal(new[] { Low, Output, High, Low }, sent.Where(IsPinCommand));
         Assert.True(sent.LastIndexOf(Low) < sent.IndexOf(StopStream), "the stream was stopped before the pin was released");
     }
 
@@ -661,7 +661,7 @@ public class DriveAndCaptureContractTests
             .WaitAsync(Bound);
 
         Assert.True(timer.Task.IsCompleted, "the edge never came due, so nothing was tested");
-        Assert.Equal(new[] { Output, Low }, device.Sent.Where(IsPinCommand));
+        Assert.Equal(new[] { Low, Output }, device.Sent.Where(IsPinCommand));
         Assert.Null(result.EdgeIssuedAtMs);
         Assert.False(result.LastCommandedHigh);
         Assert.Equal(1, result.Capture.RowCount);
@@ -690,7 +690,7 @@ public class DriveAndCaptureContractTests
         channel.SetActiveSample(new SampleThatCancelsWhenRead(t0.AddMilliseconds(1), cts.Cancel));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call.WaitAsync(Bound));
-        Assert.Equal(new[] { Output, Low, High, Low }, device.Sent.Where(IsPinCommand));
+        Assert.Equal(new[] { Low, Output, High, Low }, device.Sent.Where(IsPinCommand));
         Assert.False(device.IsStreaming);
     }
 
@@ -723,7 +723,7 @@ public class DriveAndCaptureContractTests
         Assert.StartsWith("the release failed.", ex.Message);
         Assert.Contains("the stream would not stop.", ex.Message);
         Assert.Equal("the release failed.", ex.InnerException?.Message);
-        Assert.Equal(new[] { Output, Low, High, Low }, device.Sent.Where(IsPinCommand));
+        Assert.Equal(new[] { Low, Output, High, Low }, device.Sent.Where(IsPinCommand));
     }
 
     // The row budget ran out during the baseline. The edge never went out, the pin never left its
@@ -738,7 +738,7 @@ public class DriveAndCaptureContractTests
             Id, Pin, high: true, delayMs: NeverMs, pulseWidthMs: 100, NeverMs, maxRows: 5, CancellationToken.None)
             .WaitAsync(Bound);
 
-        Assert.Equal(new[] { Output, Low }, device.Sent.Where(IsPinCommand));
+        Assert.Equal(new[] { Low, Output }, device.Sent.Where(IsPinCommand));
         Assert.Null(result.EdgeIssuedAtMs);
         Assert.Null(result.ReleaseIssuedAtMs);
         Assert.False(result.LastCommandedHigh);

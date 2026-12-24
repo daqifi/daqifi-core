@@ -311,6 +311,77 @@ public class ConsoleKeepAliveTests
         keepAlive.Stop();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ABoardThatSentSomethingBetweenTwoMisses_IsNotReportedLost(bool frames)
+    {
+        // Misses at 1 and 2, with a stream or an answered command between them: the board was
+        // alive meanwhile, so the second is the first of a new row. The third is the second in it.
+        var host = new FakeHost { Answers = _ => false };
+        var keepAlive = new ConsoleKeepAlive(host);
+
+        keepAlive.Start(Interval);
+        await host.LoopHasLooked;
+
+        try
+        {
+            await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(1), Slice);
+            await WaitUntil.ThatAsync(() => host.ExclusiveRuns == 1 && host.Lock.CurrentCount == 1, "the first keep-alive to finish");
+            await FakeClockPump.ForAsync(host.Clock, Slice * 5, Slice);
+
+            if (frames)
+            {
+                Interlocked.Increment(ref host.Frames);
+            }
+            else
+            {
+                host.NoteSend();
+            }
+
+            Interlocked.Increment(ref host.Received);
+
+            await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(2), Slice);
+            await WaitUntil.ThatAsync(() => host.ExclusiveRuns == 2 && host.Lock.CurrentCount == 1, "the second keep-alive to finish");
+            await FakeClockPump.ForAsync(host.Clock, Slice * 5, Slice);
+            Assert.Empty(host.Reports);
+
+            await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(3), Slice);
+            await WaitUntil.ThatAsync(() => !host.Reports.IsEmpty, "the second miss in a row to be reported");
+            Assert.Equal([ConsoleKeepAlive.MissedRepliesBeforeLost], host.Reports);
+        }
+        finally
+        {
+            keepAlive.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task ACommandThatGotNoAnswerBetweenTwoMisses_DoesNotStartTheCountAgain()
+    {
+        // A send proves nothing about the board.
+        var host = new FakeHost { Answers = _ => false };
+        var keepAlive = new ConsoleKeepAlive(host);
+
+        keepAlive.Start(Interval);
+        await host.LoopHasLooked;
+
+        try
+        {
+            await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(1), Slice);
+            await WaitUntil.ThatAsync(() => host.ExclusiveRuns == 1 && host.Lock.CurrentCount == 1, "the first keep-alive to finish");
+            host.Clock.Advance(Slice);
+            host.NoteSend();
+
+            await FakeClockPump.UntilAsync(host.Clock, host.QueryNumber(2), Slice);
+            await WaitUntil.ThatAsync(() => !host.Reports.IsEmpty, "the second miss in a row to be reported");
+        }
+        finally
+        {
+            keepAlive.Stop();
+        }
+    }
+
     [Fact]
     public async Task AConnectionReplacedAfterTheLastMiss_IsNotTheOneReportedLost()
     {
@@ -593,6 +664,11 @@ public class ConsoleKeepAliveTests
         public Exception? QueryFailure { get; init; }
 
         public long Frames;
+
+        /// <summary>How often the board sent anything at all, frames and answers.</summary>
+        public long Received;
+
+        public long InboundReadCount => Interlocked.Read(ref Received);
 
         public ConcurrentQueue<TimeSpan> Queries { get; } = new();
 

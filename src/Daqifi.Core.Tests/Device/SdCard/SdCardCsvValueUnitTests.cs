@@ -378,6 +378,32 @@ public sealed class SdCardCsvValueUnitTests
         Assert.Equal(expectedValue, sample.AnalogValues[0], 9);
     }
 
+    // A spreadsheet fills every row up to the full width, so the "#" lines get commas at the end.
+    [Fact]
+    public async Task ParseAsync_StatedUnitWithTheCommasOfASpreadsheet_IsThatUnit()
+    {
+        await using var stream = CsvWithUnits("V,,,", "ain0_ts,ain0_val,ain1_ts,ain1_val", "1000,2,1000,1.5");
+
+        var sample = Assert.Single(
+            await ParseAsync(stream, Options(withOverride: true, channelCount: 2, integerValueUnits: null)));
+
+        Assert.Equal(SdCardAnalogValueUnit.Volts, sample.SourceAnalogValueUnit);
+        Assert.Equal([2.0, 1.5], sample.AnalogValues);
+    }
+
+    [Fact]
+    public async Task ParseAsync_HeaderWithTheCommasOfASpreadsheet_NamesTheSameDevice()
+    {
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(
+            "# Device: Nyquist 1,,,\n# Serial Number: 7E2815916200E898,,,\n# Timestamp Tick Rate: 50000000 Hz,,,\n"
+            + "ain0_ts,ain0_val,ain1_ts,ain1_val\n1000,1.25,1000,1.5\n"));
+
+        var session = await new SdCardCsvFileParser().ParseAsync(stream, "log_20261222_120000.csv");
+
+        Assert.Equal("Nyquist 1", session.DeviceConfig!.DevicePartNumber);
+        Assert.Equal(0x7E2815916200E898UL.ToString(), session.DeviceConfig.DeviceSerialNumber);
+    }
+
     [Theory]
     [InlineData("uV")]
     [InlineData("MV")]

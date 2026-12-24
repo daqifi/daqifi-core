@@ -75,6 +75,94 @@ public sealed class SdCardJsonFileParserTests
                      samples[1].Timestamp);
     }
 
+    /// <summary>
+    /// How the firmware writes a digital reading out of its order when the encoder has a backlog,
+    /// and the milliseconds from the first sample to the last. 42000 ticks are 1 ms.
+    /// </summary>
+    public static TheoryData<string, string[], double> ObjectsWithAnEarlierTick => new()
+    {
+        {
+            // One object for each sample. The analog object does not fit in the rest of the
+            // buffer, so the digital side runs ahead of the analog side.
+            "firmware 3.10.0",
+            new[]
+            {
+                DigitalObject(1_000_000), DigitalObject(1_042_000), AnalogObject(1_000_000),
+                DigitalObject(1_084_000), AnalogObject(1_042_000), AnalogObject(1_084_000)
+            },
+            2.0
+        },
+        {
+            // One object takes every digital reading that waits, and the analog readings that do
+            // not fit go into the next object. An age of 4294965895 is 1400 ticks after "ts".
+            "firmware 3.8.0",
+            new[]
+            {
+                "{\"ts\":1000000,\"di\":[{\"ts\":4294965896,\"mask\":65535,\"val\":0}],\"ts\":1000000,\"ai\":[{\"ch\":0,\"val\":12}]}",
+                AnalogObject(1_000_700), AnalogObject(1_042_000)
+            },
+            1.0
+        },
+        {
+            // The trigger tick moved on between the two reads the age is made of, so a digital
+            // reading lands before the digital reading of the object ahead of it.
+            "two digital readings",
+            new[]
+            {
+                AnalogObject(1_000_000), DigitalObject(1_041_000), DigitalObject(1_040_990),
+                AnalogObject(1_084_000)
+            },
+            2.0
+        }
+    };
+
+    private static string AnalogObject(uint tick) => $"{{\"ts\":{tick},\"ai\":[{{\"ch\":0,\"val\":12}}]}}";
+
+    private static string DigitalObject(uint tick) =>
+        $"{{\"ts\":{tick},\"di\":[{{\"ts\":0,\"mask\":65535,\"val\":0}}]}}";
+
+    [Theory]
+    [MemberData(nameof(ObjectsWithAnEarlierTick))]
+    public async Task ParseAsync_TickOfAnEarlierSampleAfterADigitalOne_IsAStepBackAndNoCounterWrap(
+        string writtenBy, string[] objects, double expectedMilliseconds)
+    {
+        await using var stream = SdCardTestJsonFileBuilder.BuildRawJsonFile(
+            objects.Prepend("{\"meta\":{\"dev\":\"Nyquist 1\",\"tick_hz\":42000000}}").ToArray());
+        var parser = new global::Daqifi.Core.Device.SdCard.SdCardJsonFileParser();
+        var options = new global::Daqifi.Core.Device.SdCard.SdCardParseOptions
+        {
+            SessionStartTime = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+        };
+
+        var session = await parser.ParseAsync(stream, "test.json", options);
+        var samples = await ToListAsync(session.Samples);
+
+        // 2^32 ticks of 42 MHz are 102.26 s, and a step back read as a wrap adds them.
+        Assert.True(
+            Math.Abs((samples[^1].Timestamp - samples[0].Timestamp).TotalMilliseconds - expectedMilliseconds) < 0.001,
+            $"{writtenBy}: the last sample is {samples[^1].Timestamp - samples[0].Timestamp} after the first");
+    }
+
+    [Fact]
+    public async Task ParseAsync_CounterWrapsNextToADigitalReading_IsStillAWrap()
+    {
+        await using var stream = SdCardTestJsonFileBuilder.BuildRawJsonFile(
+            "{\"meta\":{\"dev\":\"Nyquist 1\",\"tick_hz\":42000000}}",
+            AnalogObject(uint.MaxValue - 41_999), DigitalObject(0), AnalogObject(42_000));
+        var parser = new global::Daqifi.Core.Device.SdCard.SdCardJsonFileParser();
+        var options = new global::Daqifi.Core.Device.SdCard.SdCardParseOptions
+        {
+            SessionStartTime = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+        };
+
+        var session = await parser.ParseAsync(stream, "test.json", options);
+        var samples = await ToListAsync(session.Samples);
+
+        Assert.Equal(
+            new[] { 0.0, 1.0, 2.0 },
+            samples.Select(sample => (sample.Timestamp - samples[0].Timestamp).TotalMilliseconds));
+    }
+
     [Fact]
     public async Task ParseAsync_EmptyDigitalField_ReturnsZero()
     {

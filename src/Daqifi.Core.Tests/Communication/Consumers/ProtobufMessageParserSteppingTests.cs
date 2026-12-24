@@ -99,7 +99,8 @@ public class ProtobufMessageParserSteppingTests
         // therefore pass "have I taken a frame from THIS buffer", and reset per buffer — which
         // is why SdCardFileParser counts frames per chunk rather than for the whole file.
         var parser = new ProtobufMessageParser();
-        var data = Encoding.ASCII.GetBytes("SYSTem:SYSInfoPB?\r\n").Concat(Frames(42)).ToArray();
+        // The noise has no line end: a whole line of text is stepped over wherever it stands.
+        var data = Encoding.ASCII.GetBytes("DAQIFI>SYSTem:ECHO").Concat(Frames(42)).ToArray();
 
         // No frame taken yet: the noise is recognized and skipped.
         var recovering = parser.TryReadFrame(data, 0, anyFrameRead: false, out _, out var recoveredOffset);

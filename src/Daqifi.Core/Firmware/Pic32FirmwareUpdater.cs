@@ -81,6 +81,12 @@ internal sealed class Pic32FirmwareUpdater
                         device.StopStreaming();
                     }
 
+                    // A board that already sits in its bootloader is itself in that list.
+                    if (targetDevicePath == null && targetLocationKey == null && device is not BootloaderSessionDevice)
+                    {
+                        await _session.RememberPresentBootloadersAsync(stateToken).ConfigureAwait(false);
+                    }
+
                     device.Send(ScpiMessageProducer.ForceBootloader);
                     await Task.Delay(Options.PostForceBootDelay, stateToken).ConfigureAwait(false);
                     device.Disconnect();

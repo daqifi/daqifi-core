@@ -37,6 +37,8 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     private readonly Queue<byte> _toHost = new();
     private readonly Queue<string> _errors = new();
     private readonly List<string> _commandsInsideAFile = [];
+    private readonly Queue<(long DueAt, byte[] Bytes)> _held = new();
+    private readonly Dictionary<string, Queue<int>> _answerDelays = [];
     private bool _sendingFile;
 
     /// <summary>
@@ -62,6 +64,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 
     /// <summary>How often the board still answers when it is asked whether it is streaming.</summary>
     public int StreamingStateAnswers { get; set; } = int.MaxValue;
+
+    /// <summary>Whether the board answers when it is asked which board it is.</summary>
+    public bool AnswersIdentification { get; set; } = true;
+
+    /// <summary>Whether the board answers when it is asked where its stream goes.</summary>
+    public bool AnswersStreamInterface { get; init; } = true;
 
     /// <summary>Whether the board answers when it is asked for its SD state.</summary>
     public bool AnswersSdState { get; set; } = true;
@@ -229,18 +237,76 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 
     private void Send(string text) => Send(Encoding.ASCII.GetBytes(text));
 
-    private void Send(byte[] bytes)
+    private void Send(byte[] bytes) => Send(bytes, delayMs: 0);
+
+    private void Send(byte[] bytes, int delayMs)
     {
         lock (_gate)
         {
-            foreach (var value in bytes)
+            if (delayMs == 0 && _held.Count == 0)
             {
-                _toHost.Enqueue(value);
+                Deliver(bytes);
+                return;
             }
 
-            Monitor.PulseAll(_gate);
+            _held.Enqueue((Environment.TickCount64 + delayMs, bytes));
+            if (_held.Count == 1)
+            {
+                _ = Task.Run(DeliverHeldAsync);
+            }
         }
     }
+
+    private void Deliver(byte[] bytes)
+    {
+        foreach (var value in bytes)
+        {
+            _toHost.Enqueue(value);
+        }
+
+        Monitor.PulseAll(_gate);
+    }
+
+    private async Task DeliverHeldAsync()
+    {
+        while (true)
+        {
+            long wait;
+            lock (_gate)
+            {
+                if (!_held.TryPeek(out var next))
+                {
+                    return;
+                }
+
+                wait = next.DueAt - Environment.TickCount64;
+                if (wait <= 0)
+                {
+                    Deliver(next.Bytes);
+                    _held.Dequeue();
+                    continue;
+                }
+            }
+
+            await Task.Delay((int)wait);
+        }
+    }
+
+    /// <summary>
+    /// Holds the answers to <paramref name="question"/> back, the first one for the first time and so
+    /// on. What the board sends after a late answer waits behind it, as on a real link.
+    /// </summary>
+    public void DelayAnswers(string question, params int[] delaysMs)
+    {
+        lock (_gate)
+        {
+            _answerDelays[question] = new Queue<int>(delaysMs);
+        }
+    }
+
+    private void Answer(string question, string answer) => Send(
+        Encoding.ASCII.GetBytes(answer + "\r\n"),
+        _answerDelays.TryGetValue(question, out var delays) && delays.TryDequeue(out var delayMs) ? delayMs : 0);
 
     public override void Write(byte[] buffer, int offset, int count)
     {
@@ -354,7 +420,15 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         }
         else if (command == "SYSTem:StreamData?" && StreamingStateAnswers-- > 0)
         {
-            Send(IsStreaming ? "1\r\n" : "0\r\n");
+            Answer(command, IsStreaming ? "1" : "0");
+        }
+        else if (command == "SYSTem:STReam:INTerface?" && AnswersStreamInterface)
+        {
+            Answer(command, $"{(int)Interface}");
+        }
+        else if (command == "*IDN?" && AnswersIdentification)
+        {
+            Answer(command, "DAQiFi,Nq1,00000000000004D2,01-02");
         }
         else if (command == "SYSTem:SYSInfoPB?")
         {
