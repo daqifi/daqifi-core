@@ -1,3 +1,6 @@
+using System.ComponentModel;
+using System.Reflection;
+using System.Text.Json;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Mcp.Tools;
 using ModelContextProtocol;
@@ -253,6 +256,80 @@ public class SdCardToolContractTests
         Assert.Contains("set_sample_rate", ex.Message);
         Assert.Null(device.StartedSession);
     }
+
+    // Firmware before 3.10.0 empties a file of that name and says nothing. The tool is annotated as
+    // not destructive, so no client asks the user first.
+    [Theory]
+    [InlineData("test.bin", "test.bin")]
+    [InlineData("TEST.bin", "test.bin")]
+    // The device picks the folder when the first one is full.
+    [InlineData("test.bin", "P001/test.bin")]
+    public async Task StartSdLogging_WithTheNameOfAFileOnTheCard_IsRefusedAndSaysWhatToDo(string name, string onTheCard)
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFiles.Add(new SdCardFileInfo(Path.GetFileName(onTheCard)) { RelativePath = onTheCard });
+
+        var ex = await Record.ExceptionAsync(
+            () => agent.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None));
+
+        Assert.Null(device.StartedSession);
+        Assert.IsType<InvalidOperationException>(ex);
+        Assert.Contains($"'{onTheCard}'", ex.Message);
+        Assert.Contains("another fileName", ex.Message);
+        Assert.Contains("delete_sd_file", ex.Message);
+    }
+
+    [Fact]
+    public async Task StartSdLogging_WithANameWhenTheCardCannotBeListed_IsRefused()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFailure = new SdCardListIncompleteException(Array.Empty<string>());
+
+        await Assert.ThrowsAsync<SdCardListIncompleteException>(
+            () => agent.StartLoggingAsync(AgentHarness.DeviceId, "test.bin", WireSdLogFormat.Protobuf, CancellationToken.None));
+
+        Assert.Null(device.StartedSession);
+    }
+
+    // "Log overnight": without these the assistant reports a success, and the user closes it.
+    [Fact]
+    public async Task StartSdLogging_SaysWhenTheLogEnds()
+    {
+        var (agent, _) = AgentHarness.WithConnectedDevice();
+
+        var result = await agent.StartLoggingAsync(
+            AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
+
+        Assert.Contains("when this server closes", JsonSerializer.Serialize(result));
+        Assert.Contains("when this server closes", ToolDescription(nameof(DaqifiTools.StartSdLogging)));
+    }
+
+    // Core sends no stop when a connection ends.
+    [Fact]
+    public async Task DisconnectDevice_DuringALog_SaysThatTheBoardGoesOn()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        await agent.StartLoggingAsync(AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
+
+        var result = await agent.DisconnectAsync(AgentHarness.DeviceId);
+
+        Assert.True(((ISdCardOperations)device).IsLoggingToSdCard);
+        Assert.Contains("goes on recording", JsonSerializer.Serialize(result));
+        Assert.Contains("goes on recording", ToolDescription(nameof(DaqifiTools.DisconnectDevice)));
+    }
+
+    [Fact]
+    public async Task DisconnectDevice_WithoutALog_SaysNothingAboutOne()
+    {
+        var (agent, _) = AgentHarness.WithConnectedDevice();
+
+        var result = await agent.DisconnectAsync(AgentHarness.DeviceId);
+
+        Assert.DoesNotContain("recording", JsonSerializer.Serialize(result));
+    }
+
+    private static string ToolDescription(string method) =>
+        typeof(DaqifiTools).GetMethod(method)!.GetCustomAttribute<DescriptionAttribute>()!.Description;
 
     [Fact]
     public async Task StopSdLogging_EndsTheSessionAndTheStatusSaysSo()

@@ -411,8 +411,17 @@ public sealed class DaqifiAgent
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            var isLogging = _registry.Devices.Any(
+                r => r.Key == deviceId && r.Device.IsConnected && ((ISdCardOperations)r.Device).IsLoggingToSdCard);
+
             // Remove owns the teardown: disconnect then dispose.
-            return new DisconnectResult(deviceId, WasConnected: _registry.Remove(deviceId));
+            return new DisconnectResult(
+                deviceId,
+                WasConnected: _registry.Remove(deviceId),
+                isLogging
+                    ? "An SD log was running, and the board goes on recording. The next connect, from this "
+                      + "server or from a DAQiFi app, ends the log."
+                    : null);
         }
         finally
         {
@@ -953,23 +962,59 @@ public sealed class DaqifiAgent
                     "with a value at or below the maximum before starting SD-card logging.");
             }
 
-            // A start replaces a file of the same name, and one that then fails may have done so
-            // already: from here on the channels recorded for that name are not known.
-            if (!string.IsNullOrWhiteSpace(fileName))
+            SdCardRecording session;
+            try
             {
-                _recordedChannels.TryRemove(RecordingKey(device, deviceId, fileName), out _);
-            }
+                if (!string.IsNullOrWhiteSpace(fileName))
+                {
+                    await RequireNameNotOnCardAsync(sd, fileName, ct).ConfigureAwait(false);
 
-            // Core owns the naming convention and reports the effective on-card filename back to
-            // us, so we no longer duplicate the log_{timestamp} generation here.
-            var session = await sd.StartSdCardLoggingAsync(fileName, fmt, ct)
-                .ConfigureAwait(false);
+                    // The file this server knew by that name is gone from the card. A start that is
+                    // refused before this, because a log is running, leaves what is known about it.
+                    _recordedChannels.TryRemove(RecordingKey(device, deviceId, fileName), out _);
+                }
+
+                // Core owns the naming convention and reports the effective on-card filename back to
+                // us, so we no longer duplicate the log_{timestamp} generation here.
+                session = await sd.StartSdCardLoggingAsync(fileName, fmt, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (Rewrite(ex, deviceId) is { } rewritten)
+            {
+                throw rewritten;
+            }
 
             _recordedChannels[RecordingKey(device, deviceId, session.FileName)] = session.AnalogChannelNumbers;
 
             return new StartLoggingResult(
-                deviceId, session.FileName, session.Format.ToWire(), device.SampleRateHz, EnabledAnalog(device));
+                deviceId, session.FileName, session.Format.ToWire(), device.SampleRateHz, EnabledAnalog(device),
+                "The log ends when stop_sd_logging is called, or when this server closes, for example because "
+                + "the user quits the assistant app. Tell the user.");
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Refuses a log under the name of a file on the card. Firmware before 3.10.0 empties that file
+    /// when the log starts, and says nothing; later firmware refuses the start.
+    /// </summary>
+    /// <remarks>
+    /// The folder does not count: the device picks a bucket folder itself. A card that cannot be
+    /// listed fails the start too, because then nobody knows.
+    /// </remarks>
+    private static async Task RequireNameNotOnCardAsync(
+        ISdCardOperations sd, string fileName, CancellationToken cancellationToken)
+    {
+        var name = fileName.Trim();
+        name = name[(name.LastIndexOf('/') + 1)..];
+        var files = await sd.GetSdCardFilesAsync(cancellationToken).ConfigureAwait(false);
+
+        if (files.FirstOrDefault(f => string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase)) is { } file)
+        {
+            throw new InvalidOperationException(
+                $"'{file.RelativePath}' is already on the SD card, and a log under that name would replace it. "
+                + "The log was not started. Use another fileName, or none to get a name with the date and time. "
+                + "To use this name again, save the file with download_sd_file, then call delete_sd_file.");
+        }
     }
 
     public async Task<StopLoggingResult> StopLoggingAsync(string deviceId, CancellationToken cancellationToken)

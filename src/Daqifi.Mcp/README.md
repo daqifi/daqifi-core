@@ -23,7 +23,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `discover_devices` | Find devices on USB/serial and WiFi. Call first; returns `deviceId`s. |
 | `connect_device` | Connect to a discovered `deviceId`. |
 | `list_connected_devices` | List currently-connected devices. |
-| `disconnect_device` | Disconnect and release a device. |
+| `disconnect_device` | Disconnect and release a device. An SD log is not stopped: the board goes on recording until the next connect. |
 | `get_device_status` | Connection state, streaming/logging flags, sample rate, enabled channels. |
 | `list_channels` | All channels with type/enabled/direction; analog channels also carry the ADC resolution and port range the device declared. |
 | `configure_analog_channels` | Enable exactly the given analog channels; disable the rest. |
@@ -40,7 +40,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `read_channel_values` | Latest value on every enabled channel, with the timestamp it was sampled at. |
 | `capture_samples` | A block of live data: statistics per channel, and one row per sample tick with one column per channel. `exportCsv` puts the rows in a file instead. |
 | `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
-| `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). |
+| `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). The log ends when this server closes. A name that is already on the card is refused. |
 | `stop_sd_logging` | Stop SD logging. |
 | `list_sd_files` | List the log files on the SD card, with size, creation date and path. A file in a bucket folder (`P001/`) has a path that is not its name; pass the path to download or delete it. The firmware's `.mfst` manifests are left out, except one whose recording is gone: it blocks logging under that name until it is deleted. |
 | `get_sd_storage` | Free/used/total space on the SD card. |
@@ -50,8 +50,9 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > **Two ways to get data, for two different jobs.** `read_channel_values` and `capture_samples`
 > stream live to the agent — good for spot checks and short captures, bounded by a duration and a
 > row budget so the answer stays a tool result rather than a file. SD logging is on-device: the
-> device writes to its own card at full rate for as long as you like, and you retrieve it afterwards
-> with `download_sd_file`, which writes the raw file and a CSV into this machine's temp directory.
+> device writes to its own card at full rate, and you retrieve it afterwards with `download_sd_file`,
+> which writes the raw file and a CSV into this machine's temp directory. The log ends when this server
+> closes, so keep the assistant app open and the computer awake for as long as you want to record.
 > The CSV has dates and times when the log has its default name, `log_<date>_<time>`. A log with any
 > other name does not say when it was recorded, so its CSV counts seconds from the first row.
 >
