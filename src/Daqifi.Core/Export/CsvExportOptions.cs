@@ -58,7 +58,11 @@ public sealed class CsvExportOptions
     /// <see cref="SampleRow.TimestampKind"/> is <see cref="DateTimeKind.Utc"/> or
     /// <see cref="DateTimeKind.Local"/> is converted to this zone. A sample whose kind is
     /// <see cref="DateTimeKind.Unspecified"/> is taken to be a wall-clock time in this zone and
-    /// written unchanged, with this zone's offset at that time.
+    /// written unchanged, with the offset this zone has at the first such sample. The times of a
+    /// recording are its start time plus the elapsed device time, so after a daylight-saving change
+    /// they are still at the offset of the start. A recording that starts in the hour that repeats
+    /// when daylight-saving time ends gets the offset of the second occurrence, because a wall-clock
+    /// time does not say which one it is in.
     /// </para>
     /// <para>
     /// A time whose offset would put it outside the range of <see cref="DateTimeOffset"/> (a

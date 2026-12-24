@@ -312,6 +312,12 @@ public sealed class SdCardLogSampleSource : ISampleSource
     /// </remarks>
     public long NonMonotonicEntryCount { get; private set; }
 
+    /// <summary>
+    /// How the host converts a local time to UTC. A test sets it, so its result does not depend on
+    /// the time zone of the machine that runs it.
+    /// </summary>
+    internal Func<DateTime, DateTime> LocalToUtc { get; init; } = local => local.ToUniversalTime();
+
     /// <inheritdoc />
     public IReadOnlyList<ChannelDescriptor> Channels => _channels;
 
@@ -355,6 +361,7 @@ public sealed class SdCardLogSampleSource : ISampleSource
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         long? previousTicks = null;
+        TimeSpan? localOffset = null;
         long? rowTicks = null;
         Dictionary<int, int>? occurrences = null;
 
@@ -363,7 +370,7 @@ public sealed class SdCardLogSampleSource : ISampleSource
             SampleCount++;
 
             // Converted once per entry, so every column of the entry carries the same stamp.
-            var stamp = SampleRow.At(entry.Timestamp, _digitalKey, entry.DigitalData);
+            var stamp = SampleRow.At(entry.Timestamp, _digitalKey, entry.DigitalData, LocalToUtc, ref localOffset);
             var ticks = stamp.TimestampTicks;
 
             if (previousTicks is { } previous && ticks < previous)

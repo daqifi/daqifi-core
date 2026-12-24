@@ -248,6 +248,107 @@ public class CsvExporterTimeZoneAndHeaderTests
         Assert.StartsWith(instant.ToString("yyyy-MM-ddTHH:mm:ss.fffffff", CultureInfo.InvariantCulture) + "+00:00,", lines[1]);
     }
 
+    // A recording is one start time plus the elapsed device time, so its clock readings do not
+    // follow a daylight-saving change: after it, they are still at the offset of the start. The
+    // clocks go back at 2026-11-01 02:00 and forward at 2026-03-08 02:00.
+    public static TheoryData<DateTime, int, string> RecordingsAcrossAChange => new()
+    {
+        { new DateTime(2026, 10, 31, 22, 0, 0), -6, "2026-11-01T02:30:00.0000000-06:00" },
+        { new DateTime(2026, 3, 7, 22, 0, 0), -7, "2026-03-08T02:30:00.0000000-07:00" },
+    };
+
+    [Theory]
+    [MemberData(nameof(RecordingsAcrossAChange))]
+    public async Task Export_UnspecifiedTicksAcrossADaylightSavingChange_KeepTheOffsetOfTheFirstRow(
+        DateTime start, int startOffsetHours, string fourAndAHalfHoursIn)
+    {
+        var source = new SdCardLogSampleSource(
+            Stream(HalfHours.Select(h => new SdCardLogEntry
+            {
+                Timestamp = start.AddHours(h), AnalogValues = [h], DigitalData = 0, AnalogTimestamps = null
+            }).ToArray()),
+            analogChannelCount: 1, "Nq1", "SN1");
+
+        var lines = await ExportLinesAsync(source, new CsvExportOptions { TimeZone = Mountain });
+
+        AssertInstants(start, startOffsetHours, lines);
+        Assert.StartsWith(fourAndAHalfHoursIn + ",", lines[1 + 9]);
+    }
+
+    [Fact]
+    public async Task Export_AveragedAcrossADaylightSavingChange_KeepsTheOffsetOfTheFirstRow()
+    {
+        var start = new DateTime(2026, 10, 31, 22, 0, 0);
+        var source = new SdCardLogSampleSource(
+            Stream(
+                new SdCardLogEntry { Timestamp = start, AnalogValues = [1.0], DigitalData = 0, AnalogTimestamps = null },
+                new SdCardLogEntry { Timestamp = start.AddHours(5), AnalogValues = [3.0], DigitalData = 0, AnalogTimestamps = null }),
+            analogChannelCount: 1, "Nq1", "SN1");
+
+        var lines = await ExportLinesAsync(source, new CsvExportOptions { TimeZone = Mountain, AverageWindow = 2 });
+
+        Assert.StartsWith("2026-11-01T03:00:00.0000000-06:00,2", lines[1]);
+    }
+
+    [Theory]
+    [MemberData(nameof(RecordingsAcrossAChange))]
+    public async Task LiveStreamSampleSource_AcrossADaylightSavingChange_KeepsTheOffsetOfTheFirstSample(
+        DateTime start, int startOffsetHours, string _)
+    {
+        var channel = new AnalogChannel(0) { Name = "AI0" };
+        var anchor = DateTime.SpecifyKind(start, DateTimeKind.Local);
+        LiveStreamSampleSource Source() => new(
+            Stream(HalfHours.Select(h => new LiveSample(channel, new DataSample(anchor.AddHours(h), h))).ToArray()),
+            [channel], "Nq1", "SN1")
+        {
+            LocalToUtc = MountainToUtc
+        };
+
+        var absolute = await ExportLinesAsync(Source(), new CsvExportOptions { TimeZone = Mountain });
+        var relative = await ExportLinesAsync(Source(), new CsvExportOptions { UseRelativeTime = true });
+
+        AssertInstants(start, startOffsetHours, absolute);
+        Assert.Equal(
+            HalfHours.Select(h => h * 3600),
+            relative.Skip(1).Select(l => double.Parse(l.Split(',')[0], CultureInfo.InvariantCulture)));
+    }
+
+    [Fact]
+    public async Task SdCardLogSampleSource_LocalStartAcrossADaylightSavingChange_KeepsTheOffsetOfTheFirstEntry()
+    {
+        var start = new DateTime(2026, 10, 31, 22, 0, 0, DateTimeKind.Local);
+        var source = new SdCardLogSampleSource(
+            Stream(HalfHours.Select(h => new SdCardLogEntry
+            {
+                Timestamp = start.AddHours(h), AnalogValues = [h], DigitalData = 0, AnalogTimestamps = null
+            }).ToArray()),
+            analogChannelCount: 1, "Nq1", "SN1")
+        {
+            LocalToUtc = MountainToUtc
+        };
+
+        AssertInstants(start, -6, await ExportLinesAsync(source, new CsvExportOptions { TimeZone = Mountain }));
+    }
+
+    /// <summary>Hours since the start of a recording: 0, 0.5, 1 … 8.</summary>
+    private static readonly double[] HalfHours = Enumerable.Range(0, 17).Select(i => i / 2.0).ToArray();
+
+    private static DateTime MountainToUtc(DateTime local) =>
+        TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(local, DateTimeKind.Unspecified), Mountain);
+
+    /// <summary>
+    /// The exported rows name the instants <see cref="HalfHours"/> after <paramref name="start"/>.
+    /// </summary>
+    private static void AssertInstants(DateTime start, int startOffsetHours, string[] lines)
+    {
+        var first = new DateTimeOffset(
+            DateTime.SpecifyKind(start, DateTimeKind.Unspecified), TimeSpan.FromHours(startOffsetHours));
+
+        Assert.Equal(
+            HalfHours.Select(h => first.AddHours(h).UtcDateTime),
+            lines.Skip(1).Select(l => DateTimeOffset.Parse(l.Split(',')[0], CultureInfo.InvariantCulture).UtcDateTime));
+    }
+
     [Fact]
     public async Task SdCardLogSampleSource_CarriesTheKindOfTheEntryTimestamp_OnEveryColumn()
     {

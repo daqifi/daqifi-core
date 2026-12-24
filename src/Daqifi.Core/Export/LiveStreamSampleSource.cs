@@ -244,6 +244,12 @@ public sealed class LiveStreamSampleSource : ISampleSource
     /// </remarks>
     public string? ValueUnit => SampleValueUnits.Volts;
 
+    /// <summary>
+    /// How the host converts a local time to UTC. A test sets it, so its result does not depend on
+    /// the time zone of the machine that runs it.
+    /// </summary>
+    internal Func<DateTime, DateTime> LocalToUtc { get; init; } = local => local.ToUniversalTime();
+
     /// <inheritdoc />
     public IReadOnlyList<ChannelDescriptor> Channels => _channels;
 
@@ -275,6 +281,7 @@ public sealed class LiveStreamSampleSource : ISampleSource
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         long? previousTicks = null;
+        TimeSpan? localOffset = null;
 
         await foreach (var live in _samples.WithCancellation(cancellationToken).ConfigureAwait(false))
         {
@@ -287,7 +294,7 @@ public sealed class LiveStreamSampleSource : ISampleSource
                 continue;
             }
 
-            var row = SampleRow.At(live.Sample.Timestamp, key, live.Sample.ScaledValue);
+            var row = SampleRow.At(live.Sample.Timestamp, key, live.Sample.ScaledValue, LocalToUtc, ref localOffset);
             var ticks = row.TimestampTicks;
 
             // Mirrors the exporter's own flush rule — a new line whenever the timestamp changes —
