@@ -289,7 +289,8 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
     }
 
     /// <summary>
-    /// Stops the message consumer immediately.
+    /// Stops the message consumer immediately. Called from a message handler, it does not wait for the
+    /// reader, which exits once that handler returns.
     /// </summary>
     public void Stop()
     {
@@ -297,14 +298,17 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
         // left alone (see _consumerThread): a stop touching either after its join could act on a
         // reader that a concurrent Start has published since.
         _isRunning = false;
-        _consumerThread?.Join(1000);
+        JoinReader(1000);
     }
 
     /// <summary>
     /// Stops the message consumer safely, waiting for current processing to complete.
     /// </summary>
     /// <param name="timeoutMs">Maximum time to wait for processing to complete in milliseconds.</param>
-    /// <returns>True if stopped cleanly, false if timeout occurred.</returns>
+    /// <returns>
+    /// True if stopped cleanly, false if timeout occurred, or at once when called from a message
+    /// handler: the reader exits once that handler returns.
+    /// </returns>
     public bool StopSafely(int timeoutMs = 1000)
     {
         if (!_isRunning)
@@ -312,7 +316,18 @@ internal class StreamMessageConsumer<T> : IMessageConsumer<T>
 
         // As in Stop: the exiting reader clears its own buffer and the thread field is left alone.
         _isRunning = false;
-        return _consumerThread?.Join(timeoutMs) ?? true;
+        return JoinReader(timeoutMs);
+    }
+
+    /// <summary>
+    /// Waits a bounded time for the reader to exit, unless the caller is the reader, which could only
+    /// wait out the timeout on itself.
+    /// </summary>
+    /// <returns>Whether the reader has exited.</returns>
+    private bool JoinReader(int timeoutMs)
+    {
+        var thread = _consumerThread;
+        return thread is null || (!ReferenceEquals(thread, Thread.CurrentThread) && thread.Join(timeoutMs));
     }
 
     /// <summary>
