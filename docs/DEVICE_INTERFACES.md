@@ -1178,9 +1178,9 @@ await foreach (var s in device.StreamSamplesAsync(cancellationToken: cts.Token))
 Samples are buffered in a bounded channel (`DefaultLiveSampleBufferCapacity`, override via the
 `bufferCapacity` argument) with a **drop-oldest** overflow policy — if the consumer falls behind, the
 oldest buffered samples are discarded (memory never grows unbounded) and `DroppedLiveSampleCount`
-increments; the decode thread is never blocked. Cancelling the token ends the enumeration promptly
-(surfaced as `OperationCanceledException`) and unsubscribes, but does **not** stop the device stream —
-call `StopStreaming()` for that. This is additive: `SampleReceived` and `MessageReceived` are unaffected.
+increments; the decode thread is never blocked. Cancelling the token takes no further samples, yields
+the ones already buffered, then ends the enumeration (surfaced as `OperationCanceledException`) and
+unsubscribes, but does **not** stop the device stream — call `StopStreaming()` for that. This is additive: `SampleReceived` and `MessageReceived` are unaffected.
 
 **An enumeration is bound to the connected session it starts in.** Samples only ever arrive on one, so
 the loop ends as soon as the device stops being connected, after yielding whatever was already

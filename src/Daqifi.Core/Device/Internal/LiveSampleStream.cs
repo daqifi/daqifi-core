@@ -193,10 +193,17 @@ internal sealed class LiveSampleStream
             Interlocked.Increment(ref _liveSubscriptionCount);
             subscribed = true;
 
-            await foreach (var sample in buffer.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            // A cancellation closes the buffer to new samples, and what is in it is still read, as
+            // for a teardown. ReadAllAsync looks at its token only when the buffer is empty, which
+            // never happens with a consumer that is slower than the stream.
+            using var closeOnCancel = cancellationToken.Register(() => buffer.Writer.TryComplete());
+
+            await foreach (var sample in buffer.Reader.ReadAllAsync(CancellationToken.None).ConfigureAwait(false))
             {
                 yield return sample;
             }
+
+            cancellationToken.ThrowIfCancellationRequested();
         }
         finally
         {

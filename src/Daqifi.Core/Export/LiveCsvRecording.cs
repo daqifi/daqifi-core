@@ -233,6 +233,9 @@ public static class LiveCsvRecordingExtensions
                         break;
                     }
 
+                    // An abort does not wait for the samples that are still buffered. The end of the
+                    // window does: they were taken inside it.
+                    cancellationToken.ThrowIfCancellationRequested();
                     sample = enumerator.Current;
                 }
                 catch (OperationCanceledException)
