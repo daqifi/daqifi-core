@@ -1286,12 +1286,13 @@ public sealed class DaqifiAgent
 
     /// <summary>
     /// Under <c>--read-only</c>, refuses to read the card of a board that is streaming or recording,
-    /// or that does not say. Core stops the board before it reads the card, and that would end a
+    /// or that does not say. Core stops a running stream before it reads the card, and that would end a
     /// session another program started (issue #1237). Sends nothing without <c>--read-only</c>.
     /// </summary>
     /// <remarks>
-    /// The board has to be asked, because Core only knows of a session it started itself. A session
-    /// that starts between the answer and Core's stop is still ended.
+    /// Core asks the board too, and refuses when another client has it or when the board gives no
+    /// readable answer. It goes on when the board streams to this connection, and stops the board
+    /// then, which this mode must not do.
     /// </remarks>
     private async Task RequireNoSessionToEndAsync(
         DaqifiStreamingDevice device, string deviceId, CancellationToken cancellationToken)
@@ -1715,6 +1716,12 @@ public sealed class DaqifiAgent
     /// </summary>
     private static Exception? Rewrite(Exception ex, string deviceId) => ex switch
     {
+        SdCardInUseByOtherClientException => new InvalidOperationException(
+            $"Another program is streaming or recording on device '{deviceId}', and an SD card "
+            + "operation would end that. Nothing was changed. Let it end, or stop it in the program "
+            + "that started it, then try again. Only if the user wants to end it from here, call "
+            + "disconnect_device and then connect_device: connecting stops it.", ex),
+
         // Core's message says what holds the card: an abandoned download needs a reconnect, and
         // stopping a log that is not running would not help it.
         SdCardBusyException busy => new InvalidOperationException(

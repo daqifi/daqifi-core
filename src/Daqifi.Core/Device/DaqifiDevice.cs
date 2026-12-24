@@ -3156,8 +3156,58 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             return _replyLedger.SettleSdStateReply() && finalReply == FinalReply.SdState;
         }
 
-        // A late reply to an earlier *IDN? says the same thing, so this one is not counted.
-        return finalReply == FinalReply.Identification && IdentificationReply.TryRead(line) != null;
+        if (IdentificationReply.TryRead(line) == null)
+        {
+            return false;
+        }
+
+        // A late reply to an earlier *IDN? says the same thing, so any one ends the exchange.
+        _replyLedger.SettleIdentificationReply();
+        return finalReply == FinalReply.Identification;
+    }
+
+    /// <summary>
+    /// The most <c>*IDN?</c> questions one <see cref="WaitForEarlierRepliesAsync"/> sends.
+    /// </summary>
+    private const int MaxIdentificationQuestions = 8;
+
+    /// <summary>
+    /// Waits until no reply to a question sent before this call can still come in, for a caller that
+    /// must not take a late number for the answer to its own question.
+    /// </summary>
+    /// <remarks>
+    /// The device answers in order, and no number looks like a reply to <c>*IDN?</c>. So this asks that
+    /// once more than the connection still owes replies to it: when as many have come in, at least one
+    /// is new, and everything asked before is answered or lost. The caller has to hold the device.
+    /// </remarks>
+    /// <param name="responseTimeout">How long the device has for the next reply.</param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <returns>
+    /// <c>false</c> when the replies did not come. After a few times in a row, nothing more is asked
+    /// until the next connection.
+    /// </returns>
+    internal async Task<bool> WaitForEarlierRepliesAsync(TimeSpan responseTimeout, CancellationToken cancellationToken)
+    {
+        var questions = _replyLedger.IdentificationRepliesOwed + 1;
+        if (questions > MaxIdentificationQuestions)
+        {
+            return false;
+        }
+
+        // The only reply is the last one. Of several, the exchange has to wait for all.
+        using var scope = questions == 1 ? EndExchangesOn(FinalReply.Identification) : null;
+        var lines = await ExecuteTextCommandAsync(
+            () =>
+            {
+                for (var i = 0; i < questions; i++)
+                {
+                    Send(ScpiMessageProducer.GetDeviceIdentity);
+                }
+            },
+            responseTimeout: responseTimeout,
+            completionTimeout: responseTimeout,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        return lines.Count(line => IdentificationReply.TryRead(line) != null) >= questions;
     }
 
     /// <summary>

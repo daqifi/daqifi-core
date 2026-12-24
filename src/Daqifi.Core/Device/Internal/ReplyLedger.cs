@@ -29,6 +29,7 @@ internal sealed partial class ReplyLedger
 {
     private int _errorQueueReplies;
     private int _sdStateReplies;
+    private int _identificationReplies;
     private volatile bool _errorQueueRepliesAmbiguous;
     private volatile bool _sdStateRepliesAmbiguous;
 
@@ -43,6 +44,11 @@ internal sealed partial class ReplyLedger
     internal void RecordSent(string command)
     {
         command = command.Trim();
+        if (string.Equals(command, ScpiMessageProducer.GetDeviceIdentity.Data, StringComparison.OrdinalIgnoreCase))
+        {
+            Interlocked.Increment(ref _identificationReplies);
+        }
+
         if (!command.Contains('?', StringComparison.Ordinal))
         {
             // Only a question is answered with a number or a queue entry, except that a file the
@@ -99,6 +105,14 @@ internal sealed partial class ReplyLedger
     /// Never, once anything but the error queue was asked too: many questions are answered so.
     /// </summary>
     internal bool SettleSdStateReply() => Settle(ref _sdStateReplies) && !_sdStateRepliesAmbiguous;
+
+    /// <summary>
+    /// The most <c>*IDN?</c> replies that can still come in. A lost one counts until the connection ends.
+    /// </summary>
+    internal int IdentificationRepliesOwed => Volatile.Read(ref _identificationReplies);
+
+    /// <summary>Records a reply to <c>*IDN?</c>.</summary>
+    internal void SettleIdentificationReply() => Settle(ref _identificationReplies);
 
     private static bool Settle(ref int owed) =>
         Volatile.Read(ref owed) > 0 && Interlocked.Decrement(ref owed) == 0;
