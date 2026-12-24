@@ -396,7 +396,9 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// a voltage. The staged value is held in this library. Until the latch,
     /// <see cref="Daqifi.Core.Channel.IAnalogOutputChannel.PendingVoltage"/> reports the staged
     /// value and <see cref="Daqifi.Core.Channel.IAnalogOutputChannel.OutputVoltage"/> still
-    /// reports what the pin is driving. Analog output is available on NQ3 hardware only.
+    /// reports what the pin is driving. A voltage that is still staged when the connection ends, by a
+    /// disconnect or a lost link, is dropped: the next connection never sends it. Analog output is
+    /// available on NQ3 hardware only.
     /// </remarks>
     /// <exception cref="ArgumentException">The channel does not belong to this device.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The voltage falls outside the channel's range.</exception>

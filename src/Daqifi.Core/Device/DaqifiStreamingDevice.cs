@@ -1904,6 +1904,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // The same goes for which channels are in PWM mode (#945).
         _channelControl.ResetPwmEnabled();
 
+        // A voltage that was staged and not latched is not for the next connection either (#1343).
+        _channelControl.DropStagedVoltages();
+
         // The stream session ends with the connection too, for the same reason: nothing stopped
         // it, and what the device does from here is unknown. See #940.
         _session.EndSessionOnConnectionEnd();
