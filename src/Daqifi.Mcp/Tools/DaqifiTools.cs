@@ -22,7 +22,7 @@ public static class DaqifiTools
         => GuardAsync(() => versionStatus.GetAsync(cancellationToken));
 
     [McpServerTool(Name = "get_hardware_info", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Published specifications of the Nyquist boards: the single-channel sample-rate ceiling, whether the analog inputs sample simultaneously, which board's analog outputs this server drives, and the nominal resolution and range. Call it to plan a rate before provoking a rejection, or for a board nobody has connected. For a connected device prefer list_channels, which reports the resolution and range the device itself declared.")]
+    [Description("Published specifications of the Nyquist boards: the single-channel sample-rate ceiling, whether the analog inputs sample simultaneously, which board's analog outputs this server drives, and the nominal resolution and range. Call it for a board nobody has connected. For a connected device prefer what the device reports: resolution and range from list_channels, and maxSampleRateHz from configure_analog_channels.")]
     public static HardwareInfo GetHardwareInfo(
         [Description("A board to describe, as discovery reports it in deviceType. Omit for every board.")] WireDeviceType? deviceType = null)
     {
@@ -91,7 +91,7 @@ public static class DaqifiTools
         => Guard(() => agent.ListChannels(deviceId));
 
     [McpServerTool(Name = "configure_analog_channels", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Enable exactly the given analog input channels and disable the rest. Pass an empty list to disable all. Widening the set can lower the sample-rate ceiling; if the current rate no longer fits it is lowered and sampleRateAdjustedFromHz reports the old rate.")]
+    [Description("Enable exactly the given analog input channels and disable the rest. Pass an empty list to disable all. maxSampleRateHz is the highest rate set_sample_rate accepts for this set; it falls as the set grows. If the current rate no longer fits it is lowered and sampleRateAdjustedFromHz reports the old rate.")]
     public static Task<ConfigureResult> ConfigureAnalogChannels(
         DaqifiAgent agent,
         [Description("The deviceId to configure.")] string deviceId,

@@ -505,7 +505,8 @@ public sealed class DaqifiAgent
 
             var adjustedFromHz = EnforceSampleRateCap(device);
 
-            return new ConfigureResult(deviceId, EnabledAnalog(device), device.SampleRateHz, adjustedFromHz);
+            return new ConfigureResult(
+                deviceId, EnabledAnalog(device), device.SampleRateHz, ComputeSampleRateCapHz(device), adjustedFromHz);
         }, cancellationToken).ConfigureAwait(false);
     }
 

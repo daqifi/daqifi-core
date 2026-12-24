@@ -209,11 +209,14 @@ public sealed record ChannelListing(string DeviceId, IReadOnlyList<ChannelInfo> 
 /// that was already live, in which case <see cref="SampleRateHz"/> has already been brought down
 /// to the new cap — see <see cref="DaqifiAgent.EnforceSampleRateCap"/> (#447). It is <c>null</c>
 /// when the rate needed no adjustment, including when nothing was ever set.
+/// <see cref="MaxSampleRateHz"/> is the highest rate <c>set_sample_rate</c> accepts for the set just
+/// enabled, and 0 when no analog channel is enabled.
 /// </summary>
 public sealed record ConfigureResult(
     string DeviceId,
     IReadOnlyList<int> EnabledAnalogChannels,
     int SampleRateHz,
+    int MaxSampleRateHz,
     int? SampleRateAdjustedFromHz);
 
 /// <summary>
