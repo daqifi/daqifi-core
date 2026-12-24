@@ -23,7 +23,7 @@ need the stream to stop. The firmware before 3.10.0 empties a file when a log st
 - INV-LOG-4 — Core reports a log as started or ended only when the board confirms it. With no answer after the command went out, the result is unconfirmed, and it is never reported as refused or ended.
 
 INV-STREAM-1 in [start-stream.md](start-stream.md) applies here too: a log or a file operation does not
-take the board from another client. The three results of a stop that did not end the stream (withheld, not taken,
+take the board from another client. The three results of a stop without a confirmed end (withheld, not taken,
 unconfirmed) mean the same for a log.
 
 ## Scenarios

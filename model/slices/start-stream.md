@@ -24,7 +24,7 @@ A caller can ask for two different stops, and they must not be mixed:
 A start is refused before Core sends it, or by the answer of the board. In both cases nothing changed. A start
 or stop is unconfirmed when Core sent it and got no answer. Then the board can be in either state.
 
-A stop that did not end the stream has one of three results, because the caller has to do something different:
+A stop without a confirmed end has one of three results, because the caller has to do something different for each:
 
 - **Withheld**: Core sent no stop, because the stream is, or can be, that of another client.
 - **Not taken**: Core sent the stop, and the board answered that it still streams.
