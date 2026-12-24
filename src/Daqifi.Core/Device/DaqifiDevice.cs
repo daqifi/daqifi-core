@@ -1482,6 +1482,36 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     internal bool HasDeferredSends => _operations.HasDeferredSends;
 
     /// <summary>
+    /// Waits until every message that is held back at the time of the call is done with: it has gone
+    /// out, or it was dropped and never will.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="Send{T}"/>, and every command built on it, returns at once also when the message
+    /// is held back behind another caller's exclusive operation. This is how a caller that needs
+    /// its commands behind it, to start a stream with the channels it has just chosen for example,
+    /// knows that they are. When the task completes, Core's record of the device (the channels that
+    /// are enabled, for example) reflects them.
+    /// </para>
+    /// <para>
+    /// It completes at once when nothing is held back, and does not wait for a message sent after
+    /// the call. It also completes when the connection ends, because the messages that are held back
+    /// are dropped then. "Gone out" is what it is for any <see cref="Send{T}"/>: handed on to be
+    /// written, with no answer of the device awaited. It does not say which messages were dropped;
+    /// see <see cref="DroppedDeferredSendCount"/>.
+    /// </para>
+    /// </remarks>
+    /// <param name="cancellationToken">Ends the wait. The messages stay held back and still go out.</param>
+    /// <returns>A task that completes when none of these messages is held back any more.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// Called inside an exclusive operation while messages are held back behind it. They go out when
+    /// that operation ends, so the wait would never end.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public Task WhenHeldBackSendsSettledAsync(CancellationToken cancellationToken = default) =>
+        _operations.WhenDeferredSendsSettledAsync(cancellationToken);
+
+    /// <summary>
     /// How long the text exchange lets the outbound queue drain before it takes the stream.
     /// </summary>
     /// <remarks>
@@ -2559,6 +2589,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// first. Read by the console keep-alive (issue #1105) to tell how long the link has been quiet.
     /// </summary>
     internal long LastSendTimestamp => Volatile.Read(ref _lastSendTimestamp);
+
+    /// <summary>
+    /// A count that changes whenever the reader of this connection got data from the device: a
+    /// frame, an answer, anything. Read by the console keep-alive.
+    /// </summary>
+    internal long InboundReadCount => (_messageConsumer as StreamMessageConsumer<WireMessage>)?.ReadsWithData ?? 0;
 
     /// <summary>
     /// Puts a message on its way to the device immediately — the body <see cref="Send{T}"/> runs

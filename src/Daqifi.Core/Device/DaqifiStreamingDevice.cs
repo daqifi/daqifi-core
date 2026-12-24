@@ -29,7 +29,7 @@ namespace Daqifi.Core.Device;
 /// Represents a DAQiFi device that supports data streaming functionality.
 /// Extends the base DaqifiDevice with streaming-specific operations.
 /// </summary>
-public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IStreamingSessionHost, IConsoleKeepAliveHost
+public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IStreamingSessionHost, IConsoleKeepAliveHost, IStreamStallHost
 {
     /// <summary>
     /// Shortest time <see cref="StartStreamingAsync"/> gives the device to send its first stream
@@ -398,6 +398,39 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public event EventHandler<TimestampGapEventArgs>? GapDetected;
 
     /// <summary>
+    /// Raised when a running stream has sent no frame for <b>5 seconds or 20 sample periods</b>,
+    /// whichever is longer, while the connection stays open. That is the state a link that went mute
+    /// leaves: no read or write fails, so <see cref="DaqifiDevice.State"/> stays connected and
+    /// <see cref="IsStreaming"/> stays <c>true</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Raised once for each silence, up to about a second late, and followed by
+    /// <see cref="StreamResumed"/> when frames arrive again. It only reports: the connection and the
+    /// stream are left as they are, and what to do about them is the caller's choice. A stream that is
+    /// stopped, or whose connection ends, raises neither event any more.
+    /// </para>
+    /// <para>
+    /// It covers a live stream that was started through this object, also one that never sends its
+    /// first frame. It says that no frame arrived on this connection, and not why: a stream with no
+    /// enabled channel, or one the caller routed to another interface, is silent here too. An SD card
+    /// log is not covered, because its samples do not come to this machine.
+    /// </para>
+    /// <para>
+    /// Both events are raised on a thread pool thread. An exception a subscriber throws is caught and
+    /// traced.
+    /// </para>
+    /// </remarks>
+    public event EventHandler<StreamSilenceEventArgs>? StreamStalled;
+
+    /// <summary>
+    /// Raised once when frames arrive again after <see cref="StreamStalled"/>, up to about a second
+    /// late. The args carry how long the stream was silent.
+    /// </summary>
+    /// <inheritdoc cref="StreamStalled" path="/remarks"/>
+    public event EventHandler<StreamSilenceEventArgs>? StreamResumed;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="DaqifiStreamingDevice"/> class with no transport.
     /// </summary>
     /// <remarks><inheritdoc cref="DaqifiDevice(string)" path="/remarks/node()"/></remarks>
@@ -451,6 +484,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         _diagnosticsOperations = new DeviceDiagnosticsOperations(this);
 
         _session.SetDefaultFrequency(StreamingSessionController.CoreDefaultFrequencyHz);
+
+        _stallWatch = new StreamStallWatch(this);
 
         _consoleKeepAlive = new ConsoleKeepAlive(this);
         _consoleKeepAliveInterval = Transport is TcpStreamTransport
@@ -1704,7 +1739,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => _channelControl.GetAnalogOutputAsync(channel, cancellationToken);
 
     /// <inheritdoc />
-    public void Reboot() => _administration.Reboot();
+    public void Reboot() => _administration.Reboot(RebootBusyWait);
+
+    /// <summary>
+    /// How long <see cref="Reboot"/> waits for another caller's exclusive operation. The same as the
+    /// wait of the disconnect that follows it. Overridable so a test need not wait it out.
+    /// </summary>
+    internal virtual TimeSpan RebootBusyWait => TimeSpan.FromSeconds(10);
 
     /// <inheritdoc />
     /// <remarks>
@@ -2279,7 +2320,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// exclusive block; one that falls due during any of these waits for it to end. None is sent
     /// while streaming (the stream keeps the console alive), while frames arrive, or while the
     /// device is being initialized. A keep-alive that gets no answer is logged; two in a row on a
-    /// TCP transport mean the console is gone, and the session is reported as
+    /// TCP transport, with nothing received from the device between them, mean the console is gone,
+    /// and the session is reported as
     /// <see cref="DeviceState.Lost"/> the way a transport drop is, so <see cref="DaqifiDevice.ReconnectOptions"/>
     /// applies.
     /// </para>
@@ -2344,6 +2386,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     long IConsoleKeepAliveHost.InboundFrameCount => Volatile.Read(ref _inboundFrameCount);
 
+    long IConsoleKeepAliveHost.InboundReadCount => InboundReadCount;
+
     /// <inheritdoc />
     /// <remarks>
     /// <see cref="DeviceState.Initializing"/> is left out: initialization runs its own exchanges,
@@ -2390,6 +2434,29 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <inheritdoc />
     object? IConsoleKeepAliveHost.KeepAliveSession => (Transport as TcpStreamTransport)?.DropDetectionSession;
+
+    #endregion
+
+    #region Stalled stream (issue #1207)
+
+    private StreamStallWatch _stallWatch = null!;
+
+    /// <summary>The watch itself, for tests.</summary>
+    internal StreamStallWatch StallWatch => _stallWatch;
+
+    TimeProvider IStreamStallHost.Clock => Clock;
+
+    long IStreamStallHost.InboundFrameCount => Volatile.Read(ref _inboundFrameCount);
+
+    bool IStreamStallHost.IsRunning(StreamingSession session) => _session.IsRunning(session);
+
+    void IStreamStallHost.RaiseStreamStalled(TimeSpan silentTime) =>
+        EventRaiser.Raise(
+            StreamStalled, this, new StreamSilenceEventArgs(silentTime), nameof(StreamStalled), TraceSubscriberError);
+
+    void IStreamStallHost.RaiseStreamResumed(TimeSpan silentTime) =>
+        EventRaiser.Raise(
+            StreamResumed, this, new StreamSilenceEventArgs(silentTime), nameof(StreamResumed), TraceSubscriberError);
 
     #endregion
 
@@ -2635,6 +2702,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     // read it.
     void IStreamingSessionHost.BeginDecoderSession(int streamingFrequencyHz)
         => _frameDecoder.BeginSession(TimestampFrequencyHz, streamingFrequencyHz);
+
+    void IStreamingSessionHost.NoteStreamOut(StreamingSession session, int rateHz) => _stallWatch.Watch(session, rateHz);
 
     TimeProvider IStreamingSessionHost.Clock => Clock;
 

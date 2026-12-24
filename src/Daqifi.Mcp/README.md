@@ -31,7 +31,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `set_digital_direction` | Set a digital channel to `input` or `output`. |
 | `set_digital_output` | Drive a digital channel high or low (switches it to output if needed). |
 | `set_pwm_output` | Start PWM on a capable channel: duty 1-100%, shared frequency from the device's minimum up to 50000 Hz. The minimum is 6 Hz, or on firmware 3.9.0+ the one the unit reports, which depends on its clock and can differ. A lower frequency is rejected with an error that names the minimum. |
-| `disable_pwm_output` | Stop PWM on a channel (pin is left high-impedance). |
+| `disable_pwm_output` | Stop PWM on a channel. A pin set to `output` is then driven low: at once on firmware 3.10.0+, and on older firmware at the next write to that pin or the next streaming tick (until then it is high-impedance). To keep the pin high-impedance, set it to `input`. |
 | `list_analog_outputs` | The DAC channels with the voltage range each accepts and the value it is driving. |
 | `set_analog_output` | Drive a DAC channel to a voltage (**Nyquist 3 only**); range-checked before it is sent. |
 | `latch_analog_outputs` | Apply the voltages staged with `set_analog_output latch=false`, one channel after the other. |
@@ -211,6 +211,10 @@ A flag the server does not recognize â€” a typo such as `--read-onyl` included â
 with a one-line error on stderr naming the flag, and exit code 2, rather than starting it without
 the setting you meant. If your MCP client reports that the server failed to start, check its server
 log for that line.
+
+The value of `--max-sample-rate-hz` is not checked in the same way. A value that is not a whole
+number of 1 or more, such as `fast`, `1.5` or `0`, is ignored: the server starts with no limit and
+prints no message. A missing value does stop the server.
 
 `--read-only` refuses the tools that change the device or the card: channel/rate configuration,
 DIO/PWM output (`drive_and_capture` included), analog output (`set_analog_output`, `latch_analog_outputs`), start/stop logging, and

@@ -261,7 +261,9 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     void DisableAllChannels();
 
     /// <summary>
-    /// Sets the direction (input or output) of a digital I/O channel.
+    /// Sets the direction (input or output) of a digital I/O channel. A pin that becomes an output
+    /// drives the last level set with <see cref="SetDioValue"/>, or low after a device start, so set
+    /// the level first.
     /// </summary>
     /// <param name="channel">The digital channel. Must belong to this device's <c>Channels</c> collection.
     /// Rejected if <see cref="Channel.IDigitalChannel.IsPwmEnabled"/> is <c>true</c> on this channel — see
@@ -273,7 +275,8 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     void SetDioDirection(IDigitalChannel channel, ChannelDirection direction);
 
     /// <summary>
-    /// Sets the output state (high or low) of a digital I/O channel.
+    /// Sets the output state (high or low) of a digital I/O channel. The device keeps the state set on
+    /// an input, and drives it when the channel becomes an output.
     /// </summary>
     /// <param name="channel">The digital channel. Must belong to this device's <c>Channels</c> collection.
     /// Rejected if <see cref="Channel.IDigitalChannel.IsPwmEnabled"/> is <c>true</c> on this channel — see
@@ -294,8 +297,9 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// <remarks>
     /// Set the duty cycle (and, once per session, the shared frequency) before enabling — see
     /// <see cref="SetPwmDutyCycle"/> and <see cref="SetPwmFrequency"/>. While PWM is enabled the firmware
-    /// ignores digital direction/state writes for the channel at the hardware level. Disabling leaves the
-    /// pin transiently high-impedance, but the firmware keeps the channel's stored direction (mirrored by
+    /// ignores digital direction/state writes for the channel at the hardware level. Firmware
+    /// 3.10.0 and newer drives an output pin low as soon as PWM is disabled. Older firmware leaves the
+    /// pin transiently high-impedance, but it keeps the channel's stored direction (mirrored by
     /// <see cref="Channel.IChannel.Direction"/>), and any subsequent <see cref="SetDioValue"/> or
     /// <see cref="SetDioDirection"/> write — or the per-tick refresh while streaming — re-applies it and
     /// resumes driving, so no explicit direction resend is required first.
@@ -455,8 +459,14 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// </summary>
     /// <remarks>
     /// Sends the reboot command and then tears down the local connection, since the device
-    /// drops its link while restarting. Reconnect once the device is back online.
+    /// drops its link while restarting. Reconnect once the device is back online. A running stream
+    /// is stopped first, because the device can refuse a reboot during one. Nothing here reads the
+    /// device's answer: use <see cref="RebootAsync"/> to know that it did go to restart.
     /// </remarks>
+    /// <exception cref="TimeoutException">
+    /// Another operation had the device for 10 seconds. Nothing was sent, and the connection is still
+    /// open.
+    /// </exception>
     void Reboot();
 
     /// <summary>

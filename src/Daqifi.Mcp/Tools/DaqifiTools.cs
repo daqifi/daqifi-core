@@ -140,7 +140,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.SetPwmOutputAsync(deviceId, channel, dutyCyclePercent, frequencyHz, cancellationToken));
 
     [McpServerTool(Name = "disable_pwm_output", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Stop PWM on a digital channel and leave the pin high-impedance. Allowed on any digital channel (recovery for a half-armed firmware state); firmware rejection of an unarmed channel is not surfaced.")]
+    [Description("Stop PWM on a digital channel. A pin set to output is then driven low (before firmware 3.10.0 only at the next write to it or the next streaming tick; until then it is high-impedance). Allowed on any digital channel (recovery for a half-armed firmware state); firmware rejection of an unarmed channel is not surfaced.")]
     public static Task<PwmResult> DisablePwmOutput(
         DaqifiAgent agent,
         [Description("The deviceId to control.")] string deviceId,
