@@ -192,9 +192,9 @@ var options = new DeviceConnectionOptions
 ```
 
 Pre-configured presets:
-- `DeviceConnectionOptions.Default` - Standard settings
-- `DeviceConnectionOptions.Fast` - Quick connection, fewer retries
-- `DeviceConnectionOptions.Resilient` - More retries, longer timeouts
+- `DeviceConnectionOptions.Default` - One attempt, no retry
+- `DeviceConnectionOptions.Fast` - Up to 3 attempts, with a short timeout (3 s) and short delays between them
+- `DeviceConnectionOptions.Resilient` - Up to 5 attempts, with a longer timeout (10 s) and longer delays
 - `DeviceConnectionOptions.Observing` - Connect without disturbing a stream already running
   (see [Connecting stops any stream already running](#connecting-stops-any-stream-already-running))
 
@@ -954,18 +954,18 @@ blip briefly and for unattended long runs respectively; build your own for anyth
 
 **What you can watch.** `ReconnectAttempt` fires before each attempt with its number and the wait
 that precedes it; `Reconnected` fires once the session is fully back; `ReconnectFailed` fires when
-it stops without one. The status follows along, so a UI can show progress without subscribing to
+it stops without one. `State` follows along, so a UI can show progress without subscribing to
 anything new:
 
-| Status | Meaning |
+| `State` | Meaning |
 |---|---|
 | `Lost` | The drop was detected. Also where a cancelled reconnect leaves the device. |
 | `Retrying` | Waiting out the backoff before the next attempt. |
-| `Connected` | The session is back, configuration and stream included. |
+| `Ready` | The session is up and initialized again. The channel configuration and the stream are restored after that; `Reconnected` fires when they are back. |
 | `Failed` | Every attempt failed. Terminal — nothing more will be tried. |
 
 Running out of attempts is deliberately hard to miss: as well as `ReconnectFailed` and the `Failed`
-status, it is logged as an error and raised on `ErrorOccurred` with source
+state, it is logged as an error and raised on `ErrorOccurred` with source
 `DeviceErrorSource.Reconnect`, carrying a `DeviceReconnectFailedException` whose inner exception is
 whatever ended the final attempt.
 
@@ -1199,7 +1199,7 @@ buffered:
 A drop is deliberately not silent: an acquisition cut short by a pulled cable must not look identical
 to one that finished. Automatic reconnection (`ReconnectOptions`) does **not** resume an enumeration —
 the drop ends it, and a consumer that wants live samples from the restored session starts a new
-`await foreach` once `Status` reads `Connected` again.
+`await foreach` once `State` reads `Ready` again.
 
 #### Raw protobuf frames
 
