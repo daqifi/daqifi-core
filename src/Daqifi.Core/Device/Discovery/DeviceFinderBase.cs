@@ -1,4 +1,4 @@
-using Daqifi.Core.Device.Internal;
+using Daqifi.Core.Internal;
 using System;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;

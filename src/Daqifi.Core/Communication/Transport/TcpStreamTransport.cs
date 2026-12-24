@@ -1,6 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
-using Daqifi.Core.Device.Internal;
+using Daqifi.Core.Internal;
 using static Daqifi.Core.Internal.DiagnosticGuard;
 
 namespace Daqifi.Core.Communication.Transport;

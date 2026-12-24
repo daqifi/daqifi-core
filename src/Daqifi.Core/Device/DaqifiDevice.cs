@@ -6,6 +6,7 @@ using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device.Capabilities;
 using Daqifi.Core.Device.Internal;
 using Daqifi.Core.Firmware;
+using Daqifi.Core.Internal;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using System;
