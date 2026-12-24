@@ -128,8 +128,10 @@ public sealed record DeviceStatus(
 /// A single channel on a device. <see cref="PwmCapable"/>/<see cref="PwmEnabled"/> report PWM
 /// hardware support and the last commanded PWM state (both are null for analog channels).
 /// <see cref="Unit"/> is the engineering unit this channel's readings are expressed in — the
-/// device's own (typically <c>"V"</c>) until a caller configures a transducer conversion, and
-/// <c>null</c> until the capability document has been read.
+/// device's own (typically <c>"V"</c>) until <c>label_analog_channel</c> gives it another, and
+/// <c>null</c> until the capability document has been read. A reading is
+/// volts * <see cref="Gain"/> + <see cref="Offset"/>; both are null for a channel that cannot be
+/// converted.
 /// </summary>
 /// <remarks>
 /// <see cref="MaxRawValue"/>, <see cref="ResolutionBits"/>, <see cref="ResolutionIsAssumed"/> and
@@ -151,12 +153,15 @@ public sealed record ChannelInfo(
     uint? MaxRawValue = null,
     int? ResolutionBits = null,
     bool? ResolutionIsAssumed = null,
-    double? PortRangeVolts = null)
+    double? PortRangeVolts = null,
+    double? Gain = null,
+    double? Offset = null)
 {
     public static ChannelInfo From(IChannel ch)
     {
         var digital = ch as IDigitalChannel;
         var analog = ch as IAnalogChannel;
+        var scaling = ch is IScaledChannel scaled ? scaled.Scaling ?? ChannelScaling.Identity : null;
         return new(
             ch.ChannelNumber,
             ch.Type.ToWire(),
@@ -165,14 +170,16 @@ public sealed record ChannelInfo(
             ch.Direction.ToWire(),
             digital?.IsPwmCapable,
             digital?.IsPwmEnabled,
-            (ch as IScaledChannel)?.Unit,
+            scaling?.Unit,
             analog?.FullScaleCount,
             analog is null ? null : ResolutionToBits(analog.FullScaleCount),
             // Surfaced rather than hidden: when the device omitted its resolution Core scales
             // every sample on this channel by an assumed 65535, which can be systematically
             // wrong. An agent reporting a voltage deserves to know that.
             analog?.FullScaleCountIsAssumed,
-            analog?.PortRange);
+            analog?.PortRange,
+            scaling?.Gain,
+            scaling?.Offset);
     }
 
     /// <summary>
@@ -439,8 +446,9 @@ public sealed record SdDeleteResult(string DeviceId, string FileName);
 /// <param name="Channel">The channel number, which repeats across types (AI0 and DIO0 both exist).</param>
 /// <param name="Type">Analog or digital.</param>
 /// <param name="Value">
-/// The decoded value — volts for an analog channel, 0/1 for a digital one — or <c>null</c> when this
-/// channel produced no sample inside the read window. Null is not zero: it means no data arrived.
+/// The decoded value — in <paramref name="Unit"/> for an analog channel, 0/1 for a digital one — or
+/// <c>null</c> when this channel produced no sample inside the read window. Null is not zero: it
+/// means no data arrived.
 /// </param>
 /// <param name="Timestamp">When the sample was taken, reconstructed from the device clock.</param>
 /// <param name="DeviceTimestampTicks">The device's own clock ticks for the sample, verbatim.</param>
@@ -451,6 +459,8 @@ public sealed record SdDeleteResult(string DeviceId, string FileName);
 /// condition that makes <c>Value</c> null), or that the frame carried an already-scaled value
 /// instead of a count, which no supported firmware sends.
 /// </param>
+/// <param name="Name">The name <c>label_analog_channel</c> gave the channel, or null.</param>
+/// <param name="Unit">The unit of the value: <c>V</c> unless the channel has a conversion; null for a digital one.</param>
 public sealed record ChannelReading(
     string Column,
     int Channel,
@@ -458,7 +468,9 @@ public sealed record ChannelReading(
     double? Value,
     DateTime? Timestamp,
     uint? DeviceTimestampTicks,
-    int? RawValue);
+    int? RawValue,
+    string? Name,
+    string? Unit);
 
 /// <summary>
 /// A spot reading of every enabled channel.
@@ -506,7 +518,8 @@ public sealed record CaptureRow(DateTime Timestamp, uint? DeviceTimestampTicks, 
 /// without reading the rows.
 /// </summary>
 /// <param name="Column">The channel's label, as in <see cref="CaptureResult.Columns"/>.</param>
-/// <param name="Unit">The unit of the values: <c>V</c> for an analog channel, null for a digital one, which is 0 or 1.</param>
+/// <param name="Name">The name <c>label_analog_channel</c> gave the channel, or null.</param>
+/// <param name="Unit">The unit of the values: <c>V</c> for an analog channel without a conversion, null for a digital one, which is 0 or 1.</param>
 /// <param name="SampleCount">
 /// Every sample the capture received on this channel. When the row limit ended the capture, one
 /// channel has one more here than in the rows: the sample that found the limit reached.
@@ -516,7 +529,9 @@ public sealed record CaptureRow(DateTime Timestamp, uint? DeviceTimestampTicks, 
 /// below.
 /// </param>
 /// <param name="Minimum">The lowest value, or null when there was none.</param>
+/// <param name="MinimumAtMs">When <paramref name="Minimum"/> was first read, in milliseconds from the capture's first row by the device's clock.</param>
 /// <param name="Maximum">The highest value, or null when there was none. Peak-to-peak is this minus <paramref name="Minimum"/>.</param>
+/// <param name="MaximumAtMs">When <paramref name="Maximum"/> was first read, on the same scale.</param>
 /// <param name="Mean">The mean, or null when there was no value. For a digital channel, the fraction of samples that were high.</param>
 /// <param name="StandardDeviation">
 /// The sample standard deviation (n - 1), which for a steady signal is its RMS noise. Null with
@@ -524,11 +539,14 @@ public sealed record CaptureRow(DateTime Timestamp, uint? DeviceTimestampTicks, 
 /// </param>
 public sealed record ChannelStatistics(
     string Column,
+    string? Name,
     string? Unit,
     long SampleCount,
     long NonFiniteSampleCount,
     double? Minimum,
+    double? MinimumAtMs,
     double? Maximum,
+    double? MaximumAtMs,
     double? Mean,
     double? StandardDeviation);
 
@@ -569,11 +587,17 @@ public sealed record ChannelStatistics(
 /// clock that is not keeping real time, and its timestamps cannot be trusted as durations. Zero
 /// when fewer than two rows were captured.
 /// </param>
+/// <param name="RowSpanMs">From the first row to the last, by the device's clock: the end of the time scale of the capture's queries.</param>
 /// <param name="RowLimitReached">
 /// Whether the capture stopped because it filled its row budget rather than because its time ran
 /// out — so there was more data available.
 /// </param>
 /// <param name="Statistics">One entry per column, over every sample received.</param>
+/// <param name="CaptureId">
+/// Names the capture for <c>get_capture</c>, or null when no CSV was written: rows that are only in
+/// this result are not kept.
+/// </param>
+/// <param name="Sha256">The SHA-256 of the CSV file, in lowercase hex, or null when there is none.</param>
 /// <param name="CsvPath">Where the rows were written locally, or null when that was not asked for or failed.</param>
 /// <param name="CsvError">Why a requested CSV was not written. The statistics are still good.</param>
 /// <param name="Rows">The rows, or an empty list when they were asked for as a CSV file.</param>
@@ -588,8 +612,11 @@ public sealed record CaptureResult(
     long IgnoredSampleCount,
     double MeasuredRateHz,
     double DeviceClockRateHz,
+    double RowSpanMs,
     bool RowLimitReached,
     IReadOnlyList<ChannelStatistics> Statistics,
+    string? CaptureId,
+    string? Sha256,
     string? CsvPath,
     string? CsvError,
     IReadOnlyList<string> Columns,
@@ -601,11 +628,81 @@ public sealed record CaptureResult(
 
     /// <summary>
     /// The longest time this host waited for the next sample, also at the start and the end. The start
-    /// includes the wait for the stream to begin, about 100 ms when this call started it.
+    /// includes the wait for the stream to begin, about 100 ms when this call started it. A silence can
+    /// hide lost data that the rows do not show: a device clock that wrapped meanwhile makes the gap
+    /// look shorter.
     /// </summary>
     [JsonPropertyOrder(-1)]
     public long LongestSilenceMs { get; init; }
 }
+
+/// <summary>A capture this server keeps: how far it got, and whether its file is still the one it wrote.</summary>
+/// <param name="Error">Why it failed, or null. The rows before the failure are kept.</param>
+/// <param name="File">
+/// Compared with <see cref="CaptureResult.Sha256"/> by reading the file again. Null when there is no
+/// finished file to compare.
+/// </param>
+/// <param name="Capture">The figures, so far while it is running. Null when it has not begun: it waits for another call to let go of the device, or failed before that.</param>
+public sealed record StoredCapture(
+    string CaptureId, WireCaptureState State, string? Error, WireCaptureFile? File, CaptureResult? Capture)
+{
+    /// <summary>
+    /// The newest sample of each channel, only while the capture is running. The statistics hold the
+    /// lowest and highest value of the whole capture, which do not show that a value has dropped since.
+    /// </summary>
+    public IReadOnlyList<ChannelReading>? Latest { get; init; }
+}
+
+/// <summary>The figures of a window of a kept capture. Times are milliseconds from its first row.</summary>
+/// <param name="StartMs">Where the window starts, after it was fitted to the capture.</param>
+/// <param name="EndMs">Where the window ends. Rows at both ends are in it.</param>
+/// <param name="LargestGapMs">
+/// The longest time between two rows of the window. Much more than one sample period means that rows
+/// are missing there, and the figures say nothing about that time.
+/// </param>
+/// <param name="Slices">Equal parts of the window in time order; one, the whole window, unless more were asked for.</param>
+public sealed record CaptureMeasurement(
+    string CaptureId,
+    double StartMs,
+    double EndMs,
+    long RowCount,
+    double LargestGapMs,
+    IReadOnlyList<CaptureSlice> Slices);
+
+/// <summary>One part of a <see cref="CaptureMeasurement"/>.</summary>
+public sealed record CaptureSlice(
+    double StartMs, double EndMs, long RowCount, IReadOnlyList<ChannelStatistics> Statistics);
+
+/// <summary>
+/// Where one channel was past a threshold in a window of a kept capture. The question is repeated in
+/// the answer, so the answer can be quoted alone. Times are milliseconds from the capture's first row.
+/// </summary>
+/// <param name="LargestGapMs">See <see cref="CaptureMeasurement"/>. Of this channel's samples. An event inside a gap is not found.</param>
+/// <param name="EventCount">Every event found, also those not listed.</param>
+/// <param name="TotalDurationMs">How long all of them lasted together.</param>
+public sealed record CaptureEvents(
+    string CaptureId,
+    string Column,
+    string? Unit,
+    WireThresholdSide Side,
+    double Threshold,
+    double MinDurationMs,
+    double MergeGapMs,
+    double StartMs,
+    double EndMs,
+    double LargestGapMs,
+    long EventCount,
+    double TotalDurationMs,
+    IReadOnlyList<CaptureEvent> Events);
+
+/// <summary>One stretch of samples past a threshold.</summary>
+/// <param name="StartMs">The first sample past the threshold.</param>
+/// <param name="EndMs">The last one.</param>
+/// <param name="DurationMs">Between those two samples, so 0 for a single sample. The true crossings are up to one sample period outside it on each side.</param>
+/// <param name="Extreme">The value furthest past the threshold.</param>
+/// <param name="CutOff">Whether the event touches an end of the window, so it can be longer than this.</param>
+public sealed record CaptureEvent(
+    double StartMs, double EndMs, double DurationMs, double Extreme, double ExtremeAtMs, bool CutOff);
 
 /// <summary>
 /// A capture with a digital edge driven part-way through it: when the edge went out, and the rows

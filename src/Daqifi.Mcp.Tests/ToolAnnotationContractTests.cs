@@ -50,6 +50,7 @@ public class ToolAnnotationContractTests
         ("get_device_status", true, false, false),
         ("list_channels", true, false, false),
         ("configure_analog_channels", false, false, false),
+        ("label_analog_channel", false, false, false),
         ("configure_digital_channels", false, false, false),
         ("set_digital_direction", false, true, false),
         ("set_digital_output", false, true, false),
@@ -68,6 +69,11 @@ public class ToolAnnotationContractTests
         ("delete_sd_file", false, true, false),
         ("read_channel_values", false, false, false),
         ("capture_samples", false, false, false),
+        ("start_capture", false, false, false),
+        ("stop_capture", false, false, false),
+        ("get_capture", true, false, false),
+        ("measure_capture", true, false, false),
+        ("find_capture_events", true, false, false),
         // A capture, but one that moves a pin: confirmed like set_digital_output, not like its sibling.
         ("drive_and_capture", false, true, false),
     };

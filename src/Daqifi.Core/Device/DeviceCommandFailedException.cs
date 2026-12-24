@@ -115,12 +115,12 @@ public class DeviceCommandFailedException : DaqifiDeviceException
     /// Initializes a new instance with a message of its own, for a command whose confirmation is
     /// something other than the error queue.
     /// </summary>
-    private DeviceCommandFailedException(
-        string command, string? deviceResponse, string message, Exception? innerException = null)
+    private protected DeviceCommandFailedException(
+        string command, string? deviceResponse, string message, Exception? innerException = null, int? errorCode = null)
         : base(message, ToLines(deviceResponse), innerException)
     {
         Command = command;
-        ErrorCode = null;
+        ErrorCode = errorCode;
     }
 
     /// <summary>
@@ -146,6 +146,18 @@ public class DeviceCommandFailedException : DaqifiDeviceException
             deviceResponse,
             $"The device {what} after '{command}' (it answered {deviceResponse}). "
             + "The command did not take effect.");
+
+    /// <summary>
+    /// The device did not say whose stream it runs, so a start was not sent.
+    /// </summary>
+    /// <param name="command">The start command.</param>
+    internal static DeviceCommandFailedException StreamOwnerUnknown(string command)
+        => new(
+            command,
+            null,
+            $"The device did not say whether it streams or records for another program, and '{command}' could take "
+            + "that over. It was not sent, and nothing was changed. Try again. If this happens again, a stream can "
+            + "have been left running here: disconnect the device and connect it again, which stops it.");
 
     /// <summary>
     /// The command never reached the device.

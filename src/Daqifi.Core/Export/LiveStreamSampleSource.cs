@@ -294,6 +294,14 @@ public sealed class LiveStreamSampleSource : ISampleSource
                 continue;
             }
 
+            // A stream that stops and starts again within the recording reads the clock of the host again.
+            // Converted for each sample: the starts of two sessions can compare equal in the hour that
+            // repeats when daylight-saving time ends.
+            if (live.Sample is DataSample { SessionStart: var start } && start != default)
+            {
+                localOffset = start - LocalToUtc(start);
+            }
+
             var row = SampleRow.At(live.Sample.Timestamp, key, live.Sample.ScaledValue, LocalToUtc, ref localOffset);
             var ticks = row.TimestampTicks;
 

@@ -130,6 +130,10 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// The device would otherwise answer the start with SCPI <c>-222</c> and stream nothing,
     /// which a caller cannot tell apart from a quiet signal (issue #899). Read
     /// <see cref="SampleRateHz"/> afterwards for the rate the stream is running at.
+    /// <para>
+    /// This does not ask whether another client streams on the device, and can take that stream over.
+    /// Prefer <see cref="StartStreamingAsync"/>, which asks first.
+    /// </para>
     /// </remarks>
     void StartStreaming();
 

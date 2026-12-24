@@ -248,13 +248,55 @@ internal sealed class StreamingSessionController
     }
 
     /// <summary>
-    /// Whether the last <c>SYSTem:STReam:INTerface</c> that went out on this connection includes the
-    /// SD card, so that a live stream writes the card because the caller wants it to.
+    /// The interface of the last <c>SYSTem:STReam:INTerface</c> that went out on this connection,
+    /// which is where the caller wants a live stream to go.
     /// </summary>
-    private volatile bool _cardSelectedForLiveStream;
+    private volatile StreamInterface _liveStreamInterface = StreamInterface.Usb;
 
-    /// <inheritdoc cref="_cardSelectedForLiveStream"/>
-    internal bool CardSelectedForLiveStream => _cardSelectedForLiveStream;
+    /// <summary>
+    /// Whether <see cref="_liveStreamInterface"/> includes the SD card, so that a live stream writes
+    /// the card because the caller wants it to.
+    /// </summary>
+    internal bool CardSelectedForLiveStream => _liveStreamInterface is StreamInterface.SdCard or StreamInterface.All;
+
+    /// <summary>Whether a live stream goes to the link of this connection, because the caller selected nothing else.</summary>
+    internal bool LiveStreamGoesToThisLink => _liveStreamInterface == StreamInterface.Usb;
+
+    /// <summary>
+    /// Sets what Core reads the frames of a live stream by, ahead of its start.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The device has one channel set, one stream format and one stream interface for all its
+    /// clients. A second client can have changed them, and nothing tells this one. A frame has the
+    /// values and not the channel numbers, so with another set the values would go to the wrong
+    /// channels.
+    /// </para>
+    /// <para>
+    /// No stop goes out first: it would end the stream or the SD log of another client. The device
+    /// refuses the channels during one, but firmware before 3.9.0 takes the rest and would change
+    /// the file that is being written. So the rest goes only to firmware that refuses it too
+    /// (<see cref="IStreamingSessionHost.RefusesSettingsDuringStream"/>).
+    /// </para>
+    /// <para>
+    /// A caller that selected the card has set the format and the interface up for it, so those stay.
+    /// An observing connection changes nothing.
+    /// </para>
+    /// </remarks>
+    private void SetUpLiveStream()
+    {
+        if (!_host.PreserveActiveStream)
+        {
+            if (!CardSelectedForLiveStream && _host.RefusesSettingsDuringStream)
+            {
+                _host.SendNow(ScpiMessageProducer.SetProtobufStreamFormat);
+            }
+
+            _host.SendEnabledChannelsNow();
+        }
+
+        SwitchSdLoggingOffForLiveStream();
+    }
 
     /// <summary>
     /// Switches SD logging off ahead of a live stream that is not meant for the card.
@@ -283,7 +325,9 @@ internal sealed class StreamingSessionController
     /// selected. So interface 0 goes out first: with it, a start streams to the link it came from, and
     /// the firmware takes it while the card is busy too. Interface 1 would do the same for this start,
     /// but from 3.10.0 on the board keeps it as the user's choice, and sends a later USB stream to
-    /// WiFi. A USB connection has selected its interface when it was initialized.
+    /// WiFi. A USB connection selects its interface when it is initialized, and from firmware 3.9.0 on
+    /// again here, because a second client can have changed it since. That is the one its caller
+    /// selected, if it did.
     /// </para>
     /// <para>
     /// Not sent after the caller selected the card too
@@ -292,11 +336,15 @@ internal sealed class StreamingSessionController
     /// </remarks>
     private void SwitchSdLoggingOffForLiveStream()
     {
-        if (!_cardSelectedForLiveStream)
+        if (!CardSelectedForLiveStream)
         {
             if (!_host.IsUsbConnection)
             {
                 _host.SendNow(ScpiMessageProducer.SetStreamInterface(StreamInterface.Usb));
+            }
+            else if (!_host.PreserveActiveStream && _host.RefusesSettingsDuringStream)
+            {
+                _host.SendNow(ScpiMessageProducer.SetStreamInterface(_liveStreamInterface));
             }
 
             _host.SendNow(ScpiMessageProducer.DisableStorageSd);
@@ -315,7 +363,7 @@ internal sealed class StreamingSessionController
     /// What stands in the way of a live stream to USB only, or <c>null</c> when nothing does.
     /// </summary>
     internal object? SdCardDoubt =>
-        _host.IsUsbConnection && !_cardSelectedForLiveStream ? Volatile.Read(ref _sdCardDoubt) : null;
+        _host.IsUsbConnection && !CardSelectedForLiveStream ? Volatile.Read(ref _sdCardDoubt) : null;
 
     /// <summary>
     /// Whether the device has to be asked about its card, and can be: its answer would be lost among
@@ -362,7 +410,7 @@ internal sealed class StreamingSessionController
         {
             // Core selected the card for this log. That is not the caller asking for it on a later
             // live stream, which would write over the log.
-            _cardSelectedForLiveStream = false;
+            _liveStreamInterface = StreamInterface.Usb;
         }
 
         if (session.Kind == StreamingSessionKind.None)
@@ -552,7 +600,7 @@ internal sealed class StreamingSessionController
     internal void EndSessionOnConnectionEnd()
     {
         // What the next connection finds is not known to be what this one left.
-        _cardSelectedForLiveStream = false;
+        _liveStreamInterface = StreamInterface.Usb;
         BeginSdCardDoubt();
 
         EndSession();
@@ -1161,7 +1209,17 @@ internal sealed class StreamingSessionController
                 break;
 
             case SessionCommandEffectKind.SelectStreamInterface:
-                send(new TrackedCommand(wentOut: () => _cardSelectedForLiveStream = effect.StreamsToSdCard));
+                send(new TrackedCommand(wentOut: () =>
+                {
+                    if (effect.StreamInterface is { } selected)
+                    {
+                        _liveStreamInterface = selected;
+                    }
+                    else if (CardSelectedForLiveStream)
+                    {
+                        _liveStreamInterface = StreamInterface.Usb;
+                    }
+                }));
                 break;
 
             default:
@@ -1232,7 +1290,7 @@ internal sealed class StreamingSessionController
                 BeginDecoder(before.OnDevice);
             }
 
-            SwitchSdLoggingOff();
+            SetUpLiveStream();
             send();
             controller.NoteOut(session, rate);
         }
@@ -1276,7 +1334,7 @@ internal sealed class StreamingSessionController
                     BeginDecoder(state.OnDevice);
                 }
 
-                SwitchSdLoggingOff();
+                SetUpLiveStream();
                 send();
 
                 controller.TryChange(now => now.Epoch != before.Epoch ? null : now with
@@ -1321,11 +1379,11 @@ internal sealed class StreamingSessionController
         /// Part of the start, so that nothing comes between the two and neither goes out without the
         /// other.
         /// </summary>
-        private void SwitchSdLoggingOff()
+        private void SetUpLiveStream()
         {
             if (IsTypedLiveStart)
             {
-                controller.SwitchSdLoggingOffForLiveStream();
+                controller.SetUpLiveStream();
             }
         }
 

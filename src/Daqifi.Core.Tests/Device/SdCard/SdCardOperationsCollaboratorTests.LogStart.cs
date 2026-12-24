@@ -301,8 +301,10 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.Equal(new[] { 0, 3 }, recording.DigitalChannelNumbers);
 
         // Set after the stream is routed to the card and before the start, so the start records
-        // the port as Core has it, not as an earlier session left it.
+        // the inputs and the port as Core has them, not as an earlier session or a second client
+        // left them.
         var sends = host.Calls.Where(c => c.StartsWith("send:", StringComparison.Ordinal)).ToList();
+        Assert.Equal("send:ENAble:VOLTage:DC 36", sends[^3]);
         Assert.Equal("send:DIO:PORt:ENAble 1", sends[^2]);
         Assert.Equal("send:" + StartAt100Hz, sends[^1]);
     }

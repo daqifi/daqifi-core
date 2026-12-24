@@ -20,6 +20,14 @@ internal readonly record struct ChannelKey(ChannelType Type, int Number)
     internal string Label => Type == ChannelType.Digital ? $"DIO{Number}" : $"AI{Number}";
 }
 
+/// <summary>What a channel was called and measured in while a capture ran.</summary>
+internal readonly record struct ChannelLabel(string? Name, string? Unit)
+{
+    internal static ChannelLabel For(IChannel channel) => new(
+        channel.Name == channel.PhysicalName ? null : channel.Name,
+        channel is IScaledChannel scaled ? scaled.Unit ?? SampleValueUnits.Volts : null);
+}
+
 /// <summary>
 /// Where a capture puts the samples it reads. Two implementations, one per tool: the latest value
 /// per channel (<see cref="LatestValueSink"/>) and timestamp-aligned rows (<see cref="SampleRowSink"/>).
@@ -52,8 +60,14 @@ internal interface ILiveSampleSink
 /// </param>
 /// <param name="LongestSilence">The longest wait for the next sample, also at the start and the end.</param>
 /// <param name="SilenceAtEnd">Time from the last sample to the end, or the whole time when none arrived.</param>
+/// <param name="StreamEnded">Whether the stream ended by itself, as it does when the device is disconnected.</param>
 internal readonly record struct LiveCaptureOutcome(
-    long SampleCount, TimeSpan Elapsed, TimeSpan DataElapsed, TimeSpan LongestSilence, TimeSpan SilenceAtEnd);
+    long SampleCount,
+    TimeSpan Elapsed,
+    TimeSpan DataElapsed,
+    TimeSpan LongestSilence,
+    TimeSpan SilenceAtEnd,
+    bool StreamEnded = false);
 
 /// <summary>
 /// Drives the device's live sample stream into a sink for a bounded window — the shared engine
@@ -95,13 +109,18 @@ internal static class LiveSampleCapture
     /// torn itself down already; this still runs, just not first.) May run on a timer thread, so
     /// it has to be quick and must not throw.
     /// </param>
+    /// <param name="endEarly">
+    /// Ends the window when it fires. Unlike <paramref name="cancellationToken"/> that is no failure:
+    /// the capture keeps what it has.
+    /// </param>
     internal static async Task<LiveCaptureOutcome> DrainAsync(
         IAsyncEnumerable<LiveSample> samples,
         ILiveSampleSink sink,
         TimeSpan window,
         Action? onSubscribed,
         CancellationToken cancellationToken,
-        Action? onSamplingEnded = null)
+        Action? onSamplingEnded = null,
+        CancellationToken endEarly = default)
     {
         var stopwatch = Stopwatch.StartNew();
 
@@ -131,6 +150,7 @@ internal static class LiveSampleCapture
         long sampleCount = 0;
         TimeSpan firstSampleAt = TimeSpan.Zero;
         TimeSpan lastSampleAt = TimeSpan.Zero;
+        var streamEnded = true;
         TimeSpan longestSilence = TimeSpan.Zero;
 
         void EndSilence(TimeSpan at)
@@ -141,6 +161,7 @@ internal static class LiveSampleCapture
         await using var enumerator = samples.GetAsyncEnumerator(windowCts.Token);
         using var onWindowElapsed = windowTimer.Token.Register(Stop);
         using var onCallerCancelled = cancellationToken.Register(Stop);
+        using var onEndEarly = endEarly.Register(Stop);
 
         var pending = enumerator.MoveNextAsync();
 
@@ -182,6 +203,7 @@ internal static class LiveSampleCapture
 
                 if (!sink.Add(enumerator.Current) || sink.IsComplete)
                 {
+                    streamEnded = false;
                     break;
                 }
 
@@ -191,6 +213,7 @@ internal static class LiveSampleCapture
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // The capture window elapsed.
+            streamEnded = false;
         }
         finally
         {
@@ -202,7 +225,7 @@ internal static class LiveSampleCapture
         var elapsed = stopwatch.Elapsed;
         EndSilence(elapsed);
         return new LiveCaptureOutcome(
-            sampleCount, elapsed, lastSampleAt - firstSampleAt, longestSilence, elapsed - lastSampleAt);
+            sampleCount, elapsed, lastSampleAt - firstSampleAt, longestSilence, elapsed - lastSampleAt, streamEnded);
     }
 }
 
@@ -254,11 +277,15 @@ internal sealed class RunningStatistics
     private long _sampleCount;
     private long _finiteCount;
     private double _minimum = double.PositiveInfinity;
+    private double _minimumAtMs;
     private double _maximum = double.NegativeInfinity;
+    private double _maximumAtMs;
     private double _mean;
     private double _squaredDeviations;
 
-    internal void Add(double value)
+    /// <param name="value">The sample.</param>
+    /// <param name="atMs">When it was read, in milliseconds from the capture's first row.</param>
+    internal void Add(double value, double atMs)
     {
         _sampleCount++;
 
@@ -269,27 +296,44 @@ internal sealed class RunningStatistics
         }
 
         _finiteCount++;
-        _minimum = Math.Min(_minimum, value);
-        _maximum = Math.Max(_maximum, value);
+        if (value < _minimum)
+        {
+            (_minimum, _minimumAtMs) = (value, atMs);
+        }
+
+        if (value > _maximum)
+        {
+            (_maximum, _maximumAtMs) = (value, atMs);
+        }
+
         var delta = value - _mean;
         _mean += delta / _finiteCount;
         _squaredDeviations += delta * (value - _mean);
     }
 
-    internal ChannelStatistics ToResult(ChannelKey channel)
+    internal ChannelStatistics ToResult(ChannelKey channel, ChannelLabel label) =>
+        ToResult(channel.Label, label, deviates: channel.Type != ChannelType.Digital);
+
+    /// <summary>These figures, for the same channel as <paramref name="whole"/>.</summary>
+    internal ChannelStatistics ToResult(ChannelStatistics whole) =>
+        ToResult(whole.Column, new ChannelLabel(whole.Name, whole.Unit), deviates: whole.Unit is not null);
+
+    private ChannelStatistics ToResult(string column, ChannelLabel label, bool deviates)
     {
-        var analog = channel.Type != ChannelType.Digital;
         var hasValues = _finiteCount > 0;
 
         return new ChannelStatistics(
-            channel.Label,
-            analog ? SampleValueUnits.Volts : null,
+            column,
+            label.Name,
+            label.Unit,
             _sampleCount,
             _sampleCount - _finiteCount,
             hasValues ? _minimum : null,
+            hasValues ? _minimumAtMs : null,
             hasValues ? _maximum : null,
+            hasValues ? _maximumAtMs : null,
             hasValues ? _mean : null,
-            analog && _finiteCount > 1 ? Math.Sqrt(_squaredDeviations / (_finiteCount - 1)) : null);
+            deviates && _finiteCount > 1 ? Math.Sqrt(_squaredDeviations / (_finiteCount - 1)) : null);
     }
 }
 
@@ -309,13 +353,19 @@ internal sealed class SampleRowSink : ILiveSampleSink
     private readonly Dictionary<ChannelKey, int> _columnIndex;
     private readonly int _maxRows;
     private readonly List<CaptureRow> _rows;
+    private readonly Action<CaptureRow> _keep;
     private readonly RunningStatistics[] _statistics;
 
     private double?[]? _open;
+    private DateTime? _firstTimestamp;
+    private DateTime _lastRowTimestamp;
     private DateTime _openTimestamp;
     private uint? _openDeviceTimestamp;
 
-    internal SampleRowSink(IReadOnlyList<ChannelKey> columns, int maxRows)
+    /// <param name="columns">The channels, in column order.</param>
+    /// <param name="maxRows">How many rows end the capture.</param>
+    /// <param name="keep">Takes each finished row; the sink holds them when null.</param>
+    internal SampleRowSink(IReadOnlyList<ChannelKey> columns, int maxRows, Action<CaptureRow>? keep = null)
     {
         _columns = columns;
         _columnIndex = new Dictionary<ChannelKey, int>(columns.Count);
@@ -325,13 +375,20 @@ internal sealed class SampleRowSink : ILiveSampleSink
         }
 
         _maxRows = maxRows;
-        _rows = new List<CaptureRow>(Math.Min(maxRows, 1024));
+        _rows = new List<CaptureRow>(keep is null ? Math.Min(maxRows, 1024) : 0);
+        _keep = keep ?? _rows.Add;
         _statistics = columns.Select(_ => new RunningStatistics()).ToArray();
     }
 
     public long UnexpectedSampleCount { get; private set; }
 
-    public bool IsComplete => _rows.Count >= _maxRows;
+    public bool IsComplete => RowCount >= _maxRows;
+
+    /// <summary>Rows finished so far, held here or not.</summary>
+    internal int RowCount { get; private set; }
+
+    /// <summary>From the first row to the last, by the timestamps on them.</summary>
+    internal TimeSpan RowSpan => RowCount > 1 ? _lastRowTimestamp - _firstTimestamp!.Value : TimeSpan.Zero;
 
     /// <summary>
     /// Whether the row budget filled while the capture was <b>still running</b> — the honest answer
@@ -353,8 +410,11 @@ internal sealed class SampleRowSink : ILiveSampleSink
     /// Statistics per column over every sample this sink was given, including the one that found
     /// the row budget full and so is in no row.
     /// </summary>
-    internal IReadOnlyList<ChannelStatistics> Statistics() =>
-        _columns.Select((column, i) => _statistics[i].ToResult(column)).ToList();
+    /// <param name="labels">What each column was called and measured in, in column order; volts when null.</param>
+    internal IReadOnlyList<ChannelStatistics> Statistics(IReadOnlyList<ChannelLabel>? labels = null) =>
+        _columns.Select((column, i) => _statistics[i].ToResult(
+            column,
+            labels?[i] ?? new ChannelLabel(null, column.Type == ChannelType.Digital ? null : SampleValueUnits.Volts))).ToList();
 
     public bool Add(LiveSample sample)
     {
@@ -370,10 +430,11 @@ internal sealed class SampleRowSink : ILiveSampleSink
             return true;
         }
 
-        var value = sample.Sample.Value;
-        _statistics[index].Add(value);
-
+        var value = sample.Sample.ScaledValue;
         var timestamp = sample.Sample.Timestamp;
+        _firstTimestamp ??= timestamp;
+        _statistics[index].Add(value, (timestamp - _firstTimestamp.Value).TotalMilliseconds);
+
         if (_open is null)
         {
             OpenRow(timestamp, sample.Sample.DeviceTimestamp);
@@ -431,8 +492,10 @@ internal sealed class SampleRowSink : ILiveSampleSink
             }
         }
 
-        _rows.Add(new CaptureRow(_openTimestamp, _openDeviceTimestamp, _open));
+        _keep(new CaptureRow(_openTimestamp, _openDeviceTimestamp, _open));
         _open = null;
+        _lastRowTimestamp = _openTimestamp;
+        RowCount++;
 
         if (duringCapture && IsComplete)
         {

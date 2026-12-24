@@ -184,6 +184,12 @@ internal sealed class StreamFrameDecoder
     /// </remarks>
     private AnalogChannel[] _cachedActiveAnalogChannels = Array.Empty<AnalogChannel>();
 
+    /// <summary>
+    /// The host time of the first frame of the session, which every timestamp of the session is
+    /// reconstructed from. Consumer-thread only.
+    /// </summary>
+    private DateTime _sessionStart;
+
     /// <param name="host">The device that frames are decoded for.</param>
     /// <param name="timeProvider">
     /// The monotonic host clock that <see cref="_timestampProcessor"/> uses to tell a stream gap
@@ -785,6 +791,10 @@ internal sealed class StreamFrameDecoder
         var deviceTimestamp = message.MsgTimeStamp;
         var timestampResult = _timestampProcessor.ProcessTimestamp(StreamTimestampKey, deviceTimestamp);
         var hostTimestamp = timestampResult.Timestamp;
+        if (timestampResult.IsFirstMessage)
+        {
+            _sessionStart = hostTimestamp;
+        }
 
         // Flag dropped samples from the device-clock delta (immune to host arrival jitter).
         // Isolate subscriber exceptions (the device does that) so a throwing GapDetected handler
@@ -983,7 +993,11 @@ internal sealed class StreamFrameDecoder
             // converted reading, and nothing about the sample is mutated after the fact. Read
             // per sample because scaling can change at any time without a channel-state version
             // bump, which is what the cached channel array keys off (#501).
-            var sample = new DataSample(hostTimestamp, scaled, raw, deviceTimestamp) { Scaling = channel.Scaling };
+            var sample = new DataSample(hostTimestamp, scaled, raw, deviceTimestamp)
+            {
+                Scaling = channel.Scaling,
+                SessionStart = _sessionStart
+            };
             var thrown = channel.SetActiveSample(sample);
             subscriberError ??= thrown;
             published?.Add(new LiveSample(channel, sample));
@@ -1035,7 +1049,10 @@ internal sealed class StreamFrameDecoder
 
             var bit = (digitalData[bitIndex / 8] & (1 << (bitIndex % 8))) != 0;
 
-            var sample = new DataSample(hostTimestamp, bit ? 1.0 : 0.0, bit ? 1 : 0, deviceTimestamp);
+            var sample = new DataSample(hostTimestamp, bit ? 1.0 : 0.0, bit ? 1 : 0, deviceTimestamp)
+            {
+                SessionStart = _sessionStart
+            };
             var thrown = digital.SetActiveSample(sample);
             subscriberError ??= thrown;
             published?.Add(new LiveSample(digital, sample));

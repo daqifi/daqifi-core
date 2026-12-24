@@ -27,6 +27,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `get_device_status` | Connection state, streaming/logging flags, sample rate, enabled channels. |
 | `list_channels` | All channels with type/enabled/direction; analog channels also carry the ADC resolution and port range the device declared. |
 | `configure_analog_channels` | Enable exactly the given analog channels; disable the rest. `maxSampleRateHz` in the result is the highest rate this set allows. |
+| `label_analog_channel` | Name an analog channel and give the unit and scale of what is wired to it. Live values, statistics and CSV columns are then in that unit. |
 | `configure_digital_channels` | Enable exactly the given digital channels; disable the rest. |
 | `set_digital_direction` | Set a digital channel to `input` or `output`. |
 | `set_digital_output` | Drive a digital channel high or low (switches it to output if needed). |
@@ -39,6 +40,11 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `set_sample_rate` | Set sample rate in Hz (`configure_analog_channels` reports the ceiling; over-cap requests are rejected). Refused while the device is streaming or logging; call `stop_sd_logging` first. |
 | `read_channel_values` | Latest value on every enabled channel, with the timestamp it was sampled at. |
 | `capture_samples` | A block of live data: statistics per channel, and one row per sample tick with one column per channel. `exportCsv` puts the rows in a file instead. |
+| `start_capture` | Capture to a file in the background, for up to 24 hours. Returns a `captureId` at once. |
+| `stop_capture` | End a background capture early and keep its data. |
+| `get_capture` | A capture that goes to a file, by its `captureId`: state, statistics so far, and whether the file is still unchanged. |
+| `measure_capture` | Figures of any window of a capture file, with the times of the minimum and maximum; `slices` shows a trend. |
+| `find_capture_events` | Where a channel in a capture file was above or below a threshold: count, times, durations and extremes. |
 | `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
 | `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). The log ends when this server closes. A name that is already on the card is refused. |
 | `stop_sd_logging` | Stop SD logging. |
@@ -58,12 +64,46 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 >
 > **Judge a capture by its `statistics`, not its rows.** Every capture reports `sampleCount`,
 > `minimum`, `maximum`, `mean` and `standardDeviation` (n - 1) per channel, over every sample it
-> received. Analog figures are in volts (`unit` is `V`). A digital channel has no unit or standard
+> received. Analog figures are in volts (`unit` is `V`), or in the unit that `label_analog_channel`
+> gave the channel. A digital channel has no unit or standard
 > deviation, and its mean is the fraction of samples that were high. A value that is not a finite
 > number is left out of the figures and counted in `nonFiniteSampleCount`. A few hundred rows are
 > already more text than most models can read, so for a longer capture pass `exportCsv`: it runs for
 > all of `durationMs` (`maxRows` does not apply), writes the rows to a CSV in this machine's temp
 > directory and returns `csvPath` instead of the rows. No file is written unless you ask for one.
+>
+> **A file has an ID and a hash.** `captureId` names the capture, so a report can say which data a
+> figure came from. `sha256` is the hash of the CSV file; `shasum -a 256 <csvPath>` gives the same.
+> `get_capture` returns the settings and statistics again, reads the file, and says whether it is
+> `unchanged`, `changed` or `missing`. The server knows the captures it wrote since it started. It
+> does not delete the files.
+>
+> **Watch for hours without waiting.** `start_capture` answers as soon as data arrives, and records to
+> its file for as long as you asked, up to 24 hours. `get_capture` shows the statistics so far, with the
+> times of the minimum and maximum, and the newest value of each channel, so a fault can be seen while
+> the capture runs. The state at the end is `complete`, `stopped` or `failed`. A capture is also `failed`
+> when the data stopped before its end, and `longestSilenceMs` is the longest time without a sample. A
+> failed capture keeps the rows it had; only when the file itself could not be finished, as on a full
+> disk, can it not be queried. The capture holds the device: until it ends, the tools that need the
+> device are refused with the capture's ID. Disconnecting, or closing the server, stops it and finishes
+> the file. A row of four analog channels is about 115 bytes, so an hour at 1 kHz is about 400 MB in
+> the temp directory. A capture does not start, and a running one ends as `failed` with its rows kept,
+> when less than 1 GB of that disk is free. A query reads all of the file, so expect seconds for an hour
+> and about a minute for a day.
+>
+> **Ask the file, do not read it.** `measure_capture` gives the statistics of any window, with the
+> times of the minimum and maximum, or of up to 100 equal slices of it. `find_capture_events` checks
+> every sample of a channel against a threshold and lists each time it was past it. All times are
+> milliseconds from the first row, by the device's clock. A query reads the whole file and refuses it
+> if its hash has changed. `largestGapMs` says whether data is missing: nothing is known about what
+> happened inside a gap.
+>
+> **Say what is wired to an input.** An input reads volts; what matters is often a current or a
+> temperature. `label_analog_channel` takes a name, a unit, and the sensor's gain and offset: for a
+> clamp with 100 mV per ampere, `unit: "A", gain: 10`. From then on `read_channel_values`,
+> `capture_samples` and its CSV report volts * gain + offset in that unit. Results give the name next to
+> the column; the CSV header has the column and the unit. `list_channels` shows the label in force. This server keeps it until the device disconnects;
+> the board does not know it, so a log from the SD card is still in volts.
 >
 > Both live tools start the device's stream only if nothing is streaming yet, and stop it again
 > afterwards; a session that was already running is read and left alone. Neither works while the
@@ -229,7 +269,7 @@ it could not read the replies through. A board that does not describe itself is 
 that says what to do, and is left alone. Firmware 3.10.0 does this while it streams or records.
 `disconnect_device` and closing the server send nothing to the board.
 
-**Live values are not available.** `read_channel_values` and `capture_samples` are refused: starting
+**Live values are not available.** `read_channel_values`, `capture_samples` and `start_capture` are refused: starting
 the stream is a change, and a stream that another program started cannot be read from here. For the
 same reason `get_device_status` does not report another program's stream or recording.
 
@@ -241,6 +281,10 @@ in the moment after the answer is still ended. Without the flag these tools, `de
 `start_sd_logging` are also refused while another program streams or records; to end that from here,
 disconnect the device and connect it again. Over USB each also switches the board's WiFi off while
 it reads and on again afterwards. The download writes its two files into this machine's temp directory.
+
+**A live capture does not take the board from another program.** Before `read_channel_values`,
+`capture_samples` and `drive_and_capture` start the stream, they ask the board. They are refused while
+another program streams or records, or when the board gives no readable answer.
 
 `list_analog_outputs` and `get_analog_output` work and change nothing.
 

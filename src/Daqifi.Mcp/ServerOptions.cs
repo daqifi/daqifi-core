@@ -110,7 +110,7 @@ public sealed class ServerOptions
         """;
 
     private const string ReadOnlyRule =
-        "- This server is running with `--read-only`: tools that configure the device, drive an output, start or stop logging, or delete a file are refused. `connect_device` leaves the board as it is, and is refused for a board that does not describe itself while it streams or records. `read_channel_values` and `capture_samples` are refused, because they would have to start the stream. `list_sd_files`, `get_sd_storage` and `download_sd_file` work, but are refused while the board is streaming or recording, because reading the card would end that.";
+        "- This server is running with `--read-only`: tools that configure the device, drive an output, start or stop logging, or delete a file are refused. `connect_device` leaves the board as it is, and is refused for a board that does not describe itself while it streams or records. `read_channel_values`, `capture_samples` and `start_capture` are refused, because they would have to start the stream. `list_sd_files`, `get_sd_storage` and `download_sd_file` work, but are refused while the board is streaming or recording, because reading the card would end that.";
 
     public const string HelpText =
         """

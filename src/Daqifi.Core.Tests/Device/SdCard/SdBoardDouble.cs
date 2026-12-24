@@ -19,7 +19,9 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 /// with <c>SD:ENAble</c> at 1, each start that is not a WiFi one empties the file <c>SD:FILE</c>
 /// names and writes to it, and while a file is being sent <c>SD:ENAble 0</c> and a start are refused.
 /// With interface 0, a start goes to the link it came from. From 3.10.0, one that goes to WiFi is
-/// refused with <c>-221</c> while <c>SD:ENAble</c> is 1.
+/// refused with <c>-221</c> while <c>SD:ENAble</c> is 1. While it streams, it refuses the analog
+/// inputs, and from 3.9.0 the format, the interface and the digital port. While it writes a log, it
+/// refuses <c>SD:ENAble 0</c> and a start too.
 /// </summary>
 internal sealed class SdBoardDouble : Stream, IStreamTransport
 {
@@ -61,6 +63,21 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     public bool LanEnabled { get; private set; } = true;
     public bool IsStreaming { get; set; }
     public StreamInterface Interface { get; set; } = StreamInterface.Usb;
+
+    /// <summary>The rate of the stream. A start sets it, also during the stream of another client.</summary>
+    public int StreamRateHz { get; set; }
+
+    /// <summary>How many times the board took a start while it streamed. It then runs that stream again.</summary>
+    public int TakenOverStreams { get; private set; }
+
+    /// <summary>The analog inputs that a stream has, one bit for each. A second client can set it too.</summary>
+    public uint AnalogMask { get; set; }
+
+    /// <summary>Whether a stream has the digital port.</summary>
+    public bool DigitalEnabled { get; set; }
+
+    /// <summary>The format of a stream: 0 is protobuf, 1 is JSON, 2 is CSV.</summary>
+    public int Format { get; set; }
 
     /// <summary>How often the board still answers when it is asked whether it is streaming.</summary>
     public int StreamingStateAnswers { get; set; } = int.MaxValue;
@@ -122,6 +139,31 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         {
             _sendingFile = true;
         }
+    }
+
+    /// <summary>Whether the board writes a log, for this link or for another client.</summary>
+    private bool WritesALog => IsStreaming && SdEnabled && Interface is StreamInterface.SdCard or StreamInterface.All;
+
+    /// <summary>Whether <paramref name="command"/> is refused because the board streams.</summary>
+    private bool IsRefusedDuringTheStream(string command)
+    {
+        if (!IsStreaming)
+        {
+            return false;
+        }
+
+        if (WritesALog
+            && (command == "SYSTem:STORage:SD:ENAble 0"
+                || command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        return command.StartsWith("ENAble:VOLTage:DC ", StringComparison.Ordinal)
+            || (Version.Parse(Firmware) >= new Version(3, 9, 0)
+                && (command.StartsWith("SYSTem:STReam:FORmat ", StringComparison.Ordinal)
+                    || command.StartsWith("SYSTem:STReam:INTerface ", StringComparison.Ordinal)
+                    || command.StartsWith("DIO:PORt:ENAble ", StringComparison.Ordinal)));
     }
 
     /// <summary>Whether a start would stream over WiFi.</summary>
@@ -344,6 +386,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
             return;
         }
 
+        if (IsRefusedDuringTheStream(command))
+        {
+            _errors.Enqueue("-200,\"Execution error\"");
+            return;
+        }
+
         if (command.StartsWith("SYSTem:STORage:SD:ENAble ", StringComparison.Ordinal))
         {
             SdEnabled = argument == "1";
@@ -359,6 +407,18 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         else if (command.StartsWith("SYSTem:STReam:INTerface ", StringComparison.Ordinal))
         {
             Interface = (StreamInterface)int.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        else if (command.StartsWith("SYSTem:STReam:FORmat ", StringComparison.Ordinal))
+        {
+            Format = int.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        else if (command.StartsWith("DIO:PORt:ENAble ", StringComparison.Ordinal))
+        {
+            DigitalEnabled = argument == "1";
+        }
+        else if (command.StartsWith("ENAble:VOLTage:DC ", StringComparison.Ordinal))
+        {
+            AnalogMask = uint.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
         }
         else if (command.StartsWith("SYSTem:STORage:SD:FILE ", StringComparison.Ordinal) && !FindsCard)
         {
@@ -381,6 +441,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
                 return;
             }
 
+            if (IsStreaming)
+            {
+                TakenOverStreams++;
+            }
+
+            StreamRateHz = int.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
             IsStreaming = true;
             if (SdEnabled && !StartsOverWifi)
             {
@@ -569,6 +635,11 @@ internal sealed class SdBoardDevice(SdBoardDouble board) : DaqifiStreamingDevice
     }
 
     internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
+
+    /// <summary>How long a reply of the board can be on its way.</summary>
+    public TimeSpan? RepliesComeWithin { get; set; }
+
+    internal override TimeSpan LatestReply => RepliesComeWithin ?? base.LatestReply;
 
     internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
         => Task.FromResult<IReadOnlyList<string>>(["-1"]);

@@ -314,6 +314,28 @@ public class CsvExporterTimeZoneAndHeaderTests
     }
 
     [Fact]
+    public async Task LiveStreamSampleSource_OfTwoSessionsAtTheSameLocalTimeInTheHourThatRepeats_WritesTwoInstants()
+    {
+        // Two such times compare equal. Only the conversion of the host can still tell them apart, so
+        // this one answers for the first occurrence and then for the second.
+        var channel = new AnalogChannel(0) { Name = "AI0" };
+        var start = new DateTime(2026, 11, 1, 1, 30, 0, DateTimeKind.Local);
+        var offsets = new Queue<int>([6, 7]);
+        var source = new LiveStreamSampleSource(
+            Stream(
+                new LiveSample(channel, new DataSample(start, 1) { SessionStart = start }),
+                new LiveSample(channel, new DataSample(start, 2) { SessionStart = start })),
+            [channel], "Nq1", "SN1")
+        {
+            LocalToUtc = local => local.AddHours(offsets.Dequeue())
+        };
+
+        var rows = await ToListAsync(source.StreamSamplesAsync());
+
+        Assert.Equal([start.AddHours(6).Ticks, start.AddHours(7).Ticks], rows.Select(row => row.TimestampTicks));
+    }
+
+    [Fact]
     public async Task SdCardLogSampleSource_LocalStartAcrossADaylightSavingChange_KeepsTheOffsetOfTheFirstEntry()
     {
         var start = new DateTime(2026, 10, 31, 22, 0, 0, DateTimeKind.Local);

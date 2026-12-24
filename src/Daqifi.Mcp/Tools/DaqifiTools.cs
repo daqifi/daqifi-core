@@ -99,6 +99,19 @@ public static class DaqifiTools
         CancellationToken cancellationToken = default)
         => GuardAsync(() => agent.ConfigureAnalogChannelsAsync(deviceId, enabledChannels, cancellationToken));
 
+    [McpServerTool(Name = "label_analog_channel", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Say what is wired to an analog input: a name, and the unit and scale of the sensor. Live readings and captures then report volts * gain + offset in that unit. Each call replaces the whole label; pass only the channel to go back to volts. It is kept by this server until the device disconnects. SD card logs stay in volts.")]
+    public static Task<ChannelInfo> LabelAnalogChannel(
+        DaqifiAgent agent,
+        [Description("The deviceId the channel is on.")] string deviceId,
+        [Description("The analog channel number.")] int channel,
+        [Description("What the channel measures, e.g. 'supply current'.")] string? name = null,
+        [Description("The unit after conversion, e.g. 'A'. Required with a gain or offset.")] string? unit = null,
+        [Description("Units per volt at the input (default 1). A 10:1 divider in volts is 10.")] double gain = 1,
+        [Description("Added after the gain, in the unit (default 0).")] double offset = 0,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.LabelAnalogChannelAsync(deviceId, channel, name, unit, gain, offset, cancellationToken));
+
     [McpServerTool(Name = "configure_digital_channels", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Enable exactly the given digital channels and disable the rest. Enabling any digital channel powers the whole port; pass an empty list to disable all.")]
     public static Task<ConfigureDigitalResult> ConfigureDigitalChannels(
@@ -246,7 +259,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.DeleteSdFileAsync(deviceId, fileName, cancellationToken));
 
     [McpServerTool(Name = "read_channel_values", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Read the latest value on every enabled channel (volts or 0/1) with its sample timestamp. Enable channels first — none enabled is refused. Starts the stream if idle; a running stream is left running. Refused in --read-only. Silent channels come back null, not zero.")]
+    [Description("Read the latest value on every enabled channel (in its unit, or 0/1) with its sample timestamp. Enable channels first — none enabled is refused. Starts the stream if idle; a running stream is left running. Refused in --read-only. Silent channels come back null, not zero.")]
     public static Task<ChannelReadings> ReadChannelValues(
         DaqifiAgent agent,
         [Description("The deviceId to read.")] string deviceId,
@@ -255,15 +268,70 @@ public static class DaqifiTools
         => GuardAsync(() => agent.ReadChannelValuesAsync(deviceId, timeoutMs, cancellationToken));
 
     [McpServerTool(Name = "capture_samples", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Capture live data: statistics per channel over every sample, then rows (one per sample tick, columns AI0/DIO0). Judge level and noise from statistics, not the rows. Configure channels and rate first. Ends at durationMs or maxRows, whichever first; for a long capture use exportCsv. Starts the stream if idle; holds the device exclusively. Refused in --read-only. Compare measuredRateHz (host clock) and deviceClockRateHz with sampleRateHz.")]
+    [Description("Capture live data: statistics per channel over every sample, then rows (one per sample tick, columns AI0/DIO0). Judge level and noise from statistics, not the rows. Configure channels first. Ends at durationMs or maxRows, whichever first; for a long one use exportCsv or start_capture. Starts the stream if idle; holds the device exclusively. Refused in --read-only. Compare measuredRateHz (host clock) and deviceClockRateHz with sampleRateHz.")]
     public static Task<CaptureResult> CaptureSamples(
         DaqifiAgent agent,
         [Description("The deviceId to capture from.")] string deviceId,
         [Description("How long to capture, in milliseconds (default 1000; clamped to 250..60000).")] int durationMs = 1000,
         [Description("Most rows to return (default 500; clamped to 1..10000). A row is one sample tick across all enabled channels. Ignored with exportCsv.")] int maxRows = 500,
-        [Description("Write the rows to a CSV file on this machine (csvPath) instead of returning them, and capture for all of durationMs (default false).")] bool exportCsv = false,
+        [Description("Write the rows to a CSV file on this machine instead of returning them, and capture for all of durationMs (default false). Returns csvPath, captureId and sha256.")] bool exportCsv = false,
         CancellationToken cancellationToken = default)
         => GuardAsync(() => agent.CaptureSamplesAsync(deviceId, durationMs, maxRows, exportCsv, cancellationToken));
+
+    [McpServerTool(Name = "start_capture", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Start a capture that goes on in the background, for up to 24 hours, and return its captureId. Every row goes to a CSV file on this machine. get_capture shows the statistics so far; stop_capture ends it and keeps the data. Until then other tools that need the device are refused: configure channels, labels and rate first. It also ends when this server does, or when less than 1 GB of disk is free. Refused in --read-only.")]
+    public static Task<StoredCapture> StartCapture(
+        DaqifiAgent agent,
+        [Description("The deviceId to capture from.")] string deviceId,
+        [Description("How long to capture, in milliseconds (clamped to 250..86400000).")] int durationMs,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.StartCaptureAsync(deviceId, durationMs, cancellationToken));
+
+    [McpServerTool(Name = "stop_capture", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("End a capture that start_capture has running, and keep what it recorded. Returns the finished capture. Harmless on one that has ended.")]
+    public static Task<StoredCapture> StopCapture(
+        DaqifiAgent agent,
+        [Description("The captureId that start_capture returned.")] string captureId,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.StopCaptureAsync(captureId, cancellationToken));
+
+    [McpServerTool(Name = "get_capture", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Get a capture that goes to a file, by captureId: its state (running, complete, stopped or failed), settings, statistics (so far, while it runs, with the latest value of each channel), csvPath and sha256. file says whether the CSV still has that hash. Knows the captures of this server session only.")]
+    public static Task<StoredCapture> GetCapture(
+        DaqifiAgent agent,
+        [Description("The captureId from start_capture, or from capture_samples with exportCsv.")] string captureId,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.GetCaptureAsync(captureId, cancellationToken));
+
+    [McpServerTool(Name = "measure_capture", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Figures of a window of a stored capture: minimum and maximum with their times, mean and standard deviation per channel. slices divides the window into equal parts, which shows a trend or a waveform without the rows. Times are milliseconds from the first row, by the device's clock. A largestGapMs far above one sample period means missing rows.")]
+    public static Task<CaptureMeasurement> MeasureCapture(
+        DaqifiAgent agent,
+        [Description("The captureId from start_capture, or from capture_samples with exportCsv.")] string captureId,
+        [Description("Columns to measure, e.g. ['AI0','DIO3']. Omit for all of them.")] string[]? columns = null,
+        [Description("Start of the window in milliseconds from the first row (default 0).")] double startMs = 0,
+        [Description("End of the window in milliseconds. Omit for the end of the capture.")] double? endMs = null,
+        [Description("Equal parts to divide the window into (default 1; clamped to 1..100).")] int slices = 1,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.MeasureCaptureAsync(captureId, columns, startMs, endMs, slices, cancellationToken));
+
+    [McpServerTool(Name = "find_capture_events", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Find where a channel of a stored capture was above or below a threshold: how often, when, how long, and how far. Every sample is checked. The answer repeats the threshold and the window. Times are milliseconds from the first row, by the device's clock. cutOff means the event touches an end of the window; an event inside a gap (largestGapMs) is not seen.")]
+    public static Task<CaptureEvents> FindCaptureEvents(
+        DaqifiAgent agent,
+        [Description("The captureId from start_capture, or from capture_samples with exportCsv.")] string captureId,
+        [Description("The column to search, e.g. 'AI0' or 'DIO3'.")] string column,
+        [Description("Which side of the threshold is an event.")] WireThresholdSide side,
+        [Description("The threshold, in the column's unit. For a digital column use 0.5.")] double threshold,
+        [Description("Leave out events shorter than this many milliseconds (default 0).")] double minDurationMs = 0,
+        [Description("Count events this many milliseconds apart or closer as one (default 0), so noise at the threshold is not many events.")] double mergeGapMs = 0,
+        [Description("Start of the window in milliseconds from the first row (default 0).")] double startMs = 0,
+        [Description("End of the window in milliseconds. Omit for the end of the capture.")] double? endMs = null,
+        [Description("Events to pass over before listing, to read on in a long list (default 0).")] int skip = 0,
+        [Description("Most events to list (default 20; clamped to 1..100). All of them are counted.")] int maxEvents = 20,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.FindCaptureEventsAsync(
+            captureId, column, side, threshold, minDurationMs, mergeGapMs, startMs, endMs, skip, maxEvents, cancellationToken));
 
     [McpServerTool(Name = "drive_and_capture", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
     [Description("capture_samples with a digital edge inside it, to record what an output does to an input. Sets the pin to the opposite level, starts capturing, drives it to `high` after delayMs, and with pulseWidthMs returns it. Needs an analog channel enabled. Also enable the driven channel: its DIO column is where the edge is; edgeIssuedAtMs is only when this host issued the command. Refused while PWM runs on the pin.")]
