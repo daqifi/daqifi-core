@@ -48,6 +48,25 @@ public class StartAfterASecondClientTests
         Assert.True(board.DigitalEnabled);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StartStreaming_WhileASecondClientStreams_StreamsTheChannelsOfThisConnection(bool usb)
+    {
+        // The board refuses the channels while it streams.
+        var board = new SdBoardDouble { IsUsbConnection = usb };
+        using var device = await ConnectWithAnalog0AndDigital0Async(board);
+        board.AnalogMask = 0b10;
+        board.IsStreaming = true;
+
+        device.StartStreaming();
+        await board.Received("SYSTem:StartStreamData");
+
+        Assert.True(board.IsStreaming);
+        Assert.Equal(0b01u, board.AnalogMask);
+        Assert.Equal(0, board.QueuedErrors);
+    }
+
     [Fact]
     public async Task StartStreaming_OverUsbAfterASecondClientStreamedOverWifi_StreamsProtobufToUsb()
     {
@@ -91,6 +110,7 @@ public class StartAfterASecondClientTests
 
         Assert.Equal(
             [
+                "SYSTem:StopStreamData",
                 "SYSTem:STReam:FORmat 0",
                 "ENAble:VOLTage:DC 1",
                 "DIO:PORt:ENAble 1",
@@ -137,13 +157,15 @@ public class StartAfterASecondClientTests
     }
 
     [Fact]
-    public async Task StartStreaming_OverUsbAfterTheCallerSelectedWifi_LeavesTheStreamOnWifi()
+    public async Task StartStreaming_OverUsbAfterTheCallerSelectedWifi_StreamsToWifi()
     {
         var board = new SdBoardDouble();
         using var device = await ConnectWithAnalog0AndDigital0Async(board);
         device.Send(ScpiMessageProducer.SetStreamInterface(StreamInterface.Wifi));
         device.Send(ScpiMessageProducer.DisableStorageSd);
         await board.Received("SYSTem:STReam:INTerface 1");
+        await board.Received("SYSTem:STORage:SD:ENAble 0");
+        board.Interface = StreamInterface.Usb;
 
         device.StartStreaming();
         await board.Received("SYSTem:StartStreamData");

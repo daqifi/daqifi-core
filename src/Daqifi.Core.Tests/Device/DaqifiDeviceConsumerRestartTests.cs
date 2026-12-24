@@ -752,7 +752,9 @@ public class DaqifiDeviceConsumerRestartTests
         Assert.True(
             SpinWait.SpinUntil(() => transport.Written.Contains("MARKER", StringComparison.Ordinal), TimeSpan.FromSeconds(15)),
             "The marker must reach the wire.");
+        // A typed start sends a stop of its own, right ahead of the stream format. It is part of the start.
         var written = transport.Written
+            .Replace("SYSTem:StopStreamData\r\nSYSTem:STReam:FORmat 0\r\n", string.Empty, StringComparison.Ordinal)
             .Split("\r\n", StringSplitOptions.RemoveEmptyEntries)
             .Where(line => line.Contains("StreamData", StringComparison.Ordinal) || line == InOperation)
             .Select(line => line == InOperation ? line

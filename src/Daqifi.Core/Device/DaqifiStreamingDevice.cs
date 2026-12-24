@@ -660,8 +660,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// stream and then reads the device's verdict on the start; this overload sends no text
     /// command and so can do neither.
     /// <para>
-    /// The enabled channels and the protobuf format are sent first, and over USB the stream interface
-    /// too, because a second client can have changed them. A caller that has selected the card or, over
+    /// A stop, the enabled channels, the protobuf format and the stream interface are sent first,
+    /// because a second client can have changed them or can be streaming. A caller that has selected the card or, over
     /// USB, WiFi keeps its interface, and with the card its format too. On an observing connection
     /// (<see cref="DaqifiDevice.PreserveActiveStream"/>) these settings of the device stay as they are.
     /// </para>

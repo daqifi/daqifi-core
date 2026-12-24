@@ -270,6 +270,10 @@ internal sealed class StreamingSessionController
     /// channels.
     /// </para>
     /// <para>
+    /// The device refuses these settings while it streams, and would then start with those of the
+    /// other client. So a stop goes out first. A start ends a running stream in any case.
+    /// </para>
+    /// <para>
     /// A caller that selected the card has set the format and the interface up for it, so those stay.
     /// An observing connection changes nothing.
     /// </para>
@@ -278,6 +282,7 @@ internal sealed class StreamingSessionController
     {
         if (!_host.PreserveActiveStream)
         {
+            _host.SendNow(ScpiMessageProducer.StopStreaming);
             if (!CardSelectedForLiveStream)
             {
                 _host.SendNow(ScpiMessageProducer.SetProtobufStreamFormat);
@@ -317,8 +322,7 @@ internal sealed class StreamingSessionController
     /// the firmware takes it while the card is busy too. Interface 1 would do the same for this start,
     /// but from 3.10.0 on the board keeps it as the user's choice, and sends a later USB stream to
     /// WiFi. A USB connection selects its interface when it is initialized, and again here, because a
-    /// stream that a WiFi client started since can have left interface 1. It does not when its caller
-    /// selected WiFi.
+    /// second client can have changed it since. That is the one its caller selected, if it did.
     /// </para>
     /// <para>
     /// Not sent after the caller selected the card too
@@ -329,10 +333,13 @@ internal sealed class StreamingSessionController
     {
         if (!CardSelectedForLiveStream)
         {
-            if (!_host.IsUsbConnection
-                || (_liveStreamInterface == StreamInterface.Usb && !_host.PreserveActiveStream))
+            if (!_host.IsUsbConnection)
             {
                 _host.SendNow(ScpiMessageProducer.SetStreamInterface(StreamInterface.Usb));
+            }
+            else if (!_host.PreserveActiveStream)
+            {
+                _host.SendNow(ScpiMessageProducer.SetStreamInterface(_liveStreamInterface));
             }
 
             _host.SendNow(ScpiMessageProducer.DisableStorageSd);

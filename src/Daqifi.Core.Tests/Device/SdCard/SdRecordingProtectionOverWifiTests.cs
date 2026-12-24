@@ -38,6 +38,7 @@ public class SdRecordingProtectionOverWifiTests
         Assert.Equal(SdBoardDouble.Recording, board.Card);
         Assert.Equal(
             [
+                "SYSTem:StopStreamData",
                 "SYSTem:STReam:FORmat 0",
                 "ENAble:VOLTage:DC 0",
                 "SYSTem:STReam:INTerface 0",
@@ -195,7 +196,7 @@ public class SdRecordingProtectionOverWifiTests
 
         device.StopStreaming();
 
-        await board.Received("SYSTem:StopStreamData");
+        await board.Received("SYSTem:StopStreamData", times: 2);
         Assert.False(board.IsStreaming);
     }
 

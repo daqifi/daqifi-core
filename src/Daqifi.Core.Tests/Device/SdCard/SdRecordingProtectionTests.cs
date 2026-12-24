@@ -37,6 +37,7 @@ public class SdRecordingProtectionTests
         Assert.Equal(StreamInterface.Usb, board.Interface);
         Assert.Equal(
             [
+                "SYSTem:StopStreamData",
                 "SYSTem:STReam:FORmat 0",
                 "ENAble:VOLTage:DC 0",
                 "SYSTem:STReam:INTerface 0",
@@ -88,6 +89,7 @@ public class SdRecordingProtectionTests
         Assert.Equal(
             [
                 "SYSTem:STORage:SD:ENAble 1",
+                "SYSTem:StopStreamData",
                 "SYSTem:STReam:FORmat 0",
                 "ENAble:VOLTage:DC 0",
                 "SYSTem:STReam:INTerface 0",
