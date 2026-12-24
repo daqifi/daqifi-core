@@ -1,0 +1,45 @@
+---
+schemaVersion: 1
+pattern: state-change
+swimlane: Program → Board
+status: draft
+version: 1
+covers: stop-log, download-log, show-download
+---
+
+# Record to the SD card and get the file back
+
+A log is a stream that the board writes to a file. It is often the only copy of the data, so the rules
+here protect the file first and the caller's convenience second.
+
+The card, the WiFi module and the stream share hardware on the board. List, download, delete and format
+need the stream to stop. The firmware before 3.10.0 empties a file when a log starts with its name.
+
+## Invariants
+
+- INV-LOG-1 — Starting a log or a live stream never empties or replaces a file that is on the card, unless the caller asked for that file to be replaced.
+- INV-LOG-2 — A file operation never ends a running log. It is refused until the log ends.
+- INV-LOG-3 — A download gives the complete file, or it fails. Core never reports a part of a file, or an error text of the board, as the file.
+- INV-LOG-4 — Core reports a log as started or ended only when the board confirms it.
+
+INV-STREAM-1 in [start-stream.md](start-stream.md) applies here too: a log or a file operation does not
+take the board from another client.
+
+## Scenarios
+
+| Given | When | Then |
+| --- | --- | --- |
+| The card is free | The program starts a log | Log Started, with the file name, the format and the channels that the board records. |
+| The card has a file with that name | The program starts a log with the name | Log Start Refused. The file is unchanged. |
+| The board refuses the start | The program starts a log | Log Start Refused, with the reason of the board. A live stream that ran before runs again. |
+| A log runs | The program lists, downloads, deletes or formats | Core refuses and sends nothing. The log goes on. |
+| A file operation waits for the board | Another thread starts a log | The file operation does not end the log. |
+| A log runs | The program stops it | Log Ended, when the board has closed the file. |
+| A log runs | The board does not confirm the stop | The call fails and says that the state is unknown. |
+| The card has the file | The program downloads it | Log Downloaded, with every byte up to the end marker. |
+| The transfer stops part-way | The program downloads a file | Log Download Failed. The file on the card is unchanged. |
+
+## Open Questions
+
+- [ ] Who checks that the name is free? The MCP server does. A direct call to Core relies on the firmware, and firmware before 3.10.0 empties the file. Recommendation: Core checks, and a new option lets a caller replace the file ([daqifi-core#1130](https://github.com/daqifi/daqifi-core/issues/1130)).
+- [ ] Must `StopSdCardLoggingAsync` wait for the board? Recommendation: yes. `StopStreamingAsync` does already, and a program that reads the file next needs to know that it is closed.

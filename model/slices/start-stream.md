@@ -1,0 +1,43 @@
+---
+schemaVersion: 1
+pattern: state-change
+swimlane: Program → Board
+status: draft
+version: 1
+covers: stop-stream, show-stream-owner
+---
+
+# Start and stop the one stream of a board
+
+A board has one stream, one channel set, one rate, one format and one destination. All connected
+programs share them. The board accepts a start or a stop from any of them, and it does not tell the
+others. So the programs have to keep the peace, and Core is where they all meet the board.
+
+A frame holds values and no channel numbers. A program that is wrong about the channel set stores
+good values under the wrong names, and nothing reports it.
+
+## Invariants
+
+- INV-STREAM-1 — Core never ends or changes the stream or log of another client, unless its caller asked for that.
+- INV-STREAM-2 — Before a live start, Core asks the board who owns the stream. The answers "another client" and "unknown" refuse the start.
+- INV-STREAM-3 — A live start sets everything on the board that decides what a sample means: channels, digital port, format and destination. None of these changes during the stream.
+- INV-STREAM-4 — Core reports a stream as started or stopped only when the board confirms it. With no answer, it reports that it does not know.
+
+## Scenarios
+
+| Given | When | Then |
+| --- | --- | --- |
+| The board is idle | The program starts a stream | The board streams the channels of this program. The event is Stream Started. |
+| Another client streams or logs | The program starts a stream | Stream Start Refused. The other client loses no sample. |
+| The board does not say who owns the stream | The program starts a stream | Stream Start Refused. Nothing changed, so the program can try again. |
+| Another client used other channels and stopped | The program starts a stream | Each value has the name of the channel that it comes from. |
+| Another client took the stream over | The program stops its own stream | The stream of the other client goes on. |
+| The board does not say who owns the stream | The program stops its stream | The board stops. A caller who asks for a stop gets one. |
+| Another client streams, and the caller wants the board | The program asks for a confirmed stop, then starts | Stream Stopped, then Stream Started. |
+| This program streams | The program enables a channel | Core refuses, and the channels stay as they are. |
+| The board does not answer after a stop | The program stops its stream | The call fails and says that the state is unknown. |
+
+## Open Questions
+
+- [ ] Is a connect a request to end the stream or log of another client? Today it is: a connect always stops the board. Recommendation: keep that for a live stream. Refuse, with a way to continue, when the board writes a log.
+- [ ] A synchronous `StartStreaming()` cannot ask the board. Must it stay without a check? Recommendation: yes, and say so in its documentation. Remove it in the next major version if nobody needs it.

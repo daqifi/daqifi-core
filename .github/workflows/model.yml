@@ -1,0 +1,44 @@
+name: Event model
+
+# Checks the workflow rules in model/ (CONTRIBUTING.md, "Rules for workflows"). It is not a required
+# check, and it is apart from ci.yml so that a change in neither model nor tests does not wait for it.
+on:
+  pull_request:
+    paths:
+      - 'model/**'
+      - '.em-version'
+      - 'src/*Tests/**'
+      - '.github/scripts/check-model-evidence.py'
+      - '.github/workflows/model.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  model:
+    name: model
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Check that the tests named as evidence exist
+      run: python3 .github/scripts/check-model-evidence.py
+
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '24'
+
+    # --ignore-scripts: em and its dependencies have no install script, and a new one must not run here.
+    - name: Check the model and its picture
+      run: |
+        em() { npx --yes --ignore-scripts "@milehimikey/em@$(cat .em-version)" "$@"; }
+        em validate model/model.em --strict
+        em render model/model.em -o model/model.svg
+        git diff --exit-code -- model/model.svg
