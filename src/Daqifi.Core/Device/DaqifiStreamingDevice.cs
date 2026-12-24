@@ -1358,9 +1358,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// consumer falls behind, the oldest buffered samples are discarded (memory never grows
     /// unbounded) and <see cref="DroppedLiveSampleCount"/> is incremented — the decode thread that
     /// produces samples is never blocked. Enumeration observes the channels present when it starts;
-    /// cancelling <paramref name="cancellationToken"/> ends it promptly (surfaced as
-    /// <see cref="OperationCanceledException"/>) and unsubscribes, but does <b>not</b> stop the
-    /// device's stream — call <see cref="StopStreaming"/> for that.
+    /// cancelling <paramref name="cancellationToken"/> takes no further samples, yields the ones
+    /// already buffered, then ends it (surfaced as <see cref="OperationCanceledException"/>) and
+    /// unsubscribes, but does <b>not</b> stop the device's stream — call
+    /// <see cref="StopStreaming"/> for that.
     /// </para>
     /// <para>
     /// <b>An enumeration is bound to the connected session it starts in</b> (issue #496), because

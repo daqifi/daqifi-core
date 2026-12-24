@@ -423,7 +423,108 @@ public class LiveCsvRecordingTests
         Assert.All(lines.Skip(1), l => Assert.Equal(3, l.Split(',').Length));
     }
 
+    [Fact]
+    public async Task RecordLiveSamplesToCsvAsync_WriterSlowerThanTheStream_EndsWithTheWindow()
+    {
+        // Each written row brings the next frame, so the live buffer is never empty.
+        using var device = CreateStreaming();
+        var fed = Stopwatch.StartNew();
+        uint frame = 0;
+        var ranOut = false;
+        var writer = new RowWriter(_ =>
+        {
+            ranOut = fed.Elapsed > TimeSpan.FromSeconds(10);
+            if (!ranOut)
+            {
+                device.InvokeStreamMessage(AnalogFrame(1000 + ++frame * 500, frame));
+            }
+        });
+
+        var recording = Task.Run(() =>
+            device.RecordLiveSamplesToCsvAsync(writer, duration: TimeSpan.FromMilliseconds(200)));
+        await WaitForSubscriptionAsync(device);
+        device.InvokeStreamMessage(AnalogFrame(1000 + ++frame * 500, 0));
+        device.InvokeStreamMessage(AnalogFrame(1000 + ++frame * 500, 0));
+
+        await recording.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.False(ranOut, "the recording ran until the frames stopped, not until the window ended");
+    }
+
+    [Fact]
+    public async Task RecordLiveSamplesToCsvAsync_CallerCancellation_LeavesTheBufferedRowsUnwritten()
+    {
+        using var device = CreateStreaming();
+        using var cts = new CancellationTokenSource();
+        var writer = new RowWriter(rows =>
+        {
+            if (rows == 5)
+            {
+                cts.Cancel();
+            }
+        });
+
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        writer.HoldFirstRowUntil = ready.Task;
+        var recording = Task.Run(() => device.RecordLiveSamplesToCsvAsync(writer, cancellationToken: cts.Token));
+        await WaitForSubscriptionAsync(device);
+        for (uint i = 0; i < 100; i++)
+        {
+            device.InvokeStreamMessage(AnalogFrame(1000 + i * 500, i));
+        }
+
+        ready.SetResult();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => recording.WaitAsync(Timeout));
+        Assert.Equal(5, writer.Rows);
+    }
+
     // ── Helpers ─────────────────────────────────────────────────────────────
+
+    /// <summary>A device that streams one enabled analog channel through the real decode path.</summary>
+    private static LiveStreamDevice CreateStreaming()
+    {
+        var device = new LiveStreamDevice("RealPath");
+        device.Connect();
+        device.PopulateChannelsFromStatus(StatusWithAnalogChannels(1));
+        device.GetChannelsSnapshot()[0].SetEnabled(true);
+        device.StartStreaming();
+        return device;
+    }
+
+    private static async Task WaitForSubscriptionAsync(LiveStreamDevice device)
+    {
+        var elapsed = Stopwatch.StartNew();
+        while (device.LiveSubscriptionCount == 0 && elapsed.Elapsed < Timeout)
+        {
+            await Task.Delay(5);
+        }
+
+        Assert.Equal(1, device.LiveSubscriptionCount);
+    }
+
+    /// <summary>Counts the data rows it is given and calls back for each; it keeps no text.</summary>
+    private sealed class RowWriter(Action<int> onRow) : TextWriter
+    {
+        public override System.Text.Encoding Encoding => System.Text.Encoding.UTF8;
+
+        public int Rows { get; private set; }
+
+        public Task HoldFirstRowUntil { get; set; } = Task.CompletedTask;
+
+        public override async Task WriteAsync(string? value)
+        {
+            if (value is null || !value.EndsWith('\n'))
+            {
+                return; // the header, which is written field by field
+            }
+
+            await HoldFirstRowUntil;
+            onRow(++Rows);
+        }
+
+        public override void Write(char value) { }
+    }
 
     private static ScriptedLiveDevice CreateScripted(int analogCount = 1)
     {

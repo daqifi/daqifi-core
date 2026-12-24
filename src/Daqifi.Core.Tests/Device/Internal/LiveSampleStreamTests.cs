@@ -102,6 +102,43 @@ public class LiveSampleStreamTests
     }
 
     [Fact]
+    public async Task Enumeration_CancelledWhileSamplesKeepArriving_YieldsWhatWasBufferedAndThenEnds()
+    {
+        // A consumer slower than the stream never empties the buffer, so a cancellation that is
+        // only seen by a read of an empty buffer never ends the enumeration.
+        var host = new FakeHost(new FakeChannel(0));
+        var stream = new LiveSampleStream(host);
+
+        using var cts = new CancellationTokenSource();
+        await using var e = stream.StreamSamplesAsync(cancellationToken: cts.Token).GetAsyncEnumerator();
+        var moveNext = e.MoveNextAsync();
+        host.Channels[0].RaiseSample(1);
+        host.Channels[0].RaiseSample(2);
+        host.Channels[0].RaiseSample(3);
+        Assert.True(await moveNext.AsTask().WaitAsync(MoveNextTimeout));
+        cts.Cancel();
+
+        var afterCancel = new List<double>();
+        var ended = false;
+        while (!ended && afterCancel.Count < 100)
+        {
+            host.Channels[0].RaiseSample(100);
+            try
+            {
+                Assert.True(await e.MoveNextAsync().AsTask().WaitAsync(MoveNextTimeout));
+                afterCancel.Add(e.Current.Sample.Value);
+            }
+            catch (OperationCanceledException)
+            {
+                ended = true;
+            }
+        }
+
+        Assert.Equal([2, 3], afterCancel);
+        Assert.True(ended);
+    }
+
+    [Fact]
     public async Task Enumeration_SnapshotsTheChannelsOnce_AndIgnoresLaterArrivals()
     {
         var host = new FakeHost(new FakeChannel(0));
