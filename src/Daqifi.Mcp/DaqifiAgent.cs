@@ -617,6 +617,17 @@ public sealed class DaqifiAgent
             // that value" rather than requiring special-casing here.
             var desiredFrequencyHz = frequencyHz != 0 ? frequencyHz : device.PwmFrequencyHz;
 
+            // The frequency is checked before the duty goes out. Core checks it too, but only in
+            // SetPwmFrequency below: by then a running output has already moved to the new duty, and
+            // the caller is told that the call was refused.
+            var floorHz = device.PwmFrequencyFloorHz;
+            if (desiredFrequencyHz < floorHz || desiredFrequencyHz > DaqifiStreamingDevice.MaximumPwmFrequencyHz)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(frequencyHz), desiredFrequencyHz,
+                    $"PWM frequency must be {floorHz}-{DaqifiStreamingDevice.MaximumPwmFrequencyHz} Hz.");
+            }
+
             try
             {
                 device.SetPwmDutyCycle(ch, dutyCyclePercent);
