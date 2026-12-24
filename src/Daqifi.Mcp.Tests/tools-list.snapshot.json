@@ -223,6 +223,9 @@
         "sampleRateHz": {
           "type": "integer"
         },
+        "maxSampleRateHz": {
+          "type": "integer"
+        },
         "sampleRateAdjustedFromHz": {
           "type": [
             "integer",
@@ -234,6 +237,7 @@
         "deviceId",
         "enabledAnalogChannels",
         "sampleRateHz",
+        "maxSampleRateHz",
         "sampleRateAdjustedFromHz"
       ]
     }
