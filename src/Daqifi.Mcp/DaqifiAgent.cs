@@ -1000,10 +1000,22 @@ public sealed class DaqifiAgent
     /// <param name="fileName">The name the caller asked for, or none for the date and time.</param>
     /// <param name="format">The format of the log.</param>
     /// <param name="cancellationToken">A cancellation token to observe.</param>
-    /// <exception cref="InvalidOperationException">The log would replace a file under the name the caller asked for.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The log would replace a file under the name the caller asked for, or the board would shorten the name.
+    /// </exception>
     private static async Task<string> FindFreeLogNameAsync(
         DaqifiStreamingDevice device, string? fileName, SdCardLogFormat format, CancellationToken cancellationToken)
     {
+        // The file system of the board drops these, so the log would have another name than this one.
+        if (!string.IsNullOrWhiteSpace(fileName)
+            && (fileName[^1] is '.' or ' ' or '/' or '\\' || fileName.Any(char.IsControl)))
+        {
+            throw new InvalidOperationException(
+                "A fileName cannot end with a dot, a space or a slash, or have a control character in it: the "
+                + "board drops those, and the log could replace another file. The log was not started. "
+                + "Use another fileName.");
+        }
+
         var files = await ((ISdCardOperations)device).GetSdCardFilesAsync(cancellationToken).ConfigureAwait(false);
 
         if (!string.IsNullOrWhiteSpace(fileName))
@@ -1039,7 +1051,7 @@ public sealed class DaqifiAgent
     private static SdCardFileInfo? FindFileALogWouldReplace(IEnumerable<SdCardFileInfo> files, string logName)
     {
         var name = logName.Trim();
-        name = name[(name.LastIndexOf('/') + 1)..];
+        name = name[(name.LastIndexOfAny(['/', '\\']) + 1)..];
         var extension = Path.GetExtension(name);
         var partPrefix = name[..^extension.Length] + "-";
 

@@ -268,6 +268,8 @@ public class SdCardToolContractTests
     [InlineData("test.bin", "test-1.bin")]
     [InlineData("TEST.bin", "P001/test-9999.bin")]
     [InlineData("test", "test-2")]
+    // To the file system of the board a backslash is a separator too.
+    [InlineData("\\test.bin", "test.bin")]
     public async Task StartSdLogging_WithTheNameOfAFileOnTheCard_IsRefusedAndSaysWhatToDo(string name, string onTheCard)
     {
         var (agent, device) = AgentHarness.WithConnectedDevice();
@@ -283,7 +285,29 @@ public class SdCardToolContractTests
         Assert.Contains("delete_sd_file", ex.Message);
     }
 
+    // The file system of the board drops these characters, so the first four names are test.bin there,
+    // and the log "data." goes on in "data-1.", which is data-1.
     [Theory]
+    [InlineData("test.bin.", "test.bin")]
+    [InlineData("test.bin ", "test.bin")]
+    [InlineData("test.bin/", "test.bin")]
+    [InlineData("test.bin\t2", "test.bin")]
+    [InlineData("data.", "data-1")]
+    public async Task StartSdLogging_WithANameThatTheBoardShortens_IsRefused(string name, string onTheCard)
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFiles.Add(new SdCardFileInfo(onTheCard));
+
+        var ex = await Record.ExceptionAsync(
+            () => agent.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None));
+
+        Assert.Null(device.StartedSession);
+        Assert.IsType<InvalidOperationException>(ex);
+        Assert.Contains("was not started", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("run 1.2.bin", "run 1.bin")]
     // A date is no part number: a log has at most 9999 parts.
     [InlineData("test.bin", "test-20261101.bin")]
     [InlineData("test.bin", "test-01.bin")]
