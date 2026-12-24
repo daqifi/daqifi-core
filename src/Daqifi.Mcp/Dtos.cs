@@ -128,8 +128,10 @@ public sealed record DeviceStatus(
 /// A single channel on a device. <see cref="PwmCapable"/>/<see cref="PwmEnabled"/> report PWM
 /// hardware support and the last commanded PWM state (both are null for analog channels).
 /// <see cref="Unit"/> is the engineering unit this channel's readings are expressed in — the
-/// device's own (typically <c>"V"</c>) until a caller configures a transducer conversion, and
-/// <c>null</c> until the capability document has been read.
+/// device's own (typically <c>"V"</c>) until <c>label_analog_channel</c> gives it another, and
+/// <c>null</c> until the capability document has been read. A reading is
+/// volts * <see cref="Gain"/> + <see cref="Offset"/>; both are null for a channel that cannot be
+/// converted.
 /// </summary>
 /// <remarks>
 /// <see cref="MaxRawValue"/>, <see cref="ResolutionBits"/>, <see cref="ResolutionIsAssumed"/> and
@@ -151,12 +153,15 @@ public sealed record ChannelInfo(
     uint? MaxRawValue = null,
     int? ResolutionBits = null,
     bool? ResolutionIsAssumed = null,
-    double? PortRangeVolts = null)
+    double? PortRangeVolts = null,
+    double? Gain = null,
+    double? Offset = null)
 {
     public static ChannelInfo From(IChannel ch)
     {
         var digital = ch as IDigitalChannel;
         var analog = ch as IAnalogChannel;
+        var scaling = ch is IScaledChannel scaled ? scaled.Scaling ?? ChannelScaling.Identity : null;
         return new(
             ch.ChannelNumber,
             ch.Type.ToWire(),
@@ -165,14 +170,16 @@ public sealed record ChannelInfo(
             ch.Direction.ToWire(),
             digital?.IsPwmCapable,
             digital?.IsPwmEnabled,
-            (ch as IScaledChannel)?.Unit,
+            scaling?.Unit,
             analog?.FullScaleCount,
             analog is null ? null : ResolutionToBits(analog.FullScaleCount),
             // Surfaced rather than hidden: when the device omitted its resolution Core scales
             // every sample on this channel by an assumed 65535, which can be systematically
             // wrong. An agent reporting a voltage deserves to know that.
             analog?.FullScaleCountIsAssumed,
-            analog?.PortRange);
+            analog?.PortRange,
+            scaling?.Gain,
+            scaling?.Offset);
     }
 
     /// <summary>
@@ -439,8 +446,9 @@ public sealed record SdDeleteResult(string DeviceId, string FileName);
 /// <param name="Channel">The channel number, which repeats across types (AI0 and DIO0 both exist).</param>
 /// <param name="Type">Analog or digital.</param>
 /// <param name="Value">
-/// The decoded value — volts for an analog channel, 0/1 for a digital one — or <c>null</c> when this
-/// channel produced no sample inside the read window. Null is not zero: it means no data arrived.
+/// The decoded value — in <paramref name="Unit"/> for an analog channel, 0/1 for a digital one — or
+/// <c>null</c> when this channel produced no sample inside the read window. Null is not zero: it
+/// means no data arrived.
 /// </param>
 /// <param name="Timestamp">When the sample was taken, reconstructed from the device clock.</param>
 /// <param name="DeviceTimestampTicks">The device's own clock ticks for the sample, verbatim.</param>
@@ -451,6 +459,8 @@ public sealed record SdDeleteResult(string DeviceId, string FileName);
 /// condition that makes <c>Value</c> null), or that the frame carried an already-scaled value
 /// instead of a count, which no supported firmware sends.
 /// </param>
+/// <param name="Name">The name <c>label_analog_channel</c> gave the channel, or null.</param>
+/// <param name="Unit">The unit of the value: <c>V</c> unless the channel has a conversion; null for a digital one.</param>
 public sealed record ChannelReading(
     string Column,
     int Channel,
@@ -458,7 +468,9 @@ public sealed record ChannelReading(
     double? Value,
     DateTime? Timestamp,
     uint? DeviceTimestampTicks,
-    int? RawValue);
+    int? RawValue,
+    string? Name,
+    string? Unit);
 
 /// <summary>
 /// A spot reading of every enabled channel.
@@ -506,7 +518,8 @@ public sealed record CaptureRow(DateTime Timestamp, uint? DeviceTimestampTicks, 
 /// without reading the rows.
 /// </summary>
 /// <param name="Column">The channel's label, as in <see cref="CaptureResult.Columns"/>.</param>
-/// <param name="Unit">The unit of the values: <c>V</c> for an analog channel, null for a digital one, which is 0 or 1.</param>
+/// <param name="Name">The name <c>label_analog_channel</c> gave the channel, or null.</param>
+/// <param name="Unit">The unit of the values: <c>V</c> for an analog channel without a conversion, null for a digital one, which is 0 or 1.</param>
 /// <param name="SampleCount">
 /// Every sample the capture received on this channel. When the row limit ended the capture, one
 /// channel has one more here than in the rows: the sample that found the limit reached.
@@ -524,6 +537,7 @@ public sealed record CaptureRow(DateTime Timestamp, uint? DeviceTimestampTicks, 
 /// </param>
 public sealed record ChannelStatistics(
     string Column,
+    string? Name,
     string? Unit,
     long SampleCount,
     long NonFiniteSampleCount,
@@ -574,6 +588,11 @@ public sealed record ChannelStatistics(
 /// out — so there was more data available.
 /// </param>
 /// <param name="Statistics">One entry per column, over every sample received.</param>
+/// <param name="CaptureId">
+/// Names the capture for <c>get_capture</c>, or null when no CSV was written: rows that are only in
+/// this result are not kept.
+/// </param>
+/// <param name="Sha256">The SHA-256 of the CSV file, in lowercase hex, or null when there is none.</param>
 /// <param name="CsvPath">Where the rows were written locally, or null when that was not asked for or failed.</param>
 /// <param name="CsvError">Why a requested CSV was not written. The statistics are still good.</param>
 /// <param name="Rows">The rows, or an empty list when they were asked for as a CSV file.</param>
@@ -590,6 +609,8 @@ public sealed record CaptureResult(
     double DeviceClockRateHz,
     bool RowLimitReached,
     IReadOnlyList<ChannelStatistics> Statistics,
+    string? CaptureId,
+    string? Sha256,
     string? CsvPath,
     string? CsvError,
     IReadOnlyList<string> Columns,
@@ -606,6 +627,10 @@ public sealed record CaptureResult(
     [JsonPropertyOrder(-1)]
     public long LongestSilenceMs { get; init; }
 }
+
+/// <summary>A capture this server kept, and whether its file is still the one it wrote.</summary>
+/// <param name="File">Compared with <see cref="CaptureResult.Sha256"/> by reading the file again.</param>
+public sealed record StoredCapture(WireCaptureFile File, CaptureResult Capture);
 
 /// <summary>
 /// A capture with a digital edge driven part-way through it: when the edge went out, and the rows

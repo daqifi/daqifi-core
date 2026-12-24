@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Security.Cryptography;
 using System.Text;
 using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Messages;
@@ -65,6 +66,12 @@ public sealed class DaqifiAgent
     /// </summary>
     private readonly ConcurrentDictionary<string, IReadOnlyList<int>> _recordedChannels =
         new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The captures this server wrote to a file, by <see cref="CaptureResult.CaptureId"/>. Their rows
+    /// are in the file, not here.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, CaptureResult> _captures = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Which digital channels have had a PWM duty cycle actually commanded through
@@ -507,6 +514,54 @@ public sealed class DaqifiAgent
 
             return new ConfigureResult(
                 deviceId, EnabledAnalog(device), device.SampleRateHz, ComputeSampleRateCapHz(device), adjustedFromHz);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Says what is wired to an analog input: its name, and the conversion from volts to the unit it
+    /// measures. Sent to no device; it lives as long as the connection does.
+    /// </summary>
+    /// <remarks>
+    /// Waits for a running capture to end, so the values under one column all have one unit.
+    /// </remarks>
+    public async Task<ChannelInfo> LabelAnalogChannelAsync(
+        string deviceId,
+        int channel,
+        string? name,
+        string? unit,
+        double gain,
+        double offset,
+        CancellationToken cancellationToken = default)
+    {
+        var device = Require(deviceId);
+        var scaling = new ChannelScaling(gain, offset, unit);
+
+        // Both end up in one line of text somewhere: a listing, or the header of a CSV.
+        if ($"{name}{unit}".Any(char.IsControl))
+        {
+            throw new InvalidOperationException("A name or unit cannot have line breaks or other control characters.");
+        }
+
+        // Without a unit the converted numbers would still be reported as volts.
+        if (scaling.Unit is null && !scaling.IsIdentity)
+        {
+            throw new InvalidOperationException(
+                "A gain or offset needs a unit: the converted values are not volts any more. Pass unit, for example \"A\".");
+        }
+
+        return await device.RunExclusiveAsync(ct =>
+        {
+            ct.ThrowIfCancellationRequested();
+
+            var analog = Snapshot(device).OfType<AnalogChannel>().ToList();
+            var target = analog.FirstOrDefault(c => c.ChannelNumber == channel)
+                ?? throw new InvalidOperationException(
+                    $"Unknown analog channel: {channel}. This device has analog channels: "
+                    + $"{string.Join(", ", analog.Select(c => c.ChannelNumber).Order())}.");
+
+            target.Name = string.IsNullOrWhiteSpace(name) ? target.PhysicalName : name.Trim();
+            target.Scaling = scaling.Unit is null ? scaling.WithUnit(SampleValueUnits.Volts) : scaling;
+            return Task.FromResult(ChannelInfo.From(target));
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -1804,17 +1859,19 @@ public sealed class DaqifiAgent
             ClampLiveWindow(timeoutMs, MinReadTimeoutMs, MaxReadTimeoutMs),
             cancellationToken).ConfigureAwait(false);
 
-        var readings = run.Channels.Select(key =>
+        var readings = run.Channels.Select((key, i) =>
         {
             var sample = run.Sink.Latest(key);
             return new ChannelReading(
                 key.Label,
                 key.Number,
                 key.Type.ToWire(),
-                sample?.Value,
+                sample?.ScaledValue,
                 sample?.Timestamp,
                 sample?.DeviceTimestamp,
-                sample?.RawValue);
+                sample?.RawValue,
+                run.Labels[i].Name,
+                run.Labels[i].Unit);
         }).ToList();
 
         return new ChannelReadings(
@@ -1857,28 +1914,55 @@ public sealed class DaqifiAgent
     /// </summary>
     internal async Task<CaptureResult> MoveRowsToCsvAsync(CaptureResult capture, CancellationToken cancellationToken)
     {
-        var path = Path.Combine(Path.GetTempPath(), $"daqifi_{Guid.NewGuid():N}.csv");
-        string? error = null;
-
         if (capture.Rows.Count == 0)
         {
-            error = "No samples arrived, so no CSV was written.";
-        }
-        else
-        {
-            try
-            {
-                await WriteCaptureCsvAsync(path, capture, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                // The capture itself is done and its statistics stand, so the call still answers.
-                error = ex.Message;
-                _logger.LogWarning(ex, "Writing the capture to {Path} failed; its statistics are unaffected.", path);
-            }
+            return capture with { CsvError = "No samples arrived, so no CSV was written." };
         }
 
-        return capture with { CsvPath = error is null ? path : null, CsvError = error, Rows = [] };
+        // Short, because an agent has to repeat it. The file is created and never overwritten, so an
+        // id that was used before fails instead of naming two captures.
+        var id = $"cap-{Guid.NewGuid().ToString("N")[..12]}";
+        var path = Path.Combine(Path.GetTempPath(), $"daqifi_{id}.csv");
+        try
+        {
+            var sha256 = await WriteCaptureCsvAsync(path, capture, cancellationToken).ConfigureAwait(false);
+            return _captures[id] = capture with { CaptureId = id, Sha256 = sha256, CsvPath = path, Rows = [] };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The capture itself is done and its statistics stand, so the call still answers.
+            _logger.LogWarning(ex, "Writing the capture to {Path} failed; its statistics are unaffected.", path);
+            return capture with { CsvError = ex.Message, Rows = [] };
+        }
+    }
+
+    /// <summary>
+    /// What a kept capture reported, and whether its file still has the hash it was written with.
+    /// </summary>
+    public async Task<StoredCapture> GetCaptureAsync(string captureId, CancellationToken cancellationToken = default)
+    {
+        if (!_captures.TryGetValue(captureId, out var capture))
+        {
+            throw new InvalidOperationException(
+                $"No capture '{captureId}'. This server knows the captures it wrote to a file since it started: "
+                + (_captures.IsEmpty ? "none yet; use capture_samples with exportCsv." : $"{string.Join(", ", _captures.Keys.Order())}."));
+        }
+
+        try
+        {
+            var file = File.OpenRead(capture.CsvPath!);
+            await using (file.ConfigureAwait(false))
+            {
+                var hash = Convert.ToHexStringLower(
+                    await SHA256.HashDataAsync(file, cancellationToken).ConfigureAwait(false));
+                return new StoredCapture(
+                    hash == capture.Sha256 ? WireCaptureFile.Unchanged : WireCaptureFile.Changed, capture);
+            }
+        }
+        catch (FileNotFoundException)
+        {
+            return new StoredCapture(WireCaptureFile.Missing, capture);
+        }
     }
 
     /// <summary>
@@ -1886,20 +1970,24 @@ public sealed class DaqifiAgent
     /// timestamp and would drop samples the rows keep apart (see <see cref="SampleRowSink"/>).
     /// A file that could not be finished is deleted. Internal for testing.
     /// </summary>
-    internal static async Task WriteCaptureCsvAsync(
+    /// <returns>The SHA-256 of the file, taken from the bytes on their way to it.</returns>
+    internal static async Task<string> WriteCaptureCsvAsync(
         string path, CaptureResult capture, CancellationToken cancellationToken)
     {
+        // Outside the try: a file that was there already is somebody else's, and not to be deleted.
+        var fileStream = new FileStream(
+            path, FileMode.CreateNew, FileAccess.Write, FileShare.Read,
+            bufferSize: CsvWriteBufferBytes, useAsync: true);
         try
         {
-            var fileStream = new FileStream(
-                path, FileMode.Create, FileAccess.Write, FileShare.Read,
-                bufferSize: CsvWriteBufferBytes, useAsync: true);
+            using var sha256 = SHA256.Create();
             await using (fileStream.ConfigureAwait(false))
             {
-                var writer = new StreamWriter(fileStream);
+                var writer = new StreamWriter(new CryptoStream(fileStream, sha256, CryptoStreamMode.Write));
                 await using (writer.ConfigureAwait(false))
                 {
-                    var headers = capture.Statistics.Select(s => s.Unit is null ? s.Column : $"{s.Column} ({s.Unit})");
+                    var headers = capture.Statistics.Select(
+                        s => CsvCell(s.Unit is null ? s.Column : $"{s.Column} ({s.Unit})"));
                     await writer.WriteLineAsync($"Time,DeviceTimestampTicks,{string.Join(',', headers)}")
                         .ConfigureAwait(false);
 
@@ -1913,6 +2001,8 @@ public sealed class DaqifiAgent
                     }
                 }
             }
+
+            return Convert.ToHexStringLower(sha256.Hash!);
         }
         catch
         {
@@ -1920,6 +2010,10 @@ public sealed class DaqifiAgent
             throw;
         }
     }
+
+    /// <summary>A header as one CSV cell. The unit in it is a caller's text.</summary>
+    private static string CsvCell(string text) =>
+        text.AsSpan().IndexOfAny(",\"\r\n") < 0 ? text : $"\"{text.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
 
     /// <summary>
     /// Captures a block of live data and drives a digital channel part-way through it, so an edge
@@ -2053,7 +2147,9 @@ public sealed class DaqifiAgent
             RateHz(rows.Count, run.Outcome.DataElapsed),
             RateHz(rows.Count, rows.Count > 1 ? rows[^1].Timestamp - rows[0].Timestamp : TimeSpan.Zero),
             run.Sink.RowBudgetFilled,
-            run.Sink.Statistics(),
+            run.Sink.Statistics(run.Labels),
+            CaptureId: null,
+            Sha256: null,
             CsvPath: null,
             CsvError: null,
             run.Channels.Select(c => c.Label).ToList(),
@@ -2097,6 +2193,7 @@ public sealed class DaqifiAgent
     private readonly record struct LiveRun<TSink>(
         TSink Sink,
         IReadOnlyList<ChannelKey> Channels,
+        IReadOnlyList<ChannelLabel> Labels,
         LiveCaptureOutcome Outcome,
         long DroppedSampleCount,
         bool StartedStream,
@@ -2142,7 +2239,9 @@ public sealed class DaqifiAgent
         {
             RequireNotLoggingToSdCard(device, deviceId);
             var startStream = DecideStreamOwnership(device.IsStreaming, _options.ReadOnly);
-            var channels = RequireEnabledChannels(device, deviceId);
+            var enabled = RequireEnabledChannels(device, deviceId);
+            var channels = enabled.Select(ChannelKey.For).ToList();
+            var labels = enabled.Select(ChannelLabel.For).ToList();
             var sink = createSink(channels);
             var stimulus = armStimulus?.Invoke(channels);
 
@@ -2254,6 +2353,7 @@ public sealed class DaqifiAgent
             return new LiveRun<TSink>(
                 sink,
                 channels,
+                labels,
                 outcome,
                 dropped,
                 startStream,
@@ -2346,13 +2446,12 @@ public sealed class DaqifiAgent
     /// The enabled channels a capture reads, analog first and each type in channel order — the
     /// column order every row is aligned to.
     /// </summary>
-    private static IReadOnlyList<ChannelKey> RequireEnabledChannels(IStreamingDevice device, string deviceId)
+    private static IReadOnlyList<IChannel> RequireEnabledChannels(IStreamingDevice device, string deviceId)
     {
         var channels = Snapshot(device)
             .Where(c => c.IsEnabled)
-            .Select(ChannelKey.For)
-            .OrderBy(k => k.Type == ChannelType.Analog ? 0 : 1)
-            .ThenBy(k => k.Number)
+            .OrderBy(c => c.Type == ChannelType.Analog ? 0 : 1)
+            .ThenBy(c => c.ChannelNumber)
             .ToList();
 
         if (channels.Count == 0)

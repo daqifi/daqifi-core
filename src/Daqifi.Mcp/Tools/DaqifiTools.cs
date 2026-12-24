@@ -99,6 +99,19 @@ public static class DaqifiTools
         CancellationToken cancellationToken = default)
         => GuardAsync(() => agent.ConfigureAnalogChannelsAsync(deviceId, enabledChannels, cancellationToken));
 
+    [McpServerTool(Name = "label_analog_channel", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Say what is wired to an analog input: a name, and the unit and scale of the sensor. Live readings and captures then report volts * gain + offset in that unit. Each call replaces the whole label; pass only the channel to go back to volts. It is kept by this server until the device disconnects. SD card logs stay in volts.")]
+    public static Task<ChannelInfo> LabelAnalogChannel(
+        DaqifiAgent agent,
+        [Description("The deviceId the channel is on.")] string deviceId,
+        [Description("The analog channel number.")] int channel,
+        [Description("What the channel measures, e.g. 'supply current'.")] string? name = null,
+        [Description("The unit after conversion, e.g. 'A'. Required with a gain or offset.")] string? unit = null,
+        [Description("Units per volt at the input (default 1). A 10:1 divider in volts is 10.")] double gain = 1,
+        [Description("Added after the gain, in the unit (default 0).")] double offset = 0,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.LabelAnalogChannelAsync(deviceId, channel, name, unit, gain, offset, cancellationToken));
+
     [McpServerTool(Name = "configure_digital_channels", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Enable exactly the given digital channels and disable the rest. Enabling any digital channel powers the whole port; pass an empty list to disable all.")]
     public static Task<ConfigureDigitalResult> ConfigureDigitalChannels(
@@ -246,7 +259,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.DeleteSdFileAsync(deviceId, fileName, cancellationToken));
 
     [McpServerTool(Name = "read_channel_values", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Read the latest value on every enabled channel (volts or 0/1) with its sample timestamp. Enable channels first — none enabled is refused. Starts the stream if idle; a running stream is left running. Refused in --read-only. Silent channels come back null, not zero.")]
+    [Description("Read the latest value on every enabled channel (in its unit, or 0/1) with its sample timestamp. Enable channels first — none enabled is refused. Starts the stream if idle; a running stream is left running. Refused in --read-only. Silent channels come back null, not zero.")]
     public static Task<ChannelReadings> ReadChannelValues(
         DaqifiAgent agent,
         [Description("The deviceId to read.")] string deviceId,
@@ -261,9 +274,17 @@ public static class DaqifiTools
         [Description("The deviceId to capture from.")] string deviceId,
         [Description("How long to capture, in milliseconds (default 1000; clamped to 250..60000).")] int durationMs = 1000,
         [Description("Most rows to return (default 500; clamped to 1..10000). A row is one sample tick across all enabled channels. Ignored with exportCsv.")] int maxRows = 500,
-        [Description("Write the rows to a CSV file on this machine (csvPath) instead of returning them, and capture for all of durationMs (default false).")] bool exportCsv = false,
+        [Description("Write the rows to a CSV file on this machine instead of returning them, and capture for all of durationMs (default false). Returns csvPath, captureId and sha256.")] bool exportCsv = false,
         CancellationToken cancellationToken = default)
         => GuardAsync(() => agent.CaptureSamplesAsync(deviceId, durationMs, maxRows, exportCsv, cancellationToken));
+
+    [McpServerTool(Name = "get_capture", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Get a capture that was written to a file again, by captureId: its settings, statistics, csvPath and sha256. file says whether the CSV still has that hash. Knows the captures of this server session only.")]
+    public static Task<StoredCapture> GetCapture(
+        DaqifiAgent agent,
+        [Description("The captureId that capture_samples returned with exportCsv.")] string captureId,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.GetCaptureAsync(captureId, cancellationToken));
 
     [McpServerTool(Name = "drive_and_capture", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
     [Description("capture_samples with a digital edge inside it, to record what an output does to an input. Sets the pin to the opposite level, starts capturing, drives it to `high` after delayMs, and with pulseWidthMs returns it. Needs an analog channel enabled. Also enable the driven channel: its DIO column is where the edge is; edgeIssuedAtMs is only when this host issued the command. Refused while PWM runs on the pin.")]

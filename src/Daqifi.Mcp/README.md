@@ -27,6 +27,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `get_device_status` | Connection state, streaming/logging flags, sample rate, enabled channels. |
 | `list_channels` | All channels with type/enabled/direction; analog channels also carry the ADC resolution and port range the device declared. |
 | `configure_analog_channels` | Enable exactly the given analog channels; disable the rest. `maxSampleRateHz` in the result is the highest rate this set allows. |
+| `label_analog_channel` | Name an analog channel and give the unit and scale of what is wired to it. Live values, statistics and CSV columns are then in that unit. |
 | `configure_digital_channels` | Enable exactly the given digital channels; disable the rest. |
 | `set_digital_direction` | Set a digital channel to `input` or `output`. |
 | `set_digital_output` | Drive a digital channel high or low (switches it to output if needed). |
@@ -39,6 +40,7 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `set_sample_rate` | Set sample rate in Hz (`configure_analog_channels` reports the ceiling; over-cap requests are rejected). Refused while the device is streaming or logging; call `stop_sd_logging` first. |
 | `read_channel_values` | Latest value on every enabled channel, with the timestamp it was sampled at. |
 | `capture_samples` | A block of live data: statistics per channel, and one row per sample tick with one column per channel. `exportCsv` puts the rows in a file instead. |
+| `get_capture` | A capture that was written to a file, by its `captureId`, and whether the file is still unchanged. |
 | `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
 | `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). The log ends when this server closes. A name that is already on the card is refused. |
 | `stop_sd_logging` | Stop SD logging. |
@@ -58,12 +60,26 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 >
 > **Judge a capture by its `statistics`, not its rows.** Every capture reports `sampleCount`,
 > `minimum`, `maximum`, `mean` and `standardDeviation` (n - 1) per channel, over every sample it
-> received. Analog figures are in volts (`unit` is `V`). A digital channel has no unit or standard
+> received. Analog figures are in volts (`unit` is `V`), or in the unit that `label_analog_channel`
+> gave the channel. A digital channel has no unit or standard
 > deviation, and its mean is the fraction of samples that were high. A value that is not a finite
 > number is left out of the figures and counted in `nonFiniteSampleCount`. A few hundred rows are
 > already more text than most models can read, so for a longer capture pass `exportCsv`: it runs for
 > all of `durationMs` (`maxRows` does not apply), writes the rows to a CSV in this machine's temp
 > directory and returns `csvPath` instead of the rows. No file is written unless you ask for one.
+>
+> **A file has an ID and a hash.** `captureId` names the capture, so a report can say which data a
+> figure came from. `sha256` is the hash of the CSV file; `shasum -a 256 <csvPath>` gives the same.
+> `get_capture` returns the settings and statistics again, reads the file, and says whether it is
+> `unchanged`, `changed` or `missing`. The server knows the captures it wrote since it started. It
+> does not delete the files.
+>
+> **Say what is wired to an input.** An input reads volts; what matters is often a current or a
+> temperature. `label_analog_channel` takes a name, a unit, and the sensor's gain and offset: for a
+> clamp with 100 mV per ampere, `unit: "A", gain: 10`. From then on `read_channel_values`,
+> `capture_samples` and its CSV report volts * gain + offset in that unit. Results give the name next to
+> the column; the CSV header has the column and the unit. `list_channels` shows the label in force. This server keeps it until the device disconnects;
+> the board does not know it, so a log from the SD card is still in volts.
 >
 > Both live tools start the device's stream only if nothing is streaming yet, and stop it again
 > afterwards; a session that was already running is read and left alone. Neither works while the

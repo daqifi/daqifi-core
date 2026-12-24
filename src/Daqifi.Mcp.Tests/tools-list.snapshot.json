@@ -77,6 +77,12 @@
               "column": {
                 "type": "string"
               },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "unit": {
                 "type": [
                   "string",
@@ -116,6 +122,7 @@
             },
             "required": [
               "column",
+              "name",
               "unit",
               "sampleCount",
               "nonFiniteSampleCount",
@@ -125,6 +132,18 @@
               "standardDeviation"
             ]
           }
+        },
+        "captureId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "csvPath": {
           "type": [
@@ -190,6 +209,8 @@
         "deviceClockRateHz",
         "rowLimitReached",
         "statistics",
+        "captureId",
+        "sha256",
         "csvPath",
         "csvError",
         "columns",
@@ -777,6 +798,12 @@
                   "column": {
                     "type": "string"
                   },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "unit": {
                     "type": [
                       "string",
@@ -816,6 +843,7 @@
                 },
                 "required": [
                   "column",
+                  "name",
                   "unit",
                   "sampleCount",
                   "nonFiniteSampleCount",
@@ -825,6 +853,18 @@
                   "standardDeviation"
                 ]
               }
+            },
+            "captureId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "csvPath": {
               "type": [
@@ -890,6 +930,8 @@
             "deviceClockRateHz",
             "rowLimitReached",
             "statistics",
+            "captureId",
+            "sha256",
             "csvPath",
             "csvError",
             "columns",
@@ -944,6 +986,230 @@
         "deviceId",
         "channel",
         "volts"
+      ]
+    }
+  },
+  {
+    "name": "get_capture",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "captureId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "captureId"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "enum": [
+            "unchanged",
+            "changed",
+            "missing"
+          ]
+        },
+        "capture": {
+          "type": "object",
+          "properties": {
+            "warning": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "longestSilenceMs": {
+              "type": "integer"
+            },
+            "deviceId": {
+              "type": "string"
+            },
+            "sampleRateHz": {
+              "type": "integer"
+            },
+            "startedStream": {
+              "type": "boolean"
+            },
+            "durationMs": {
+              "type": "integer"
+            },
+            "rowCount": {
+              "type": "integer"
+            },
+            "sampleCount": {
+              "type": "integer"
+            },
+            "droppedSampleCount": {
+              "type": "integer"
+            },
+            "ignoredSampleCount": {
+              "type": "integer"
+            },
+            "measuredRateHz": {
+              "type": "number"
+            },
+            "deviceClockRateHz": {
+              "type": "number"
+            },
+            "rowLimitReached": {
+              "type": "boolean"
+            },
+            "statistics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "column": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "unit": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "sampleCount": {
+                    "type": "integer"
+                  },
+                  "nonFiniteSampleCount": {
+                    "type": "integer"
+                  },
+                  "minimum": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "maximum": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "mean": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "standardDeviation": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "column",
+                  "name",
+                  "unit",
+                  "sampleCount",
+                  "nonFiniteSampleCount",
+                  "minimum",
+                  "maximum",
+                  "mean",
+                  "standardDeviation"
+                ]
+              }
+            },
+            "captureId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sha256": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "csvPath": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "csvError": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "timestamp": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "deviceTimestampTicks": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "type": [
+                        "number",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "timestamp",
+                  "deviceTimestampTicks",
+                  "values"
+                ]
+              }
+            }
+          },
+          "required": [
+            "deviceId",
+            "sampleRateHz",
+            "startedStream",
+            "durationMs",
+            "rowCount",
+            "sampleCount",
+            "droppedSampleCount",
+            "ignoredSampleCount",
+            "measuredRateHz",
+            "deviceClockRateHz",
+            "rowLimitReached",
+            "statistics",
+            "captureId",
+            "sha256",
+            "csvPath",
+            "csvError",
+            "columns",
+            "rows"
+          ]
+        }
+      },
+      "required": [
+        "file",
+        "capture"
       ]
     }
   },
@@ -1246,6 +1512,146 @@
     }
   },
   {
+    "name": "label_analog_channel",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "deviceId": {
+          "type": "string"
+        },
+        "channel": {
+          "type": "integer"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "gain": {
+          "type": "number",
+          "default": 1
+        },
+        "offset": {
+          "type": "number",
+          "default": 0
+        }
+      },
+      "required": [
+        "deviceId",
+        "channel"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "channel": {
+          "type": "integer"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "analog",
+            "digital",
+            "analog_output"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "direction": {
+          "type": "string",
+          "enum": [
+            "unknown",
+            "input",
+            "output"
+          ]
+        },
+        "pwmCapable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "pwmEnabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "maxRawValue": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "resolutionBits": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "default": null
+        },
+        "resolutionIsAssumed": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "portRangeVolts": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        },
+        "gain": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        },
+        "offset": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "channel",
+        "type",
+        "name",
+        "enabled",
+        "direction",
+        "pwmCapable",
+        "pwmEnabled"
+      ]
+    }
+  },
+  {
     "name": "latch_analog_outputs",
     "inputSchema": {
       "type": "object",
@@ -1488,6 +1894,20 @@
                   "null"
                 ],
                 "default": null
+              },
+              "gain": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
+              },
+              "offset": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
               }
             },
             "required": [
@@ -1712,6 +2132,18 @@
                   "integer",
                   "null"
                 ]
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -1721,7 +2153,9 @@
               "value",
               "timestamp",
               "deviceTimestampTicks",
-              "rawValue"
+              "rawValue",
+              "name",
+              "unit"
             ]
           }
         }
