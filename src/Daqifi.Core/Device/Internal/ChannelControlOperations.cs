@@ -871,14 +871,16 @@ internal sealed class ChannelControlOperations
         // Whether the device refused the query is read from its error queue, not from the
         // **ERROR line it volunteers today and is dropping (#991, daqifi-nyquist-firmware#1274).
         // The queue is drained first and the drain and the exchange run as one exclusive section,
-        // so the entry SYSTem:ERRor? pops is this query's own.
-        IReadOnlyList<string> lines = Array.Empty<string>();
+        // so the entry SYSTem:ERRor? pops is this query's own. The record belongs to that section
+        // too: a write from another caller is held back until it ends, and is then recorded over
+        // the older value that was read.
+        var volts = 0.0;
         await _host.RunExclusiveAsync(
             async ct =>
             {
                 await _host.DrainErrorQueueAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
 
-                lines = await _host.ExecuteTextCommandAsync(
+                var lines = await _host.ExecuteTextCommandAsync(
                     () =>
                     {
                         _host.Send(query);
@@ -887,8 +889,22 @@ internal sealed class ChannelControlOperations
                     responseTimeout: AnalogOutputResponseTimeout,
                     completionTimeout: AnalogOutputCompletionTimeout,
                     cancellationToken: ct).ConfigureAwait(false);
+
+                volts = RecordReadback(output, lines);
             },
             cancellationToken).ConfigureAwait(false);
+
+        RaiseStateChanges();
+        return volts;
+    }
+
+    /// <summary>
+    /// Records the voltage a readback answered, or throws and records nothing when the device refused
+    /// it or did not confirm it. The change is raised by the caller.
+    /// </summary>
+    private double RecordReadback(AnalogOutputChannel output, IReadOnlyList<string> lines)
+    {
+        var channelNumber = output.ChannelNumber;
 
         // A refusal wins over any number in the reply: a value printed alongside a queued error
         // is not one the device stands behind.
@@ -917,7 +933,6 @@ internal sealed class ChannelControlOperations
                 var change = output.SetOutputVoltage(readbackVolts, DateTime.Now);
                 NoteChanges([() => output.RaiseSampleReceived(change)]);
             });
-            RaiseStateChanges();
             return readbackVolts;
         }
 
