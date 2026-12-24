@@ -39,12 +39,16 @@ Do not use "session" alone in a rule. In the code it can mean a connection or a 
 | Stream Start Unconfirmed | Core sent a live start, and no frame and no answer came. The board can be streaming. |
 | Stream Stopped | The board confirmed that it does not stream. |
 | Stream Stop Unconfirmed | Core sent a stop, and no answer came. The stream can still run. |
+| Stream Stop Not Taken | Core sent a stop, and the board answered that it still streams. |
+| Stream Stop Withheld | Core sent no stop, because the stream is, or can be, that of another client. |
 | Stream Went Quiet | Frames of a live stream no longer arrive, and this program did not stop it. |
 | Log Started | The board confirmed a log. |
 | Log Start Refused | No log started, because of the name, the card or the stream owner. |
 | Log Start Unconfirmed | Core sent the start of a log, and the answer is lost. Core then sends a stop. |
 | Log Ended | The board confirmed that it closed the file of the log. |
 | Log Stop Unconfirmed | Core sent a stop, and no answer came. The file can still be open. |
+| Log Stop Not Taken | Core sent a stop, and the board answered that it still records. |
+| Log Stop Withheld | Core sent no stop, because the log is, or can be, that of another client. |
 | Log Downloaded | All bytes of a file arrived. |
 | Log Download Failed | The download ended without all bytes. The file on the card is unchanged. |
 | Connection Lost | The connection ended and nobody asked for it. |

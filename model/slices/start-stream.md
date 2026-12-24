@@ -24,6 +24,12 @@ A caller can ask for two different stops, and they must not be mixed:
 A start is refused before Core sends it, or by the answer of the board. In both cases nothing changed. A start
 or stop is unconfirmed when Core sent it and got no answer. Then the board can be in either state.
 
+A stop that did not end the stream has one of three results, because the caller has to do something different:
+
+- **Withheld**: Core sent no stop, because the stream is, or can be, that of another client.
+- **Not taken**: Core sent the stop, and the board answered that it still streams.
+- **Unconfirmed**: Core sent the stop, and no answer came.
+
 ## Invariants
 
 - INV-STREAM-1 — Core never ends or changes the stream or log of another client, unless its caller asked for that.
@@ -46,8 +52,8 @@ or stop is unconfirmed when Core sent it and got no answer. Then the board can b
 | The board does not say who owns the stream | The program starts a stream | Stream Start Refused. Nothing changed, so the program can try again. |
 | Another client used other channels and stopped | The program starts a stream | Each value has the name of the channel that it comes from. |
 | Frames of the stream of this program still arrive | The program releases its stream | Core sends the stop without a question. The frames show that the board streams to this program, and they can hide a text answer. |
-| Another client took the stream over | The program releases its stream | The stream of the other client goes on. |
-| No frames arrive and the board does not say who owns the stream, so another client can have taken it over | The program releases its stream | Core sends no stop, because it could end the recording of the other client. The call fails, says that the owner is unknown, and names the way to stop the board. |
+| Another client took the stream over | The program releases its stream | Stream Stop Withheld, with "another client" as the reason. The stream of the other client goes on. |
+| No frames arrive and the board does not say who owns the stream, so another client can have taken it over | The program releases its stream | Stream Stop Withheld, with "owner unknown" as the reason. A stop could end the recording of the other client. The result names the way to stop the board. |
 | The board does not say who owns the stream | The program asks to stop the board | Core sends the stop. |
 | Another client streams, and the caller wants the board | The program stops the board, then starts | Stream Stopped, then Stream Started. |
 | Another client streams or logs | The program connects, asks who uses the board, and cancels | The stream or log of the other client goes on. Nothing on the board changed. |
@@ -55,6 +61,7 @@ or stop is unconfirmed when Core sent it and got no answer. Then the board can b
 | This program streams | The program enables a channel | Core refuses, and the channels stay as they are. |
 | This program streams | Another client stops the board, or the link goes mute | Stream Went Quiet. The program knows from when its data is missing. |
 | Core sent the start, and no frame and no answer came | The program waits for the result | Stream Start Unconfirmed. The board can be streaming, so the program does not treat it as refused. It asks again or stops the board. |
+| Core sent the stop, and the board answers that it still streams | The program waits for the result | Stream Stop Not Taken. The stream counts as running. |
 | Core sent the stop, and no answer came | The program waits for the result | Stream Stop Unconfirmed. The program does not say that the stream ended. It can repeat the stop. |
 
 ## Open Questions

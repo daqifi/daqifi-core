@@ -23,7 +23,8 @@ need the stream to stop. The firmware before 3.10.0 empties a file when a log st
 - INV-LOG-4 — Core reports a log as started or ended only when the board confirms it. With no answer after the command went out, the result is unconfirmed, and it is never reported as refused or ended.
 
 INV-STREAM-1 in [start-stream.md](start-stream.md) applies here too: a log or a file operation does not
-take the board from another client.
+take the board from another client. The three results of a stop that did not end the stream (withheld, not taken,
+unconfirmed) mean the same for a log.
 
 ## Scenarios
 
@@ -36,6 +37,8 @@ take the board from another client.
 | A file operation waits for the board | Another thread starts a log | The file operation does not end the log. |
 | A log runs | The program stops it | Log Ended, when the board has closed the file. |
 | Core sent the start, and the answer is lost | The program waits for the result | Log Start Unconfirmed. Core sends a stop, so that no log runs that nobody knows about. The file can have a part of a log. |
+| Another client has, or can have, the board | The program releases its log | Log Stop Withheld. Core sends no stop. |
+| Core sent the stop, and the board answers that it still records | The program waits for the result | Log Stop Not Taken. The log counts as running. |
 | Core sent the stop, and no answer came | The program waits for the result | Log Stop Unconfirmed. The program does not read the file as complete. |
 | The card has the file | The program downloads it | Log Downloaded, with every byte up to the end marker. |
 | The transfer stops part-way | The program downloads a file | Log Download Failed. The file on the card is unchanged. |
