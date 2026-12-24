@@ -1,4 +1,5 @@
 using Daqifi.Core.Channel;
+using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
 using Daqifi.Core.Tests.Device.SdCard;
 
@@ -11,9 +12,6 @@ namespace Daqifi.Core.Tests.Device;
 public class PwmStateAtConnectTests
 {
     private const string Question = "PWM:CHannel:ENable? ";
-
-    /// <summary>What the board was asked and told about PWM, in order.</summary>
-    private readonly List<string> _pwmCommands = [];
 
     [Fact]
     public async Task PinsThatRunPwm_AreInPwmModeAfterAConnect()
@@ -34,7 +32,7 @@ public class PwmStateAtConnectTests
 
         // Only the capable pins were asked, and nothing was set.
         string[] questions = [.. new[] { 0, 3, 4, 5, 6, 7 }.Select(pin => Question + pin)];
-        Assert.Equal([.. questions, .. questions], _pwmCommands);
+        Assert.Equal([.. questions, .. questions], PwmCommands(board));
     }
 
     [Theory]
@@ -51,7 +49,7 @@ public class PwmStateAtConnectTests
         Assert.Equal(DeviceState.Ready, device.State);
         Assert.Empty(PinsInPwm(device));
         Assert.Equal(0, board.QueuedErrors);
-        Assert.Equal(6, _pwmCommands.Count);
+        Assert.Equal(6, PwmCommands(board).Length);
     }
 
     [Fact]
@@ -91,7 +89,68 @@ public class PwmStateAtConnectTests
 
             Assert.True(stopped);
             Assert.Empty(PinsInPwm(device));
-            Assert.Equal("PWM:CHannel:ENable 0,0", _pwmCommands.Last());
+            await board.Received("PWM:CHannel:ENable 0,0");
+            Assert.Equal("PWM:CHannel:ENable 0,0", PwmCommands(board).Last());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ADigitalWriteWhileTheBoardIsAsked_IsNotSentToAPinThatRunsPwm(bool direction)
+    {
+        // The board ignores the write, so Core must not send it as if it worked.
+        SdBoardDevice? device = null;
+        var written = false;
+        var board = BoardThatAnswers(pin =>
+        {
+            if (!written)
+            {
+                written = true;
+                Task.Run(() =>
+                {
+                    Write(0);
+                    Write(3);
+                }).WaitAsync(SdBoardDouble.Bound).GetAwaiter().GetResult();
+            }
+
+            return pin == 0 ? "1" : "0";
+        });
+        using (device = board.ConnectDevice())
+        {
+            var errors = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+            device.ErrorOccurred += (_, args) => errors.Enqueue(args.Error);
+
+            await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
+            await board.Received(Command(3));
+
+            Assert.DoesNotContain(Command(0), board.Commands);
+            Assert.IsType<InvalidOperationException>(Assert.Single(errors));
+            Assert.Equal([0], PinsInPwm(device));
+            if (direction)
+            {
+                Assert.Equal(ChannelDirection.Output, Pin(3).Direction);
+                device.SetPwmEnabled(Pin(0), false);
+                Assert.Equal(ChannelDirection.Input, Pin(0).Direction);
+            }
+        }
+
+        IDigitalChannel Pin(int number) => Pins(device!).First(pin => pin.ChannelNumber == number);
+
+        string Command(int pin) => direction
+            ? ScpiMessageProducer.SetDioPortDirection(pin, ChannelDirection.Output).Data
+            : ScpiMessageProducer.SetDioPortState(pin, true).Data;
+
+        void Write(int number)
+        {
+            if (direction)
+            {
+                device!.SetDioDirection(Pin(number), ChannelDirection.Output);
+            }
+            else
+            {
+                device!.SetDioValue(Pin(number), true);
+            }
         }
     }
 
@@ -105,25 +164,28 @@ public class PwmStateAtConnectTests
 
         await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
 
-        Assert.Empty(_pwmCommands);
+        Assert.Empty(PwmCommands(board));
         Assert.Empty(PinsInPwm(device));
     }
 
-    private SdBoardDouble BoardThatAnswers(Func<int, string> answer) =>
+    private static SdBoardDouble BoardThatAnswers(Func<int, string> answer) =>
         new() { DigitalPorts = 8, Answers = Answer(answer) };
 
-    private Func<string, string?> Answer(Func<int, string> answer) => command =>
+    private static Func<string, string?> Answer(Func<int, string> answer) => command =>
     {
         if (!command.StartsWith("PWM:", StringComparison.Ordinal))
         {
             return null;
         }
 
-        _pwmCommands.Add(command);
         return command.StartsWith(Question, StringComparison.Ordinal)
             ? answer(int.Parse(command[Question.Length..], System.Globalization.CultureInfo.InvariantCulture))
             : "";
     };
+
+    /// <summary>What the board was asked and told about PWM, in order.</summary>
+    private static string[] PwmCommands(SdBoardDouble board) =>
+        [.. board.Commands.Where(command => command.StartsWith("PWM:", StringComparison.Ordinal))];
 
     private static IEnumerable<IDigitalChannel> Pins(DaqifiDevice device) =>
         device.GetChannelsSnapshot().OfType<IDigitalChannel>();

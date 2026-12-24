@@ -303,7 +303,8 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// Core records PWM as off on every channel when the connection ends (#945): the device stops
     /// PWM if it restarts, and keeps it running if only the link was lost, and Core cannot tell
     /// which happened. The next connect asks the device and records what it answers; without an
-    /// answer PWM stays recorded as off.
+    /// answer PWM stays recorded as off. A digital write that waited for that answer and finds PWM
+    /// running is not sent, and is reported through <see cref="DaqifiDevice.ErrorOccurred"/>.
     /// </para>
     /// </remarks>
     void SetPwmEnabled(IDigitalChannel channel, bool enabled);

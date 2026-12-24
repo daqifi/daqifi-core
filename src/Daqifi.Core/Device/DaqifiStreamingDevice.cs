@@ -2416,6 +2416,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     void IDeviceOperationHost.Send<T>(IOutboundMessage<T> message) => Send(message);
 
+    void IDeviceOperationHost.ReportHeldBackCommandRefused(Exception refusal) =>
+        RaiseDeviceError(DeviceErrorSource.Unknown, refusal);
+
     bool IDeviceOperationHost.HasDeferredSends => HasDeferredSends;
 
     bool IDeviceOperationHost.SendsAreNeverHeldBack => SendsAreNeverHeldBack;

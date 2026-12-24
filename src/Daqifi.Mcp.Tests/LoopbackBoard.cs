@@ -194,6 +194,7 @@ internal sealed class LoopbackBoard : IAsyncDisposable
             "CONFigure:CAPabilities:APIVersion?" => "1",
             "CONFigure:CAPabilities:JSON?" => "{\"schema_version\":1}",
             "SYSTem:STReam:START?" => "100",
+            "PWM:CHannel:ENable? 0" => "0",
             _ => null,
         };
         return text is null ? null : Encoding.ASCII.GetBytes(text + "\r\n");

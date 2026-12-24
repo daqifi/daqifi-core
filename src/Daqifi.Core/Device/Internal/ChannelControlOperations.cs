@@ -126,7 +126,8 @@ internal sealed class ChannelControlOperations
                     }
                 }
             }),
-            recorded: operations.RaiseStateChanges);
+            recorded: operations.RaiseStateChanges,
+            turnCame: () => operations.RefuseHeldBackWriteDuringPwm(channel));
 
         internal CommandedState<bool> Pwm { get; } = new(
             () => channel.IsPwmEnabled,
@@ -579,7 +580,8 @@ internal sealed class ChannelControlOperations
         lock (_commandGate)
         {
             EnsurePwmNotEnabled(pin);
-            _host.Send(ScpiMessageProducer.SetDioPortState(channel.ChannelNumber, value));
+            new TrackedCommand(static () => { }, turnCame: () => RefuseHeldBackWriteDuringPwm(pin)).Send(
+                _host, ScpiMessageProducer.SetDioPortState(channel.ChannelNumber, value));
         }
     }
 
@@ -597,10 +599,27 @@ internal sealed class ChannelControlOperations
     {
         if (AheadOfNextSend(Pin(channel).Pwm))
         {
-            throw new InvalidOperationException(
-                $"Channel {channel.ChannelNumber} has PWM enabled; digital direction/state commands are ignored by the firmware while PWM is running. Disable PWM on this channel first (SetPwmEnabled(channel, false); the MCP server exposes this as the disable_pwm tool).");
+            throw PwmRuns(channel);
         }
     }
+
+    /// <summary>
+    /// The same for a write that was held back, when its turn comes. PWM can turn out to run since the
+    /// check: the write came while a connect asked the device (<see cref="ReadPwmEnabledAsync"/>), or
+    /// a PWM-off ahead of it was dropped.
+    /// </summary>
+    private void RefuseHeldBackWriteDuringPwm(DigitalChannel channel)
+    {
+        if (channel.IsPwmEnabled)
+        {
+            var refusal = PwmRuns(channel);
+            _host.ReportHeldBackCommandRefused(refusal);
+            throw refusal;
+        }
+    }
+
+    private static InvalidOperationException PwmRuns(DigitalChannel channel) => new(
+        $"Channel {channel.ChannelNumber} has PWM enabled; digital direction/state commands are ignored by the firmware while PWM is running. Disable PWM on this channel first (SetPwmEnabled(channel, false); the MCP server exposes this as the disable_pwm tool).");
 
     /// <inheritdoc cref="IStreamingDevice.SetPwmEnabled" />
     internal void SetPwmEnabled(IDigitalChannel channel, bool enabled)
