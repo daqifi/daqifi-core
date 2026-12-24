@@ -18,9 +18,8 @@ All code changes go through a pull request:
 4. CI must pass and every review conversation must be resolved before the PR can be queued —
    see below for what `main` actually enforces.
 
-The agent rule files (`.cursor/rules/`, `.claude/rules/`) defer to this file for the
-contributor process. If one of them disagrees with it, this file is right and the rule
-file needs fixing.
+[AGENTS.md](AGENTS.md) is the short map of the code for people and coding agents. It links here for
+the contributor process and does not repeat it.
 
 ### How `main` is gated
 
@@ -102,6 +101,20 @@ by the code fix, so entries for it have to be added by hand from the RS0016 mess
 name in the message is already the exact line to add).
 And a *removal* is never automatic: the `*REMOVED*` line is the deliberate act of declaring a
 breaking change, and ADR 0002 says what that costs.
+
+#### Adding a member to a public interface
+
+A new member on an interface that has shipped breaks everyone who implements it. The build does not
+notice; `dotnet pack` fails with `CP0006`. In order of preference:
+
+1. Add the member to the class only.
+2. Add a small interface for the capability, as `IWifiLinkStatusProvider` and `IDeviceIdentification` do.
+3. Add it to the interface with a default body that throws `NotSupportedException`, as
+   `IWifiLinkStatusProvider.GetActiveIpAddressAsync` does. `IStreamingDevice` is the exception: a test
+   refuses a default body on any of its `...Async` members.
+
+`BootloaderSessionDevice` implements every `IStreamingDevice` member itself and does nothing in each,
+so add yours there too.
 
 [docs/migration/2.0.md](docs/migration/2.0.md) covers 1.x to 2.0 only, so a later break gets no row in
 it. A rename or removal can still leave it pointing at a name that is gone:
