@@ -171,8 +171,8 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
 
         Assert.Equal((WireCaptureState.Failed, WireCaptureFile.Unchanged), (ended.State, ended.File));
         Assert.Contains("No data arrived in the last", ended.Error);
-        Assert.InRange(ended.LongestSilenceMs!.Value, 2000, 60_000);
-        Assert.Equal(2, ended.Capture!.RowCount);
+        Assert.InRange(ended.Capture!.LongestSilenceMs, 2000, ended.Capture.DurationMs);
+        Assert.Equal(2, ended.Capture.RowCount);
     }
 
     // The row of the first sample is not finished yet, which is not the same as no data.

@@ -58,8 +58,10 @@ public interface IDeviceIdentification
     /// </para>
     /// <para>
     /// A single write with no reply, like <see cref="SetFriendlyNameAsync"/>: the task completes
-    /// once the command is sent, and it is safe to call while streaming. Use
-    /// <see cref="GetIdentifyAsync"/> to read the state back.
+    /// once the command is sent, not when the device has acted on it. Firmware 3.10.0 and newer
+    /// refuses the command during a stream, with no report here: the LEDs stay as they are. Call
+    /// it before the stream starts or after it stops. Use <see cref="GetIdentifyAsync"/> to read
+    /// the state back.
     /// </para>
     /// <para>Requires firmware v3.9.0 or newer (<see cref="DeviceFeature.Identify"/>).</para>
     /// </remarks>

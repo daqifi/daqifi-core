@@ -304,7 +304,8 @@ public sealed class DaqifiDeviceRegistry : IDisposable
     /// <returns>
     /// The outcome, in the same shape <see cref="ConnectAsync"/> returns. Registering a device
     /// that is already in the live set is an idempotent no-op that reports
-    /// <see cref="DeviceRegistrationOutcome.Registered"/> with its existing registration.
+    /// <see cref="DeviceRegistrationOutcome.Registered"/> with its existing registration, whatever
+    /// <paramref name="key"/> says.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="device"/> is <c>null</c>.</exception>
     /// <exception cref="ArgumentException"><paramref name="device"/> is not connected.</exception>
@@ -655,17 +656,13 @@ public sealed class DaqifiDeviceRegistry : IDisposable
     }
 
     /// <summary>
-    /// Finds the registration a device being registered would collide with: the entry already
-    /// filed under the requested key, the entry holding this very device instance, or one
-    /// describing the same physical unit. Caller must hold <see cref="_lock"/>.
+    /// Finds the registration a device being registered would collide with: the entry holding this
+    /// very device instance, the entry already filed under the requested key, or one describing the
+    /// same physical unit. Caller must hold <see cref="_lock"/>.
     /// </summary>
     private DeviceRegistration? FindDuplicateLocked(string? key, DeviceIdentity identity, DaqifiStreamingDevice? device = null)
     {
-        if (!string.IsNullOrEmpty(key) && _devices.TryGetValue(key!, out var byKey))
-        {
-            return byKey;
-        }
-
+        // First: a device that is registered already is no duplicate of the one under the key.
         if (device != null)
         {
             foreach (var registration in _devices.Values)
@@ -675,6 +672,11 @@ public sealed class DaqifiDeviceRegistry : IDisposable
                     return registration;
                 }
             }
+        }
+
+        if (!string.IsNullOrEmpty(key) && _devices.TryGetValue(key!, out var byKey))
+        {
+            return byKey;
         }
 
         return FindByIdentityLocked(identity);

@@ -163,6 +163,18 @@ internal sealed class DeviceDiagnosticsOperations : IDeviceDiagnostics
         // marker is not an error line, so it never trips this check.
         ThrowIfErrorOnlyResponse(commands.Count, lines, "read the command history");
 
+        // The device always answers this query: with its history, or with the marker. Firmware
+        // 3.10.0 refuses the query during a stream and says so only in the error queue, so the
+        // reply is nothing, or nothing but stream frames read as text. That is no empty history.
+        if (commands.Count == 0 && !CommandHistoryParser.HasNoHistoryMarker(lines))
+        {
+            throw new DeviceDiagnosticsException(
+                "The device did not answer SYSTem:LOG:CMDHistory? with a command history. "
+                + "Firmware 3.10.0 and newer refuses the query during a stream: stop streaming and "
+                + "query again.",
+                lines);
+        }
+
         return commands;
     }
 

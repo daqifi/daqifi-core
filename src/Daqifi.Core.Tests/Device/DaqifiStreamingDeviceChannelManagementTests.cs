@@ -478,6 +478,7 @@ public class DaqifiStreamingDeviceChannelManagementTests
 
         var ex = Assert.Throws<InvalidOperationException>(() => device.SetDioDirection(channel, ChannelDirection.Output));
         Assert.Contains("SetPwmEnabled", ex.Message);
+        Assert.Contains("the disable_pwm_output tool", ex.Message);
         Assert.Empty(device.SentMessages);
     }
 
@@ -889,6 +890,23 @@ public class DaqifiStreamingDeviceChannelManagementTests
         var sent = Assert.Single(device.SentMessages);
         Assert.Equal(ScpiMessageProducer.RebootDevice.Data, sent.Data);
         Assert.False(device.IsConnected);
+    }
+
+    [Fact]
+    public void Reboot_WhileStreaming_StopsTheStreamBeforeTheReboot()
+    {
+        // Firmware 3.10.0 refuses a reboot during a stream, and nobody reads the refusal here.
+        var device = CreateConnectedDevice();
+        device.StartStreaming();
+        var sentBefore = device.SentMessages.Count;
+
+        device.Reboot();
+
+        Assert.Equal(
+            new[] { ScpiMessageProducer.StopStreaming.Data, ScpiMessageProducer.RebootDevice.Data },
+            device.SentMessages.Skip(sentBefore).Select(message => message.Data));
+        Assert.False(device.IsConnected);
+        Assert.False(device.IsStreaming);
     }
 
     #endregion

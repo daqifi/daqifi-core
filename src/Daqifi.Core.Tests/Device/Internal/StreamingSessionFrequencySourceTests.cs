@@ -213,6 +213,10 @@ public class StreamingSessionFrequencySourceTests
 
         public TimeProvider Clock => TimeProvider.System;
 
+        public void NoteStreamOut(StreamingSession session, int rateHz)
+        {
+        }
+
         public void EnsureConnected()
         {
         }

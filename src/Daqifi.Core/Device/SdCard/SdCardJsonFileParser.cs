@@ -452,6 +452,8 @@ internal sealed class SdCardJsonFileParser
         // reported one, so a log with no digital port is not read as every line low.
         uint? digitalState = null;
 
+        var previousWasDigitalOnly = false;
+
         // The unit the header in force states, or null when it states none.
         SdCardAnalogValueUnit? statedUnit = null;
 
@@ -526,11 +528,18 @@ internal sealed class SdCardJsonFileParser
                     config,
                     channelNumbers);
 
-                // Reconstruct absolute timestamp
+                // Reconstruct absolute timestamp. When the encoder has a backlog, the firmware
+                // writes digital readings ahead of older analog ones, and before 3.9.0 it can
+                // write one digital reading ahead of another. So, as in the CSV and .bin parsers,
+                // the count can go back a little next to a digital-only sample, and that is no
+                // wraparound. Two samples with analog values always count forward.
+                var isDigitalOnly = sample.Analog.Values.Count == 0;
                 var hasDeviceTimestamp = timestampReconstructor.HasDeviceClock;
                 var absoluteTime = hasDeviceTimestamp
-                    ? timestampReconstructor.Advance(sample.Timestamp, baseTime)
+                    ? timestampReconstructor.Advance(
+                        sample.Timestamp, baseTime, mayStepBack: isDigitalOnly || previousWasDigitalOnly)
                     : baseTime;
+                previousWasDigitalOnly = isDigitalOnly;
 
                 yield return new SdCardLogEntry
                 {

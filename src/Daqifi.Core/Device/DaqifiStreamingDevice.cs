@@ -15,6 +15,7 @@ using Daqifi.Core.Internal;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -29,7 +30,7 @@ namespace Daqifi.Core.Device;
 /// Represents a DAQiFi device that supports data streaming functionality.
 /// Extends the base DaqifiDevice with streaming-specific operations.
 /// </summary>
-public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IStreamingSessionHost, IConsoleKeepAliveHost
+public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IStreamingSessionHost, IConsoleKeepAliveHost, IStreamStallHost
 {
     /// <summary>
     /// Shortest time <see cref="StartStreamingAsync"/> gives the device to send its first stream
@@ -398,6 +399,39 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public event EventHandler<TimestampGapEventArgs>? GapDetected;
 
     /// <summary>
+    /// Raised when a running stream has sent no frame for <b>5 seconds or 20 sample periods</b>,
+    /// whichever is longer, while the connection stays open. That is the state a link that went mute
+    /// leaves: no read or write fails, so <see cref="DaqifiDevice.State"/> stays connected and
+    /// <see cref="IsStreaming"/> stays <c>true</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Raised once for each silence, up to about a second late, and followed by
+    /// <see cref="StreamResumed"/> when frames arrive again. It only reports: the connection and the
+    /// stream are left as they are, and what to do about them is the caller's choice. A stream that is
+    /// stopped, or whose connection ends, raises neither event any more.
+    /// </para>
+    /// <para>
+    /// It covers a live stream that was started through this object, also one that never sends its
+    /// first frame. It says that no frame arrived on this connection, and not why: a stream with no
+    /// enabled channel, or one the caller routed to another interface, is silent here too. An SD card
+    /// log is not covered, because its samples do not come to this machine.
+    /// </para>
+    /// <para>
+    /// Both events are raised on a thread pool thread. An exception a subscriber throws is caught and
+    /// traced.
+    /// </para>
+    /// </remarks>
+    public event EventHandler<StreamSilenceEventArgs>? StreamStalled;
+
+    /// <summary>
+    /// Raised once when frames arrive again after <see cref="StreamStalled"/>, up to about a second
+    /// late. The args carry how long the stream was silent.
+    /// </summary>
+    /// <inheritdoc cref="StreamStalled" path="/remarks"/>
+    public event EventHandler<StreamSilenceEventArgs>? StreamResumed;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="DaqifiStreamingDevice"/> class with no transport.
     /// </summary>
     /// <remarks><inheritdoc cref="DaqifiDevice(string)" path="/remarks/node()"/></remarks>
@@ -451,6 +485,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         _diagnosticsOperations = new DeviceDiagnosticsOperations(this);
 
         _session.SetDefaultFrequency(StreamingSessionController.CoreDefaultFrequencyHz);
+
+        _stallWatch = new StreamStallWatch(this);
 
         _consoleKeepAlive = new ConsoleKeepAlive(this);
         _consoleKeepAliveInterval = Transport is TcpStreamTransport
@@ -1092,6 +1128,135 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         return (null, error);
     }
 
+    /// <summary>How long one question of <see cref="GetStreamOwnerAsync"/> can take.</summary>
+    private static readonly TimeSpan StreamOwnerQuestionLimit = TimeSpan.FromSeconds(4);
+
+    /// <summary>How long the device has for the first line of its answer to one.</summary>
+    private static readonly TimeSpan StreamOwnerResponseTimeout = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Asks the device whether it streams, and finds out whether that is a stream of this connection
+    /// or of another program. Changes nothing on the device.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Only the answer of the device counts. <see cref="IsStreaming"/> and frames that come in are no
+    /// proof, because another program can have started the stream again for itself since. Frames that
+    /// come in during the question are lost, and they can hide the answer: the result is then
+    /// <see cref="DeviceStreamOwner.Unknown"/>. In the moment after the answer another program can
+    /// still start a stream.
+    /// </para>
+    /// <para>
+    /// The device says which link its stream goes to, not which program started it. It takes one WiFi
+    /// client. On macOS and Linux two programs can have the same serial port open when one of them did
+    /// not ask for it alone; they are the same connection for the device.
+    /// </para>
+    /// <para>
+    /// The operations on the SD card ask this before their stream stop. They are refused with
+    /// <see cref="SdCardInUseByOtherClientException"/> for <see cref="DeviceStreamOwner.OtherClient"/>,
+    /// and with <see cref="SdCardOperationException"/> for <see cref="DeviceStreamOwner.Unknown"/>.
+    /// </para>
+    /// </remarks>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <returns>Whose stream the device runs.</returns>
+    /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
+    public async Task<DeviceStreamOwner> GetStreamOwnerAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureConnected();
+        return await AskStreamOwnerAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// <see cref="GetStreamOwnerAsync"/> without its checks. A seam: a subclass that answers text
+    /// exchanges from a script answers this one here.
+    /// </summary>
+    internal virtual async Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken)
+    {
+        var owner = DeviceStreamOwner.Unknown;
+        await RunExclusiveAsync(
+            async ct =>
+            {
+                using var limit = new CancellationTokenSource(StreamOwnerQuestionLimit, Clock);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
+                try
+                {
+                    owner = await AskStreamOwnerCoreAsync(linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    // Data that comes to this connection without a pause kept the exchange open.
+                }
+            },
+            cancellationToken).ConfigureAwait(false);
+        return owner;
+    }
+
+    private async Task<DeviceStreamOwner> AskStreamOwnerCoreAsync(CancellationToken cancellationToken)
+    {
+        // Both answers are bare numbers, and a 1 is "it streams" as well as "to WiFi". So no earlier
+        // answer may still be on its way, and each question goes out one time: a second try could get
+        // the answer to the first, and the next question the answer to the second.
+        if (!await WaitForEarlierRepliesAsync(StreamOwnerResponseTimeout, cancellationToken).ConfigureAwait(false))
+        {
+            return DeviceStreamOwner.Unknown;
+        }
+
+        var isStreaming = await AskNumberOnceAsync(ScpiMessageProducer.GetStreamingState, cancellationToken)
+            .ConfigureAwait(false);
+        if (isStreaming != 1)
+        {
+            return isStreaming == 0 ? DeviceStreamOwner.None : DeviceStreamOwner.Unknown;
+        }
+
+        // While it streams, the device answers with the interface the stream goes to, also when the
+        // start left the choice to the device.
+        var destination = (StreamInterface?)await AskNumberOnceAsync(
+            ScpiMessageProducer.GetStreamInterface, cancellationToken).ConfigureAwait(false);
+
+        // Data that goes to this link has no other receiver. A recording is this object's when it
+        // started one. Everything else is not this connection's to stop.
+        return destination switch
+        {
+            null or > StreamInterface.All => DeviceStreamOwner.Unknown,
+            StreamInterface.Usb when IsUsbConnection => DeviceStreamOwner.ThisConnection,
+            StreamInterface.Wifi when !IsUsbConnection => DeviceStreamOwner.ThisConnection,
+            StreamInterface.SdCard when IsLoggingToSdCard => DeviceStreamOwner.ThisConnection,
+            _ => DeviceStreamOwner.OtherClient,
+        };
+    }
+
+    /// <summary>
+    /// Asks a question whose answer is a number, one time. <c>null</c> when the answer did not come in
+    /// time, or when more than one number came.
+    /// </summary>
+    private async Task<int?> AskNumberOnceAsync(IOutboundMessage<string> question, CancellationToken cancellationToken)
+    {
+        var lines = await ExecuteTextCommandAsync(
+            () => Send(question),
+            responseTimeout: StreamOwnerResponseTimeout,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        int? answer = null;
+        foreach (var line in lines)
+        {
+            if (!int.TryParse(line.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+            {
+                continue;
+            }
+
+            if (answer != null)
+            {
+                return null;
+            }
+
+            answer = number;
+        }
+
+        return answer;
+    }
+
     /// <summary>
     /// Waits until the device has sent a stream frame beyond the first
     /// <paramref name="framesBefore"/> of the session, or the confirmation budget for the current
@@ -1678,7 +1843,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => _channelControl.GetAnalogOutputAsync(channel, cancellationToken);
 
     /// <inheritdoc />
-    public void Reboot() => _administration.Reboot();
+    public void Reboot() => _administration.Reboot(RebootBusyWait);
+
+    /// <summary>
+    /// How long <see cref="Reboot"/> waits for another caller's exclusive operation. The same as the
+    /// wait of the disconnect that follows it. Overridable so a test need not wait it out.
+    /// </summary>
+    internal virtual TimeSpan RebootBusyWait => TimeSpan.FromSeconds(10);
 
     /// <inheritdoc />
     /// <remarks>
@@ -2253,7 +2424,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// exclusive block; one that falls due during any of these waits for it to end. None is sent
     /// while streaming (the stream keeps the console alive), while frames arrive, or while the
     /// device is being initialized. A keep-alive that gets no answer is logged; two in a row on a
-    /// TCP transport mean the console is gone, and the session is reported as
+    /// TCP transport, with nothing received from the device between them, mean the console is gone,
+    /// and the session is reported as
     /// <see cref="DeviceState.Lost"/> the way a transport drop is, so <see cref="DaqifiDevice.ReconnectOptions"/>
     /// applies.
     /// </para>
@@ -2318,6 +2490,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     long IConsoleKeepAliveHost.InboundFrameCount => Volatile.Read(ref _inboundFrameCount);
 
+    long IConsoleKeepAliveHost.InboundReadCount => InboundReadCount;
+
     /// <inheritdoc />
     /// <remarks>
     /// <see cref="DeviceState.Initializing"/> is left out: initialization runs its own exchanges,
@@ -2364,6 +2538,29 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <inheritdoc />
     object? IConsoleKeepAliveHost.KeepAliveSession => (Transport as TcpStreamTransport)?.DropDetectionSession;
+
+    #endregion
+
+    #region Stalled stream (issue #1207)
+
+    private StreamStallWatch _stallWatch = null!;
+
+    /// <summary>The watch itself, for tests.</summary>
+    internal StreamStallWatch StallWatch => _stallWatch;
+
+    TimeProvider IStreamStallHost.Clock => Clock;
+
+    long IStreamStallHost.InboundFrameCount => Volatile.Read(ref _inboundFrameCount);
+
+    bool IStreamStallHost.IsRunning(StreamingSession session) => _session.IsRunning(session);
+
+    void IStreamStallHost.RaiseStreamStalled(TimeSpan silentTime) =>
+        EventRaiser.Raise(
+            StreamStalled, this, new StreamSilenceEventArgs(silentTime), nameof(StreamStalled), TraceSubscriberError);
+
+    void IStreamStallHost.RaiseStreamResumed(TimeSpan silentTime) =>
+        EventRaiser.Raise(
+            StreamResumed, this, new StreamSilenceEventArgs(silentTime), nameof(StreamResumed), TraceSubscriberError);
 
     #endregion
 
@@ -2468,6 +2665,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         _session.LowerInheritedFrequency(
             await ReadCurrentMaximumStreamingRateAsync(cancellationToken).ConfigureAwait(false));
     }
+
+    Task<DeviceStreamOwner> ISdCardOperationHost.AskStreamOwnerAsync(CancellationToken cancellationToken)
+        => AskStreamOwnerAsync(cancellationToken);
 
     TimeSpan ISdCardOperationHost.SdCardDownloadTimeout => SdCardDownloadTimeout;
 
@@ -2606,6 +2806,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     // read it.
     void IStreamingSessionHost.BeginDecoderSession(int streamingFrequencyHz)
         => _frameDecoder.BeginSession(TimestampFrequencyHz, streamingFrequencyHz);
+
+    void IStreamingSessionHost.NoteStreamOut(StreamingSession session, int rateHz) => _stallWatch.Watch(session, rateHz);
 
     TimeProvider IStreamingSessionHost.Clock => Clock;
 

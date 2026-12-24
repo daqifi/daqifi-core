@@ -23,6 +23,7 @@ internal sealed class Pic32BootloaderSession
     private Exception? _lastBootloaderEnumerationError;
     private string? _targetBootloaderDevicePath;
     private string? _targetBootloaderLocationKey;
+    private IReadOnlyList<string> _bootloadersPresentBeforeReboot = [];
 
     internal Pic32BootloaderSession(
         FirmwareUpdateContext context,
@@ -119,6 +120,7 @@ internal sealed class Pic32BootloaderSession
         _lastBootloaderEnumerationError = null;
         _targetBootloaderDevicePath = targetDevicePath;
         _targetBootloaderLocationKey = targetLocationKey;
+        _bootloadersPresentBeforeReboot = [];
     }
 
     /// <summary>
@@ -129,7 +131,53 @@ internal sealed class Pic32BootloaderSession
     {
         _targetBootloaderDevicePath = targetDevicePath;
         _targetBootloaderLocationKey = targetLocationKey;
+        _bootloadersPresentBeforeReboot = [];
     }
+
+    /// <summary>
+    /// Records the bootloader devices that are present while the board to update still runs its
+    /// application. None of them can be that board, so a search with no target leaves them alone.
+    /// </summary>
+    /// <remarks>
+    /// The list cannot be made later: after the reboot nothing tells the board to update from one
+    /// that was there before. So a read that fails is tried again, and an update that gets no list
+    /// stops while the board still runs its application.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The list could not be read.</exception>
+    internal async Task RememberPresentBootloadersAsync(CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var devices = await _hidDeviceEnumerator
+                    .EnumerateAsync(Options.BootloaderVendorId, Options.BootloaderProductId, cancellationToken)
+                    .ConfigureAwait(false);
+                _bootloadersPresentBeforeReboot = devices.Select(d => d.DevicePath).ToArray();
+                return;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                if (attempt >= PresentBootloadersAttempts)
+                {
+                    throw new InvalidOperationException(
+                        "HID enumeration failed while looking for boards that are already in their bootloader "
+                        + $"(VID=0x{Options.BootloaderVendorId:X4}, PID=0x{Options.BootloaderProductId:X4}, "
+                        + $"{attempt} attempts). The device was not rebooted, because without that list the update "
+                        + "could erase another board. Try again, or name the board to update.",
+                        ex);
+                }
+
+                Logger.LogWarning(
+                    ex, "Could not read which bootloader devices are present before the reboot. Trying again.");
+            }
+
+            await Task.Delay(Options.PollInterval, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>How often the list of present bootloaders is read before the update gives up.</summary>
+    private const int PresentBootloadersAttempts = 3;
 
     /// <summary>
     /// Extra detail appended to a <see cref="FirmwareUpdateState.WaitingForBootloader"/> timeout,
@@ -150,6 +198,13 @@ internal sealed class Pic32BootloaderSession
         if (_targetBootloaderLocationKey != null)
         {
             details += $" Target location key requested: {_targetBootloaderLocationKey}.";
+        }
+
+        if (_bootloadersPresentBeforeReboot.Count > 0)
+        {
+            details +=
+                " Left alone because they were present before the device rebooted, so they are other boards: " +
+                $"{string.Join(", ", _bootloadersPresentBeforeReboot)}.";
         }
 
         if (_lastBootloaderEnumerationError == null)
@@ -241,12 +296,14 @@ internal sealed class Pic32BootloaderSession
     /// mode by an earlier failed update, or a bootloader-only board. Erasing flash cannot be
     /// undone, so an ambiguous run stops instead of guessing. The caller resolves it by naming the
     /// board (device path or USB location key). One candidate is still accepted, because that is
-    /// the ordinary single-board update and it is not ambiguous.
+    /// the ordinary single-board update and it is not ambiguous. The exception is a candidate that
+    /// was present before the board rebooted: it is another board, alone in the list only until
+    /// the rebooted one appears, so the search goes on.
     /// </remarks>
     /// <exception cref="AmbiguousBootloaderTargetException">
     /// More than one bootloader device is present and no target was requested.
     /// </exception>
-    private static HidDeviceInfo? SelectUntargeted(IReadOnlyList<HidDeviceInfo> devices)
+    private HidDeviceInfo? SelectUntargeted(IReadOnlyList<HidDeviceInfo> devices)
     {
         if (devices.Count > 1)
         {
@@ -254,7 +311,9 @@ internal sealed class Pic32BootloaderSession
                 devices.Select(d => d.DevicePath).ToArray());
         }
 
-        return devices.Count == 1 ? devices[0] : null;
+        return devices.Count == 1 && !_bootloadersPresentBeforeReboot.Contains(devices[0].DevicePath)
+            ? devices[0]
+            : null;
     }
 
     private string? ResolveLocationCached(string devicePath, Dictionary<string, string?> cache)
