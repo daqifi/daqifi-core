@@ -39,11 +39,11 @@ public class DeviceAdministrationOperationsTests
     {
         var host = new FakeHost { IsConnected = true };
 
-        new DeviceAdministrationOperations(host).Reboot();
+        new DeviceAdministrationOperations(host).Reboot(TimeSpan.FromSeconds(10));
 
         // Order is the whole point: disconnecting first would close the transport the reboot
         // command still has to travel over, so the device would never be told to restart.
-        Assert.Equal(new[] { "send:SYSTem:REboot", "disconnect" }, host.Calls);
+        Assert.Equal(new[] { "exclusive:enter", "send:SYSTem:REboot", "exclusive:exit", "disconnect" }, host.Calls);
     }
 
     [Fact]
@@ -51,7 +51,7 @@ public class DeviceAdministrationOperationsTests
     {
         var host = new FakeHost { IsConnected = false };
 
-        Assert.Throws<DeviceNotConnectedException>(() => new DeviceAdministrationOperations(host).Reboot());
+        Assert.Throws<DeviceNotConnectedException>(() => new DeviceAdministrationOperations(host).Reboot(TimeSpan.FromSeconds(10)));
 
         // The guard runs before anything else, so a refused reboot neither sends nor disconnects.
         Assert.Empty(host.Calls);

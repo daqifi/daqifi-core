@@ -203,22 +203,49 @@ internal sealed class DeviceAdministrationOperations
         => lines.Count == 0 ? "(nothing)" : string.Join(" | ", lines);
 
     /// <inheritdoc cref="IStreamingDevice.Reboot" />
-    internal void Reboot()
+    /// <param name="busyWait">How long to wait for another caller's exclusive operation to end.</param>
+    internal void Reboot(TimeSpan busyWait)
     {
         _host.EnsureConnected();
 
+        // Exclusive, because a send behind another operation is only held back, and the disconnect
+        // below drops what is held back: the device would never see the reboot.
+        using (var busy = new CancellationTokenSource(busyWait))
+        {
+            try
+            {
+                _host.RunExclusiveAsync(
+                    _ =>
+                    {
+                        SendReboot();
+                        return Task.CompletedTask;
+                    },
+                    busy.Token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException ex) when (busy.IsCancellationRequested)
+            {
+                throw new TimeoutException(
+                    $"The device was not rebooted: another operation still had it after {busyWait.TotalSeconds:0.#} s. "
+                    + "The connection is still open.",
+                    ex);
+            }
+        }
+
+        // The device drops its link while restarting, so tear down the local
+        // connection rather than leaving a stale one that reports Connected.
+        _host.Disconnect();
+    }
+
+    private void SendReboot()
+    {
         // Firmware 3.10.0 and newer refuses the reboot during a stream, and says so only in the
-        // error queue, which nothing reads after the disconnect below.
+        // error queue, which nothing reads after the disconnect.
         if (_host.IsStreaming)
         {
             _host.Send(ScpiMessageProducer.StopStreaming);
         }
 
         _host.Send(ScpiMessageProducer.RebootDevice);
-
-        // The device drops its link while restarting, so tear down the local
-        // connection rather than leaving a stale one that reports Connected.
-        _host.Disconnect();
     }
 
     #region Confirming commands

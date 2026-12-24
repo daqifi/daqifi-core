@@ -783,6 +783,44 @@ public class ChannelCommandDroppedTests
         Assert.Equal("AI0 AI1", device.Enabled);
     }
 
+    [Fact]
+    public async Task Reboot_AnotherOperationKeepsTheDevice_ThrowsAndLeavesTheConnectionOpen()
+    {
+        using var device = await HeldDevice.CreateAsync();
+        device.StartStreaming();
+        device.BusyWait = TimeSpan.FromMilliseconds(200);
+
+        Exception? error = null;
+        await device.WhileHeldAsync(() => error = Record.Exception(device.Reboot));
+
+        Assert.IsType<TimeoutException>(error);
+        Assert.True(device.IsConnected);
+        Assert.True(device.IsStreaming);
+        device.Send(new ScpiMessage("MARKER"));
+        Assert.DoesNotContain(
+            ScpiMessageProducer.RebootDevice.Data.Trim(), device.SentUpTo(new ScpiMessage("MARKER")));
+    }
+
+    [Fact]
+    public async Task Reboot_AnotherOperationEndsInTime_SendsTheStopAndTheRebootBeforeTheDisconnect()
+    {
+        using var device = await HeldDevice.CreateAsync();
+        device.StartStreaming();
+
+        Task? reboot = null;
+        await device.WhileHeldAsync(() =>
+        {
+            reboot = Task.Run(device.Reboot);
+            Assert.False(reboot.Wait(TimeSpan.FromMilliseconds(100)));
+        });
+        await reboot!.WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(
+            ScpiMessageProducer.StopStreaming.Data.Trim(),
+            device.SentUpTo(ScpiMessageProducer.RebootDevice)[^1]);
+        Assert.False(device.IsConnected);
+    }
+
     /// <summary>
     /// A connected device with analog channel 0 enabled and PWM running on digital channel 4, whose
     /// operation lock a test can hold.
@@ -800,6 +838,13 @@ public class ChannelCommandDroppedTests
         }
 
         internal override int MaxDeferredSends => _backlogCap;
+
+        internal override TimeSpan RebootBusyWait => BusyWait;
+
+        public TimeSpan BusyWait { get; set; } = TimeSpan.FromSeconds(10);
+
+        /// <summary>The commands that reached the wire up to <paramref name="last"/>, in order.</summary>
+        public List<string> SentUpTo(IOutboundMessage<string> last) => _written.UpTo(last.Data.Trim());
 
         public bool FailNextSend { get; set; }
 

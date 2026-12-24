@@ -1287,6 +1287,8 @@ is as the method returns unless another caller's operation has the device (see
 
 `Reboot()` sends and disconnects without knowing whether the device took the command;
 `await device.RebootAsync(cancellationToken)` waits to see whether the device restarts or answers instead.
+If another operation has the device for 10 seconds, `Reboot()` sends nothing, throws `TimeoutException`
+and leaves the connection open.
 
 ### Feature support
 

@@ -1678,7 +1678,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => _channelControl.GetAnalogOutputAsync(channel, cancellationToken);
 
     /// <inheritdoc />
-    public void Reboot() => _administration.Reboot();
+    public void Reboot() => _administration.Reboot(RebootBusyWait);
+
+    /// <summary>
+    /// How long <see cref="Reboot"/> waits for another caller's exclusive operation. The same as the
+    /// wait of the disconnect that follows it. Overridable so a test need not wait it out.
+    /// </summary>
+    internal virtual TimeSpan RebootBusyWait => TimeSpan.FromSeconds(10);
 
     /// <inheritdoc />
     /// <remarks>
