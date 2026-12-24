@@ -597,7 +597,9 @@ public class WifiDeviceFinder : DeviceFinderBase
                 Port = (int)message.DevicePort,
                 LocalInterfaceAddress = localInterfaceAddress,
                 Type = DeviceTypeDetector.DetectFromPartNumber(message.DevicePn),
-                IsPowerOn = message.PwrStatus == 1,
+                // The firmware's POWERED_UP, and POWERED_UP_EXT_DOWN: on, with the external power
+                // switched off to save a low battery. 0 is standby.
+                IsPowerOn = message.PwrStatus is 1 or 2,
                 ConnectionType = ConnectionType.Wifi
             };
 
