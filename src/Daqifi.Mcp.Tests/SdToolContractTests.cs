@@ -264,6 +264,10 @@ public class SdCardToolContractTests
     [InlineData("TEST.bin", "test.bin")]
     // The device picks the folder when the first one is full.
     [InlineData("test.bin", "P001/test.bin")]
+    // When a log gets too large, it goes on in test-1.bin, and that replaces a file too.
+    [InlineData("test.bin", "test-1.bin")]
+    [InlineData("TEST.bin", "P001/test-9999.bin")]
+    [InlineData("test", "test-2")]
     public async Task StartSdLogging_WithTheNameOfAFileOnTheCard_IsRefusedAndSaysWhatToDo(string name, string onTheCard)
     {
         var (agent, device) = AgentHarness.WithConnectedDevice();
@@ -279,14 +283,64 @@ public class SdCardToolContractTests
         Assert.Contains("delete_sd_file", ex.Message);
     }
 
+    [Theory]
+    // A date is no part number: a log has at most 9999 parts.
+    [InlineData("test.bin", "test-20261101.bin")]
+    [InlineData("test.bin", "test-01.bin")]
+    [InlineData("test.bin", "test-1.csv")]
+    [InlineData("test.bin", "test2.bin")]
+    [InlineData("test-1.bin", "test.bin")]
+    public async Task StartSdLogging_BesideAFileThatTheLogCannotReplace_Starts(string name, string onTheCard)
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SdFiles.Add(new SdCardFileInfo(onTheCard));
+
+        await agent.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None);
+
+        Assert.Equal(name, device.StartedSession?.FileName);
+    }
+
+    [Theory]
+    [InlineData(WireSdLogFormat.Protobuf, ".bin")]
+    [InlineData(WireSdLogFormat.Json, ".json")]
+    [InlineData(WireSdLogFormat.Csv, ".csv")]
+    public async Task StartSdLogging_WithoutAName_StartsWithTheDateAndTime(WireSdLogFormat format, string extension)
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SetTimeProviderForTesting(new ClockAt(new DateTimeOffset(2026, 11, 1, 1, 30, 0, TimeSpan.Zero)));
+
+        var result = await agent.StartLoggingAsync(AgentHarness.DeviceId, null, format, CancellationToken.None);
+
+        Assert.Equal("log_20261101_013000" + extension, device.StartedSession?.FileName);
+        Assert.Equal("log_20261101_013000" + extension, result.FileName);
+    }
+
+    // The clock goes back at the end of summer time, or the card was in another board.
     [Fact]
-    public async Task StartSdLogging_WithANameWhenTheCardCannotBeListed_IsRefused()
+    public async Task StartSdLogging_WithoutAName_TakesATimeThatIsNotOnTheCard()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        device.SetTimeProviderForTesting(new ClockAt(new DateTimeOffset(2026, 11, 1, 1, 30, 0, TimeSpan.Zero)));
+        device.SdFiles.Add(new SdCardFileInfo("log_20261101_013000.bin"));
+        device.SdFiles.Add(new SdCardFileInfo("log_20261101_013001-1.bin") { RelativePath = "P001/log_20261101_013001-1.bin" });
+
+        var result = await agent.StartLoggingAsync(
+            AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
+
+        Assert.Equal("log_20261101_013002.bin", device.StartedSession?.FileName);
+        Assert.Equal("log_20261101_013002.bin", result.FileName);
+    }
+
+    [Theory]
+    [InlineData("test.bin")]
+    [InlineData(null)]
+    public async Task StartSdLogging_WhenTheCardCannotBeListed_IsRefused(string? name)
     {
         var (agent, device) = AgentHarness.WithConnectedDevice();
         device.SdFailure = new SdCardListIncompleteException(Array.Empty<string>());
 
         await Assert.ThrowsAsync<SdCardListIncompleteException>(
-            () => agent.StartLoggingAsync(AgentHarness.DeviceId, "test.bin", WireSdLogFormat.Protobuf, CancellationToken.None));
+            () => agent.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None));
 
         Assert.Null(device.StartedSession);
     }
@@ -326,6 +380,13 @@ public class SdCardToolContractTests
         var result = await agent.DisconnectAsync(AgentHarness.DeviceId);
 
         Assert.DoesNotContain("recording", JsonSerializer.Serialize(result));
+    }
+
+    private sealed class ClockAt(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+
+        public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
     }
 
     private static string ToolDescription(string method) =>

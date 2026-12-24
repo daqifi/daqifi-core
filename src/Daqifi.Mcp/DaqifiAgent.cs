@@ -965,18 +965,13 @@ public sealed class DaqifiAgent
             SdCardRecording session;
             try
             {
-                if (!string.IsNullOrWhiteSpace(fileName))
-                {
-                    await RequireNameNotOnCardAsync(sd, fileName, ct).ConfigureAwait(false);
+                var logName = await FindFreeLogNameAsync(device, fileName, fmt, ct).ConfigureAwait(false);
 
-                    // The file this server knew by that name is gone from the card. A start that is
-                    // refused before this, because a log is running, leaves what is known about it.
-                    _recordedChannels.TryRemove(RecordingKey(device, deviceId, fileName), out _);
-                }
+                // The file this server knew by that name is gone from the card. A start that is
+                // refused before this, because a log is running, leaves what is known about it.
+                _recordedChannels.TryRemove(RecordingKey(device, deviceId, logName), out _);
 
-                // Core owns the naming convention and reports the effective on-card filename back to
-                // us, so we no longer duplicate the log_{timestamp} generation here.
-                session = await sd.StartSdCardLoggingAsync(fileName, fmt, ct)
+                session = await sd.StartSdCardLoggingAsync(logName, fmt, ct)
                     .ConfigureAwait(false);
             }
             catch (Exception ex) when (Rewrite(ex, deviceId) is { } rewritten)
@@ -994,27 +989,70 @@ public sealed class DaqifiAgent
     }
 
     /// <summary>
-    /// Refuses a log under the name of a file on the card. Firmware before 3.10.0 empties that file
-    /// when the log starts, and says nothing; later firmware refuses the start.
+    /// The name to start a log with, so that the log replaces no file on the card. Firmware before
+    /// 3.10.0 empties a file of that name when the log starts, and says nothing.
     /// </summary>
     /// <remarks>
     /// The folder does not count: the device picks a bucket folder itself. A card that cannot be
     /// listed fails the start too, because then nobody knows.
     /// </remarks>
-    private static async Task RequireNameNotOnCardAsync(
-        ISdCardOperations sd, string fileName, CancellationToken cancellationToken)
+    /// <param name="device">The device.</param>
+    /// <param name="fileName">The name the caller asked for, or none for the date and time.</param>
+    /// <param name="format">The format of the log.</param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <exception cref="InvalidOperationException">The log would replace a file under the name the caller asked for.</exception>
+    private static async Task<string> FindFreeLogNameAsync(
+        DaqifiStreamingDevice device, string? fileName, SdCardLogFormat format, CancellationToken cancellationToken)
     {
-        var name = fileName.Trim();
-        name = name[(name.LastIndexOf('/') + 1)..];
-        var files = await sd.GetSdCardFilesAsync(cancellationToken).ConfigureAwait(false);
+        var files = await ((ISdCardOperations)device).GetSdCardFilesAsync(cancellationToken).ConfigureAwait(false);
 
-        if (files.FirstOrDefault(f => string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase)) is { } file)
+        if (!string.IsNullOrWhiteSpace(fileName))
         {
-            throw new InvalidOperationException(
-                $"'{file.RelativePath}' is already on the SD card, and a log under that name would replace it. "
-                + "The log was not started. Use another fileName, or none to get a name with the date and time. "
-                + "To use this name again, save the file with download_sd_file, then call delete_sd_file.");
+            return FindFileALogWouldReplace(files, fileName) is not { } file
+                ? fileName
+                : throw new InvalidOperationException(
+                    $"'{file.RelativePath}' is already on the SD card, and a log with the name '{fileName}' "
+                    + "would replace it, at the start or when the log gets too large for one file. The log was "
+                    + "not started. Use another fileName, or none to get a name with the date and time. "
+                    + "To use this name again, save the file with download_sd_file, then call delete_sd_file.");
         }
+
+        // The same local time comes twice when summer time ends, and a card can come from another board.
+        var time = device.Clock.GetLocalNow().DateTime;
+        while (true)
+        {
+            var name = SdCardOperations.GenerateLogFileName(time, format);
+            if (FindFileALogWouldReplace(files, name) is null)
+            {
+                return name;
+            }
+
+            time = time.AddSeconds(1);
+        }
+    }
+
+    /// <summary>
+    /// The first of <paramref name="files"/> that a log called <paramref name="logName"/> would replace:
+    /// a file of that name, or of one that the log goes on in when it gets too large, which is
+    /// <c>test-1.bin</c> to <c>test-9999.bin</c> for <c>test.bin</c>.
+    /// </summary>
+    private static SdCardFileInfo? FindFileALogWouldReplace(IEnumerable<SdCardFileInfo> files, string logName)
+    {
+        var name = logName.Trim();
+        name = name[(name.LastIndexOf('/') + 1)..];
+        var extension = Path.GetExtension(name);
+        var partPrefix = name[..^extension.Length] + "-";
+
+        return files.FirstOrDefault(f =>
+            string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase) || IsPart(f.FileName));
+
+        bool IsPart(string listed) =>
+            listed.Length > partPrefix.Length + extension.Length
+            && listed.StartsWith(partPrefix, StringComparison.OrdinalIgnoreCase)
+            && listed.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+            && listed[partPrefix.Length..^extension.Length] is { Length: <= 4 } number
+            && number[0] != '0'
+            && number.All(char.IsAsciiDigit);
     }
 
     public async Task<StopLoggingResult> StopLoggingAsync(string deviceId, CancellationToken cancellationToken)
