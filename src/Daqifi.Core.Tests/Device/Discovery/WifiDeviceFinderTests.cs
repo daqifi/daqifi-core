@@ -1014,8 +1014,22 @@ public class WifiDeviceFinderTests
         Assert.Null(device.HostName);
     }
 
+    [Theory]
+    [InlineData(0u, false)] // STANDBY
+    [InlineData(1u, true)]  // POWERED_UP
+    [InlineData(2u, true)]  // POWERED_UP_EXT_DOWN: on, with the external power off for a low battery
+    public void ParseDeviceInfo_ReportsWhetherTheBoardIsOn(uint powerStatus, bool expected)
+    {
+        var reply = BuildDiscoveryReply(9760, "DAQiFi-95AC", powerStatus: powerStatus);
+
+        var device = WifiDeviceFinder.ParseDeviceInfo(reply, new IPEndPoint(IPAddress.Loopback, 30303), null);
+
+        Assert.NotNull(device);
+        Assert.Equal(expected, device.IsPowerOn);
+    }
+
     private static byte[] BuildDiscoveryReply(
-        int devicePort, string hostName, string friendlyName = "", string devicePn = "nq1")
+        int devicePort, string hostName, string friendlyName = "", string devicePn = "nq1", uint powerStatus = 0)
     {
         var message = new DaqifiOutMessage
         {
@@ -1023,7 +1037,8 @@ public class WifiDeviceFinderTests
             DevicePort = (uint)devicePort,
             DeviceSn = 1,
             DevicePn = devicePn,
-            FriendlyDeviceName = friendlyName
+            FriendlyDeviceName = friendlyName,
+            PwrStatus = powerStatus
         };
 
         using var stream = new MemoryStream();
