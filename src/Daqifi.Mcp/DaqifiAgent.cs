@@ -1939,7 +1939,29 @@ public sealed class DaqifiAgent
             CsvPath: null,
             CsvError: null,
             run.Channels.Select(c => c.Label).ToList(),
-            rows);
+            rows)
+        {
+            Warning = SilenceWarning(run.Outcome, run.SampleRateHz),
+            LongestSilenceMs = Milliseconds(run.Outcome.LongestSilence),
+        };
+    }
+
+    /// <summary>
+    /// What to say about a capture that ended without data, or <c>null</c>. The link can stay up while
+    /// the data stops, and nothing else in the result shows it: the rates are measured between the
+    /// first sample and the last. Internal for testing.
+    /// </summary>
+    internal static string? SilenceWarning(LiveCaptureOutcome outcome, int sampleRateHz)
+    {
+        if (outcome.SampleCount == 0)
+        {
+            return "No data arrived during the capture.";
+        }
+
+        // Ten sample periods, and more than a slow moment of the link or this machine.
+        return outcome.SilenceAtEnd.TotalMilliseconds > Math.Max(500, 10_000 / Math.Max(1, sampleRateHz))
+            ? $"No data arrived in the last {Milliseconds(outcome.SilenceAtEnd)} ms of the capture."
+            : null;
     }
 
     /// <summary>A duration as the whole milliseconds every duration on the wire is given in.</summary>

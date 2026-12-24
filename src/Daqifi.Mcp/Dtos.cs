@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Daqifi.Core.Channel;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Discovery;
@@ -566,7 +567,19 @@ public sealed record CaptureResult(
     string? CsvPath,
     string? CsvError,
     IReadOnlyList<string> Columns,
-    IReadOnlyList<CaptureRow> Rows);
+    IReadOnlyList<CaptureRow> Rows)
+{
+    /// <summary>Says that the data stopped before the capture ended, or never came. Null otherwise.</summary>
+    [JsonPropertyOrder(-1)] // Ahead of the rows, as every figure is.
+    public string? Warning { get; init; }
+
+    /// <summary>
+    /// The longest time this host waited for the next sample, also at the start and the end. The start
+    /// includes the wait for the stream to begin, about 100 ms when this call started it.
+    /// </summary>
+    [JsonPropertyOrder(-1)]
+    public long LongestSilenceMs { get; init; }
+}
 
 /// <summary>
 /// A capture with a digital edge driven part-way through it: when the edge went out, and the rows
