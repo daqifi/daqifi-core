@@ -421,25 +421,6 @@ internal sealed class ChannelControlOperations
         });
     }
 
-    /// <summary>
-    /// Forgets every voltage that was staged and not latched. Otherwise the first write to any output
-    /// on the next connection would drive the others to what was staged before the outage.
-    /// </summary>
-    /// <remarks>
-    /// Under the channels lock, the lock <see cref="StageAnalogOutput"/> stages under, for the reason
-    /// <see cref="ResetPwmEnabled"/> gives.
-    /// </remarks>
-    internal void DropStagedVoltages()
-    {
-        _host.WithChannelsLock(() =>
-        {
-            foreach (var channel in _host.SnapshotChannels())
-            {
-                (channel as AnalogOutputChannel)?.Unstage();
-            }
-        });
-    }
-
     /// <inheritdoc cref="IStreamingDevice.EnableChannel" />
     internal void EnableChannel(IChannel channel)
     {
@@ -751,6 +732,25 @@ internal sealed class ChannelControlOperations
             // this same lock, has then run already.
             _host.EnsureConnected();
             output.Stage(voltage);
+        });
+    }
+
+    /// <summary>
+    /// Forgets every voltage that was staged and not latched. Otherwise the first write to any output
+    /// on the next connection would drive the others to what was staged before the outage.
+    /// </summary>
+    /// <remarks>
+    /// Under the channels lock, the lock <see cref="StageAnalogOutput"/> stages under, for the reason
+    /// <see cref="ResetPwmEnabled"/> gives.
+    /// </remarks>
+    internal void DropStagedVoltages()
+    {
+        _host.WithChannelsLock(() =>
+        {
+            foreach (var channel in _host.SnapshotChannels())
+            {
+                (channel as AnalogOutputChannel)?.Unstage();
+            }
         });
     }
 
