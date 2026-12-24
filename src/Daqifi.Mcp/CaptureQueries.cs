@@ -10,7 +10,8 @@ namespace Daqifi.Mcp;
 /// <remarks>
 /// Every query reads the whole file and compares its hash with the one it was written with, so an
 /// answer is always about the data that <see cref="CaptureResult.Sha256"/> names. Times are
-/// milliseconds from the first row, by the device's clock.
+/// milliseconds from the first row, by the device's clock. Inside they are whole ticks of 100 ns, as in
+/// the file: 0.3 ms divided by 0.1 ms is less than 3 in floating point, and a row on an edge would move.
 /// </remarks>
 internal static class CaptureQueries
 {
@@ -32,40 +33,42 @@ internal static class CaptureQueries
             : Enumerable.Range(0, capture.Columns.Count).ToList();
         var window = Window.For(capture, startMs, endMs);
         var count = Math.Clamp(slices, 1, MaxSlices);
-        var width = (window.EndMs - window.StartMs) / count;
+        var width = window.End - window.Start;
         var rows = new long[count];
         var figures = Enumerable.Range(0, count)
             .Select(_ => wanted.Select(_ => new RunningStatistics()).ToArray())
             .ToArray();
 
-        double? previousMs = null;
-        var gapMs = 0.0;
-        ReadRows(capture, window, cancellationToken, (atMs, values) =>
+        long? previous = null;
+        var gap = 0L;
+        ReadRows(capture, window, cancellationToken, (at, values) =>
         {
-            gapMs = Math.Max(gapMs, atMs - previousMs ?? 0);
-            previousMs = atMs;
-            var slice = width > 0 ? Math.Min((int)((atMs - window.StartMs) / width), count - 1) : 0;
+            gap = Math.Max(gap, at - previous ?? 0);
+            previous = at;
+            var slice = width > 0 ? (int)Math.Min((at - window.Start) * count / width, count - 1) : 0;
             rows[slice]++;
             for (var i = 0; i < wanted.Count; i++)
             {
                 if (values[wanted[i]] is { } value)
                 {
-                    figures[slice][i].Add(value, atMs);
+                    figures[slice][i].Add(value, ToMs(at));
                 }
             }
         });
 
         return new CaptureMeasurement(
             capture.CaptureId!,
-            window.StartMs,
-            window.EndMs,
+            ToMs(window.Start),
+            ToMs(window.End),
             rows.Sum(),
-            gapMs,
+            ToMs(gap),
             figures.Select((slice, s) => new CaptureSlice(
-                window.StartMs + s * width,
-                window.StartMs + (s + 1) * width,
+                EdgeMs(s),
+                EdgeMs(s + 1),
                 rows[s],
                 slice.Select((f, i) => f.ToResult(capture.Statistics[wanted[i]])).ToList())).ToList());
+
+        double EdgeMs(int slice) => ToMs(window.Start) + ToMs(slice * width) / count;
     }
 
     internal static CaptureEvents FindEvents(
@@ -82,30 +85,31 @@ internal static class CaptureQueries
         var window = Window.For(capture, startMs, endMs);
         var above = side == WireThresholdSide.Above;
         var limit = Math.Clamp(maxEvents, 1, MaxEvents);
+        var minDuration = ToTicks(minDurationMs);
+        var mergeGap = ToTicks(mergeGapMs);
         var events = new List<CaptureEvent>();
-        long total = 0;
-        var totalMs = 0.0;
-        CaptureEvent? open = null;
+        long total = 0, totalTicks = 0, gap = 0;
+        long? previous = null;
         bool? before = null;
-        double? previousMs = null;
-        var gapMs = 0.0;
+        (long Start, long End, double Extreme, long ExtremeAt, bool CutOff)? open = null;
 
-        void Close(CaptureEvent done)
+        void Close()
         {
-            if (done.DurationMs < minDurationMs)
+            if (open is not { } done || done.End - done.Start < minDuration)
             {
                 return;
             }
 
             if (total++ >= skip && events.Count < limit)
             {
-                events.Add(done);
+                events.Add(new CaptureEvent(
+                    ToMs(done.Start), ToMs(done.End), ToMs(done.End - done.Start), done.Extreme, ToMs(done.ExtremeAt), done.CutOff));
             }
 
-            totalMs += done.DurationMs;
+            totalTicks += done.End - done.Start;
         }
 
-        ReadRows(capture, window, cancellationToken, (atMs, values) =>
+        ReadRows(capture, window, cancellationToken, (at, values) =>
         {
             // A row without this channel says nothing about it: it neither ends an event nor extends one.
             if (values[index] is not { } value)
@@ -113,31 +117,22 @@ internal static class CaptureQueries
                 return;
             }
 
-            gapMs = Math.Max(gapMs, atMs - previousMs ?? 0);
-            previousMs = atMs;
+            gap = Math.Max(gap, at - previous ?? 0);
+            previous = at;
             var inside = above ? value > threshold : value < threshold;
             if (inside)
             {
-                if (open is { } current && (before == true || atMs - current.EndMs <= mergeGapMs))
+                if (open is { } current && (before == true || at - current.End <= mergeGap))
                 {
                     var worse = above ? value > current.Extreme : value < current.Extreme;
-                    open = current with
-                    {
-                        EndMs = atMs,
-                        DurationMs = atMs - current.StartMs,
-                        Extreme = worse ? value : current.Extreme,
-                        ExtremeAtMs = worse ? atMs : current.ExtremeAtMs,
-                    };
+                    open = (current.Start, at, worse ? value : current.Extreme, worse ? at : current.ExtremeAt, current.CutOff);
                 }
                 else
                 {
-                    if (open is { } previous)
-                    {
-                        Close(previous);
-                    }
+                    Close();
 
                     // Nothing before it in the window, so where it began is not known.
-                    open = new CaptureEvent(atMs, atMs, 0, value, atMs, CutOff: before is null);
+                    open = (at, at, value, at, CutOff: before is null);
                 }
             }
 
@@ -146,14 +141,21 @@ internal static class CaptureQueries
 
         if (open is { } last)
         {
-            Close(last with { CutOff = last.CutOff || before == true });
+            open = last with { CutOff = last.CutOff || before == true };
+            Close();
         }
 
         return new CaptureEvents(
             capture.CaptureId!, column, capture.Statistics[index].Unit, side, threshold,
-            Math.Max(0, minDurationMs), Math.Max(0, mergeGapMs), window.StartMs, window.EndMs,
-            gapMs, total, totalMs, events);
+            ToMs(minDuration), ToMs(mergeGap), ToMs(window.Start), ToMs(window.End),
+            ToMs(gap), total, ToMs(totalTicks), events);
     }
+
+    private static double ToMs(long ticks) => ticks / (double)TimeSpan.TicksPerMillisecond;
+
+    /// <summary>To the nearest tick. Negative counts as none, and more than any capture lasts as that much.</summary>
+    private static long ToTicks(double ms) =>
+        (long)Math.Round(Math.Clamp(ms, 0, TimeSpan.FromDays(3650).TotalMilliseconds) * TimeSpan.TicksPerMillisecond);
 
     private static int ColumnIndex(CaptureResult capture, string column)
     {
@@ -174,7 +176,7 @@ internal static class CaptureQueries
     /// Only the rows of the window have their values parsed, which is most of the work.
     /// </summary>
     private static void ReadRows(
-        CaptureResult capture, Window window, CancellationToken cancellationToken, Action<double, double?[]> onRow)
+        CaptureResult capture, Window window, CancellationToken cancellationToken, Action<long, double?[]> onRow)
     {
         try
         {
@@ -195,16 +197,16 @@ internal static class CaptureQueries
 
                 var time = ParseTime(line);
                 first ??= time;
-                var atMs = (time - first.Value).TotalMilliseconds;
-                if (atMs > window.EndMs)
+                var at = (time - first.Value).Ticks;
+                if (at > window.End)
                 {
                     break;
                 }
 
-                if (atMs >= window.StartMs)
+                if (at >= window.Start)
                 {
                     ParseValues(line, values);
-                    onRow(atMs, values);
+                    onRow(at, values);
                 }
             }
 
@@ -213,7 +215,6 @@ internal static class CaptureQueries
             {
                 throw Changed(capture);
             }
-
         }
         catch (FileNotFoundException)
         {
@@ -260,8 +261,8 @@ internal static class CaptureQueries
         }
     }
 
-    /// <summary>A part of a capture, both ends included.</summary>
-    private readonly record struct Window(double StartMs, double EndMs)
+    /// <summary>A part of a capture in ticks, both ends included.</summary>
+    private readonly record struct Window(long Start, long End)
     {
         internal static Window For(CaptureResult capture, double startMs, double? endMs)
         {
@@ -270,7 +271,7 @@ internal static class CaptureQueries
 
             // Written this way round so that NaN is refused too.
             return start <= end
-                ? new Window(start, end)
+                ? new Window(ToTicks(start), ToTicks(end))
                 : throw new InvalidOperationException(
                     $"No such window: capture '{capture.CaptureId}' runs from 0 to {capture.RowSpanMs} ms, and startMs must not be after endMs.");
         }

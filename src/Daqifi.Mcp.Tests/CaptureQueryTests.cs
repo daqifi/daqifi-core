@@ -115,6 +115,20 @@ public sealed class CaptureQueryTests : IDisposable
         Assert.Equal(1, (await FindAsync(id, WireThresholdSide.Above, 5, startMs: 400)).LargestGapMs);
     }
 
+    // 0.3 / 0.1 is less than 3 in floating point, and 0.3 - 0.2 is less than 0.1.
+    [Fact]
+    public async Task ARowExactlyOnAnEdge_IsNotMovedByRounding()
+    {
+        var id = await StoreAsync([(0, 0), (0.1, 0), (0.2, 9), (0.3, 9), (0.4, 0), (0.5, 0)]);
+
+        var measured = await _agent.MeasureCaptureAsync(id, null, 0, null, 5);
+        Assert.Equal([1L, 1, 1, 1, 2], measured.Slices.Select(s => s.RowCount));
+        Assert.Equal(2, (await _agent.MeasureCaptureAsync(id, null, 0.2, 0.3, 1)).RowCount);
+
+        Assert.Equal(1, (await FindAsync(id, WireThresholdSide.Above, 5, minDurationMs: 0.1)).EventCount);
+        Assert.Equal(1, (await FindAsync(id, WireThresholdSide.Below, 5, mergeGapMs: 0.3)).EventCount);
+    }
+
     // Rows count up in local time, so an hour that the clocks skip or repeat must not get into them. The
     // offset is written into the file by hand, because the test machine's time zone may never change its own.
     [Fact]
