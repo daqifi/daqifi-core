@@ -334,7 +334,8 @@ public class SdCardDownloadChannelTests : IDisposable
 
     /// <summary>
     /// Writes a <c>.bin</c> log the way firmware 3.9.1 does: a header with no enabled-channel mask,
-    /// then one message per tick that holds only the values.
+    /// then one message per tick that holds only the values. A frame with no values is a tick that
+    /// holds the digital port alone.
     /// </summary>
     private string WriteBinLog(params int[][] frames)
     {
@@ -347,6 +348,11 @@ public class SdCardDownloadChannelTests : IDisposable
         {
             var message = new DaqifiOutMessage { MsgTimeStamp = tick += 10 };
             message.AnalogInData.AddRange(frame);
+            if (frame.Length == 0)
+            {
+                message.DigitalData = ByteString.CopyFrom(1);
+            }
+
             message.WriteDelimitedTo(stream);
         }
 
@@ -426,6 +432,52 @@ public class SdCardDownloadChannelTests : IDisposable
         Assert.Contains("does not say which analog channels", report.CsvError);
     }
 
+    // The parse looks for the configuration in the first 512 messages only. Values that start later
+    // are exported all the same.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(600)]
+    public async Task AnalogValuesThatStartLateInTheLog_AreStillReportedAsByPosition(int digitalOnlyTicks)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        int[][] frames = [.. Enumerable.Repeat(Array.Empty<int>(), digitalOnlyTicks), [10]];
+
+        var report = await DownloadAsync(agent, device, LogName, WriteBinLog(frames));
+
+        Assert.Equal(10, Millivolts(report, "AI0")[^1]);
+        Assert.NotNull(report.CsvError);
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    [Fact]
+    public async Task LogWithOnlyDigitalValues_NeedsNoWarning()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        int[][] frames = [.. Enumerable.Repeat(Array.Empty<int>(), 600)];
+
+        var report = await DownloadAsync(agent, device, LogName, WriteBinLog(frames));
+
+        Assert.Equal(600, report.SampleCount);
+        Assert.Null(report.CsvError);
+    }
+
+    // The session is named after its first readings, so only the export sees the later one.
+    [Fact]
+    public async Task LaterReadingThatNamesNoChannels_IsReported()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        var path = Path.Combine(_directory, "mixed.json");
+        var named = string.Concat(Enumerable.Range(0, 600)
+            .Select(i => $"{{\"ts\":{1000 + i},\"ai\":[{{\"ch\":0,\"val\":10}}]}}\n"));
+        File.WriteAllText(path, named + "{\"ts\":2000,\"analog\":[10]}\n");
+
+        var report = await DownloadAsync(agent, device, "log_20260812_120000.json", path);
+
+        Assert.Equal(601, report.SampleCount);
+        Assert.NotNull(report.CsvError);
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
     [Fact]
     public async Task LogThatNamesItsChannels_NeedsNoWarning()
     {
@@ -490,6 +542,24 @@ public class SdCardDownloadChannelTests : IDisposable
         var report = await DownloadAsync(agent, device, "run.bin", WriteBinLog([10, 100]));
 
         Assert.Equal([10], Millivolts(report, "AI0"));
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    // The parse learns the width from the first entry with values, and a tick can miss a channel.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(600)]
+    public async Task ChannelsThatDoNotFitALaterEntry_AreNotUsed(int narrowTicks)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "run.bin", 3);
+        int[][] frames = [.. Enumerable.Repeat(new[] { 10 }, narrowTicks), [11, 100]];
+
+        var report = await DownloadAsync(agent, device, "run.bin", WriteBinLog(frames));
+
+        Assert.Equal([.. Enumerable.Repeat(10d, narrowTicks), 11], Millivolts(report, "AI0"));
+        Assert.Equal(200, Millivolts(report, "AI1")[^1]);
+        Assert.Equal(narrowTicks + 1, report.SampleCount);
         Assert.Contains("does not say which analog channels", report.CsvError);
     }
 

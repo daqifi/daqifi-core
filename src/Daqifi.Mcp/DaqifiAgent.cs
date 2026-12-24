@@ -1353,7 +1353,8 @@ public sealed class DaqifiAgent
                 .ConfigureAwait(false);
 
             // More values in an entry than channels were recorded: another program has since written
-            // a file of this name, so what this server recorded says nothing about it.
+            // a file of this name, so what this server recorded says nothing about it. The parse has
+            // seen only the start of the log here; the export below looks at the rest.
             if (parseOptions.AnalogChannelNumbers is { } known && session.ObservedAnalogValueCount > known.Count)
             {
                 return await ExportCsvAsync(localPath, deviceFileName, liveConfig, deviceName, cancellationToken)
@@ -1411,6 +1412,14 @@ public sealed class DaqifiAgent
                 throw;
             }
 
+            // The same check as above, for a wider entry that came later in the log.
+            if (parseOptions.AnalogChannelNumbers is { } listed && source.WidestAnalogEntry > listed.Count)
+            {
+                TryDelete(csvPath);
+                return await ExportCsvAsync(localPath, deviceFileName, liveConfig, deviceName, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             // Reported rather than thrown, and the CSV is kept: the columns that did map are real
             // data. Silence is the one unacceptable option — an agent analysing a CSV that quietly
             // lost channels has no way to notice.
@@ -1445,13 +1454,15 @@ public sealed class DaqifiAgent
             }
 
             // Nothing names the channels, so Core took the values as AI0, AI1... by position, for
-            // the column names and for the calibration. That can be wrong without looking wrong.
-            if (session.AnalogChannelNumbers is null && session.ObservedAnalogValueCount > 0)
+            // the column names and for the calibration. That can be wrong without looking wrong. Asked
+            // of what the export wrote: the values can start after the part the parse looked at.
+            if (source.HasUnnamedAnalogValues || (session.AnalogChannelNumbers is null && source.WidestAnalogEntry > 0))
             {
                 var unnamed =
-                    $"'{deviceFileName}' does not say which analog channels it holds, and this server did not record them. "
-                    + "The CSV takes the values as AI0, AI1, ... in order, for the column names and for the calibration. "
-                    + "Its analog columns are correct only if the channels enabled for the recording started at AI0 with no gaps.";
+                    $"'{deviceFileName}' does not say which analog channels some or all of its values are from, and this "
+                    + "server did not record them. The CSV takes those values as AI0, AI1, ... in order, for the column names "
+                    + "and for the calibration. They are correct only if the channels enabled for the recording started at AI0 "
+                    + "with no gaps.";
                 warning = warning is null ? unnamed : $"{warning} {unnamed}";
             }
 

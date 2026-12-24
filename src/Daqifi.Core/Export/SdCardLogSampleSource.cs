@@ -312,6 +312,18 @@ public sealed class SdCardLogSampleSource : ISampleSource
     /// </remarks>
     public long NonMonotonicEntryCount { get; private set; }
 
+    /// <summary>
+    /// Gets the largest number of analog values a single entry carried. Unlike
+    /// <see cref="SdCardLogSession.ObservedAnalogValueCount"/> it comes from the whole log, not from
+    /// its first messages.
+    /// </summary>
+    internal int WidestAnalogEntry { get; private set; }
+
+    /// <summary>
+    /// Gets whether an entry carried analog values and named no channels for them.
+    /// </summary>
+    internal bool HasUnnamedAnalogValues { get; private set; }
+
     /// <inheritdoc />
     public IReadOnlyList<ChannelDescriptor> Channels => _channels;
 
@@ -383,6 +395,9 @@ public sealed class SdCardLogSampleSource : ISampleSource
                     "is no ADC resolution to convert the codes with, so one column cannot hold both. Parse the " +
                     "log with the configuration of the device that recorded it.");
             }
+
+            WidestAnalogEntry = Math.Max(WidestAnalogEntry, values.Count);
+            HasUnnamedAnalogValues |= values.Count > 0 && entry.AnalogChannelNumbers is null;
 
             var overflow = values.Count - _analogKeys.Length;
             if (overflow > DroppedAnalogColumns)
