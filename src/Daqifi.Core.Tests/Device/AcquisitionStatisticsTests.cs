@@ -331,6 +331,36 @@ public class AcquisitionStatisticsTests
         Assert.Equal(TimeSpan.FromSeconds(2), snapshot.Duration);
     }
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public void Record_ASecondClockStepAfterAStreamStartedAgain_KeepsTheLatencyOfThatStream(int stepHours)
+    {
+        // The second step puts the clock right again. The two steps cancel out for the window, but
+        // the stream that started between them has seen only the second one.
+        var clock = new TestClock(Epoch);
+        using var stats = new AcquisitionStatistics(null, clock.Read, clock.ReadSteady);
+        var channel = new AnalogChannel(0);
+
+        stats.Record(channel, Sample(clock.Now, 1.0));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        clock.Step(TimeSpan.FromHours(stepHours));
+        stats.Record(channel, Sample(Epoch.AddSeconds(1), 1.0));
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var restart = clock.Now;
+        stats.Record(channel, Sample(restart, 1.0));
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        clock.Step(TimeSpan.FromHours(-stepHours));
+        stats.Record(channel, Sample(restart.AddSeconds(1), 1.0));
+
+        var snapshot = stats.Snapshot();
+        Assert.Equal(TimeSpan.Zero, snapshot.MinimumLatency);
+        Assert.Equal(TimeSpan.Zero, snapshot.MaximumLatency);
+        Assert.Equal(TimeSpan.FromSeconds(3), snapshot.Duration);
+    }
+
     [Fact]
     public void Record_ComputerSleepsWhileTheDeviceRuns_CountsTheSleep()
     {

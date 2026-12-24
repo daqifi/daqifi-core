@@ -142,6 +142,12 @@ public sealed class AcquisitionStatistics : IDisposable
     /// span is measured with, so a step of the clock is not counted as time that passed.
     /// </summary>
     private long _clockStepTicks;
+
+    /// <summary>
+    /// How far the host clock was moved since the stream took its reading for its first timestamp,
+    /// in ticks. Not the same as <see cref="_clockStepTicks"/> once a stream starts after a step.
+    /// </summary>
+    private long _streamStepTicks;
     private long _minLatencyTicks;
     private long _maxLatencyTicks;
 
@@ -294,6 +300,7 @@ public sealed class AcquisitionStatistics : IDisposable
             _firstReceivedTicks = 0;
             _lastReceivedTicks = 0;
             _clockStepTicks = 0;
+            _streamStepTicks = 0;
             _minLatencyTicks = 0;
             _maxLatencyTicks = 0;
             _latencyTicksSum = 0.0;
@@ -575,8 +582,15 @@ public sealed class AcquisitionStatistics : IDisposable
 
             // A stream's timestamps count on from the host clock as it read at its first frame. So
             // after a step they match the reading without the step, until a new stream starts and
-            // matches the clock as it reads now. Without a step the two are the same.
-            var latencyTicks = ClosestToZero(now.Ticks - timestamp.Ticks, receivedTicks - timestamp.Ticks);
+            // matches the clock as it reads now. From then on only later steps are taken off.
+            var latencyTicks = now.Ticks - _streamStepTicks - timestamp.Ticks;
+            var newStreamLatencyTicks = now.Ticks - timestamp.Ticks;
+            if (Math.Abs(newStreamLatencyTicks) < Math.Abs(latencyTicks))
+            {
+                _streamStepTicks = 0;
+                latencyTicks = newStreamLatencyTicks;
+            }
+
             if (_totalSampleCount == 0)
             {
                 _firstReceivedAt = now;
@@ -625,15 +639,13 @@ public sealed class AcquisitionStatistics : IDisposable
             return;
         }
 
-        var latencyTicks = now.Ticks - _clockStepTicks - timestamp.Ticks;
+        var latencyTicks = now.Ticks - _streamStepTicks - timestamp.Ticks;
         if (stepTicks < 0 || Math.Abs(latencyTicks - stepTicks) < Math.Abs(latencyTicks))
         {
             _clockStepTicks += stepTicks;
+            _streamStepTicks += stepTicks;
         }
     }
-
-    private static long ClosestToZero(long left, long right) =>
-        Math.Abs(right) < Math.Abs(left) ? right : left;
 
     /// <summary>
     /// Moves the subscription to the channel objects a status message has just installed.
