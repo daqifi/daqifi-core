@@ -364,7 +364,8 @@ internal sealed class SdCardCsvFileParser
                 // # Serial Number: 7E2815916200E898
                 // # Timestamp Tick Rate: 50000000 Hz
                 // # Units: V
-                var content = line[1..].Trim();
+                // A spreadsheet that saves the file again puts commas after each of them.
+                var content = line[1..].TrimEnd(',', ' ', '\t', '\r').TrimStart();
                 if (content.StartsWith("Device:", StringComparison.OrdinalIgnoreCase))
                 {
                     deviceName = content["Device:".Length..].Trim();
