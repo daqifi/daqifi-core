@@ -31,6 +31,8 @@ The three results of a stop without a confirmed end (withheld, not taken, unconf
 ## Decisions
 
 - 2026-12-24, by the maintainer, for Core: when a program releases its log and the board gives no clear answer about the owner, Core sends the stop, as for a live stream. The accepted cost is that the stop can end the recording of another program. A clear answer that another client has the board holds the stop back, where Core asks. This decision does not approve the slice.
+- 2026-12-24, by the maintainer, for Core: Core itself checks that the name of a log is free, and refuses a name that is on the card. A new option lets a caller replace the file ([daqifi-core#1130](https://github.com/daqifi/daqifi-core/issues/1130)). This decision does not approve the slice.
+- 2026-12-24, by the maintainer, for Core: `StopSdCardLoggingAsync` waits until the board confirms the end of the log, as `StopStreamingAsync` does. This decision does not approve the slice.
 
 ## Scenarios
 
@@ -38,6 +40,7 @@ The three results of a stop without a confirmed end (withheld, not taken, unconf
 | --- | --- | --- |
 | The card is free | The program starts a log | Log Started, with the file name, the format and the channels that the board records. |
 | The card has a file with that name | The program starts a log with the name | Log Start Refused. The file is unchanged. |
+| The card has a file with that name | The program starts a log with the name and asks to replace the file | Log Started. The new log replaces the file. |
 | The board refuses the start | The program starts a log | Log Start Refused, with the reason of the board. A live stream that ran before runs again. |
 | A log runs | The program lists, downloads, deletes or formats | Core refuses and sends nothing. The log goes on. |
 | A file operation waits for the board | Another thread starts a log | The file operation does not end the log. |
@@ -53,5 +56,4 @@ The three results of a stop without a confirmed end (withheld, not taken, unconf
 
 ## Open Questions
 
-- [ ] Who checks that the name is free? The MCP server does. A direct call to Core relies on the firmware, and firmware before 3.10.0 empties the file. Recommendation: Core checks, and a new option lets a caller replace the file ([daqifi-core#1130](https://github.com/daqifi/daqifi-core/issues/1130)).
-- [ ] Must `StopSdCardLoggingAsync` wait for the board? Recommendation: yes. `StopStreamingAsync` does already, and a program that reads the file next needs to know that it is closed.
+None.

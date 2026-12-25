@@ -24,7 +24,7 @@ failure. There a rule that nobody wrote down becomes a defect. The fixes of the 
 | Start and stop a stream, and who owns it | [start-stream.md](slices/start-stream.md) | Two programs ended or relabelled each other's data: [daqifi-core#1377](https://github.com/daqifi/daqifi-core/pull/1377), [daqifi-core#1379](https://github.com/daqifi/daqifi-core/pull/1379) |
 | Reconnect after a drop | [rebuild-connection.md](slices/rebuild-connection.md) | The loop and the caller overruled each other: [daqifi-core#1331](https://github.com/daqifi/daqifi-core/pull/1331) |
 | SD log and download | [start-log.md](slices/start-log.md) | Logs were ended or emptied, and nothing said so: [daqifi-core#1344](https://github.com/daqifi/daqifi-core/pull/1344), [daqifi-core#1380](https://github.com/daqifi/daqifi-core/pull/1380) |
-| Firmware update | Next, if the pilot is useful | It has several steps, can stop half-way and can reach the wrong board: [daqifi-core#1359](https://github.com/daqifi/daqifi-core/pull/1359) |
+| Firmware update | Next | It has several steps, can stop half-way and can reach the wrong board: [daqifi-core#1359](https://github.com/daqifi/daqifi-core/pull/1359) |
 | Connect and take control | One rule, INV-STREAM-6 in [start-stream.md](slices/start-stream.md) | The rule that was missing is that the caller hears who uses the board before a connect changes it. |
 | Set an output | No | One command and one answer. A sentence in the API documentation and a test are enough: [daqifi-core#1375](https://github.com/daqifi/daqifi-core/pull/1375) |
 | Discover boards | No | It reads and changes nothing on the board. |
@@ -32,6 +32,9 @@ failure. There a rule that nobody wrote down becomes a defect. The fixes of the 
 | Parsers, time stamps, exporters, value types | No | Same input, same output. Examples and tests describe them better: [daqifi-core#1349](https://github.com/daqifi/daqifi-core/pull/1349), [daqifi-core#1337](https://github.com/daqifi/daqifi-core/pull/1337) |
 
 The MCP server has no model of its own. It is a program that uses Core, so the same rules apply to it.
+
+Decided by the maintainer on 2026-12-24: Core keeps this method, only for workflows with several actors. After
+the firmware update workflow, we decide if the picture stays. The `model` check is not a required check during the pilot.
 
 ## Files
 

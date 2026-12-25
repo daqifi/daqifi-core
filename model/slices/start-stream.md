@@ -32,9 +32,9 @@ A stop without a confirmed end has one of three results, because the caller has 
 
 ## Invariants
 
-- INV-STREAM-1 — Core never ends or changes the stream or log of another client, unless its caller asked for that. There is one exception, the release of a live stream or a log: with no clear answer about the owner, Core sends the stop. When Core asks, only the answer "another client" holds the stop back. Before the first frame of a live stream Core asks. After the first frame Core does not ask, and it sends the stop at once.
-- INV-STREAM-2 — Before a live start, Core asks the board who owns the stream. The answers "another client" and "unknown" refuse the start.
-- INV-STREAM-3 — A live start sets everything on the board that decides what a sample means: channels, digital port, format and destination. None of these changes during the stream.
+- INV-STREAM-1 — Core never ends or changes the stream or log of another client, unless its caller asked for that. A connect counts as such a request for a live stream, and not for a log. There is one exception, the release of a live stream or a log: with no clear answer about the owner, Core sends the stop. When Core asks, only the answer "another client" holds the stop back. Before the first frame of a live stream Core asks. After the first frame Core does not ask, and it sends the stop at once.
+- INV-STREAM-2 — Before a live start, Core asks the board who owns the stream. The answers "another client" and "unknown" refuse the start. A synchronous start cannot ask, and its documentation says so.
+- INV-STREAM-3 — A live start sets everything on the board that decides what a sample means: channels, digital port, format and destination. It also switches a test pattern off. None of these changes during the stream.
 - INV-STREAM-4 — Core reports a stream as started or stopped only when the board confirms it. With no answer after the command went out, the result is unconfirmed and the stream owner is unknown. It is never reported as refused or as stopped.
 - INV-STREAM-5 — When the frames of a live stream stop and this program did not stop it, Core reports the silence. It changes nothing on the board.
 - INV-STREAM-6 — Before the first command that changes the board, a connect can tell its caller who uses it. If the caller then cancels, nothing on the board has changed.
@@ -45,6 +45,10 @@ A stop without a confirmed end has one of three results, because the caller has 
 - 2026-12-24, by the maintainer, for the app: CONNECT asks the same question when the board writes a log to its SD card, also when no program is connected. This decision does not approve the slice.
 - 2026-12-24, by the maintainer, for Core: when a program starts a stream and releases it before any data arrived, and the board does not clearly say whose stream runs, Core sends the stop. A stop that does nothing is the worse fault. The accepted cost is a small chance that the stop ends the stream of another program. When the board clearly says that another program streams, no stop goes out. This decision does not approve the slice.
 - 2026-12-24, by the maintainer, for Core: the same holds when data arrived and then ended. When the board does not say whose stream runs, Core sends the stop. The accepted cost is that the stop can end the stream of a client that took the board over. This decision does not approve the slice.
+- 2026-12-24, by the maintainer, for Core: a connect of a caller that does not ask, such as a script or the MCP server, takes over a live stream. When the board writes a log, the connect is refused, and the caller gets a way to continue. This decision does not approve the slice.
+- 2026-12-24, by the maintainer, for Core: when the board does not say who uses it, a connect fails, says that the board did not answer, and changes nothing. The caller can try again. This decision does not approve the slice.
+- 2026-12-24, by the maintainer, for Core: a live start switches a test pattern of the board off, because the pattern decides what a sample means. This decision does not approve the slice.
+- 2026-12-24, by the maintainer, for Core: the synchronous `StartStreaming()` stays without a check of the owner, and its documentation says so. The next major version can remove it, if nobody needs it. This decision does not approve the slice.
 
 Why Core does not ask after the first frame: the frames of a running stream can hide the text answer of the
 board, so each normal stop would wait and then go out anyway. Core also cannot tell a takeover from the frames.
@@ -70,6 +74,10 @@ When a subscriber is slow, old frames wait in a queue and look new. Three attemp
 | Another client streams or logs | The program connects, asks who uses the board, and takes over | The board stops, and the program has the board. |
 | The board does not say who uses it | The program connects and asks who uses the board | The connect fails and nothing on the board changed. The program can try again. |
 | The board writes a log, and no other program is connected | The program connects, asks who uses the board, and cancels | The log goes on. |
+| Another client streams live | A program that does not ask connects | The connect takes the board over, and the stream of the other client ends. |
+| The board writes a log | A program that does not ask connects | The connect is refused, and the log goes on. The result names the way to continue. |
+| The board does not say who uses it | A program that does not ask connects | The connect fails and nothing on the board changed. The program can try again. |
+| A test tool left a test pattern on the board | The program starts a stream | The pattern is off, and the values come from the inputs. |
 | This program streams | The program enables a channel | Core refuses, and the channels stay as they are. |
 | This program streams | Another client stops the board, or the link goes mute | Stream Went Quiet. The program knows from when its data is missing. |
 | Core sent the start, and no frame and no answer came | The program waits for the result | Stream Start Unconfirmed. The board can be streaming, so the program does not treat it as refused. It asks again or stops the board. |
@@ -78,8 +86,4 @@ When a subscriber is slow, old frames wait in a queue and look new. Three attemp
 
 ## Open Questions
 
-- [ ] What does a connect do for a caller that does not ask, such as a script or the MCP server? Today it takes the board over. Recommendation: keep that for a live stream. Refuse, with a way to continue, when the board writes a log.
-- [ ] What does a connect report when the board does not say who uses it? Recommendation: the connect fails, says that the board did not answer, and changes nothing. The caller can try again.
 - [ ] Do stream frames on a new connection prove that no other client has the stream? The frames can hide the text answer of the board. But they can also be old ones that waited in the USB buffer of the board while another client took the stream over. Recommendation: count them only when they cannot be old: they still arrive at the end of the question, and their board time goes on for longer than the buffer can hold. Until a test on a board shows this, the owner is unknown.
-- [ ] A test tool can leave a test pattern on the board, and the board then sends invented values. Must a live start switch it off? Recommendation: yes, because it decides what a sample means (INV-STREAM-3).
-- [ ] A synchronous `StartStreaming()` cannot ask the board. Must it stay without a check? Recommendation: yes, and say so in its documentation. Remove it in the next major version if nobody needs it.
