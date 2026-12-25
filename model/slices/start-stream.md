@@ -32,8 +32,8 @@ A stop without a confirmed end has one of three results, because the caller has 
 
 ## Invariants
 
-- INV-STREAM-1 — Core never ends or changes the stream or log of another client, unless its caller asked for that. A connect counts as such a request for a live stream, and not for a log. There is one exception, the release of a live stream or a log: with no clear answer about the owner, Core sends the stop. When Core asks, only the answer "another client" holds the stop back. Before the first frame of a live stream Core asks. After the first frame Core does not ask, and it sends the stop at once.
-- INV-STREAM-2 — Before a live start, Core asks the board who owns the stream. The answers "another client" and "unknown" refuse the start. A synchronous start cannot ask, and its documentation says so.
+- INV-STREAM-1 — Core never ends or changes the stream or log of another client, unless its caller asked for that. A connect counts as such a request for a live stream, and not for a log. There are two exceptions. One is the start without a check, see INV-STREAM-2. The other is the release of a live stream or a log: with no clear answer about the owner, Core sends the stop. When Core asks, only the answer "another client" holds the stop back. Before the first frame of a live stream Core asks. After the first frame Core does not ask, and it sends the stop at once.
+- INV-STREAM-2 — Before a live start, Core asks the board who owns the stream. The answers "another client" and "unknown" refuse the start. The synchronous `StartStreaming()` cannot ask. It can take over the live stream of another client, and its documentation says so.
 - INV-STREAM-3 — A live start sets everything on the board that decides what a sample means: channels, digital port, format and destination. It also switches a test pattern off. None of these changes during the stream.
 - INV-STREAM-4 — Core reports a stream as started or stopped only when the board confirms it. With no answer after the command went out, the result is unconfirmed and the stream owner is unknown. It is never reported as refused or as stopped.
 - INV-STREAM-5 — When the frames of a live stream stop and this program did not stop it, Core reports the silence. It changes nothing on the board.
@@ -60,8 +60,9 @@ When a subscriber is slow, old frames wait in a queue and look new. Three attemp
 | Given | When | Then |
 | --- | --- | --- |
 | The board is idle | The program starts a stream | The board streams the channels of this program. The event is Stream Started. |
-| Another client streams or logs | The program starts a stream | Stream Start Refused. The other client loses no sample. |
-| The board does not say who owns the stream | The program starts a stream | Stream Start Refused. Nothing changed, so the program can try again. |
+| Another client streams or logs | The program starts a stream with `StartStreamingAsync()` | Stream Start Refused. The other client loses no sample. |
+| The board does not say who owns the stream | The program starts a stream with `StartStreamingAsync()` | Stream Start Refused. Nothing changed, so the program can try again. |
+| Another client streams live | The program calls `StartStreaming()` | Core does not check the owner. The start can take the stream over, and then the other client gets no more data. |
 | Another client used other channels and stopped | The program starts a stream | Each value has the name of the channel that it comes from. |
 | Frames of the stream of this program still arrive | The program releases its stream | Core sends the stop at once and does not ask. |
 | Frames arrived, and then another client took the board over | The program releases its stream | Core sends the stop at once and does not ask, so it ends the stream or log of the other client. This is a known limit. A program that wants to avoid it asks for the stream owner first. |
