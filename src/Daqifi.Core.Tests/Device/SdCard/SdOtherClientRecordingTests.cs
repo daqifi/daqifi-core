@@ -93,10 +93,10 @@ public class SdOtherClientRecordingTests
         board.Interface = overUsb ? StreamInterface.Wifi : StreamInterface.Usb;
         var sent = board.Commands.Count;
 
-        var operation = Record.ExceptionAsync(() => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
-        await Task.Delay(20);
-        board.SendSamples(value: 10, count: 1);
-        var error = await operation;
+        // Before the question, not during it: a frame that runs into the answer makes it unreadable,
+        // and the operation is then refused for that.
+        SendFrameThatComesIn(board, device);
+        var error = await Record.ExceptionAsync(() => device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
 
         Assert.True(board.IsStreaming);
         Assert.All(board.Commands.Skip(sent), command => Assert.EndsWith("?", command));
@@ -531,14 +531,19 @@ public class SdOtherClientRecordingTests
     /// <summary>Starts a stream, and waits until a frame of it has come in.</summary>
     private static async Task StreamToThisObjectAsync(SdBoardDouble board, SdBoardDevice device)
     {
-        var framesBefore = ((IConsoleKeepAliveHost)device).InboundFrameCount;
         device.StartStreaming();
         await board.Received("SYSTem:StartStreamData");
+        SendFrameThatComesIn(board, device);
+        Assert.True(device.IsStreaming);
+    }
+
+    private static void SendFrameThatComesIn(SdBoardDouble board, SdBoardDevice device)
+    {
+        var framesBefore = ((IConsoleKeepAliveHost)device).InboundFrameCount;
         board.SendSamples(value: 10, count: 1);
         var cameIn = SpinWait.SpinUntil(
             () => ((IConsoleKeepAliveHost)device).InboundFrameCount > framesBefore, SdBoardDouble.Bound);
         Assert.True(cameIn, "The frame did not come in.");
-        Assert.True(device.IsStreaming);
     }
 
     /// <summary>Sends frames until the stream or the test ends.</summary>

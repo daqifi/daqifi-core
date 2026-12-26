@@ -149,6 +149,52 @@ public class StartAsksWhoStreamsTests
         Assert.All(raw, value => Assert.Equal(88, value));
     }
 
+    /// <summary>
+    /// A slow computer or link can deliver the first frame while the device is asked why none came. The
+    /// frames then hide the answers, but they are the proof that the stream runs.
+    /// </summary>
+    [Theory]
+    [InlineData("SYSTem:ERRor?")]
+    [InlineData("SYSTem:StreamData?")]
+    public async Task StartStreamingAsync_WhenTheFirstFrameComesDuringAQuestion_IsConfirmed(string question)
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.0" };
+        using var device = await ConnectWithAnalog0Async(board);
+        using var ended = new CancellationTokenSource();
+        // One for the question ahead of the start.
+        board.StreamingStateAnswers = 1;
+        var frames = Task.Run(async () =>
+        {
+            while (!board.Commands
+                .SkipWhile(command => !command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal))
+                .Contains(question))
+            {
+                ended.Token.ThrowIfCancellationRequested();
+                await Task.Delay(5);
+            }
+
+            while (!ended.IsCancellationRequested)
+            {
+                board.SendSamples(value: 88, count: 1);
+                await Task.Delay(10);
+            }
+        });
+
+        try
+        {
+            // Longer than the usual bound: two questions wait out their limit first.
+            await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound * 3);
+
+            Assert.True(device.IsStreaming);
+        }
+        finally
+        {
+            await ended.CancelAsync();
+        }
+
+        await frames.WaitAsync(SdBoardDouble.Bound);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

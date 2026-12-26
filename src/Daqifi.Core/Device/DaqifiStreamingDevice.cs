@@ -1108,6 +1108,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// analog channels enabled, which does not always start and does not always say why, answers
     /// no.
     /// </para>
+    /// <para>
+    /// A first frame later than the budget starts a stream that hides the answers. So after a queue
+    /// without an error, and after a question without an answer, a frame counts as proof again.
+    /// </para>
     /// </remarks>
     /// <param name="session">
     /// The session being confirmed. Evidence counts, and a refusal ends a session, only while this
@@ -1148,6 +1152,16 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             ThrowRefused(refusal);
         }
 
+        // The first frame can come late, while the queue is read. The frames after it then hide the
+        // answer to each question, so look for one again before the next question.
+        if (startSent
+            && refusal == null
+            && await WaitForStreamFrameAsync(
+                session, startSent, stopWaitedFor, framesBefore, cancellationToken).ConfigureAwait(false))
+        {
+            return;
+        }
+
         var (isStreaming, reply) = await QueryStreamingStateAsync(
             StartedStateResponseTimeout, cancellationToken).ConfigureAwait(false);
 
@@ -1162,6 +1176,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         if (isStreaming == null)
         {
+            // The same for a first frame that came during this question.
+            if (startSent
+                && refusal == null
+                && await WaitForStreamFrameAsync(
+                    session, startSent, stopWaitedFor, framesBefore, cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+
             throw DeviceCommandFailedException.Unconfirmed(command, reply);
         }
 
