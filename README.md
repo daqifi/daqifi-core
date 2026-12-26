@@ -352,7 +352,9 @@ streaming tick, until which it is high-impedance. A pin whose direction is `Inpu
 `IDigitalChannel.Mode` gives the pin's one mode — `Input`, `Output` or `Pwm` — and changes only
 once the command has been sent. Core records PWM as off when a connection ends, because the device
 stops PWM if it restarts and Core cannot tell; a device that only lost the link keeps its PWM
-running. After a reconnect, call `SetPwmEnabled` again (`true` to carry on, `false` to stop).
+running. The next connect asks the device which pins have PWM running and records that. If the
+device does not answer, PWM stays recorded as off; call `SetPwmEnabled` then to be sure. Core does
+not ask for the duty cycle and the frequency.
 
 ### Network configuration
 

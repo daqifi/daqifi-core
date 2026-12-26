@@ -4808,6 +4808,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             await TryReadCapabilityDocumentAsync(cancellationToken).ConfigureAwait(false);
             ThrowIfInitializationOvertaken();
 
+            if (!preserveActiveStream)
+            {
+                await OnDeviceDescribedAsync(cancellationToken).ConfigureAwait(false);
+                ThrowIfInitializationOvertaken();
+            }
+
             // Run any derived-class initialization (e.g. routing the stream to USB) as part of
             // this try/catch so a failure there leaves the device in a consistent terminal state
             // rather than a falsely-ready device. Ready is only reached after it succeeds,
@@ -4929,6 +4935,17 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// that one, it is not called for an observing initialization.
     /// </remarks>
     private protected virtual Task OnInitializationStreamStoppedAsync(CancellationToken cancellationToken) =>
+        Task.CompletedTask;
+
+    /// <summary>
+    /// Asks what else has to be known of the device's state, once its channels are known. The base
+    /// implementation does nothing.
+    /// </summary>
+    /// <remarks>
+    /// Not called for an observing initialization: a text exchange costs the stream that another
+    /// session runs its frames.
+    /// </remarks>
+    private protected virtual Task OnDeviceDescribedAsync(CancellationToken cancellationToken) =>
         Task.CompletedTask;
 
     /// <summary>

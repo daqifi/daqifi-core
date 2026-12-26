@@ -111,6 +111,14 @@ internal interface IDeviceOperationHost
     /// </remarks>
     void Disconnect();
 
+    /// <summary>
+    /// Reports a command that was accepted, held back, and not sent when its turn came. Its caller has
+    /// gone on, so it is raised as <see cref="DaqifiDevice.ErrorOccurred"/>.
+    /// </summary>
+    void ReportHeldBackCommandRefused(Exception refusal)
+    {
+    }
+
     /// <inheritdoc cref="DaqifiDevice.GetChannelsSnapshot"/>
     IReadOnlyList<IChannel> SnapshotChannels();
 
