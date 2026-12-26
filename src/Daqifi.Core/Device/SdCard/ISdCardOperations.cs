@@ -330,9 +330,24 @@ public interface ISdCardOperations
     /// session changed it for live streaming too. This call sets it back to protobuf, the format
     /// the library establishes on every connection and the only one its frame decoder reads. A
     /// caller that chose a different live format by hand must set it again (closes #851).
+    /// <para>
+    /// Another program can have ended the log and started a stream of its own since. The device is
+    /// asked, and when it says that its stream goes to another client, nothing is sent: this call then
+    /// only sets <see cref="IsLoggingToSdCard"/> to <c>false</c>, and does not throw, because the log
+    /// has ended. The format and the interface stay as the other program set them. Calling this again
+    /// sends nothing either. To stop the device whoever has it, call
+    /// <see cref="DaqifiStreamingDevice.StopStreamingAsync"/>.
+    /// </para>
+    /// <para>
+    /// The device does not say which log it writes. When another program has started a log of its own
+    /// since, it looks like the one of this object, and this call ends it.
+    /// </para>
     /// </remarks>
-    /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
+    /// <param name="cancellationToken">
+    /// A cancellation token to observe. Cancelled during the question, nothing is sent and the log goes on.
+    /// </param>
     /// <returns>A task that represents the asynchronous operation.</returns>
+    /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="SdCardBusyException">
     /// Thrown when an SD log start is still sending its commands (cancel that start instead: its

@@ -427,7 +427,21 @@ public class SdCardToolContractTests
 
         Assert.Equal(AgentHarness.DeviceId, result.DeviceId);
         Assert.False(result.LoggingToSdCard);
+        Assert.Null(result.Note);
         Assert.False(agent.GetStatus(AgentHarness.DeviceId).LoggingToSdCard);
+    }
+
+    [Fact]
+    public async Task StopSdLogging_AfterAnotherProgramTookTheBoard_SaysThatTheLogEndedEarlier()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        await agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+        device.LogWasTakenOver = true;
+
+        var result = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+
+        Assert.False(result.LoggingToSdCard);
+        Assert.Contains("ended earlier", result.Note);
     }
 
     [Fact]

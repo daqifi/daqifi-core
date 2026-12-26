@@ -714,8 +714,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </summary>
     /// <remarks>
     /// During an SD card logging session this ends the session completely, the same as
-    /// <see cref="StopSdCardLoggingAsync"/>: it sends the same commands in the same order, so the
-    /// card is free and the device is configured for live streaming again.
+    /// <see cref="StopSdCardLoggingAsync"/>: it asks the same question, and sends the same commands in
+    /// the same order, so the card is free and the device is configured for live streaming again.
     /// <para>
     /// A live stream is stopped at once when a frame of it has come in. Before the first frame, the
     /// device can have refused the start because of another client. The device is then asked where its
@@ -733,11 +733,19 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </para>
     /// </remarks>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="SdCardBusyException">
+    /// Thrown when an SD log start, or another stop of the log, is still going out.
+    /// </exception>
     public void StopStreaming()
     {
         var session = _session.Current;
+        if (session.Kind == StreamingSessionKind.SdCardLog && _sdCardOperations.TryStopSdCardLogging())
+        {
+            return;
+        }
+
         if (StreamCanBeAnotherClients(session)
-            && AskStreamOwnerForStop() == DeviceStreamOwner.OtherClient
+            && Task.Run(() => AnotherClientHasTheStreamAsync(CancellationToken.None)).GetAwaiter().GetResult()
             && _session.TryMarkStartRefused(session))
         {
             SafeTrace(() =>
@@ -761,31 +769,38 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         && !SendsAreHeldBack
         && _frameDecoder.AdmittedStreamFrameCount == 0;
 
-    /// <summary>Asks the device whose stream it runs, and waits for the answer.</summary>
+    /// <summary>
+    /// Asks the device, ahead of a stop, whether the stream it runs is another client's. Only that
+    /// answer holds a stop back.
+    /// </summary>
     /// <remarks>
-    /// On the thread pool, so that a caller's synchronization context is not needed for the answer. With
-    /// the caller's execution context, so that a caller that has the device already can ask too.
+    /// A caller that cannot await runs this on the thread pool, so that its synchronization context is
+    /// not needed for the answer. The execution context goes with it, so that a caller that has the
+    /// device already can ask too.
     /// </remarks>
-    private DeviceStreamOwner AskStreamOwnerForStop()
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <exception cref="OperationCanceledException">The caller cancelled.</exception>
+    private async Task<bool> AnotherClientHasTheStreamAsync(CancellationToken cancellationToken)
     {
         try
         {
-            using var limit = new CancellationTokenSource(StopOwnerQuestionLimit);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(StopOwnerQuestionLimit);
             var owner = DeviceStreamOwner.Unknown;
-            Task.Run(() => RunExclusiveAsync(
+            await RunExclusiveAsync(
                 async ct => owner = await AskStreamOwnerCoreAsync(ct).ConfigureAwait(false),
-                limit.Token)).GetAwaiter().GetResult();
-            return owner;
+                limit.Token).ConfigureAwait(false);
+            return owner == DeviceStreamOwner.OtherClient;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             // A stream of this object must always be stopped, so no answer does not hold the stop back.
             SafeTrace(() => $"[{nameof(StopStreaming)}] Could not ask whose stream the device runs: {ex.Message}");
-            return DeviceStreamOwner.Unknown;
+            return false;
         }
     }
 
-    /// <summary>How long <see cref="StopStreaming"/> waits for the device to say whose stream it runs.</summary>
+    /// <summary>How long a stop waits for the device to say whose stream it runs.</summary>
     private static readonly TimeSpan StopOwnerQuestionLimit = TimeSpan.FromSeconds(2.5);
 
     /// <inheritdoc />
@@ -2410,6 +2425,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// The device is asked first whose stream it runs, which takes a few hundred milliseconds, or up to
+    /// 2.5 seconds when it gives no answer. Without a clear answer the stop is sent. It is sent without
+    /// a question while another operation has the device, and when this object records no log.
+    /// </remarks>
     public Task StopSdCardLoggingAsync(CancellationToken cancellationToken = default)
         => _sdCardOperations.StopSdCardLoggingAsync(cancellationToken);
 
@@ -2866,6 +2886,26 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     Task<DeviceStreamOwner> ISdCardOperationHost.AskStreamOwnerAsync(CancellationToken cancellationToken)
         => AskStreamOwnerAsync(cancellationToken);
+
+    async Task<bool> ISdCardOperationHost.AnotherClientTookTheLogOverAsync(CancellationToken cancellationToken) =>
+        IsLoggingToSdCard
+        && Transport != null
+        && IsConnected
+        && !SendsAreHeldBack
+        && await AnotherClientHasTheStreamAsync(cancellationToken).ConfigureAwait(false);
+
+    void ISdCardOperationHost.EndSdCardLogWithoutStop()
+    {
+        if (_session.Current is { Kind: StreamingSessionKind.SdCardLog } log)
+        {
+            _session.TryMarkStartRefused(log);
+        }
+
+        SafeTrace(() => $"[{nameof(StopSdCardLoggingAsync)}] Sent no stop: the device streams for another client.");
+    }
+
+    /// <inheritdoc cref="SdCardOperations.LastLogWasTakenOver"/>
+    internal virtual bool LastSdCardLogWasTakenOver => _sdCardOperations.LastLogWasTakenOver;
 
     TimeSpan ISdCardOperationHost.SdCardDownloadTimeout => SdCardDownloadTimeout;
 

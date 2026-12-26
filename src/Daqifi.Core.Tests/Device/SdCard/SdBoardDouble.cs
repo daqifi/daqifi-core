@@ -584,7 +584,8 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     public override long Length => throw new NotSupportedException();
     public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
-    public bool IsUsbConnection { get; init; } = true;
+    /// <summary>Can change during a test, because a log starts over USB only.</summary>
+    public bool IsUsbConnection { get; set; } = true;
     public Stream Stream => this;
     public bool IsConnected { get; private set; }
     public string ConnectionInfo => "Board double";

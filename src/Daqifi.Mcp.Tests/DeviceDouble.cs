@@ -305,6 +305,11 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
         return Task.FromResult(StartedSession);
     }
 
+    /// <summary>Whether a stop finds that another program has the board.</summary>
+    internal bool LogWasTakenOver { get; set; }
+
+    internal override bool LastSdCardLogWasTakenOver => LogWasTakenOver && !_logging;
+
     Task ISdCardOperations.StopSdCardLoggingAsync(CancellationToken cancellationToken)
     {
         _logging = false;
