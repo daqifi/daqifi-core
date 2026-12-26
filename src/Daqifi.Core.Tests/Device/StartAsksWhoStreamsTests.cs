@@ -216,6 +216,87 @@ public class StartAsksWhoStreamsTests
         Assert.False(device.IsStreaming);
     }
 
+    /// <summary>
+    /// Firmware before 3.5.0 does not say whether a stream to USB is recorded too. A start leaves it alone,
+    /// and does not say that another client has the board. To initialize the connection stops it.
+    /// </summary>
+    [Fact]
+    public async Task StartStreamingAsync_WhenTheFirmwareCannotSayWhereAStreamGoes_IsRefusedUntilTheConnect()
+    {
+        var board = new SdBoardDouble { Identification = OldIdentification };
+        StreamForAnotherClient(board, StreamInterface.Usb);
+        await using var device = board.ConnectDevice();
+
+        await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound));
+        Assert.All(board.Commands, command => Assert.EndsWith("?", command));
+        Assert.True(board.IsStreaming);
+
+        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
+        device.EnableChannel(device.Channels.First(channel => channel.Type == ChannelType.Analog));
+        await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
+        Assert.True(board.IsStreaming);
+        Assert.Equal(0, board.TakenOverStreams);
+    }
+
+    /// <summary>The same stream on a connection that is initialized comes to this link, so it is stopped first.</summary>
+    [Fact]
+    public async Task StartStreamingAsync_AfterAStreamWasLeftOnOldFirmware_StopsItFirst()
+    {
+        var board = new SdBoardDouble { Identification = OldIdentification };
+        using var device = await ConnectWithAnalog0Async(board);
+        StreamForAnotherClient(board, StreamInterface.Usb);
+
+        await device.StartStreamingAsync().WaitAsync(SdBoardDouble.Bound);
+
+        Assert.Equal(0, board.TakenOverStreams);
+        Assert.Equal(0b01u, board.AnalogMask);
+        Assert.True(board.IsStreaming);
+    }
+
+    /// <summary>
+    /// Only a clear answer that the board works for another client, or records, holds the stop back.
+    /// With each other answer the stream can be the one of this object, and that is always stopped.
+    /// </summary>
+    [Theory]
+    [InlineData(DeviceStreamOwner.OtherClient, false)]
+    [InlineData(DeviceStreamOwner.SdCard, false)]
+    [InlineData(DeviceStreamOwner.None, true)]
+    [InlineData(DeviceStreamOwner.ThisConnection, true)]
+    [InlineData(DeviceStreamOwner.Unknown, true)]
+    [InlineData(DeviceStreamOwner.NotSupported, true)]
+    public async Task StopStreaming_BeforeTheFirstFrame_SendsTheStopUnlessTheBoardWorksForAnother(
+        DeviceStreamOwner owner, bool sendsStop)
+    {
+        // Only a connection that is not initialized gives NotSupported, here for firmware 3.1.
+        var isOld = owner == DeviceStreamOwner.NotSupported;
+        var board = isOld
+            ? new SdBoardDouble { IsUsbConnection = false, Identification = OldIdentification, AnswersStreamInterface = false }
+            : new SdBoardDouble { IsUsbConnection = false, Firmware = "3.10.0" };
+        await using var device = isOld ? board.ConnectDevice() : await ConnectWithAnalog0Async(board);
+        device.StartStreaming();
+        await board.Received("SYSTem:StartStreamData");
+        board.IsStreaming = owner != DeviceStreamOwner.None;
+        board.Interface = owner switch
+        {
+            DeviceStreamOwner.OtherClient => StreamInterface.Usb,
+            DeviceStreamOwner.SdCard => StreamInterface.SdCard,
+            _ => StreamInterface.Wifi
+        };
+        board.StreamingStateAnswers = owner == DeviceStreamOwner.Unknown ? 0 : int.MaxValue;
+        Assert.Equal(owner, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        var sent = board.Commands.Count;
+
+        device.StopStreaming();
+        device.Disconnect();
+
+        Assert.Equal(sendsStop, board.Commands.Skip(sent).Contains("SYSTem:StopStreamData"));
+        Assert.Equal(!sendsStop, board.IsStreaming);
+        Assert.False(device.IsStreaming);
+    }
+
+    private const string OldIdentification = "DAQiFi,Nq1,0,01-02";
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

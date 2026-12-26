@@ -17,4 +17,7 @@ internal enum FinalReply
 
     /// <summary>The bare <c>0</c> or <c>1</c> that answers <c>SYSTem:STORage:SD:ENAble?</c>.</summary>
     SdState,
+
+    /// <summary>The answer to <c>ScpiMessageProducer.GetStreamState</c>, or the start of one that a frame has cut.</summary>
+    StreamState,
 }

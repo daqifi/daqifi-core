@@ -302,8 +302,8 @@ public class SdOtherClientRecordingTests
     [InlineData(false, StreamInterface.SdCard, true, DeviceStreamOwner.None)]
     [InlineData(true, StreamInterface.Usb, true, DeviceStreamOwner.ThisConnection)]
     [InlineData(true, StreamInterface.Wifi, true, DeviceStreamOwner.OtherClient)]
-    [InlineData(true, StreamInterface.SdCard, true, DeviceStreamOwner.OtherClient)]
-    [InlineData(true, StreamInterface.All, true, DeviceStreamOwner.OtherClient)]
+    [InlineData(true, StreamInterface.SdCard, true, DeviceStreamOwner.SdCard)]
+    [InlineData(true, StreamInterface.All, true, DeviceStreamOwner.SdCard)]
     [InlineData(true, StreamInterface.Usb, false, DeviceStreamOwner.Unknown)]
     public async Task GetStreamOwnerAsync_OnlyAsks(
         bool isStreaming, StreamInterface streamsTo, bool saysWhere, DeviceStreamOwner expected)

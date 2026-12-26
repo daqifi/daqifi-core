@@ -1250,12 +1250,12 @@ internal sealed class SdCardOperations
             throw connection.Lost(ex);
         }
 
-        if (owner == DeviceStreamOwner.OtherClient)
+        if (owner is DeviceStreamOwner.OtherClient or DeviceStreamOwner.SdCard)
         {
             throw new SdCardInUseByOtherClientException();
         }
 
-        if (owner == DeviceStreamOwner.Unknown)
+        if (owner is DeviceStreamOwner.Unknown or DeviceStreamOwner.NotSupported)
         {
             throw new SdCardOperationException(
                 "The device did not answer when it was asked whether it is streaming or recording, and this SD "

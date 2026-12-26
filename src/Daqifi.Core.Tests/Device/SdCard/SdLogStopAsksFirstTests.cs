@@ -64,6 +64,54 @@ public class SdLogStopAsksFirstTests
         Assert.Contains(StopStream, board.Commands.Skip(sent));
     }
 
+    /// <summary>A log on the card is "not this connection" for others, but not for the object that started one.</summary>
+    [Theory]
+    [InlineData("StopSdCardLoggingAsync")]
+    [InlineData("StopStreaming")]
+    public async Task StopOfAnOwnLog_ThatTheBoardStillWrites_IsForThisConnection_AndGoesOut(string stop)
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.1" };
+        using var device = await LogAsync(board, overUsb: true);
+        Assert.Equal(
+            DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        var sent = board.Commands.Count;
+
+        await StopAsync(device, stop);
+        await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
+
+        Assert.Equal(StopSequence(overUsb: true), board.Commands.Skip(sent).Where(command => !command.EndsWith('?')));
+        Assert.False(board.IsStreaming);
+        Assert.False(device.IsLoggingToSdCard);
+    }
+
+    /// <summary>
+    /// Another client has ended the log and records to USB and the card at once. Core never logs that way,
+    /// so here the board says whose log it is.
+    /// </summary>
+    [Theory]
+    [InlineData("StopSdCardLoggingAsync", true)]
+    [InlineData("StopSdCardLoggingAsync", false)]
+    [InlineData("StopStreaming", true)]
+    [InlineData("StopStreaming", false)]
+    public async Task StopOfAnOwnLog_AfterAnotherClientStartedALogThatTheBoardCanTellApart_LeavesThatLogAlone(
+        string stop, bool overUsb)
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.1" };
+        using var device = await LogAsync(board, overUsb);
+        board.Interface = StreamInterface.All;
+        board.Format = 2;
+        var sent = board.Commands.Count;
+
+        await StopAsync(device, stop);
+        await StopAsync(device, stop);
+        Assert.Equal(DeviceStreamOwner.SdCard, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+
+        Assert.All(board.Commands.Skip(sent), command => Assert.EndsWith("?", command));
+        Assert.True(board.IsStreaming);
+        Assert.True(board.SdEnabled);
+        Assert.False(device.IsLoggingToSdCard);
+    }
+
     public static TheoryData<string, bool, string> AnswersThatDoNotNameAnotherClient()
     {
         var data = new TheoryData<string, bool, string>();

@@ -3035,7 +3035,13 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 isShuttingDown: true);
         }
 
-        var capture = new TextReplyCapture(onLine, onLineProgress);
+        // These two go out while the stream of an earlier connection can still come to this one.
+        var capture = new TextReplyCapture(onLine, onLineProgress)
+        {
+            LinesAmongFrames = _finalReply.Value is FinalReply.StreamState or FinalReply.Identification
+                ? new LinesAmongFramesParser()
+                : null
+        };
         consumer.Reframe(() => parser.Capture = capture);
         var scope = new TextCaptureScope(consumer, parser, capture);
 
@@ -3157,15 +3163,32 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             return _replyLedger.SettleSdStateReply() && finalReply == FinalReply.SdState;
         }
 
-        if (IdentificationReply.TryRead(line) == null)
+        if (!IdentificationReply.IsIn(line) || (finalReply == FinalReply.StreamState && _replyLedger.IdentificationRepliesOwed == 0))
         {
-            return false;
+            // The start of an answer about the stream is enough for the exchange that waits for it:
+            // something has cut the rest. For another exchange, only a whole one is certain to be one.
+            if (finalReply == FinalReply.StreamState
+                    ? !IdentificationReply.HasStart(line)
+                    : IdentificationReply.TryReadStreamState(line) == null)
+            {
+                return false;
+            }
+
+            _replyLedger.SettleStreamStateReply();
+            return finalReply == FinalReply.StreamState;
         }
 
         // A late reply to an earlier *IDN? says the same thing, so any one ends the exchange.
         _replyLedger.SettleIdentificationReply();
         return finalReply == FinalReply.Identification;
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The question about the stream goes out only when no earlier answer to it can still come in; see
+    /// <see cref="WaitForEarlierStreamStateAsync"/>.
+    /// </remarks>
+    bool ITextExchangeHost.TerminatorCanComeEarly => _finalReply.Value == FinalReply.StreamState;
 
     /// <summary>
     /// The most <c>*IDN?</c> questions one <see cref="WaitForEarlierRepliesAsync"/> sends.
@@ -3228,7 +3251,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             responseTimeout: firstReplyTimeout,
             completionTimeout: nextReplyTimeout,
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        return lines.Count(line => IdentificationReply.TryRead(line) != null) >= questions;
+        return lines.Count(IdentificationReply.IsIn) >= questions;
     }
 
     /// <summary>
@@ -3236,6 +3259,29 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// It answers in order, so no reply to what was asked before can still come in.
     /// </summary>
     private protected void NoteEarlierRepliesAreIn() => _replyLedger.ForgetIdentificationReplies();
+
+    /// <summary>
+    /// Waits, when an earlier answer to <see cref="ScpiMessageProducer.GetStreamState"/> can still come in,
+    /// until it has. <c>false</c> when that is not certain.
+    /// </summary>
+    /// <param name="replyTimeout">How long the device has for each reply.</param>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    private protected async Task<bool> WaitForEarlierStreamStateAsync(
+        TimeSpan replyTimeout, CancellationToken cancellationToken)
+    {
+        if (!_replyLedger.OwesStreamState)
+        {
+            return true;
+        }
+
+        if (!await WaitForEarlierRepliesAsync(replyTimeout, replyTimeout, cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        _replyLedger.ForgetStreamStateReplies();
+        return true;
+    }
 
     /// <summary>
     /// The reply that ends the exchanges running on this flow, or <see cref="FinalReply.None"/> when

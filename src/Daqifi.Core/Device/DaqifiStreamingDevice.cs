@@ -720,10 +720,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// A live stream is stopped at once when a frame of it has come in. Before the first frame, the
     /// device can have refused the start because of another client. The device is then asked where its
     /// stream goes, which this waits for: a few hundred milliseconds, or up to 2.5 seconds when the
-    /// device gives no answer. Only when it says that the stream goes to another client or to the SD
-    /// card, no stop is sent, and <see cref="IsStreaming"/> becomes <c>false</c>. In each other case the
-    /// stop is sent, also with no answer. It is sent without a question while another operation has the
-    /// device, and after the caller selected a stream interface.
+    /// device gives no answer. Only for the clear answers <see cref="DeviceStreamOwner.OtherClient"/> and
+    /// <see cref="DeviceStreamOwner.SdCard"/>, no stop is sent, and <see cref="IsStreaming"/> becomes
+    /// <c>false</c>. The stop is sent for <see cref="DeviceStreamOwner.None"/>,
+    /// <see cref="DeviceStreamOwner.ThisConnection"/>, <see cref="DeviceStreamOwner.Unknown"/> and
+    /// <see cref="DeviceStreamOwner.NotSupported"/>: a stream of this object must not go on. It is sent
+    /// without a question while another operation has the device, and after the caller selected a stream
+    /// interface.
     /// </para>
     /// <para>
     /// The device has one stream, and it obeys a stop from any connection. When another program has
@@ -790,7 +793,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             await RunExclusiveAsync(
                 async ct => owner = await AskStreamOwnerCoreAsync(ct).ConfigureAwait(false),
                 limit.Token).ConfigureAwait(false);
-            return owner == DeviceStreamOwner.OtherClient;
+
+            // During a log of this object, a log on the card is ThisConnection, so its own stop goes out.
+            return owner is DeviceStreamOwner.OtherClient or DeviceStreamOwner.SdCard;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -918,12 +923,14 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </remarks>
     /// <param name="cancellationToken">A cancellation token to observe.</param>
     /// <exception cref="DeviceInUseByOtherClientException">Another client streams or records. Nothing was changed.</exception>
-    /// <exception cref="DeviceCommandFailedException">The device did not say whose stream it runs. Nothing was changed.</exception>
+    /// <exception cref="DeviceCommandFailedException">
+    /// The device did not say whose stream it runs, or its firmware is too old for that. Nothing was changed.
+    /// </exception>
     internal async Task EnsureStartTakesNoStreamOverAsync(CancellationToken cancellationToken)
     {
         EnsureConnected();
         var owner = await AskStreamOwnerAsync(cancellationToken).ConfigureAwait(false);
-        if (owner == DeviceStreamOwner.Unknown)
+        if (owner is DeviceStreamOwner.Unknown or DeviceStreamOwner.NotSupported)
         {
             throw DeviceCommandFailedException.StreamOwnerUnknown(ScpiMessageProducer.StartStreaming(SampleRateHz).Data.Trim());
         }
@@ -1321,6 +1328,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <summary>How long the device has for the first line of its answer to one.</summary>
     private static readonly TimeSpan StreamOwnerResponseTimeout = TimeSpan.FromSeconds(1);
 
+    /// <summary>For how long a new connection starts the question again when it got no complete answer.</summary>
+    private static readonly TimeSpan StreamOwnerAskAgainLimit = TimeSpan.FromSeconds(2.5);
+
     /// <summary>
     /// How much longer the last stop of this object can keep the device from answering; zero when none
     /// can. It closes a log first, which takes seconds.
@@ -1345,9 +1355,16 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// not ask for it alone; they are the same connection for the device.
     /// </para>
     /// <para>
+    /// On a connection that <see cref="DaqifiDevice.InitializeAsync"/> has not initialized, this can be
+    /// asked too (<see cref="DeviceConnectionOptions.InitializeDevice"/> off). Then
+    /// <see cref="DaqifiDevice.InitializeAsync"/> takes the device over, and a disconnect leaves it as it
+    /// is. There, the frames of a stream to this link do not hide the answer.
+    /// </para>
+    /// <para>
     /// The operations on the SD card ask this before their stream stop. They are refused with
-    /// <see cref="SdCardInUseByOtherClientException"/> for <see cref="DeviceStreamOwner.OtherClient"/>,
-    /// and with <see cref="SdCardOperationException"/> for <see cref="DeviceStreamOwner.Unknown"/>.
+    /// <see cref="SdCardInUseByOtherClientException"/> for <see cref="DeviceStreamOwner.OtherClient"/>
+    /// and <see cref="DeviceStreamOwner.SdCard"/>, and with <see cref="SdCardOperationException"/> for
+    /// <see cref="DeviceStreamOwner.Unknown"/> and <see cref="DeviceStreamOwner.NotSupported"/>.
     /// </para>
     /// </remarks>
     /// <param name="cancellationToken">A cancellation token to observe.</param>
@@ -1395,6 +1412,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     private async Task<DeviceStreamOwner> AskStreamOwnerCoreAsync(CancellationToken cancellationToken)
     {
+        if (State != DeviceState.Ready)
+        {
+            return await AskStreamOwnerOnNewConnectionAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         // Both answers are bare numbers, and a 1 is "it streams" as well as "to WiFi". So no earlier
         // answer may still be on its way, and each question goes out one time: a second try could get
         // the answer to the first, and the next question the answer to the second.
@@ -1423,6 +1445,59 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         var destination = (StreamInterface?)await AskNumberOnceAsync(
             ScpiMessageProducer.GetStreamInterface, cancellationToken).ConfigureAwait(false);
 
+        return OwnerOfStreamTo(destination);
+    }
+
+    /// <summary>
+    /// The question on a connection that is not initialized. The frames of a stream that was left on can
+    /// come to it, so all of the answer is one line that no frame can look like. Whole frames inside it
+    /// are taken out. When that line is not complete, or none came, this asks again. An answer to an earlier question does not count.
+    /// </summary>
+    private async Task<DeviceStreamOwner> AskStreamOwnerOnNewConnectionAsync(CancellationToken cancellationToken)
+    {
+        var startedAt = Clock.GetTimestamp();
+        do
+        {
+            if (!await WaitForEarlierStreamStateAsync(StreamOwnerResponseTimeout, cancellationToken).ConfigureAwait(false))
+            {
+                break;
+            }
+
+            // The device repeats the question until a connect has switched that off, so the time for
+            // the answer starts again behind that line.
+            using var scope = EndExchangesOn(FinalReply.StreamState);
+            var lines = await ExecuteTextCommandAsync(
+                () => Send(ScpiMessageProducer.GetStreamState),
+                responseTimeout: StreamOwnerResponseTimeout,
+                completionTimeout: StreamOwnerResponseTimeout,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            foreach (var line in lines)
+            {
+                if (IdentificationReply.TryReadStreamState(line) is not { } state)
+                {
+                    continue;
+                }
+
+                NoteEarlierRepliesAreIn();
+                return state switch
+                {
+                    { IsStreaming: false } => DeviceStreamOwner.None,
+                    { Interface: null } => DeviceStreamOwner.NotSupported,
+                    // With SD logging on, a stream to USB goes to the card too, and firmware before
+                    // 3.5.0 does not say whether it is on.
+                    { Interface: StreamInterface.Usb, SdLoggingIsOn: true } => DeviceStreamOwner.SdCard,
+                    { Interface: StreamInterface.Usb, SdLoggingIsOn: null } when IsUsbConnection => DeviceStreamOwner.NotSupported,
+                    _ => OwnerOfStreamTo(state.Interface),
+                };
+            }
+        }
+        while (Clock.GetElapsedTime(startedAt) < StreamOwnerAskAgainLimit);
+
+        return DeviceStreamOwner.Unknown;
+    }
+
+    private DeviceStreamOwner OwnerOfStreamTo(StreamInterface? destination)
+    {
         // Data that goes to this link has no other receiver. A recording is this object's when it
         // started one. Everything else is not this connection's to stop.
         return destination switch
@@ -1431,6 +1506,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             StreamInterface.Usb when IsUsbConnection => DeviceStreamOwner.ThisConnection,
             StreamInterface.Wifi when !IsUsbConnection => DeviceStreamOwner.ThisConnection,
             StreamInterface.SdCard when IsLoggingToSdCard => DeviceStreamOwner.ThisConnection,
+            // The firmware's 3 is USB and the card at the same time.
+            StreamInterface.SdCard or StreamInterface.All => DeviceStreamOwner.SdCard,
             _ => DeviceStreamOwner.OtherClient,
         };
     }

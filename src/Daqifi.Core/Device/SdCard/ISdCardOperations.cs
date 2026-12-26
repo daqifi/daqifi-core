@@ -332,7 +332,8 @@ public interface ISdCardOperations
     /// caller that chose a different live format by hand must set it again (closes #851).
     /// <para>
     /// Another program can have ended the log and started a stream of its own since. The device is
-    /// asked, and when it says that its stream goes to another client, nothing is sent: this call then
+    /// asked, and when it says that its stream goes to another client, or to USB and the card at once,
+    /// which is never the log of this object, nothing is sent: this call then
     /// only sets <see cref="IsLoggingToSdCard"/> to <c>false</c>, and does not throw, because the log
     /// has ended. The format and the interface stay as the other program set them. Calling this again
     /// sends nothing either. To stop the device whoever has it, call

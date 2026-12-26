@@ -85,6 +85,33 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// <summary>Whether the board answers when it is asked which board it is.</summary>
     public bool AnswersIdentification { get; set; } = true;
 
+    /// <summary>What the board says it is. Before firmware 3.5.0 it had a 0 for the serial number.</summary>
+    public string Identification { get; init; } = "DAQiFi,Nq1,00000000000004D2,01-02";
+
+    /// <summary>Whether the board repeats each command and sends a prompt, as it does until a connect ends that.</summary>
+    public bool Echoes { get; set; }
+
+    /// <summary>What a new connection asks: all that it has to know, in one line.</summary>
+    public const string StreamStateQuestion =
+        "*IDN?;:SYSTem:StreamData?;:SYSTem:STReam:INTerface?;:SYSTem:STORage:SD:ENAble?";
+
+    /// <summary>
+    /// How many of the next answers to it have a line of a CSV stream inside, and behind which part. Core
+    /// cannot take such a line out, as it can with a frame.
+    /// </summary>
+    public int CutStreamStates { get; set; }
+
+    public int CutBehindPart { get; set; }
+
+    /// <summary>Bytes that a real board sent around its answer. They go out in place of the answer of this one.</summary>
+    public byte[]? RecordedStreamState { get; set; }
+
+    /// <summary>How many answers to it had no line of a stream inside.</summary>
+    public int CompleteStreamStates { get; private set; }
+
+    /// <summary>How many frames of an earlier stream the board still has to send ahead of its next answer.</summary>
+    public int FramesThatWait { get; set; }
+
     /// <summary>Whether the board answers when it is asked where its stream goes.</summary>
     public bool AnswersStreamInterface { get; init; } = true;
 
@@ -346,9 +373,15 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         }
     }
 
-    private void Answer(string question, string answer) => Send(
-        Encoding.ASCII.GetBytes(answer + "\r\n"),
-        _answerDelays.TryGetValue(question, out var delays) && delays.TryDequeue(out var delayMs) ? delayMs : 0);
+    private void Answer(string question, string answer)
+    {
+        var old = FramesThatWait;
+        FramesThatWait = 0;
+        SendSamples(value: 10, old);
+        Send(
+            Encoding.ASCII.GetBytes(answer + "\r\n"),
+            _answerDelays.TryGetValue(question, out var delays) && delays.TryDequeue(out var delayMs) ? delayMs : 0);
+    }
 
     public override void Write(byte[] buffer, int offset, int count)
     {
@@ -357,8 +390,18 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         {
             foreach (var command in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
             {
+                Echoes &= command != "SYSTem:ECHO -1";
+                if (Echoes)
+                {
+                    Send(command + "\r\n");
+                }
+
                 Execute(command);
                 _commands.Add(command);
+                if (Echoes)
+                {
+                    Send("DAQIFI> ");
+                }
             }
         }
     }
@@ -448,7 +491,11 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
 
             StreamRateHz = int.Parse(argument, System.Globalization.CultureInfo.InvariantCulture);
             IsStreaming = true;
-            if (SdEnabled && !StartsOverWifi)
+            if (StartsOverWifi)
+            {
+                Interface = StreamInterface.Wifi;
+            }
+            else if (SdEnabled)
             {
                 Card = NewLog;
             }
@@ -492,9 +539,53 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         {
             Answer(command, $"{(int)Interface}");
         }
+        else if (command == StreamStateQuestion && AnswersIdentification && StreamingStateAnswers-- > 0)
+        {
+            // Firmware before 3.5.0 has no serial number here, and does not know the last question.
+            var sdState = Identification.Contains(",0,") ? "**ERROR: -113, \"Undefined header\"" : SdEnabled ? ";1" : ";0";
+            var streamsTo = AnswersStreamInterface ? $";{(int)Interface}" : "**ERROR: -113, \"Undefined header\"\r\n";
+            string[] parts = [Identification, IsStreaming ? ";1" : ";0", streamsTo, sdState];
+            var isCut = CutStreamStates-- > 0;
+            CompleteStreamStates += isCut ? 0 : 1;
+            if (RecordedStreamState != null)
+            {
+                Send(RecordedStreamState);
+                return;
+            }
+
+            // Over WiFi, a board that streams to it sends frames between the parts of each such answer.
+            var framesBetween = !isCut && !IsUsbConnection && IsStreaming && Interface == StreamInterface.Wifi;
+            if (!isCut && !framesBetween)
+            {
+                Answer(command, string.Concat(parts));
+                return;
+            }
+
+            // This frame has a length of 10, so it starts with a line break.
+            var frame = new DaqifiOutMessage { MsgTimeStamp = 3_000_000, AnalogInData = { 1, 1, 1 } };
+            if (frame.CalculateSize() != '\n')
+            {
+                throw new InvalidOperationException("The frame does not start with a line break.");
+            }
+
+            for (var part = 0; part < parts.Length; part++)
+            {
+                Send(parts[part]);
+                if (framesBetween)
+                {
+                    Send(frame);
+                }
+                else if (part == CutBehindPart)
+                {
+                    Send("3000000,1\r\n");
+                }
+            }
+
+            Send("\r\n");
+        }
         else if (command == "*IDN?" && AnswersIdentification)
         {
-            Answer(command, "DAQiFi,Nq1,00000000000004D2,01-02");
+            Answer(command, Identification);
         }
         else if (command == "SYSTem:SYSInfoPB?")
         {
@@ -622,11 +713,15 @@ internal sealed class SdBoardDevice(SdBoardDouble board) : DaqifiStreamingDevice
     /// <summary>What a command that is refused does before its caller hears of it.</summary>
     public Action? OnRefusal { get; set; }
 
+    /// <summary>What happens before a send returns to its caller.</summary>
+    public Action? BeforeSendReturns { get; set; }
+
     public override void Send<T>(IOutboundMessage<T> message)
     {
         try
         {
             base.Send(message);
+            BeforeSendReturns?.Invoke();
         }
         catch
         {
