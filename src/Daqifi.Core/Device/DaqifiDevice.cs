@@ -4763,9 +4763,17 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // The observe path sent no terminator and did not drain, so any queue-shaped reply
             // in its lines is not about its own commands and must not overrule a refusal it
             // volunteered: there, the volunteered line alone decides, as it always has.
+            var verdict = ErrorQueueVerdict.Read(initLines);
             var refusalLine = preserveActiveStream
                 ? initLines.FirstOrDefault(ScpiResponseClassifier.IsScpiErrorLine)
-                : ErrorQueueVerdict.Read(initLines).ErrorLine;
+                : verdict.ErrorLine;
+            if (refusalLine != null && !preserveActiveStream && verdict.ErrorCode == UndefinedHeaderErrorCode
+                && await LacksOptionalInitializationCommandAsync(cancellationToken).ConfigureAwait(false))
+            {
+                ThrowIfInitializationOvertaken();
+                refusalLine = null;
+            }
+
             if (refusalLine != null)
             {
                 var trimmedErrorLine = refusalLine.Trim();
@@ -4924,6 +4932,17 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private protected virtual void OnSendingInitializationCommands()
     {
     }
+
+    /// <summary>The SCPI error of a command that the firmware does not know.</summary>
+    private protected const int UndefinedHeaderErrorCode = -113;
+
+    /// <summary>
+    /// Whether the firmware is too old for a command of <see cref="OnSendingInitializationCommands"/> that
+    /// it can do without. Asked when the device did not know one of the setup commands. The base
+    /// implementation has no such command.
+    /// </summary>
+    private protected virtual Task<bool> LacksOptionalInitializationCommandAsync(CancellationToken cancellationToken) =>
+        Task.FromResult(false);
 
     /// <summary>
     /// Does what has to follow the stop <see cref="InitializeAsync"/> begins with, once the frames of

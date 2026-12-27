@@ -522,6 +522,41 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     /// <summary>
+    /// Firmware before 3.2.0 cannot choose where a stream goes: it sends it over every link. So it has
+    /// nothing to route, and a connect must go on, or nobody could update such a board. The command
+    /// and its question came together, so a device that does not know the question does not know the command.
+    /// </summary>
+    private protected override async Task<bool> LacksOptionalInitializationCommandAsync(CancellationToken cancellationToken)
+    {
+        if (!IsUsbConnection)
+        {
+            return false;
+        }
+
+        using var scope = EndExchangesOn(FinalReply.ErrorQueueEntry);
+
+        // The setup has read one error. A second one would be another command that was refused, and its
+        // entry would pass for the answer to the question below.
+        var rest = ErrorQueueVerdict.Read(await ExecuteTextCommandAsync(
+            () => Send(ScpiMessageProducer.GetSystemError),
+            cancellationToken: cancellationToken).ConfigureAwait(false));
+        if (!rest.Answered || rest.IsRefusal)
+        {
+            return false;
+        }
+
+        var lines = await ExecuteTextCommandAsync(
+            () =>
+            {
+                Send(ScpiMessageProducer.GetStreamInterface);
+                Send(ScpiMessageProducer.GetSystemError);
+            },
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        return ErrorQueueVerdict.Read(lines).ErrorCode == UndefinedHeaderErrorCode
+            && !lines.Any(line => int.TryParse(line.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out _));
+    }
+
+    /// <summary>
     /// How long a connect waits for a card that is busy to be switched off. It then goes on; a live
     /// stream is refused until the card is off.
     /// </summary>
@@ -626,9 +661,6 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <summary>The SCPI error of a command that the state of the device rules out.</summary>
     private const int SettingsConflictErrorCode = -221;
-
-    /// <summary>The SCPI error of a command the firmware does not have.</summary>
-    private const int UndefinedHeaderErrorCode = -113;
 
     /// <summary>
     /// Does <see cref="SwitchSdLoggingOffAndConfirmAsync"/> ahead of a start, and leaves the error
