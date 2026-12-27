@@ -488,8 +488,12 @@ public static class ScpiMessageProducer
     /// <c>*IDN?</c>. The answer is one line too, <c>DAQiFi,Nq1,&lt;serial&gt;,01-02;1;0;0</c>, so it
     /// can be told from the frames of a stream. A bare number cannot.
     /// </summary>
+    /// <remarks>
+    /// In the short form of the commands, because firmware 3.0.0b1 and older has an input buffer of 64
+    /// bytes. It throws a longer line away, and then the device looks as if it does not answer.
+    /// </remarks>
     internal static IOutboundMessage<string> GetStreamState { get; } = new ScpiMessage(
-        "*IDN?;:SYSTem:StreamData?;:SYSTem:STReam:INTerface?;:SYSTem:STORage:SD:ENAble?");
+        "*IDN?;:SYST:StreamData?;:SYST:STR:INT?;:SYST:STOR:SD:ENA?");
 
     /// <summary>
     /// Creates a query message to get the current streaming target interface.

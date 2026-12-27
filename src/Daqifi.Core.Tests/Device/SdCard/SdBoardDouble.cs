@@ -88,12 +88,18 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// <summary>What the board says it is. Before firmware 3.5.0 it had a 0 for the serial number.</summary>
     public string Identification { get; init; } = "DAQiFi,Nq1,00000000000004D2,01-02";
 
+    /// <summary>Such firmware sends a stream over every link and does not know the command to choose one.</summary>
+    public bool IsBeforeFirmware320 { get; init; }
+
+    /// <summary>The bytes that the board can hold of a command. Firmware 3.0.0b1 and older has 64.</summary>
+    public int InputBufferLength { get; init; } = 512;
+
     /// <summary>Whether the board repeats each command and sends a prompt, as it does until a connect ends that.</summary>
     public bool Echoes { get; set; }
 
     /// <summary>What a new connection asks: all that it has to know, in one line.</summary>
     public const string StreamStateQuestion =
-        "*IDN?;:SYSTem:StreamData?;:SYSTem:STReam:INTerface?;:SYSTem:STORage:SD:ENAble?";
+        "*IDN?;:SYST:StreamData?;:SYST:STR:INT?;:SYST:STOR:SD:ENA?";
 
     /// <summary>
     /// How many of the next answers to it have a line of a CSV stream inside, and behind which part. Core
@@ -432,6 +438,14 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
             return;
         }
 
+        // The line end and a closing zero must fit too.
+        if (command.Length + 3 > InputBufferLength)
+        {
+            _errors.Enqueue("-363,\"Input buffer overrun\"");
+            Send("**ERROR: -363, \"Input buffer overrun\"\r\n");
+            return;
+        }
+
         var argument = command.Split(' ').Last();
         if ((_sendingFile || _unreadFileBytes > 0)
             && command is not ("SYSTem:STORage:SD:ENAble 0" or "SYSTem:STORage:SD:ENAble?" or "SYSTem:STORage:SD:ABORt"))
@@ -470,6 +484,11 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         else if (command.StartsWith("SYSTem:COMMunicate:LAN:ENAbled ", StringComparison.Ordinal))
         {
             LanEnabled = argument == "1";
+        }
+        else if (IsBeforeFirmware320 && command.StartsWith("SYSTem:STReam:INTerface", StringComparison.Ordinal))
+        {
+            _errors.Enqueue("-113,\"Undefined header\"");
+            Send("**ERROR: -113, \"Undefined header\"\r\n");
         }
         else if (command.StartsWith("SYSTem:STReam:INTerface ", StringComparison.Ordinal))
         {

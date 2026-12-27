@@ -129,6 +129,35 @@ public class StreamOwnerAtConnectTests
         Assert.All(board.Commands, command => Assert.EndsWith("?", command));
     }
 
+    /// <summary>
+    /// Firmware 3.0.0b1 throws away a line that is longer than its buffer of 64 bytes, and does not know the
+    /// last two questions. A user must be able to connect to such a board, to update it.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, DeviceStreamOwner.None)]
+    [InlineData(false, false, DeviceStreamOwner.None)]
+    [InlineData(true, true, DeviceStreamOwner.NotSupported)]
+    public async Task ABoardWithTheFirstFirmware_AnswersAndCanBeInitialized(
+        bool overUsb, bool isStreaming, DeviceStreamOwner expected)
+    {
+        var board = new SdBoardDouble
+        {
+            IsUsbConnection = overUsb,
+            IsStreaming = isStreaming,
+            Identification = "DAQiFi,Nq1,0,01-02",
+            AnswersStreamInterface = false,
+            IsBeforeFirmware320 = true,
+            InputBufferLength = 64,
+        };
+        await using var device = board.ConnectDevice();
+
+        Assert.Equal(expected, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        Assert.Equal(SdBoardDouble.StreamStateQuestion, Assert.Single(board.Commands));
+
+        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
+        Assert.Equal(DeviceState.Ready, device.State);
+    }
+
     /// <summary>A program ended without a stop, and its frames still come to this link and mix with the answer.</summary>
     [Theory]
     [InlineData(true, 5)] // It is a byte 10 in the frame, a line break to a text reader.

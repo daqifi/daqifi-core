@@ -96,6 +96,26 @@ public class InitializeEndsOnRepliesTests
         Assert.Contains("-200", failure.Message);
     }
 
+    [Theory]
+    [InlineData("0")]
+    [InlineData(null)]
+    public async Task AnUnknownSetupCommand_FailsTheConnect_WhenTheBoardDoesNotSayItLacksTheRouting(string? reply)
+    {
+        // Only firmware before 3.2.0 does not know the question. A newer board must not go on with a
+        // setup that it has refused, because its stream could go to another link.
+        using var rig = new Rig();
+        rig.Board.AnswerNext(AskErrorQueue, NoError);
+        rig.Board.AnswerNext(AskErrorQueue, "-113,\"Undefined header\"");
+        if (reply != null)
+        {
+            rig.Board.AnswerNext("SYSTem:STReam:INTerface?", reply);
+        }
+
+        var failure = await Assert.ThrowsAsync<ScpiInitializationErrorException>(() => rig.ConnectAndInitializeAsync());
+
+        Assert.Contains("-113", failure.Message);
+    }
+
     [Fact]
     public async Task ALateNoError_DoesNotEndTheDrainWithEntriesStillQueued()
     {
