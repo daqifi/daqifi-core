@@ -97,23 +97,53 @@ public class InitializeEndsOnRepliesTests
     }
 
     [Theory]
-    [InlineData("0")]
-    [InlineData(null)]
-    public async Task AnUnknownSetupCommand_FailsTheConnect_WhenTheBoardDoesNotSayItLacksTheRouting(string? reply)
+    // The board knows the question, or does not answer it.
+    [InlineData("0", NoError, NoError)]
+    [InlineData(null, NoError, NoError)]
+    // The board refused two setup commands, and the entry of the second one is not about the question.
+    [InlineData("1", UnknownCommand, NoError)]
+    [InlineData(null, UnknownCommand, NoError)]
+    // That entry comes late.
+    [InlineData("1", NoError, UnknownCommand)]
+    public async Task AnUnknownSetupCommand_FailsTheConnect_WhenTheBoardDoesNotSayItLacksTheRouting(
+        string? reply, string errorBehindTheSetup, string errorBehindTheQuestion)
     {
         // Only firmware before 3.2.0 does not know the question. A newer board must not go on with a
         // setup that it has refused, because its stream could go to another link.
-        using var rig = new Rig();
-        rig.Board.AnswerNext(AskErrorQueue, NoError);
-        rig.Board.AnswerNext(AskErrorQueue, "-113,\"Undefined header\"");
+        using var rig = RigThatRefusesASetupCommand(errorBehindTheSetup, errorBehindTheQuestion);
         if (reply != null)
         {
-            rig.Board.AnswerNext("SYSTem:STReam:INTerface?", reply);
+            rig.Board.AnswerNext(AskInterface, reply);
         }
 
         var failure = await Assert.ThrowsAsync<ScpiInitializationErrorException>(() => rig.ConnectAndInitializeAsync());
 
         Assert.Contains("-113", failure.Message);
+    }
+
+    [Fact]
+    public async Task AnUnknownRoutingCommand_DoesNotFailTheConnect_WhenTheBoardDoesNotKnowTheQuestionEither()
+    {
+        using var rig = RigThatRefusesASetupCommand(errorBehindTheSetup: NoError, errorBehindTheQuestion: UnknownCommand);
+        rig.Board.AnswerNext(AskInterface, "**ERROR: -113, \"Undefined header\"");
+
+        await rig.ConnectAndInitializeAsync();
+
+        Assert.Equal(DeviceState.Ready, rig.Device.State);
+    }
+
+    private const string UnknownCommand = "-113,\"Undefined header\"";
+
+    private const string AskInterface = "SYSTem:STReam:INTerface?";
+
+    private static Rig RigThatRefusesASetupCommand(string errorBehindTheSetup, string errorBehindTheQuestion)
+    {
+        var rig = new Rig();
+        rig.Board.AnswerNext(AskErrorQueue, NoError); // before the setup
+        rig.Board.AnswerNext(AskErrorQueue, UnknownCommand);
+        rig.Board.AnswerNext(AskErrorQueue, errorBehindTheSetup);
+        rig.Board.AnswerNext(AskErrorQueue, errorBehindTheQuestion);
+        return rig;
     }
 
     [Fact]

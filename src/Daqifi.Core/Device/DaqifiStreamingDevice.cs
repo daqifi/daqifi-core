@@ -534,6 +534,17 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         }
 
         using var scope = EndExchangesOn(FinalReply.ErrorQueueEntry);
+
+        // The setup has read one error. A second one would be another command that was refused, and its
+        // entry would pass for the answer to the question below.
+        var rest = ErrorQueueVerdict.Read(await ExecuteTextCommandAsync(
+            () => Send(ScpiMessageProducer.GetSystemError),
+            cancellationToken: cancellationToken).ConfigureAwait(false));
+        if (!rest.Answered || rest.IsRefusal)
+        {
+            return false;
+        }
+
         var lines = await ExecuteTextCommandAsync(
             () =>
             {
@@ -541,7 +552,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                 Send(ScpiMessageProducer.GetSystemError);
             },
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        return ErrorQueueVerdict.Read(lines).ErrorCode == UndefinedHeaderErrorCode;
+        return ErrorQueueVerdict.Read(lines).ErrorCode == UndefinedHeaderErrorCode
+            && !lines.Any(line => int.TryParse(line.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out _));
     }
 
     /// <summary>
