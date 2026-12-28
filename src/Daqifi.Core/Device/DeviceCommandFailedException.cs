@@ -135,6 +135,21 @@ public class DeviceCommandFailedException : DaqifiDeviceException
             + ". The command was sent, so whether it was applied is unknown.");
 
     /// <summary>
+    /// The device refused the command, with a code that does not say why.
+    /// </summary>
+    /// <param name="command">The SCPI command that was sent.</param>
+    /// <param name="errorCode">The SCPI error code, or <c>null</c> when it could not be read.</param>
+    /// <param name="deviceResponse">The raw line of the refusal.</param>
+    /// <param name="likelyReasons">What usually causes it, as a sentence.</param>
+    internal static DeviceCommandFailedException Refused(
+        string command, int? errorCode, string deviceResponse, string likelyReasons)
+        => new(
+            command,
+            deviceResponse,
+            $"The device refused '{command}' ({deviceResponse}). {likelyReasons}",
+            errorCode: errorCode);
+
+    /// <summary>
     /// The device answered, and its answer says the command did not take effect.
     /// </summary>
     /// <param name="command">The SCPI command that was sent.</param>

@@ -87,6 +87,7 @@ More examples at [daqifi.com](https://daqifi.com).
 | **Record to CSV** | `device.RecordLiveSamplesToCsvAsync(writer)` writes a live stream to CSV as it arrives — no buffering the session in memory — and reports what reached the file and what was dropped |
 | **Digital I/O** | Set any DIO pin as input or output and drive outputs high/low; inputs stream alongside analog data |
 | **PWM outputs** | Drive PWM on capable DIO pins with per-channel duty cycle and a shared, device-wide frequency |
+| **Pulse counting** | Count pulses and measure frequency, period, pulse width and duty cycle on the digital terminals, in the board's hardware |
 | **SD card operations** | List, download, and delete files over USB / serial, or over WiFi / TCP on firmware newer than 3.10.0; format the card; start (USB / serial only) and stop SD logging |
 | **Network configuration** | Push WiFi credentials and static LAN IPs from your app |
 | **Firmware updates** | PIC32 and WiFi-module flashing with progress, cancellation, and automatic recovery to a clean re-flashable bootloader state on mid-flash failure |
@@ -355,6 +356,33 @@ stops PWM if it restarts and Core cannot tell; a device that only lost the link 
 running. The next connect asks the device which pins have PWM running and records that. If the
 device does not answer, PWM stays recorded as off; call `SetPwmEnabled` then to be sure. Core does
 not ask for the duty cycle and the frequency.
+
+### Pulse counting and frequency
+
+The board counts pulses and measures signals on its digital terminals in hardware, on firmware 3.8.0 and
+newer. `DaqifiStreamingDevice` implements `IPulseMeasurement` for both.
+
+```csharp
+using Daqifi.Core.Channel;
+
+var pin = device.GetChannelsSnapshot()
+    .OfType<IDigitalChannel>()
+    .First(c => c.ChannelNumber == 3);
+
+double hertz = await device.MeasureFrequencyHzAsync(pin);
+double highPercent = await device.MeasureDutyCyclePercentAsync(pin);
+
+await device.StartPulseCounterAsync(pin);
+long? pulses = await device.GetPulseCountAsync(pin); // null when no counter runs on the terminal
+await device.StopPulseCounterAsync(pin);
+```
+
+- **Terminals:** DIO 0, 3, 11 and 12 can count. DIO 0 and 11 share one counter, and so do 3 and 12, so only one
+  of each pair counts at a time. DIO 0, 2 to 7, 11, 12, 14 and 15 can measure.
+- **Range:** about 0.4 Hz to 100 kHz for a measurement. Without a signal it fails after 7.5 seconds with a
+  `DeviceCommandFailedException`; it never returns 0.
+- **While streaming:** these calls throw during a stream or an SD log. A counter that was started before goes on
+  counting, so read it after the stop.
 
 ### Network configuration
 

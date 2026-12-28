@@ -148,6 +148,13 @@ internal static class DeviceFeatureRequirements
     /// </summary>
     internal static readonly FirmwareVersion SettingsRefusedDuringStreamMinFirmware = new(3, 9, 0, 0, null, 0);
 
+    /// <summary>
+    /// Minimum firmware for the pulse counters and signal measurements (<c>DIO:COUNter:*</c>,
+    /// <c>DIO:MEASure:*</c>; firmware <c>#666</c>/<c>#667</c>), first released in <b>v3.8.0</b>. Older
+    /// firmware answers them with <c>-113</c> (undefined header).
+    /// </summary>
+    internal static readonly FirmwareVersion PulseMeasurementMinFirmware = new(3, 8, 0, 0, null, 0);
+
     private static readonly ImmutableArray<DeviceType> Nyquist3Only =
         ImmutableArray.Create(DeviceType.Nyquist3);
 
@@ -229,7 +236,12 @@ internal static class DeviceFeatureRequirements
             [DeviceFeature.SdTransferAbort] = new(
                 MinVersion: SdTransferAbortMinFirmware,
                 Boards: null,
-                Hardware: HardwareRequirement.SdCard)
+                Hardware: HardwareRequirement.SdCard),
+
+            [DeviceFeature.PulseMeasurement] = new(
+                MinVersion: PulseMeasurementMinFirmware,
+                Boards: null,
+                Hardware: HardwareRequirement.None)
         };
 
     /// <summary>

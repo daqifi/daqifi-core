@@ -127,6 +127,8 @@ directly (no cast required). It implements:
 - `IStreamingDevice` — streaming start/stop, channel enable/disable, digital I/O, PWM, analog output
   (see [Channel Management](#channel-management) below)
 - `IDeviceIdentification` — the stored friendly name, and flashing the LEDs to find a board
+- `IPulseMeasurement` — pulse counters, and frequency, period, pulse width and duty cycle on the digital
+  terminals (firmware v3.8.0+, see the [recipe](../README.md#pulse-counting-and-frequency) in the root README)
 - `INetworkConfigurable` — applies, loads and resets the WiFi/LAN configuration (see the
   [Network configuration](../README.md#network-configuration) recipe in the root README)
 - `IWifiLinkStatusProvider` — live WiFi link state and the mode the radio is actually running
@@ -862,7 +864,7 @@ catch (DaqifiDeviceException ex)
 
 | Derives from `DaqifiDeviceException` | Reports |
 | --- | --- |
-| `DeviceCommandFailedException` | A confirmed command the device refused, or never answered |
+| `DeviceCommandFailedException` | A confirmed command or a pulse measurement the device refused, or never answered |
 | `ScpiInitializationErrorException` | A SCPI error during `InitializeAsync` |
 | `FeatureNotSupportedException` | A feature this firmware or board does not have |
 | `SdCardOperationException` and its subclasses | An SD card operation that failed or was refused |

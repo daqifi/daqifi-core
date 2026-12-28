@@ -30,7 +30,7 @@ namespace Daqifi.Core.Device;
 /// Represents a DAQiFi device that supports data streaming functionality.
 /// Extends the base DaqifiDevice with streaming-specific operations.
 /// </summary>
-public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IStreamingSessionHost, IConsoleKeepAliveHost, IStreamStallHost
+public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, IPulseMeasurement, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IStreamingSessionHost, IConsoleKeepAliveHost, IStreamStallHost
 {
     /// <summary>
     /// Shortest time <see cref="StartStreamingAsync"/> gives the device to send its first stream
@@ -479,6 +479,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         _liveSampleStream = new LiveSampleStream(this);
         _channelControl = new ChannelControlOperations(this);
         _administration = new DeviceAdministrationOperations(this);
+        _pulseMeasurement = new PulseMeasurementOperations(this);
         _networkOperations = new NetworkConfigurationOperations(this);
         _wifiLinkStatusOperations = new WifiLinkStatusOperations(this);
         _sdCardOperations = new SdCardOperations(this);
@@ -1987,6 +1988,12 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             }
         }
 
+        // Ahead of the teardown too, which waits for the operation that runs.
+        if (current == DeviceState.Disconnecting || !current.IsConnected())
+        {
+            _pulseMeasurement?.OnConnectionEnding();
+        }
+
         if (current.IsConnected())
         {
             return;
@@ -2195,6 +2202,40 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <inheritdoc />
     public Task<bool> GetIdentifyAsync(CancellationToken cancellationToken = default)
         => _administration.GetIdentifyAsync(cancellationToken);
+
+    /// <inheritdoc />
+    public Task StartPulseCounterAsync(IDigitalChannel channel, CancellationToken cancellationToken = default)
+        => _pulseMeasurement.StartCounterAsync(channel, cancellationToken);
+
+    /// <inheritdoc />
+    public Task StopPulseCounterAsync(IDigitalChannel channel, CancellationToken cancellationToken = default)
+        => _pulseMeasurement.StopCounterAsync(channel, cancellationToken);
+
+    /// <inheritdoc />
+    public Task ResetPulseCountAsync(IDigitalChannel channel, CancellationToken cancellationToken = default)
+        => _pulseMeasurement.ResetCountAsync(channel, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<long?> GetPulseCountAsync(IDigitalChannel channel, CancellationToken cancellationToken = default)
+        => _pulseMeasurement.GetCountAsync(channel, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<double> MeasureFrequencyHzAsync(
+        IDigitalChannel channel, TimeSpan? gate = null, CancellationToken cancellationToken = default)
+        => _pulseMeasurement.MeasureFrequencyAsync(channel, gate, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<double> MeasurePeriodMicrosecondsAsync(IDigitalChannel channel, CancellationToken cancellationToken = default)
+        => _pulseMeasurement.MeasurePeriodAsync(channel, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<double> MeasurePulseWidthMicrosecondsAsync(
+        IDigitalChannel channel, bool high = true, CancellationToken cancellationToken = default)
+        => _pulseMeasurement.MeasurePulseWidthAsync(channel, high, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<double> MeasureDutyCyclePercentAsync(IDigitalChannel channel, CancellationToken cancellationToken = default)
+        => _pulseMeasurement.MeasureDutyCycleAsync(channel, cancellationToken);
 
     /// <inheritdoc />
     public void SetAnalogOutput(IAnalogOutputChannel channel, double voltage)
@@ -2450,6 +2491,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <summary>Reboot, ADC calibration banks, voltage precision and the friendly-name write.</summary>
     private DeviceAdministrationOperations _administration = null!;
+
+    /// <summary>Pulse counters and signal measurements (<see cref="IPulseMeasurement"/>).</summary>
+    private PulseMeasurementOperations _pulseMeasurement = null!;
 
     /// <summary>WiFi/LAN configuration (<see cref="INetworkConfigurable"/>).</summary>
     private NetworkConfigurationOperations _networkOperations = null!;
