@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -117,5 +118,83 @@ public class SdCardTimestampReconstructorTests
             Assert.Equal(anchor.AddMinutes(minute), clock.Advance(raw, anchor));
             raw = unchecked(raw + 2_520_000_000u);
         }
+    }
+
+    [Theory]
+    [InlineData(100_000_000, 10)] // one byte lost or changed: later than the truth
+    [InlineData(-100_000_000, 10)] // earlier
+    [InlineData(-1_000_000, 10)]
+    [InlineData(2_000_000_000, 10)]
+    [InlineData(100_000_000, 49)] // the counter wraps at the sample after the damaged one
+    [InlineData(-100_000_000, 50)]
+    public void Advance_OneDamagedTickCount_LeavesTheTimeOfEveryOtherSampleRight(int error, int damaged)
+    {
+        const uint period = 420_000; // 100 Hz at 42 MHz
+        var clock = SdCardTimestampReconstructor.ForTimestampFrequency(42_000_000);
+        var anchor = DateTime.UnixEpoch;
+        const uint first = unchecked(0u - (50 * period) + 1000);
+
+        for (var i = 0; i < 200; i++)
+        {
+            var raw = unchecked(first + ((uint)i * period) + (i == damaged ? (uint)error : 0u));
+            var time = clock.Advance(raw, anchor);
+            if (i != damaged)
+            {
+                Assert.Equal(anchor.AddMilliseconds(i * 10), time);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(4_294_000_000L)] // ends less than one sample before the counter has gone round
+    [InlineData(4_294_967_296L - 1)]
+    [InlineData(2_520_000_000L)]
+    public void Advance_OneLongPause_IsKept(long pause)
+    {
+        const uint period = 4_200_000; // 10 Hz at 42 MHz
+        var clock = SdCardTimestampReconstructor.ForTimestampFrequency(42_000_000);
+        var anchor = DateTime.UnixEpoch;
+        for (var i = 0; i < 20; i++)
+        {
+            var ticks = (i * (long)period) + (i >= 10 ? pause - period : 0);
+            Assert.Equal(anchor.AddTicks(ticks * 10 / 42), clock.Advance(unchecked((uint)ticks), anchor));
+        }
+    }
+
+    [Theory]
+    [InlineData("bin")]
+    [InlineData("csv")]
+    [InlineData("json")]
+    public async Task ParseAsync_OneDamagedTickCount_DoesNotMoveTheRestOfTheLog(string extension)
+    {
+        const uint frequency = 42_000_000;
+        var counters = Enumerable.Range(0, 100).Select(i => 594_573_857u + ((uint)i * 420_000u)).ToArray();
+        counters[40] ^= 1u << 28;
+        using var stream = extension switch
+        {
+            "csv" => SdCardTestCsvFileBuilder.BuildCsvFileSharedTimestamp("Test", "1", frequency,
+                counters.Select(t => (t, new[] { 1.0 })).ToArray()),
+            "json" => SdCardTestJsonFileBuilder.BuildJsonFile(
+                counters.Select(t => (t, new[] { 1.0 }, "")).ToArray()),
+            _ => counters.Aggregate(
+                new SdCardTestFileBuilder().AddMessage(SdCardTestFileBuilder.CreateStatusMessage(timestampFreq: frequency)),
+                (builder, t) => builder.AddMessage(SdCardTestFileBuilder.CreateStreamMessage(t, analogIntValues: [1]))).Build()
+        };
+        var session = await SdCardLogFile.ParseAsync(stream, $"test.{extension}", new SdCardParseOptions
+        {
+            SessionStartTime = DateTime.UnixEpoch,
+            FallbackTimestampFrequencyHz = frequency
+        });
+
+        var times = new List<DateTime>();
+        await foreach (var sample in session.Samples)
+        {
+            times.Add(sample.Timestamp);
+        }
+
+        Assert.Equal(100, times.Count);
+        Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(390), times[39]);
+        Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(410), times[41]);
+        Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(990), times[99]);
     }
 }

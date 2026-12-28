@@ -306,7 +306,7 @@ public sealed class SdCardLogSampleSource : ISampleSource
     /// <see cref="ISampleSource.StreamSamplesAsync"/> is contractually ascending, and a log normally
     /// satisfies it: <see cref="SdCardTimestampReconstructor"/> rebuilds a monotonic time across
     /// the device counter's rollover. This counts the exception rather than assuming it away — a
-    /// rollover mis-detection, or a log spliced from two recordings, produces a CSV whose time
+    /// damaged tick count that reads too late, or a log spliced from two recordings, produces a CSV whose time
     /// column goes backwards. Rows are still exported, because losing data is worse than exporting
     /// it out of order, and a caller that cannot tolerate it can see that it happened.
     /// </remarks>
