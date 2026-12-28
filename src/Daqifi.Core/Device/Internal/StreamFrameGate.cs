@@ -31,6 +31,12 @@ namespace Daqifi.Core.Device.Internal;
 /// started again, because they too arrive within 2.5 sample periods.
 /// </para>
 /// <para>
+/// At a high rate many frames are on their way at once: a board sent some 20 ms of them over USB.
+/// They are known by their step. Each comes exactly one period of the previous session after the
+/// frame before it. The first frame of the new session cannot, because the stop and the start take
+/// time too.
+/// </para>
+/// <para>
 /// The first session of a device instance has no such counter value: the device's latched frame
 /// survives a disconnect, but a freshly connected instance has seen nothing to recognize it
 /// against. That session is guarded the other way round, by
@@ -95,7 +101,27 @@ internal sealed class StreamFrameGate
     /// </summary>
     internal static readonly TimeSpan MaxFrameTransitTime = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// How far a frame can be from its place one period after the last one and still go on from it,
+    /// in seconds. Firmware before 3.8.0 stamps a frame some microseconds late.
+    /// </summary>
+    private const double StepToleranceSeconds = 50e-6;
+
+    /// <summary>The same as a part of the sample period, which is the smaller one at a high rate.</summary>
+    private const double StepTolerancePeriods = 0.05;
+
     private readonly TimeProvider _clock;
+
+    /// <summary>The <see cref="_clock"/> reading at which the current session began.</summary>
+    private long _sessionBeganAt;
+
+    /// <summary>The sample period of the session that began last, or 0 before the first one.</summary>
+    private double _samplePeriodTicks;
+
+    /// <summary>The sample period of the session before it, whose frames can still be on their way. 0 = not looked for.</summary>
+    private double _previousPeriodTicks;
+
+    private double _stepToleranceTicks;
 
     /// <summary>The <see cref="_clock"/> reading at which the last frame arrived.</summary>
     private long _lastFrameArrivedAt;
@@ -191,6 +217,9 @@ internal sealed class StreamFrameGate
         var rate = streamingFrequencyHz > 0 ? streamingFrequencyHz : FallbackStreamingFrequencyHz;
         var samplePeriodTicks = ticksPerSecond / (double)rate;
         _leftoverWindowTicks = LeftoverWindowSamplePeriods * samplePeriodTicks;
+        var previousPeriodTicks = _samplePeriodTicks;
+        _samplePeriodTicks = samplePeriodTicks;
+        _previousPeriodTicks = 0;
 
         _discardedFrameCount = 0;
         _sessionStartReference = _lastSeenDeviceTimestamp ?? 0;
@@ -216,6 +245,9 @@ internal sealed class StreamFrameGate
         _leftoverWindowTicks = Math.Min(
             _leftoverWindowTicks,
             (pause.TotalSeconds * ticksPerSecond) + (FirstPeriodWithoutFrame * samplePeriodTicks));
+        _previousPeriodTicks = previousPeriodTicks;
+        _stepToleranceTicks = Math.Min(StepToleranceSeconds * ticksPerSecond, StepTolerancePeriods * previousPeriodTicks);
+        _sessionBeganAt = _clock.GetTimestamp();
         _mode = GateMode.ValidatingAgainstReference;
     }
 
@@ -249,8 +281,9 @@ internal sealed class StreamFrameGate
     {
         var deviceTimestamp = message.MsgTimeStamp;
 
-        if (_discardedFrameCount < MaxDiscardedFrames
-            && TicksSince(_sessionStartReference, deviceTimestamp) < _leftoverWindowTicks)
+        if (GoesOnFromPreviousSession(deviceTimestamp)
+            || (_discardedFrameCount < MaxDiscardedFrames
+                && TicksSince(_sessionStartReference, deviceTimestamp) < _leftoverWindowTicks))
         {
             _discardedFrameCount++;
             TrackFrame(deviceTimestamp);
@@ -261,6 +294,17 @@ internal sealed class StreamFrameGate
         TrackFrame(deviceTimestamp);
         return false;
     }
+
+    /// <summary>
+    /// Whether a frame comes one period of the previous session after the last frame of that session.
+    /// The cap on discards does not count here, because many frames can be on their way; the
+    /// time since the start is the limit.
+    /// </summary>
+    private bool GoesOnFromPreviousSession(uint deviceTimestamp) =>
+        _previousPeriodTicks > 0
+        && _lastSeenDeviceTimestamp is { } last
+        && Math.Abs(TicksSince(last, deviceTimestamp) - _previousPeriodTicks) <= _stepToleranceTicks
+        && _clock.GetElapsedTime(_sessionBeganAt) <= MaxFrameTransitTime;
 
     /// <summary>
     /// Decides what to do with a frame that arrived while <see cref="IsAwaitingFirstFramePair"/>

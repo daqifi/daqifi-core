@@ -179,6 +179,47 @@ public class StreamFrameGateTests
         Assert.False(gate.IsLeftoverFromPreviousSession(Frame(firstOfNewSession)));
     }
 
+    [Theory]
+    [InlineData(1000, 1000)]
+    [InlineData(1000, 1)] // the old samples must not get into a stream at another rate either
+    [InlineData(100, 1000)]
+    public void ManyFramesOnTheirWay_OnFirmwareThatLatchesNothing_AreAllRejected(int oldRateHz, int newRateHz)
+    {
+        // Seen on a Nyquist 1 with firmware 3.10.0 over USB: stopped and started again at once at
+        // 1,000 Hz, it still delivers old frames, and its new ones begin some 20 ms later.
+        const uint clockHz = 42_000_000;
+        var oldPeriod = clockHz / (uint)oldRateHz;
+        var newPeriod = clockHz / (uint)newRateHz;
+        var clock = new FakeTimeProvider();
+        var gate = new StreamFrameGate(clock);
+        gate.BeginSession(clockHz, oldRateHz, deviceLatchesFrames: false);
+        gate.TrackFrame(5000);
+
+        gate.BeginSession(clockHz, newRateHz, deviceLatchesFrames: false);
+
+        for (uint i = 1; i <= 20; i++)
+        {
+            Assert.True(gate.IsLeftoverFromPreviousSession(Frame(5000 + (i * oldPeriod))), $"old frame {i}");
+        }
+
+        Assert.False(gate.IsLeftoverFromPreviousSession(Frame(5000 + (20 * oldPeriod) + 900_000 + newPeriod)));
+        Assert.False(gate.IsValidating);
+        Assert.Equal(20, gate.DiscardedFrameCount);
+    }
+
+    [Fact]
+    public void FramesAtTheStepOfTheOldSession_AreKeptOnceNoneCanBeOnItsWay()
+    {
+        var clock = new FakeTimeProvider();
+        var gate = new StreamFrameGate(clock);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 10, deviceLatchesFrames: false);
+        gate.TrackFrame(1000);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 10, deviceLatchesFrames: false);
+        clock.Advance(StreamFrameGate.MaxFrameTransitTime + TimeSpan.FromMilliseconds(1));
+
+        Assert.False(gate.IsLeftoverFromPreviousSession(Frame(1100)));
+    }
+
     [Fact]
     public void CounterThatWrappedDuringThePause_OnFirmwareThatLatchesNothing_IsNotALeftover()
     {
