@@ -22,16 +22,26 @@ public class SerialDeviceFinderTests
     [Fact]
     public async Task DiscoverAsync_RaisesDiscoveryCompletedEvent()
     {
-        // Arrange
-        using var finder = new SerialDeviceFinder();
-        var eventRaised = false;
-        finder.DiscoveryCompleted += (sender, args) => eventRaised = true;
+        // Arrange. The port and the probe are fakes: the finder's own list would make this test open
+        // every serial port of the computer it runs on, such as one with a board in use.
+        var probed = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var finder = new SerialDeviceFinder(
+            9600,
+            new RecordingUsbPortDescriptorProvider(_ => null),
+            portNameProvider: () => new[] { "MOCK_PORT_DOES_NOT_EXIST" },
+            probeOverride: (port, _) =>
+            {
+                probed.Enqueue(port);
+                return Task.FromResult<IDeviceInfo?>(null);
+            });
+        var probedAtCompletion = -1;
+        finder.DiscoveryCompleted += (sender, args) => probedAtCompletion = probed.Count;
 
         // Act
-        await finder.DiscoverAsync(TimeSpan.FromMilliseconds(100));
+        await finder.DiscoverAsync();
 
-        // Assert
-        Assert.True(eventRaised);
+        // Assert: raised, and only once the port had been probed.
+        Assert.Equal(1, probedAtCompletion);
     }
 
     [Fact]
