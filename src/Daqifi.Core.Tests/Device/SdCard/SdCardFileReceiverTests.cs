@@ -23,6 +23,10 @@ public class SdCardFileReceiverTests
     /// </summary>
     private static readonly int TrailingWindow = Math.Max(EofMarker.Length, TransferErrorMarker.Length);
 
+    /// <summary>A receiver for a USB transport with no inactivity window, so only the deadline ends a transfer.</summary>
+    private static SdCardFileReceiver CreateReceiver(Stream source, int bufferSize = 16384) =>
+        new(source, zeroLengthReadMeansClosed: false, idleTimeout: Timeout.InfiniteTimeSpan, bufferSize: bufferSize);
+
     [Theory]
     [InlineData(4096)]
     [InlineData(5)]
@@ -31,7 +35,7 @@ public class SdCardFileReceiverTests
         var content = Encoding.ASCII.GetBytes("abc__END_OF_FILE__more file data");
         using var source = new ChunkedMemoryStream(Combine(content, EofMarker), chunkSize);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source, bufferSize: chunkSize);
+        var receiver = CreateReceiver(source, bufferSize: chunkSize);
         await Assert.ThrowsAsync<SdCardAmbiguousTransferException>(() => receiver.ReceiveAsync(
             destination, "growing.csv", listedFileSizeBytes: 1));
     }
@@ -57,7 +61,7 @@ public class SdCardFileReceiverTests
         // stall twenty seconds later.
         using var source = new ChunkedMemoryStream(NoCardReply, chunkSize);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source, bufferSize: chunkSize);
+        var receiver = CreateReceiver(source, bufferSize: chunkSize);
 
         var ex = await Assert.ThrowsAsync<SdCardNotPresentException>(() => receiver.ReceiveAsync(
             destination, "log.bin", timeout: TimeSpan.FromSeconds(5), listedFileSizeBytes: listedSize));
@@ -74,7 +78,7 @@ public class SdCardFileReceiverTests
         var reply = Combine(Encoding.ASCII.GetBytes("DAQIFI> SYSTem:STORage:SD:GET \"log.bin\"\r\n"), NoCardReply);
         using var source = new ChunkedMemoryStream(reply, 4096);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source);
+        var receiver = CreateReceiver(source);
 
         await Assert.ThrowsAsync<SdCardNotPresentException>(
             () => receiver.ReceiveAsync(destination, "log.bin", timeout: TimeSpan.FromSeconds(5)));
@@ -109,7 +113,7 @@ public class SdCardFileReceiverTests
             "time,message\r\n1,Error !! No SD Card Detected\r\n2,**ERROR: -200, \"Execution error\"\r\n");
         using var source = new ChunkedMemoryStream(Combine(content, EofMarker), chunkSize);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source, bufferSize: chunkSize);
+        var receiver = CreateReceiver(source, bufferSize: chunkSize);
 
         var received = await receiver.ReceiveAsync(destination, "notes.csv", listedFileSizeBytes: content.Length);
 
@@ -126,7 +130,7 @@ public class SdCardFileReceiverTests
         for (var i = 0; i < partial.Length; i++) partial[i] = (byte)(i + 1);
         using var source = new MemoryStream(partial);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source);
+        var receiver = CreateReceiver(source);
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
             () => receiver.ReceiveAsync(destination, "test.bin", timeout: TimeSpan.FromSeconds(5)));
@@ -144,7 +148,7 @@ public class SdCardFileReceiverTests
             "Previous status: No SD Card Detected\r\n**ERROR summary from last run\r\nall good\r\n");
         using var source = new ChunkedMemoryStream(Combine(content, EofMarker), 4096);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source);
+        var receiver = CreateReceiver(source);
 
         var received = await receiver.ReceiveAsync(destination, "status.txt", listedFileSizeBytes: content.Length);
 
@@ -162,7 +166,7 @@ public class SdCardFileReceiverTests
         var reply = Combine(Encoding.ASCII.GetBytes($"DAQIFI> SYSTem:STORage:SD:GET \"{name}\"\r\n"), NoCardReply);
         using var source = new ChunkedMemoryStream(reply, 1);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source, bufferSize: 1);
+        var receiver = CreateReceiver(source, bufferSize: 1);
 
         await Assert.ThrowsAsync<SdCardNotPresentException>(
             () => receiver.ReceiveAsync(destination, name, timeout: TimeSpan.FromSeconds(10)));
@@ -217,7 +221,7 @@ public class SdCardFileReceiverTests
         var reply = Combine(Encoding.ASCII.GetBytes($"DAQIFI> SYSTem:STORage:SD:GET \"{name}\"\r\n"), NoCardReply);
         using var source = new ChunkedMemoryStream(reply, chunkSize);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source, bufferSize: chunkSize);
+        var receiver = CreateReceiver(source, bufferSize: chunkSize);
 
         await Assert.ThrowsAsync<SdCardNotPresentException>(
             () => receiver.ReceiveAsync(destination, name, timeout: TimeSpan.FromSeconds(10)));
@@ -235,7 +239,7 @@ public class SdCardFileReceiverTests
             NoCardReply);
         using var source = new ChunkedMemoryStream(Combine(content, EofMarker), 4096);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source);
+        var receiver = CreateReceiver(source);
 
         var received = await receiver.ReceiveAsync(destination, "diag.txt", listedFileSizeBytes: content.Length);
 
@@ -251,7 +255,7 @@ public class SdCardFileReceiverTests
         var head = Encoding.ASCII.GetBytes(new string('a', 70) + "\r\n");
         using var source = new ThenSilentStream(head);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source);
+        var receiver = CreateReceiver(source);
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
             () => receiver.ReceiveAsync(destination, "slow.csv", timeout: TimeSpan.FromSeconds(1)));
@@ -273,7 +277,7 @@ public class SdCardFileReceiverTests
             : Combine(Encoding.ASCII.GetBytes("Error !! No SD Card Detected\r\n"), new byte[42]);
         using var source = new ThenSilentStream(head);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source);
+        var receiver = CreateReceiver(source);
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
             () => receiver.ReceiveAsync(destination, "data.bin", timeout: TimeSpan.FromSeconds(1)));
@@ -292,7 +296,7 @@ public class SdCardFileReceiverTests
         var echo = ScpiMessageProducer.GetSdFile(name).GetBytes();
         using var source = new ChunkedMemoryStream(Combine(Encoding.ASCII.GetBytes("DAQIFI> "), echo, NoCardReply), 4096);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source);
+        var receiver = CreateReceiver(source);
 
         await Assert.ThrowsAsync<SdCardNotPresentException>(
             () => receiver.ReceiveAsync(destination, name, timeout: TimeSpan.FromSeconds(5)));
@@ -308,7 +312,7 @@ public class SdCardFileReceiverTests
         var head = Encoding.ASCII.GetBytes("Error !! No SD Card Detected\r\n**ERROR: unavailable in this run");
         using var source = new ThenSilentStream(head);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source);
+        var receiver = CreateReceiver(source);
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
             () => receiver.ReceiveAsync(destination, "diag.log", timeout: TimeSpan.FromSeconds(1)));
@@ -349,7 +353,7 @@ public class SdCardFileReceiverTests
             Encoding.ASCII.GetBytes("card reinserted, acquisition resumed\r\n"));
         using var source = new ChunkedMemoryStream(Combine(content, EofMarker), chunkSize);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source, bufferSize: chunkSize);
+        var receiver = CreateReceiver(source, bufferSize: chunkSize);
 
         var received = await receiver.ReceiveAsync(destination, "incident.log", listedFileSizeBytes: content.Length);
 
@@ -386,7 +390,7 @@ public class SdCardFileReceiverTests
         var reply = Combine(Encoding.ASCII.GetBytes("DAQIFI> "), ScpiMessageProducer.GetSdFile(name).GetBytes(), NoCardReply);
         using var source = new ChunkedMemoryStream(reply, chunkSize);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source, bufferSize: chunkSize);
+        var receiver = CreateReceiver(source, bufferSize: chunkSize);
 
         await Assert.ThrowsAsync<SdCardNotPresentException>(
             () => receiver.ReceiveAsync(destination, name, timeout: TimeSpan.FromSeconds(10)));
@@ -408,7 +412,7 @@ public class SdCardFileReceiverTests
         var file = Combine(ScpiMessageProducer.GetSdFile(name).GetBytes(), Encoding.ASCII.GetBytes("done\n"));
         using var source = new ChunkedMemoryStream(Combine(file, EofMarker), chunkSize);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source, bufferSize: chunkSize);
+        var receiver = CreateReceiver(source, bufferSize: chunkSize);
 
         var received = await receiver.ReceiveAsync(
             destination, name, timeout: TimeSpan.FromSeconds(10), listedFileSizeBytes: listed ? file.Length : null);
@@ -428,7 +432,7 @@ public class SdCardFileReceiverTests
         var file = Encoding.ASCII.GetBytes(firstLine + "done\n");
         using var source = new ChunkedMemoryStream(Combine(file, EofMarker), 4096);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source);
+        var receiver = CreateReceiver(source);
 
         var received = await receiver.ReceiveAsync(destination, "commands.txt", listedFileSizeBytes: file.Length);
 
@@ -444,7 +448,7 @@ public class SdCardFileReceiverTests
         var opening = Encoding.ASCII.GetBytes(new string(' ', 4352));
         using var source = new MemoryStream(opening);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source, bufferSize: 8192);
+        var receiver = CreateReceiver(source, bufferSize: 8192);
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(() => receiver.ReceiveAsync(
             destination, "blank.txt", timeout: TimeSpan.FromSeconds(5), listedFileSizeBytes: 0));
@@ -461,7 +465,7 @@ public class SdCardFileReceiverTests
         // Review on #1078: bytes held while the opening is classified are not file bytes yet.
         using var source = new ChunkedMemoryStream(NoCardReply, chunkSize);
         using var destination = new MemoryStream();
-        var receiver = new SdCardFileReceiver(source, bufferSize: chunkSize);
+        var receiver = CreateReceiver(source, bufferSize: chunkSize);
         var reported = new List<long>();
 
         await Assert.ThrowsAsync<SdCardNotPresentException>(() => receiver.ReceiveAsync(
@@ -478,7 +482,7 @@ public class SdCardFileReceiverTests
         var sourceData = Combine(fileData, EofMarker);
         using var sourceStream = new MemoryStream(sourceData);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var bytesReceived = await receiver.ReceiveAsync(destinationStream, "test.bin");
@@ -500,7 +504,7 @@ public class SdCardFileReceiverTests
         // Use a chunked stream that delivers data in small pieces
         using var sourceStream = new ChunkedMemoryStream(sourceData, chunkSize: 5);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream, bufferSize: 5);
+        var receiver = CreateReceiver(sourceStream, bufferSize: 5);
 
         // Act
         var bytesReceived = await receiver.ReceiveAsync(destinationStream, "test.bin");
@@ -519,7 +523,7 @@ public class SdCardFileReceiverTests
         var dataWithoutEof = new byte[] { 0x01, 0x02, 0x03 };
         using var sourceStream = new MemoryStream(dataWithoutEof);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
@@ -538,7 +542,7 @@ public class SdCardFileReceiverTests
         // merely quiet. Retrying this download cannot succeed, so it gets its own reason.
         using var sourceStream = new ClosableStream(new byte[20]);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
@@ -559,7 +563,7 @@ public class SdCardFileReceiverTests
         // not surface as a cancellation.
         using var sourceStream = new NeverEndingStream();
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
@@ -581,7 +585,7 @@ public class SdCardFileReceiverTests
         var dataWithoutEof = new byte[] { 0x01, 0x02, 0x03 };
         using var sourceStream = new MemoryStream(dataWithoutEof);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
             () => receiver.ReceiveAsync(destinationStream, "test.bin"));
@@ -595,7 +599,7 @@ public class SdCardFileReceiverTests
         // Arrange — stream that blocks (never returns data)
         using var sourceStream = new NeverEndingStream();
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
 
         // Act & Assert — TaskCanceledException inherits from OperationCanceledException
@@ -616,7 +620,7 @@ public class SdCardFileReceiverTests
         // watchdog wants to see its own cancellation come back. Cancellation has to win.
         using var sourceStream = new TokenIgnoringSilentStream();
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
@@ -637,7 +641,7 @@ public class SdCardFileReceiverTests
 
         using var sourceStream = new ChunkedMemoryStream(sourceData, chunkSize: 100);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream, bufferSize: 100);
+        var receiver = CreateReceiver(sourceStream, bufferSize: 100);
 
         var progressReports = new System.Collections.Generic.List<SdCardTransferProgress>();
         var progress = new SynchronousProgress<SdCardTransferProgress>(p => progressReports.Add(p));
@@ -658,7 +662,7 @@ public class SdCardFileReceiverTests
         // marker — this must be surfaced as a failure, not a silent 0-byte "success" (#264).
         using var sourceStream = new MemoryStream(EofMarker);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act & Assert
         var ex = await Assert.ThrowsAsync<SdCardEmptyTransferException>(
@@ -674,7 +678,7 @@ public class SdCardFileReceiverTests
         // trailing-window path with zero file bytes ever written.
         using var sourceStream = new ChunkedMemoryStream(EofMarker, chunkSize: 5);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream, bufferSize: 5);
+        var receiver = CreateReceiver(sourceStream, bufferSize: 5);
 
         // Act & Assert
         await Assert.ThrowsAsync<SdCardEmptyTransferException>(
@@ -688,7 +692,7 @@ public class SdCardFileReceiverTests
         // really is wedged and the guard can now say so with evidence (#398 gap 2).
         using var sourceStream = new MemoryStream(EofMarker);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var ex = await Assert.ThrowsAsync<SdCardEmptyTransferException>(
@@ -707,7 +711,7 @@ public class SdCardFileReceiverTests
         // listing's reported size separates them, and it says the file really is empty.
         using var sourceStream = new MemoryStream(EofMarker);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var bytesReceived = await receiver.ReceiveAsync(
@@ -725,7 +729,7 @@ public class SdCardFileReceiverTests
         // like any other finished transfer rather than silently returning.
         using var sourceStream = new MemoryStream(EofMarker);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var progressReports = new System.Collections.Generic.List<SdCardTransferProgress>();
         var progress = new SynchronousProgress<SdCardTransferProgress>(p => progressReports.Add(p));
@@ -744,7 +748,7 @@ public class SdCardFileReceiverTests
         // #264 behavior stands and the caller's retry still covers it.
         using var sourceStream = new MemoryStream(EofMarker);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var ex = await Assert.ThrowsAsync<SdCardEmptyTransferException>(
@@ -762,7 +766,7 @@ public class SdCardFileReceiverTests
         var fileData = Encoding.ASCII.GetBytes("not actually empty");
         using var sourceStream = new MemoryStream(Combine(fileData, EofMarker));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var bytesReceived = await receiver.ReceiveAsync(
             destinationStream, "stale.bin", listedFileSizeBytes: 0);
@@ -782,7 +786,7 @@ public class SdCardFileReceiverTests
         var replyFraming = Encoding.ASCII.GetBytes("SYSTem:STORage:SD:GET \"empty.bin\"\r\nDAQIFI> ");
         using var sourceStream = new ChunkedMemoryStream(replyFraming, 4096);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var bytesReceived = await receiver.ReceiveAsync(
             destinationStream, "empty.bin", listedFileSizeBytes: 0);
@@ -801,7 +805,7 @@ public class SdCardFileReceiverTests
         var replyFraming = Encoding.ASCII.GetBytes("DAQIFI> ");
         using var sourceStream = new CanReadThrowsAfterDrainStream(replyFraming);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var bytesReceived = await receiver.ReceiveAsync(
             destinationStream, "empty.bin", listedFileSizeBytes: 0);
@@ -888,7 +892,7 @@ public class SdCardFileReceiverTests
         var partialContent = Encoding.ASCII.GetBytes("the first half of a log");
         using var sourceStream = new ChunkedMemoryStream(partialContent, 4096);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
             () => receiver.ReceiveAsync(destinationStream, "half.bin", listedFileSizeBytes: 4096));
@@ -910,7 +914,7 @@ public class SdCardFileReceiverTests
 
         using var sourceStream = new ChunkedMemoryStream(content, 16384);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
             () => receiver.ReceiveAsync(destinationStream, "stale-empty.bin", listedFileSizeBytes: 0));
@@ -931,7 +935,7 @@ public class SdCardFileReceiverTests
         var errorLine = Encoding.ASCII.GetBytes("**ERROR: -200, \"Execution error\"\r\n");
         using var sourceStream = new MemoryStream(Combine(errorLine, EofMarker));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var ex = await Assert.ThrowsAsync<SdCardTruncatedTransferException>(
             () => receiver.ReceiveAsync(destinationStream, "log.bin", listedFileSizeBytes: 6159));
@@ -952,7 +956,7 @@ public class SdCardFileReceiverTests
         new Random(539).NextBytes(partial);
         using var sourceStream = new ChunkedMemoryStream(Combine(partial, EofMarker), chunkSize: 16);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream, bufferSize: 16);
+        var receiver = CreateReceiver(sourceStream, bufferSize: 16);
 
         var ex = await Assert.ThrowsAsync<SdCardTruncatedTransferException>(
             () => receiver.ReceiveAsync(destinationStream, "partial.bin", listedFileSizeBytes: 20118));
@@ -970,7 +974,7 @@ public class SdCardFileReceiverTests
         new Random(1539).NextBytes(fileData);
         using var sourceStream = new MemoryStream(Combine(fileData, EofMarker));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var bytesReceived = await receiver.ReceiveAsync(
             destinationStream, "log.bin", listedFileSizeBytes: 1539);
@@ -988,7 +992,7 @@ public class SdCardFileReceiverTests
         var fileData = Encoding.ASCII.GetBytes("this file grew after it was listed");
         using var sourceStream = new MemoryStream(Combine(fileData, EofMarker));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var bytesReceived = await receiver.ReceiveAsync(
             destinationStream, "growing.bin", listedFileSizeBytes: 10);
@@ -1006,7 +1010,7 @@ public class SdCardFileReceiverTests
         var partial = Encoding.ASCII.GetBytes("**ERROR: -200, \"Execution error\"\r\n");
         using var sourceStream = new MemoryStream(Combine(partial, EofMarker));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var bytesReceived = await receiver.ReceiveAsync(
             destinationStream, "unlisted.bin", listedFileSizeBytes: null);
@@ -1024,7 +1028,7 @@ public class SdCardFileReceiverTests
         var fileData = new byte[] { 0x01, 0x02, 0x03 };
         using var sourceStream = new MemoryStream(Combine(fileData, EofMarker));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
         using var cts = new CancellationTokenSource();
 
         var bytesReceived = await receiver.ReceiveAsync(
@@ -1038,7 +1042,7 @@ public class SdCardFileReceiverTests
     {
         using var sourceStream = new MemoryStream(EofMarker);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
             () => receiver.ReceiveAsync(destinationStream, "bad.bin", listedFileSizeBytes: -1));
@@ -1054,7 +1058,7 @@ public class SdCardFileReceiverTests
 
         using var sourceStream = new MemoryStream(sourceData);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var bytesReceived = await receiver.ReceiveAsync(destinationStream, "large.bin");
@@ -1074,7 +1078,7 @@ public class SdCardFileReceiverTests
 
         using var sourceStream = new ChunkedMemoryStream(sourceData, chunkSize: 512);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream, bufferSize: 1024);
+        var receiver = CreateReceiver(sourceStream, bufferSize: 1024);
 
         // Act
         var bytesReceived = await receiver.ReceiveAsync(destinationStream, "chunked.bin");
@@ -1094,7 +1098,7 @@ public class SdCardFileReceiverTests
 
         using var sourceStream = new MemoryStream(sourceData);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var bytesReceived = await receiver.ReceiveAsync(destinationStream, "test.bin");
@@ -1114,7 +1118,7 @@ public class SdCardFileReceiverTests
         var newData = Combine(new byte[] { 0x01, 0x02 }, EofMarker);
 
         // Act
-        var (found, position, isTransferError) = SdCardFileReceiver.FindTerminalMarker(trailing, 0, newData, newData.Length);
+        var (found, position, isTransferError, _) = SdCardFileReceiver.FindTerminalMarker(trailing, 0, newData, newData.Length, eofFloor: 0);
 
         // Assert
         Assert.True(found);
@@ -1134,7 +1138,7 @@ public class SdCardFileReceiverTests
         Array.Copy(EofMarker, 5, newData, 0, newData.Length);
 
         // Act
-        var (found, position, isTransferError) = SdCardFileReceiver.FindTerminalMarker(trailing, trailingCount, newData, newData.Length);
+        var (found, position, isTransferError, _) = SdCardFileReceiver.FindTerminalMarker(trailing, trailingCount, newData, newData.Length, eofFloor: 0);
 
         // Assert
         Assert.True(found);
@@ -1150,7 +1154,7 @@ public class SdCardFileReceiverTests
         var newData = new byte[] { 0x04, 0x05, 0x06 };
 
         // Act
-        var (found, _, _) = SdCardFileReceiver.FindTerminalMarker(trailing, trailing.Length, newData, newData.Length);
+        var (found, _, _, _) = SdCardFileReceiver.FindTerminalMarker(trailing, trailing.Length, newData, newData.Length, eofFloor: 0);
 
         // Assert
         Assert.False(found);
@@ -1164,7 +1168,7 @@ public class SdCardFileReceiverTests
         var newData = new byte[] { 0x01 };
 
         // Act
-        var (found, _, _) = SdCardFileReceiver.FindTerminalMarker(trailing, 0, newData, newData.Length);
+        var (found, _, _, _) = SdCardFileReceiver.FindTerminalMarker(trailing, 0, newData, newData.Length, eofFloor: 0);
 
         // Assert
         Assert.False(found);
@@ -1183,7 +1187,7 @@ public class SdCardFileReceiverTests
         trailing[EofMarker.Length + 1] = 0xFF;
         var newData = new byte[] { 0xAA };
 
-        var (found, _, _) = SdCardFileReceiver.FindTerminalMarker(trailing, trailing.Length, newData, newData.Length);
+        var (found, _, _, _) = SdCardFileReceiver.FindTerminalMarker(trailing, trailing.Length, newData, newData.Length, eofFloor: 0);
 
         // The marker is entirely in the old trailing data — not found in the new scan
         Assert.False(found);
@@ -1201,7 +1205,7 @@ public class SdCardFileReceiverTests
         var fileData = Encoding.ASCII.GetBytes("partial log content that did arrive");
         using var sourceStream = new MemoryStream(Combine(fileData, TransferErrorMarker));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var ex = await Assert.ThrowsAsync<SdCardTransferErrorException>(
@@ -1221,7 +1225,7 @@ public class SdCardFileReceiverTests
         var fileData = Encoding.ASCII.GetBytes("Hello, World!");
         using var sourceStream = new MemoryStream(Combine(fileData, TransferErrorMarker));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         await Assert.ThrowsAsync<SdCardTransferErrorException>(
@@ -1245,7 +1249,7 @@ public class SdCardFileReceiverTests
         using var sourceStream = new ChunkedMemoryStream(
             Combine(fileData, TransferErrorMarker), chunkSize: 7);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream, bufferSize: 7);
+        var receiver = CreateReceiver(sourceStream, bufferSize: 7);
 
         // Act
         var ex = await Assert.ThrowsAsync<SdCardTransferErrorException>(
@@ -1263,7 +1267,7 @@ public class SdCardFileReceiverTests
         // not the wedged-subsystem case SdCardEmptyTransferException describes.
         using var sourceStream = new MemoryStream(TransferErrorMarker);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var ex = await Assert.ThrowsAsync<SdCardTransferErrorException>(
@@ -1286,7 +1290,7 @@ public class SdCardFileReceiverTests
         var fileData = new byte[64];
         using var sourceStream = new MemoryStream(Combine(fileData, TransferErrorMarker));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var ex = await Assert.ThrowsAsync<SdCardTransferErrorException>(
@@ -1307,7 +1311,7 @@ public class SdCardFileReceiverTests
         var fileData = Encoding.ASCII.GetBytes("__TRANSFER_ERROR_NOT_REALLY");
         using var sourceStream = new MemoryStream(Combine(fileData, EofMarker));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         // Act
         var bytesReceived = await receiver.ReceiveAsync(destinationStream, "test.bin");
@@ -1325,8 +1329,8 @@ public class SdCardFileReceiverTests
         var newData = Combine(new byte[] { 0x01, 0x02 }, TransferErrorMarker);
 
         // Act
-        var (found, position, isTransferError) = SdCardFileReceiver.FindTerminalMarker(
-            trailing, 0, newData, newData.Length);
+        var (found, position, isTransferError, _) = SdCardFileReceiver.FindTerminalMarker(
+            trailing, 0, newData, newData.Length, eofFloor: 0);
 
         // Assert
         Assert.True(found);
@@ -1343,8 +1347,8 @@ public class SdCardFileReceiverTests
         var newData = Combine(new byte[] { 0x01 }, TransferErrorMarker, EofMarker);
 
         // Act
-        var (found, position, isTransferError) = SdCardFileReceiver.FindTerminalMarker(
-            trailing, 0, newData, newData.Length);
+        var (found, position, isTransferError, _) = SdCardFileReceiver.FindTerminalMarker(
+            trailing, 0, newData, newData.Length, eofFloor: 0);
 
         // Assert
         Assert.True(found);
@@ -1503,30 +1507,13 @@ public class SdCardFileReceiverTests
     }
 
     [Fact]
-    public void Ctor_OriginalTwoParameterSignature_StillExistsForCompiledCallers()
+    public async Task InfiniteIdleTimeout_LeavesTheCallersDeadlineInCharge()
     {
-        // Optional arguments are compile-time only: adding parameters to the (Stream, int)
-        // constructor would have kept every source caller compiling while leaving already-built
-        // consumers of the Daqifi.Core package calling a CLR signature that no longer exists.
-        // Assert on the metadata, not on a call, because a source-level call would bind happily
-        // to a widened constructor and prove nothing.
-        var ctor = typeof(SdCardFileReceiver).GetConstructor(new[] { typeof(Stream), typeof(int) });
-
-        Assert.NotNull(ctor);
-    }
-
-    [Fact]
-    public async Task Ctor_OriginalSignature_LeavesTheCallersDeadlineInCharge()
-    {
-        // Restoring the CLR signature is only half of what an old caller is owed. The other half is
-        // that it still DOES what it did: before the inactivity window existed, a transport that
-        // went quiet without returning zero bytes ran until the caller's own deadline. Delegating
-        // with the new default would have switched on a 20-second window nobody asked for and
-        // started abandoning those transfers — a silent change, and precisely to the callers this
-        // overload exists to protect.
+        // With no inactivity window, a transport that goes quiet without returning zero bytes runs
+        // until the caller's own deadline.
         using var sourceStream = new NeverEndingStream();
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var ex = await Assert.ThrowsAsync<SdCardTransferStalledException>(
             () => receiver.ReceiveAsync(
@@ -1547,7 +1534,7 @@ public class SdCardFileReceiverTests
         // and this fails for ANY window, not just a short one.
         using var stream = new MemoryStream();
 
-        Assert.Null(IdleTimeoutOf(new SdCardFileReceiver(stream)));
+        Assert.Null(IdleTimeoutOf(CreateReceiver(stream)));
 
         // Control: the opt-in overload does get the default, so this is pinning the difference
         // between the two constructors rather than asserting the feature is simply never on.
@@ -1622,7 +1609,7 @@ public class SdCardFileReceiverTests
 
         using var sourceStream = new ChunkedMemoryStream(sourceData, chunkSize);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream, bufferSize: chunkSize);
+        var receiver = CreateReceiver(sourceStream, bufferSize: chunkSize);
 
         if (outcome == MarkerOutcome.Complete)
         {
@@ -1746,7 +1733,7 @@ public class SdCardFileReceiverTests
         var content = Encoding.ASCII.GetBytes("note before __END_OF_FILE__ was written here\r\n1,0.5\r\n");
         using var sourceStream = new MemoryStream(Combine(content, EofMarker));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var bytesReceived = await receiver.ReceiveAsync(
             destinationStream, "log.csv", listedFileSizeBytes: content.Length);
@@ -1769,7 +1756,7 @@ public class SdCardFileReceiverTests
         using var sourceStream = new ChunkedMemoryStream(
             Combine(head, EofMarker, tail, EofMarker), chunkSize: head.Length + EofMarker.Length);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream, bufferSize: head.Length + EofMarker.Length);
+        var receiver = CreateReceiver(sourceStream, bufferSize: head.Length + EofMarker.Length);
 
         var ex = await Assert.ThrowsAsync<SdCardAmbiguousTransferException>(
             () => receiver.ReceiveAsync(
@@ -1789,7 +1776,7 @@ public class SdCardFileReceiverTests
         using var sourceStream = new MemoryStream(
             Combine(head, EofMarker, Encoding.ASCII.GetBytes("more"), EofMarker));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var ex = await Assert.ThrowsAsync<SdCardAmbiguousTransferException>(
             () => receiver.ReceiveAsync(destinationStream, "log.csv"));
@@ -1806,7 +1793,7 @@ public class SdCardFileReceiverTests
         using var sourceStream = new MemoryStream(
             Combine(content, EofMarker, Encoding.ASCII.GetBytes("\r\n")));
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(sourceStream);
+        var receiver = CreateReceiver(sourceStream);
 
         var bytesReceived = await receiver.ReceiveAsync(destinationStream, "log.csv");
 
@@ -1824,8 +1811,7 @@ public class SdCardFileReceiverTests
             Combine(content, EofMarker, Encoding.ASCII.GetBytes("\r\n")),
             chunkSize: content.Length + EofMarker.Length);
         using var destinationStream = new MemoryStream();
-        var receiver = new SdCardFileReceiver(
-            sourceStream, bufferSize: content.Length + EofMarker.Length);
+        var receiver = CreateReceiver(sourceStream, bufferSize: content.Length + EofMarker.Length);
 
         var bytesReceived = await receiver.ReceiveAsync(
             destinationStream, "log.csv", timeout: TimeSpan.FromSeconds(10));

@@ -141,15 +141,6 @@ internal sealed class ChannelSet
     /// outside this method; the lock is reentrant, so calling <see cref="Snapshot"/>
     /// from within <paramref name="action"/> is safe.
     /// </summary>
-    internal T WithLock<T>(Func<T> action)
-    {
-        lock (_lock)
-        {
-            return action();
-        }
-    }
-
-    /// <inheritdoc cref="WithLock{T}"/>
     internal void WithLock(Action action)
     {
         lock (_lock)

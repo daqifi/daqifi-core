@@ -7,74 +7,71 @@ public class IntelHexParserTests
 {
     private readonly IntelHexParser _parser = new();
 
-    #region ParseHexRecords - Input Validation
+    #region ParseRecords - Input Validation
 
     [Fact]
-    public void ParseHexRecords_WithNullLines_ThrowsArgumentNullException()
+    public void ParseRecords_WithNullLines_ThrowsArgumentNullException()
     {
-        var ex = Assert.Throws<ArgumentNullException>(() => _parser.ParseHexRecords(null!));
+        var ex = Assert.Throws<ArgumentNullException>(() => _parser.ParseRecords(null!));
 
-        // The guard is eager and names the caller's own parameter. Both matter: if the walk
-        // were ever moved behind a lazy iterator that carried the null check with it, the
-        // throw would move to first enumeration instead of the call itself.
         Assert.Equal("lines", ex.ParamName);
     }
 
     [Fact]
-    public void ParseHexRecords_WithEmptyArray_ReturnsEmptyList()
+    public void ParseRecords_WithEmptyArray_ReturnsEmptyList()
     {
-        var result = _parser.ParseHexRecords([]);
+        var result = _parser.ParseRecords([]);
 
         Assert.Empty(result);
     }
 
     [Fact]
-    public void ParseHexRecords_WithBlankLines_SkipsThem()
+    public void ParseRecords_WithBlankLines_SkipsThem()
     {
         var lines = new[] { "", "  ", "\t" };
-        var result = _parser.ParseHexRecords(lines);
+        var result = _parser.ParseRecords(lines);
 
         Assert.Empty(result);
     }
 
     [Fact]
-    public void ParseHexRecords_LineWithoutColon_ThrowsInvalidDataException()
+    public void ParseRecords_LineWithoutColon_ThrowsInvalidDataException()
     {
         var lines = new[] { "1000000000FF" };
 
-        Assert.Throws<InvalidDataException>(() => _parser.ParseHexRecords(lines));
+        Assert.Throws<InvalidDataException>(() => _parser.ParseRecords(lines));
     }
 
     [Fact]
-    public void ParseHexRecords_LineWithEvenCharCount_ThrowsInvalidDataException()
+    public void ParseRecords_LineWithEvenCharCount_ThrowsInvalidDataException()
     {
         var lines = new[] { ":100000000" };
 
-        Assert.Throws<InvalidDataException>(() => _parser.ParseHexRecords(lines));
+        Assert.Throws<InvalidDataException>(() => _parser.ParseRecords(lines));
     }
 
     [Fact]
-    public void ParseHexRecords_TooShortLine_ThrowsInvalidDataException()
+    public void ParseRecords_TooShortLine_ThrowsInvalidDataException()
     {
         var lines = new[] { ":0000" };
 
-        Assert.Throws<InvalidDataException>(() => _parser.ParseHexRecords(lines));
+        Assert.Throws<InvalidDataException>(() => _parser.ParseRecords(lines));
     }
 
     [Fact]
-    public void ParseHexRecords_ByteCountDisagreesWithDataLength_ThrowsInvalidDataException()
+    public void ParseRecords_ByteCountDisagreesWithDataLength_ThrowsInvalidDataException()
     {
         // A data record whose byte-count field says 1 but which carries 2 data bytes (AA BB).
         // Checksum is valid (01+00+00+00+AA+BB+9A = 0x200 -> 0), so only the byte-count/length
         // check can reject it.
         var lines = new[] { ":01000000AABB9A" };
 
-        var ex = Assert.Throws<InvalidDataException>(() => _parser.ParseHexRecords(lines));
+        var ex = Assert.Throws<InvalidDataException>(() => _parser.ParseRecords(lines));
         Assert.Contains("declares", ex.Message);
     }
 
     [Fact]
-    public void ParseHexRecords_Type04RecordWithTooFewDataBytes_ThrowsInvalidDataExceptionNotArgumentException()
+    public void ParseRecords_Type04RecordWithTooFewDataBytes_ThrowsInvalidDataExceptionNotArgumentException()
     {
         // Type-04 (extended linear address) record declaring 0 data bytes, with a valid checksum
         // (00+00+00+04+FC = 0x100 -> 0). Its byte-count field (0) matches its data length (0), so
@@ -83,54 +80,46 @@ public class IntelHexParserTests
         // array, crashing with a raw ArgumentException instead of the documented InvalidDataException.
         var lines = new[] { ":00000004FC" };
 
-        var ex = Assert.Throws<InvalidDataException>(() => _parser.ParseHexRecords(lines));
+        var ex = Assert.Throws<InvalidDataException>(() => _parser.ParseRecords(lines));
         Assert.Contains("type-04", ex.Message);
-    }
-
-    [Fact]
-    public void ParseRecords_Type04RecordWithTooFewDataBytes_ThrowsInvalidDataExceptionNotArgumentException()
-    {
-        var lines = new[] { ":00000004FC" };
-
-        Assert.Throws<InvalidDataException>(() => _parser.ParseRecords(lines));
     }
 
     #endregion
 
-    #region ParseHexRecords - Checksum Validation
+    #region ParseRecords - Checksum Validation
 
     [Fact]
-    public void ParseHexRecords_InvalidChecksum_ThrowsInvalidDataException()
+    public void ParseRecords_InvalidChecksum_ThrowsInvalidDataException()
     {
         // Valid record is :020000041D00DD, corrupt the checksum
         var lines = new[] { ":020000041D00AA" };
 
-        var ex = Assert.Throws<InvalidDataException>(() => _parser.ParseHexRecords(lines));
+        var ex = Assert.Throws<InvalidDataException>(() => _parser.ParseRecords(lines));
         Assert.Contains("invalid checksum", ex.Message);
     }
 
     [Fact]
-    public void ParseHexRecords_InvalidHexCharacters_ThrowsInvalidDataException()
+    public void ParseRecords_InvalidHexCharacters_ThrowsInvalidDataException()
     {
         // 'ZZ' is not valid hex
         var lines = new[] { ":02ZZ00041D00DD" };
 
-        var ex = Assert.Throws<InvalidDataException>(() => _parser.ParseHexRecords(lines));
+        var ex = Assert.Throws<InvalidDataException>(() => _parser.ParseRecords(lines));
         Assert.Contains("invalid hex characters", ex.Message);
     }
 
     #endregion
 
-    #region ParseHexRecords - Valid Data
+    #region ParseRecords - Valid Data
 
     [Fact]
-    public void ParseHexRecords_ValidDataRecord_ParsesCorrectly()
+    public void ParseRecords_ValidDataRecord_ParsesCorrectly()
     {
         var lines = new[] { ":10000000AABBCCDDEEFF00112233445566778899F8" };
-        var result = _parser.ParseHexRecords(lines);
+        var result = _parser.ParseRecords(lines);
 
         Assert.Single(result);
-        var record = result[0];
+        var record = result[0].Data;
         Assert.Equal(0x10, record[0]); // byte count
         Assert.Equal(0x00, record[1]); // address high
         Assert.Equal(0x00, record[2]); // address low
@@ -138,17 +127,17 @@ public class IntelHexParserTests
     }
 
     [Fact]
-    public void ParseHexRecords_EofRecord_IncludedInResults()
+    public void ParseRecords_EofRecord_IncludedInResults()
     {
         var lines = new[] { ":00000001FF" };
-        var result = _parser.ParseHexRecords(lines);
+        var result = _parser.ParseRecords(lines);
 
         Assert.Single(result);
-        Assert.Equal(0x01, result[0][3]); // record type = EOF
+        Assert.Equal(0x01, result[0].Data[3]); // record type = EOF
     }
 
     [Fact]
-    public void ParseHexRecords_MultipleRecords_ParsesAll()
+    public void ParseRecords_MultipleRecords_ParsesAll()
     {
         var lines = new[]
         {
@@ -156,7 +145,7 @@ public class IntelHexParserTests
             ":00000001FF"       // EOF
         };
 
-        var result = _parser.ParseHexRecords(lines);
+        var result = _parser.ParseRecords(lines);
 
         // Extended address records are not themselves protected, only data records at those addresses
         Assert.Equal(2, result.Count);
@@ -164,10 +153,10 @@ public class IntelHexParserTests
 
     #endregion
 
-    #region ParseHexRecords - Protected Memory Range
+    #region ParseRecords - Protected Memory Range
 
     [Fact]
-    public void ParseHexRecords_DataInProtectedRange_IsFiltered()
+    public void ParseRecords_DataInProtectedRange_IsFiltered()
     {
         var parser = new IntelHexParser();
         var lines = new[]
@@ -177,15 +166,15 @@ public class IntelHexParserTests
             ":00000001FF"                                        // EOF
         };
 
-        var result = parser.ParseHexRecords(lines);
+        var result = parser.ParseRecords(lines);
 
         Assert.Equal(2, result.Count);
-        Assert.Equal(0x04, result[0][3]); // extended address
-        Assert.Equal(0x01, result[1][3]); // EOF
+        Assert.Equal(0x04, result[0].Data[3]); // extended address
+        Assert.Equal(0x01, result[1].Data[3]); // EOF
     }
 
     [Fact]
-    public void ParseHexRecords_DataOutsideProtectedRange_IsKept()
+    public void ParseRecords_DataOutsideProtectedRange_IsKept()
     {
         var parser = new IntelHexParser();
         var lines = new[]
@@ -195,7 +184,7 @@ public class IntelHexParserTests
             ":00000001FF"                                        // EOF
         };
 
-        var result = parser.ParseHexRecords(lines);
+        var result = parser.ParseRecords(lines);
 
         // A count alone would also pass if the data record were dropped and some other
         // record kept in its place, so name the record types that survive.
@@ -203,7 +192,7 @@ public class IntelHexParserTests
     }
 
     [Fact]
-    public void ParseHexRecords_DataAtProtectedBoundaryEnd_IsFiltered()
+    public void ParseRecords_DataAtProtectedBoundaryEnd_IsFiltered()
     {
         var parser = new IntelHexParser();
         var lines = new[]
@@ -213,7 +202,7 @@ public class IntelHexParserTests
             ":00000001FF"                                        // EOF
         };
 
-        var result = parser.ParseHexRecords(lines);
+        var result = parser.ParseRecords(lines);
 
         // The end of the protected range is inclusive, so the data record at exactly that
         // address goes. The extended-address record and the EOF record stay.
@@ -221,7 +210,7 @@ public class IntelHexParserTests
     }
 
     [Fact]
-    public void ParseHexRecords_DataJustAfterProtectedRange_IsKept()
+    public void ParseRecords_DataJustAfterProtectedRange_IsKept()
     {
         var parser = new IntelHexParser();
         var lines = new[]
@@ -231,13 +220,13 @@ public class IntelHexParserTests
             ":00000001FF"                                        // EOF
         };
 
-        var result = parser.ParseHexRecords(lines);
+        var result = parser.ParseRecords(lines);
 
         Assert.Equal<byte[]>([0x04, 0x00, 0x01], RecordTypes(result));
     }
 
     [Fact]
-    public void ParseHexRecords_CustomProtectedRange_FiltersCorrectly()
+    public void ParseRecords_CustomProtectedRange_FiltersCorrectly()
     {
         var parser = new IntelHexParser(0x00010000, 0x00020000);
         var lines = new[]
@@ -249,47 +238,19 @@ public class IntelHexParserTests
             ":00000001FF"                                        // EOF
         };
 
-        var result = parser.ParseHexRecords(lines);
+        var result = parser.ParseRecords(lines);
 
         // The type order says which data record went: the surviving one follows the second
         // extended-address record, so the dropped one is the first.
         Assert.Equal<byte[]>([0x04, 0x04, 0x00, 0x01], RecordTypes(result));
     }
 
-    private static byte[] RecordTypes(IEnumerable<byte[]> records) =>
-        records.Select(r => r[3]).ToArray();
+    private static byte[] RecordTypes(IEnumerable<HexFileRecord> records) =>
+        records.Select(r => r.RecordType).ToArray();
 
     #endregion
 
     #region ParseRecords
-
-    [Fact]
-    public void ParseRecords_WithNullLines_ThrowsArgumentNullException()
-    {
-        var ex = Assert.Throws<ArgumentNullException>(() => _parser.ParseRecords(null!));
-
-        Assert.Equal("lines", ex.ParamName);
-    }
-
-    [Fact]
-    public void ParseRecords_WithBlankLines_SkipsThem()
-    {
-        var lines = new[] { "", "  ", "\t" };
-
-        var result = _parser.ParseRecords(lines);
-
-        Assert.Empty(result);
-    }
-
-    [Fact]
-    public void ParseRecords_InvalidChecksum_ThrowsInvalidDataException()
-    {
-        // Valid record is :020000041D00DD, corrupt the checksum.
-        var lines = new[] { ":020000041D00AA" };
-
-        var ex = Assert.Throws<InvalidDataException>(() => _parser.ParseRecords(lines));
-        Assert.Contains("invalid checksum", ex.Message);
-    }
 
     [Fact]
     public void ParseRecords_DataInProtectedRange_IsFilteredAndBaseAddressStillTracked()
@@ -313,32 +274,6 @@ public class IntelHexParserTests
         Assert.Equal((byte)0x00, result[2].RecordType);
         Assert.Equal(0x1D000100u, result[2].Address);
         Assert.Equal((byte)0x01, result[3].RecordType);
-    }
-
-    [Fact]
-    public void ParseRecords_AndParseHexRecords_SelectTheSameRecords()
-    {
-        // Both public entry points walk, validate and filter identically; they differ only in
-        // what they project. Pin that agreement so the two cannot drift apart.
-        var lines = new[]
-        {
-            "",
-            ":020000041D1EBF",                                   // Extended address 0x1D1E
-            ":10000000AABBCCDDEEFF00112233445566778899F8",       // Data at 0x1D1E0000 - protected
-            ":020000041D00DD",                                   // Extended address 0x1D00
-            "   ",
-            ":10010000AABBCCDDEEFF00112233445566778899F7",       // Data at 0x1D000100 - kept
-            ":00000001FF"                                        // EOF
-        };
-
-        var hexRecords = _parser.ParseHexRecords(lines);
-        var records = _parser.ParseRecords(lines);
-
-        Assert.Equal(hexRecords.Count, records.Count);
-        for (var i = 0; i < hexRecords.Count; i++)
-        {
-            Assert.Equal(hexRecords[i], records[i].Data);
-        }
     }
 
     [Fact]
@@ -510,30 +445,30 @@ public class IntelHexParserTests
     #region Hex Parsing Edge Cases
 
     [Fact]
-    public void ParseHexRecords_HexParsingConversion_CorrectBytes()
+    public void ParseRecords_HexParsingConversion_CorrectBytes()
     {
         // :02 0000 04 1D00 DD
         var lines = new[] { ":020000041D00DD" };
-        var result = _parser.ParseHexRecords(lines);
+        var result = _parser.ParseRecords(lines);
 
         Assert.Single(result);
-        Assert.Equal(0x02, result[0][0]); // byte count
-        Assert.Equal(0x00, result[0][1]); // address high
-        Assert.Equal(0x00, result[0][2]); // address low
-        Assert.Equal(0x04, result[0][3]); // type
-        Assert.Equal(0x1D, result[0][4]); // data high
-        Assert.Equal(0x00, result[0][5]); // data low
-        Assert.Equal(0xDD, result[0][6]); // checksum
+        Assert.Equal(0x02, result[0].Data[0]); // byte count
+        Assert.Equal(0x00, result[0].Data[1]); // address high
+        Assert.Equal(0x00, result[0].Data[2]); // address low
+        Assert.Equal(0x04, result[0].Data[3]); // type
+        Assert.Equal(0x1D, result[0].Data[4]); // data high
+        Assert.Equal(0x00, result[0].Data[5]); // data low
+        Assert.Equal(0xDD, result[0].Data[6]); // checksum
     }
 
     [Fact]
-    public void ParseHexRecords_MixedCaseHex_ParsesCorrectly()
+    public void ParseRecords_MixedCaseHex_ParsesCorrectly()
     {
         var lines = new[] { ":020000041d00DD" };
-        var result = _parser.ParseHexRecords(lines);
+        var result = _parser.ParseRecords(lines);
 
         Assert.Single(result);
-        Assert.Equal(0x1D, result[0][4]);
+        Assert.Equal(0x1D, result[0].Data[4]);
     }
 
     #endregion

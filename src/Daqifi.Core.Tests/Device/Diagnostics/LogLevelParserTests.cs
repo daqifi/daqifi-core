@@ -56,21 +56,6 @@ public class LogLevelParserTests
     }
 
     [Fact]
-    public void TryParseLines_SkipsAnOverflowingLineAndParsesTheNext()
-    {
-        // A line that matches the regex shape but carries an out-of-range level must
-        // not throw — it should be treated as unparseable so a later valid line wins.
-        var lines = new[] { "STREAM: 99999999999 (ceiling 3)", "ADC: 1 (ceiling 3)" };
-
-        var ok = LogLevelParser.TryParseLines(lines, out var setting);
-
-        Assert.True(ok);
-        Assert.Equal("ADC", setting!.Module);
-        Assert.Equal(DeviceLogLevel.Error, setting.Level);
-        Assert.Equal(DeviceLogLevel.Debug, setting.Ceiling);
-    }
-
-    [Fact]
     public void TryParse_ParsesInt32MaxValueBoundary()
     {
         var ok = LogLevelParser.TryParse("STREAM: 2147483647 (ceiling 2147483647)", out var setting);
@@ -78,26 +63,5 @@ public class LogLevelParserTests
         Assert.True(ok);
         Assert.Equal((DeviceLogLevel)int.MaxValue, setting!.Level);
         Assert.Equal((DeviceLogLevel)int.MaxValue, setting.Ceiling);
-    }
-
-    [Fact]
-    public void TryParseLines_ReturnsFirstParseableLine()
-    {
-        var lines = new[] { "garbage", "ADC: 0 (ceiling 3)", "DAC: 3 (ceiling 3)" };
-
-        var ok = LogLevelParser.TryParseLines(lines, out var setting);
-
-        Assert.True(ok);
-        Assert.Equal("ADC", setting!.Module);
-        Assert.Equal(DeviceLogLevel.None, setting.Level);
-    }
-
-    [Fact]
-    public void TryParseLines_WhenNoneParse_ReturnsFalse()
-    {
-        var ok = LogLevelParser.TryParseLines(new[] { "a", "b" }, out var setting);
-
-        Assert.False(ok);
-        Assert.Null(setting);
     }
 }

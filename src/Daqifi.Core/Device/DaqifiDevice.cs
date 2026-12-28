@@ -447,10 +447,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <inheritdoc cref="ChannelSet.Version"/>
     internal long ChannelStateVersion => _channels.Version;
 
-    /// <inheritdoc cref="ChannelSet.WithLock{T}"/>
-    private protected T WithChannelsLock<T>(Func<T> action) => _channels.WithLock(action);
-
-    /// <inheritdoc cref="ChannelSet.WithLock{T}"/>
+    /// <inheritdoc cref="ChannelSet.WithLock"/>
     private protected void WithChannelsLock(Action action) => _channels.WithLock(action);
 
     /// <summary>

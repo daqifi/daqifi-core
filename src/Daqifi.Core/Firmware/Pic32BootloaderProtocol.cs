@@ -86,9 +86,6 @@ internal class Pic32BootloaderProtocol : IBootloaderProtocol
     /// <inheritdoc />
     public List<byte[]> ParseHexFile(string[] hexFileLines)
     {
-        // HexFileRecord.Data is the raw record the parser decoded, which is exactly what
-        // ParseHexRecords returns, so this projection changes nothing about the records
-        // themselves — it only lets the checks in ParseWritableRecords see their addresses.
         return ParseWritableRecords(hexFileLines).ConvertAll(record => record.Data);
     }
 

@@ -230,18 +230,6 @@ internal sealed class TransportConnectionWatchdog : IDisposable
     }
 
     /// <summary>
-    /// Stops presence polling, leaving the armed state untouched.
-    /// </summary>
-    public void StopPresencePolling()
-    {
-        lock (_timerLock)
-        {
-            _presenceTimer?.Dispose();
-            _presenceTimer = null;
-        }
-    }
-
-    /// <summary>
     /// Records a failed read or write. Declares the connection lost once
     /// <see cref="ConsecutiveFaultThreshold"/> failures have occurred with no successful transfer
     /// in between.
