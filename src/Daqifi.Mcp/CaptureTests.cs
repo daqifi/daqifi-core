@@ -49,7 +49,10 @@ internal static class CaptureTests
             throw new InvalidOperationException($"A test needs 1 to {MaxLimits} limits.");
         }
 
-        var checks = limits.Select(l => new LimitCheck(capture, l)).ToList();
+        var problem = stored.State == WireCaptureState.Failed
+            ? $"The capture failed: {stored.Error ?? capture.Warning}"
+            : capture.Warning;
+        var checks = limits.Select(l => new LimitCheck(capture, l, problem)).ToList();
         var plots = checks.Select(c => c.Index).Distinct().Select(i => new SignalPlot(capture, i)).ToList();
         CaptureQueries.ReadAll(capture, cancellationToken, (at, values) =>
         {
@@ -65,9 +68,6 @@ internal static class CaptureTests
         });
 
         var results = checks.Select(c => c.ToResult()).ToList();
-        var problem = stored.State == WireCaptureState.Failed
-            ? $"The capture failed: {stored.Error ?? capture.Warning}"
-            : capture.Warning;
         var verdict = results.Any(r => r.Verdict == WireTestVerdict.Fail) ? WireTestVerdict.Fail
             : problem is not null || results.Any(r => r.Verdict != WireTestVerdict.Pass) ? WireTestVerdict.Incomplete
             : WireTestVerdict.Pass;
@@ -120,7 +120,8 @@ internal static class CaptureTests
         private long _pastCount;
         private double? _firstPastAtMs;
 
-        internal LimitCheck(CaptureResult capture, CaptureLimit limit)
+        /// <param name="captureProblem">Why the capture has less than it should, or null.</param>
+        internal LimitCheck(CaptureResult capture, CaptureLimit limit, string? captureProblem)
         {
             _limit = limit;
             Index = CaptureQueries.ColumnIndex(capture, limit.Column);
@@ -154,7 +155,13 @@ internal static class CaptureTests
                 throw new InvalidOperationException($"{column} is digital, so it has no standard deviation.");
             }
 
-            _startMs = Math.Max(0, limit.StartMs ?? 0);
+            if (limit.StartMs < 0 || limit.EndMs < 0)
+            {
+                throw new InvalidOperationException(
+                    $"The limit for {column} is about a time before the capture. Times count from its first row, so 0 is the earliest.");
+            }
+
+            _startMs = limit.StartMs ?? 0;
             _endMs = limit.EndMs ?? capture.RowSpanMs;
             if (_startMs > _endMs && limit.EndMs is not null)
             {
@@ -169,6 +176,11 @@ internal static class CaptureTests
             {
                 _problem = FormattableString.Invariant(
                     $"The limit is for {_startMs:0.###} to {Math.Max(_startMs, _endMs):0.###} ms, and the capture ends at {capture.RowSpanMs:0.###} ms.");
+            }
+            else if (limit.EndMs is null)
+            {
+                // To the end of a capture that did not get to its end.
+                _problem = captureProblem;
             }
         }
 
@@ -224,15 +236,23 @@ internal static class CaptureTests
                 WireTestFigure.StandardDeviation => figures.StandardDeviation,
                 _ => null,
             };
-            var isPast = _limit.Figure == WireTestFigure.EverySample
-                ? _pastCount > 0
-                : measured > _limit.High || measured < _limit.Low;
+            // A value that is not a number leaves no time in the file, so it counts against every
+            // limit of its channel, also against one about another part of the capture.
             var problem = _problem
                 ?? (figures.SampleCount == 0 ? "This channel has no samples in that time."
                     : _channel.NonFiniteSampleCount > 0
                         ? FormattableString.Invariant($"{_channel.NonFiniteSampleCount} samples of this capture are not a number, so they could not be checked.")
                     : _limit.Figure != WireTestFigure.EverySample && measured is null ? "There are too few samples for this figure."
                     : null);
+
+            // Data that is missing cannot undo a sample past the limit, and it can only make the
+            // peak-to-peak larger. It can move the mean and the standard deviation either way.
+            var isPast = _limit.Figure switch
+            {
+                WireTestFigure.EverySample => _pastCount > 0,
+                WireTestFigure.PeakToPeak => measured > _limit.High || (problem is null && measured < _limit.Low),
+                _ => problem is null && (measured > _limit.High || measured < _limit.Low),
+            };
 
             return new CaptureLimitResult(
                 figures.Column, figures.Name, figures.Unit, _limit.Figure, _limit.Low, _limit.High, _startMs, _endMs,

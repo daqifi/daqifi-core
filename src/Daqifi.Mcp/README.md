@@ -103,7 +103,9 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > sample or on the mean, the peak-to-peak or the standard deviation, over the whole capture or a part
 > of it. One sample past a limit is a `fail`; a value equal to a limit is not past it. The verdict is
 > `pass` only when every limit was checked and data came to the end of the capture. Otherwise it is
-> `incomplete`, for example when a limit asks about a time after the capture ended. `warnings` names samples
+> `incomplete`, for example when a limit asks about a time after the capture ended, or when a channel had a
+> value that is not a number, at any time. A sample past a limit is a `fail` also when data is missing; a
+> mean or a standard deviation is then `incomplete`, because the missing data could change it. `warnings` names samples
 > that this computer dropped and a capture that was stopped early; neither changes the verdict. The
 > report is one HTML file in the temp directory, with the limits, the measured values, a plot of each
 > signal and the hash of the data. It opens in any browser and prints to PDF. It names

@@ -113,10 +113,41 @@ public sealed class CaptureTestTests : IDisposable
 
         var test = await RunAsync(id, new CaptureLimit("AI0", 4, 6));
 
-        Assert.Equal((WireTestVerdict.Incomplete, WireTestVerdict.Pass), (test.Verdict, test.Limits[0].Verdict));
+        Assert.Equal((WireTestVerdict.Incomplete, WireTestVerdict.Incomplete), (test.Verdict, test.Limits[0].Verdict));
         Assert.Equal(2, test.Warnings.Count);
         Assert.Contains("dropped 7 samples", await ReportAsync(test));
         Assert.Equal(WireTestVerdict.Fail, (await RunAsync(id, new CaptureLimit("AI0", High: 4))).Verdict);
+    }
+
+    // Two more samples of 4 would bring the mean of 8, 8 to the limit. Nothing undoes a sample past it.
+    [Theory]
+    [InlineData(WireTestFigure.EverySample, null, 6d, WireTestVerdict.Fail)]
+    [InlineData(WireTestFigure.Mean, null, 6d, WireTestVerdict.Incomplete)]
+    [InlineData(WireTestFigure.Mean, 10d, null, WireTestVerdict.Incomplete)]
+    [InlineData(WireTestFigure.StandardDeviation, null, 0.1, WireTestVerdict.Incomplete)]
+    [InlineData(WireTestFigure.StandardDeviation, 5d, null, WireTestVerdict.Incomplete)]
+    [InlineData(WireTestFigure.PeakToPeak, null, 1d, WireTestVerdict.Fail)]
+    [InlineData(WireTestFigure.PeakToPeak, 5d, null, WireTestVerdict.Incomplete)]
+    public async Task MissingData_DecidesOnlyWhatItCannotChange(
+        WireTestFigure figure, double? low, double? high, WireTestVerdict expected)
+    {
+        var tooShort = await StoreAsync([7, 9]);
+        var stopped = await StoreAsync([7, 9], c => c with { Warning = "No data arrived in the last 900 ms of the capture." });
+
+        Assert.Equal(expected, (await RunAsync(tooShort, new CaptureLimit("AI0", low, high, Figure: figure, EndMs: 3))).Limits[0].Verdict);
+        Assert.Equal(expected, (await RunAsync(stopped, new CaptureLimit("AI0", low, high, Figure: figure))).Limits[0].Verdict);
+
+        // All of the time that this one is about is there.
+        Assert.Equal(WireTestVerdict.Fail, (await RunAsync(stopped, new CaptureLimit("AI0", low, high, Figure: figure, EndMs: 1))).Limits[0].Verdict);
+    }
+
+    // The file has no value for it, and so no time either.
+    [Fact]
+    public async Task ASampleThatIsNotANumber_CountsAgainstEachPartOfItsChannel()
+    {
+        var test = await RunAsync(await StoreAsync([double.NaN, 5, 5]), new CaptureLimit("AI0", High: 6, StartMs: 1, EndMs: 2));
+
+        Assert.Equal(WireTestVerdict.Incomplete, test.Limits[0].Verdict);
     }
 
     [Fact]
@@ -139,6 +170,8 @@ public sealed class CaptureTestTests : IDisposable
         Assert.Contains("low or a high", (await Refused(id, new CaptureLimit("AI0"))).Message);
         Assert.Contains("above its high", (await Refused(id, new CaptureLimit("AI0", 6, 4))).Message);
         Assert.Contains("finite", (await Refused(id, new CaptureLimit("AI0", double.NaN))).Message);
+        Assert.Contains("before the capture", (await Refused(id, new CaptureLimit("AI0", High: 6, StartMs: -500, EndMs: 1))).Message);
+        Assert.Contains("before the capture", (await Refused(id, new CaptureLimit("AI0", High: 6, EndMs: -1))).Message);
         Assert.Contains("ends before", (await Refused(id, new CaptureLimit("AI0", 1, StartMs: 1, EndMs: 0))).Message);
         Assert.Contains("It has: AI0", (await Refused(id, new CaptureLimit("AI7", 1))).Message);
         Assert.Contains("is in A, and the capture has it in V", (await Refused(id, new CaptureLimit("AI0", 1, Unit: "A"))).Message);
