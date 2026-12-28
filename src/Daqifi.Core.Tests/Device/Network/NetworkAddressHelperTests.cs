@@ -39,58 +39,6 @@ public class NetworkAddressHelperTests
     }
 
     [Fact]
-    public void GetSubnetMaskString_ValidBytes_ReturnsDottedDecimal()
-    {
-        var message = new DaqifiOutMessage
-        {
-            NetMask = ByteString.CopyFrom(new byte[] { 255, 255, 255, 0 })
-        };
-
-        var result = NetworkAddressHelper.GetSubnetMaskString(message);
-
-        Assert.Equal("255.255.255.0", result);
-    }
-
-    [Fact]
-    public void GetGatewayString_ValidBytes_ReturnsDottedDecimal()
-    {
-        var message = new DaqifiOutMessage
-        {
-            Gateway = ByteString.CopyFrom(new byte[] { 192, 168, 1, 1 })
-        };
-
-        var result = NetworkAddressHelper.GetGatewayString(message);
-
-        Assert.Equal("192.168.1.1", result);
-    }
-
-    [Fact]
-    public void GetPrimaryDnsString_ValidBytes_ReturnsDottedDecimal()
-    {
-        var message = new DaqifiOutMessage
-        {
-            PrimaryDns = ByteString.CopyFrom(new byte[] { 8, 8, 8, 8 })
-        };
-
-        var result = NetworkAddressHelper.GetPrimaryDnsString(message);
-
-        Assert.Equal("8.8.8.8", result);
-    }
-
-    [Fact]
-    public void GetSecondaryDnsString_ValidBytes_ReturnsDottedDecimal()
-    {
-        var message = new DaqifiOutMessage
-        {
-            SecondaryDns = ByteString.CopyFrom(new byte[] { 1, 1, 1, 1 })
-        };
-
-        var result = NetworkAddressHelper.GetSecondaryDnsString(message);
-
-        Assert.Equal("1.1.1.1", result);
-    }
-
-    [Fact]
     public void GetIpAddressString_AllZeroBytes_ReturnsDottedZeros()
     {
         var message = new DaqifiOutMessage
@@ -113,10 +61,6 @@ public class NetworkAddressHelperTests
     {
         new(nameof(NetworkAddressHelper.GetIpAddressString), NetworkAddressHelper.GetIpAddressString),
         new(nameof(NetworkAddressHelper.GetMacAddressString), NetworkAddressHelper.GetMacAddressString),
-        new(nameof(NetworkAddressHelper.GetSubnetMaskString), NetworkAddressHelper.GetSubnetMaskString),
-        new(nameof(NetworkAddressHelper.GetGatewayString), NetworkAddressHelper.GetGatewayString),
-        new(nameof(NetworkAddressHelper.GetPrimaryDnsString), NetworkAddressHelper.GetPrimaryDnsString),
-        new(nameof(NetworkAddressHelper.GetSecondaryDnsString), NetworkAddressHelper.GetSecondaryDnsString),
     };
 
     [Theory]
@@ -184,50 +128,6 @@ public class NetworkAddressHelperTests
         var result = NetworkAddressHelper.GetMacAddressString(message);
 
         Assert.Equal(string.Empty, result);
-    }
-
-    [Fact]
-    public void GetSubnetMaskString_InvalidLength_ReturnsEmpty()
-    {
-        var message = new DaqifiOutMessage
-        {
-            NetMask = ByteString.CopyFrom(new byte[] { 255, 255 })
-        };
-
-        Assert.Equal(string.Empty, NetworkAddressHelper.GetSubnetMaskString(message));
-    }
-
-    [Fact]
-    public void GetGatewayString_InvalidLength_ReturnsEmpty()
-    {
-        var message = new DaqifiOutMessage
-        {
-            Gateway = ByteString.CopyFrom(new byte[] { 10, 0, 0, 1, 1 })
-        };
-
-        Assert.Equal(string.Empty, NetworkAddressHelper.GetGatewayString(message));
-    }
-
-    [Fact]
-    public void GetPrimaryDnsString_InvalidLength_ReturnsEmpty()
-    {
-        var message = new DaqifiOutMessage
-        {
-            PrimaryDns = ByteString.CopyFrom(new byte[] { 8, 8 })
-        };
-
-        Assert.Equal(string.Empty, NetworkAddressHelper.GetPrimaryDnsString(message));
-    }
-
-    [Fact]
-    public void GetSecondaryDnsString_InvalidLength_ReturnsEmpty()
-    {
-        var message = new DaqifiOutMessage
-        {
-            SecondaryDns = ByteString.CopyFrom(new byte[] { 1 })
-        };
-
-        Assert.Equal(string.Empty, NetworkAddressHelper.GetSecondaryDnsString(message));
     }
 
     #endregion

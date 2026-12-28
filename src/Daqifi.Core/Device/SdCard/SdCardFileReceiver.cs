@@ -537,40 +537,6 @@ internal sealed class SdCardFileReceiver
     private const int DefaultBufferSize = 16384;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="SdCardFileReceiver"/> class with the behavior
-    /// it had before the inactivity window existed: silence is reported by a zero-length read (USB
-    /// serial, where the port's own read timeout provides that signal), and the only thing that
-    /// ends a quiet transfer is the caller's own deadline or cancellation.
-    /// </summary>
-    /// <param name="sourceStream">The transport stream to read raw bytes from.</param>
-    /// <param name="bufferSize">Read buffer size in bytes. Defaults to 16384 (16 KB).</param>
-    /// <exception cref="ArgumentOutOfRangeException">
-    /// Thrown when <paramref name="bufferSize"/> is not positive.
-    /// </exception>
-    /// <remarks>
-    /// This overload exists for consumers compiled against an earlier <c>Daqifi.Core</c>, so it
-    /// preserves what they were compiled against on <b>both</b> axes. Keeping the signature is the
-    /// obvious half: optional arguments are a compile-time convenience, so adding parameters to it
-    /// would change the CLR signature and leave those consumers calling a constructor that no
-    /// longer exists. Keeping the semantics is the half that is easy to lose — delegating with the
-    /// new default would switch on a 20-second inactivity window that no such caller ever asked
-    /// for, and any transport that can go quiet without returning zero bytes would start being
-    /// abandoned mid-transfer. A silent behavior change is worse than the loud binary break this
-    /// overload exists to prevent, so the window is explicitly off here.
-    /// <para>
-    /// Use the overload below to opt into it.
-    /// </para>
-    /// </remarks>
-    public SdCardFileReceiver(Stream sourceStream, int bufferSize = DefaultBufferSize)
-        : this(
-            sourceStream,
-            zeroLengthReadMeansClosed: false,
-            idleTimeout: Timeout.InfiniteTimeSpan,
-            bufferSize: bufferSize)
-    {
-    }
-
-    /// <summary>
     /// Initializes a new instance of the <see cref="SdCardFileReceiver"/> class, stating what the
     /// transport's silence means.
     /// </summary>
@@ -1652,33 +1618,16 @@ internal sealed class SdCardFileReceiver
     }
 
     /// <summary>
-    /// Searches for a terminal marker in the combined view of trailing bytes and new data.
-    /// A marker could span the boundary between the two buffers.
-    /// </summary>
-    /// <returns>
-    /// A tuple of (found, position, isTransferError) where position is the start index of the
-    /// marker in the virtual combined buffer [trailing..new], and isTransferError says which
-    /// marker matched. When both markers match, the earlier one wins — the two cannot start at
-    /// the same position, since they differ from their third byte on.
-    /// </returns>
-    internal static (bool Found, int Position, bool IsTransferError) FindTerminalMarker(
-        byte[] trailing, int trailingCount, byte[] newData, int newDataLength)
-    {
-        var (found, position, isTransferError, _) = FindTerminalMarker(
-            trailing, trailingCount, newData, newDataLength, eofFloor: 0);
-
-        return (found, position, isTransferError);
-    }
-
-    /// <summary>
-    /// Searches for a terminal marker, with <paramref name="eofFloor"/> saying how far into the
-    /// combined view the file's own content is known to reach. An <c>__END_OF_FILE__</c> marker
+    /// Searches for a terminal marker in the combined view of trailing bytes and new data, because a
+    /// marker can span the two. <paramref name="eofFloor"/> says how far into that view the file's own content is known to reach. An <c>__END_OF_FILE__</c> marker
     /// below that point is file content, not a terminator, and is reported separately instead of
     /// ending the transfer (#852).
     /// </summary>
     /// <returns>
-    /// The tuple the four-argument overload returns, plus the position of the first EOF marker
-    /// found below <paramref name="eofFloor"/>, or <c>-1</c> when there was none.
+    /// The start index of the marker in the combined view [trailing..new], which marker matched, and
+    /// the position of the first EOF marker found below <paramref name="eofFloor"/>, or <c>-1</c> when
+    /// there was none. When both markers match, the earlier one wins; the two cannot start at the same
+    /// position, since they differ from their third byte on.
     /// </returns>
     /// <remarks>
     /// The floor applies to the EOF marker only. <c>__TRANSFER_ERROR__</c> says the device gave up

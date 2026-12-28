@@ -57,16 +57,6 @@ internal static partial class LogLevelParser
     }
 
     /// <summary>
-    /// Attempts to parse a <see cref="LogLevelSetting"/> from a sequence of response lines,
-    /// trying each non-empty line in order until one succeeds.
-    /// </summary>
-    /// <param name="lines">Response lines from the device.</param>
-    /// <param name="result">The parsed setting, or <see langword="null"/> if no line could be parsed.</param>
-    /// <returns><see langword="true"/> if any line was successfully parsed; otherwise <see langword="false"/>.</returns>
-    public static bool TryParseLines(IEnumerable<string> lines, [NotNullWhen(true)] out LogLevelSetting? result) =>
-        LineParsing.TryParseFirst(lines, TryParse, out result);
-
-    /// <summary>
     /// Attempts to find the setting for one module among response lines, picking the line by its
     /// shape and module name rather than its position: the last line that parses and names
     /// <paramref name="module"/> (case-insensitively, as the firmware matches module names) wins.
