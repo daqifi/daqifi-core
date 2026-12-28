@@ -26,6 +26,12 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
     private const long CounterTurn = 1L << 32;
 
     /// <summary>
+    /// How many samples <see cref="ReadAsync"/> holds back at most. Samples without a tick count of
+    /// their own decide nothing, and a log can go on with them to its end.
+    /// </summary>
+    private const int MaxHeldSamples = 16;
+
+    /// <summary>
     /// The time <see cref="Advance"/> returned last, if the next sample can still show that it is
     /// wrong. <see langword="null"/> when it is certain.
     /// </summary>
@@ -54,10 +60,15 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
             }
 
             held.Enqueue((entry, undecided));
+            if (held.Count == MaxHeldSamples)
+            {
+                clock.KeepUndecidedTime();
+            }
+
             while (held.TryPeek(out var first) && first.Time is not { IsDecided: false })
             {
                 held.Dequeue();
-                yield return first.Time == null ? first.Entry : first.Entry with { Timestamp = first.Time.Time };
+                yield return first.Time?.Corrected is { } time ? first.Entry with { Timestamp = time } : first.Entry;
             }
         }
 
@@ -93,6 +104,7 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
     /// taken off again. So the sample after the damaged one can be earlier than it. The turn stays when
     /// the time without it does not fit the samples around it, because it can be the time of real pauses.
     /// A damaged first tick count is not found: it looks the same as a pause after the first sample.
+    /// Nor is a damaged second one if the fourth sample is missing, as no step then shows the rate.
     /// </remarks>
     public DateTime Advance(uint rawTimestamp, DateTime baseTime, bool mayStepBack = false)
     {
@@ -104,7 +116,7 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
 
         if (mayStepBack)
         {
-            Decide(_undecided?.IsTurnTakenOff ?? false, baseTime);
+            KeepUndecidedTime();
             _elapsedDeviceTicks += unchecked((int)(rawTimestamp - _previousTimestamp.Value));
             _forwardSteps = null;
         }
@@ -144,6 +156,20 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
         return CurrentTime(baseTime);
     }
 
+    /// <summary>Settles an undecided time as it is, without waiting for the next sample.</summary>
+    private void KeepUndecidedTime()
+    {
+        if (_undecided is { } undecided)
+        {
+            _undecided = null;
+            undecided.Keep();
+            if (undecided.IsTurnTakenOff)
+            {
+                _forwardSteps = (undecided.StepBefore, undecided.StepBefore);
+            }
+        }
+    }
+
     private DateTime CurrentTime(DateTime baseTime)
     {
         // Scale the cumulative count so fractions of a DateTime tick carry into later
@@ -155,17 +181,14 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
     /// <summary>Settles the time of the sample before, if it was undecided.</summary>
     private void Decide(bool turnTooLong, DateTime baseTime)
     {
-        if (_undecided == null)
+        if (_undecided == null || turnTooLong == _undecided.IsTurnTakenOff)
         {
+            KeepUndecidedTime();
             return;
         }
 
-        if (turnTooLong != _undecided.IsTurnTakenOff)
-        {
-            _elapsedDeviceTicks += turnTooLong ? -CounterTurn : CounterTurn;
-        }
-
-        _undecided.Decide(CurrentTime(baseTime));
+        _elapsedDeviceTicks += turnTooLong ? -CounterTurn : CounterTurn;
+        _undecided.Correct(CurrentTime(baseTime));
         _undecided = null;
     }
 
@@ -194,11 +217,14 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
 
         public bool IsDecided { get; private set; }
 
-        public DateTime Time { get; private set; }
+        /// <summary>The right time, or <see langword="null"/> when the sample already has it.</summary>
+        public DateTime? Corrected { get; private set; }
 
-        public void Decide(DateTime time)
+        public void Keep() => IsDecided = true;
+
+        public void Correct(DateTime time)
         {
-            Time = time;
+            Corrected = time;
             IsDecided = true;
         }
     }

@@ -261,6 +261,41 @@ public class SdCardTimestampReconstructorTests
         Assert.Equal(milliseconds.Select(ms => DateTime.UnixEpoch.AddMilliseconds(ms)), times);
     }
 
+    [Fact]
+    public async Task ParseAsync_OnlySamplesWithoutATickCountAfterADamagedOne_AreNotAllReadAhead()
+    {
+        const int untimed = 50_000;
+        var counters = CountersAt100Hz().Take(3).ToArray();
+        counters[1] ^= 1u << 28;
+        var builder = new SdCardTestFileBuilder()
+            .AddMessage(SdCardTestFileBuilder.CreateStatusMessage(timestampFreq: 42_000_000));
+        for (var i = 0; i < counters.Length + untimed; i++)
+        {
+            var counter = i < counters.Length ? counters[i] : 0;
+            builder.AddMessage(SdCardTestFileBuilder.CreateStreamMessage(counter, analogIntValues: [i % 4_000 + 1]));
+        }
+
+        using var stream = builder.Build();
+        var session = await SdCardLogFile.ParseAsync(stream, "test.bin", new SdCardParseOptions
+        {
+            SessionStartTime = DateTime.UnixEpoch,
+            BufferSize = 64
+        });
+
+        var count = 0;
+        await foreach (var sample in session.Samples)
+        {
+            Assert.Equal(count % 4_000 + 1, sample.AnalogValues[0]);
+            count++;
+            if (count == 3)
+            {
+                Assert.True(stream.Position < 2_000, $"{stream.Position} of {stream.Length} bytes were read.");
+            }
+        }
+
+        Assert.Equal(counters.Length + untimed, count);
+    }
+
     private static uint[] CountersAt100Hz() =>
         Enumerable.Range(0, 100).Select(i => 594_573_857u + ((uint)i * 420_000u)).ToArray();
 
