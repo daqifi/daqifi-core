@@ -45,7 +45,8 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `get_capture` | A capture that goes to a file, by its `captureId`: state, statistics so far, and whether the file is still unchanged. |
 | `measure_capture` | Figures of any window of a capture file, with the times of the minimum and maximum; `slices` shows a trend. |
 | `find_capture_events` | Where a channel in a capture file was above or below a threshold: count, times, durations and extremes. |
-| `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. |
+| `test_capture` | Check a capture file against limits: pass, fail or incomplete, with a report as an HTML file. |
+| `drive_and_capture` | A `capture_samples` block with a digital edge driven inside it, so an output's effect on an input is in one capture. `exportCsv` keeps it in a file, for `test_capture`. |
 | `start_sd_logging` | Start on-device SD logging (**requires a USB/serial connection**). The log ends when this server closes. A name that is already on the card is refused. |
 | `stop_sd_logging` | Stop SD logging. |
 | `list_sd_files` | List the log files on the SD card, with size, creation date and path. A file in a bucket folder (`P001/`) has a path that is not its name; pass the path to download or delete it. The firmware's `.mfst` manifests are left out, except one whose recording is gone: it blocks logging under that name until it is deleted. |
@@ -97,6 +98,16 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > milliseconds from the first row, by the device's clock. A query reads the whole file and refuses it
 > if its hash has changed. `largestGapMs` says whether data is missing: nothing is known about what
 > happened inside a gap.
+>
+> **Test against limits.** `test_capture` compares a capture file with the limits you give, on every
+> sample or on the mean, the peak-to-peak or the standard deviation, over the whole capture or a part
+> of it. One sample past a limit is a `fail`; a value equal to a limit is not past it. The verdict is
+> `pass` only when every limit was checked and data came to the end of the capture. Otherwise it is
+> `incomplete`, for example when a limit asks about a time after the capture ended. `warnings` names samples
+> that this computer dropped and a capture that was stopped early; neither changes the verdict. The
+> report is one HTML file in the temp directory, with the limits, the measured values, a plot of each
+> signal and the hash of the data. It opens in any browser and prints to PDF. It contains the
+> `deviceId`, which has the serial number of the board, so look at it before you pass it on.
 >
 > **Say what is wired to an input.** An input reads volts; what matters is often a current or a
 > temperature. `label_analog_channel` takes a name, a unit, and the sensor's gain and offset: for a
@@ -205,13 +216,14 @@ supports MCP prompts:
 | `summarize_sd_log` | Stop the log, download it, and summarize a channel. |
 | `read_voltage_now` | What is on one analog input right now. |
 | `drive_and_measure` | Drive a digital output inside a capture (`drive_and_capture`) and report what an analog input did across the edge. |
+| `run_bench_test` | Describe a test in words. The agent plans it, waits for your yes before it drives an output, runs it and writes the report. |
 
 The tool descriptions say what each tool does on its own; what they cannot say is which four to
 call, in what order, to answer "is this signal noisy?". That is what these carry.
 
 A **`--read-only` server lists only `summarize_sd_log`**. Every other job opens by enabling
 channels or setting a rate, which read-only refuses on the first tool call, so offering them
-would advertise four dead ends. Retrieving a log survives because `list_sd_files` and
+would advertise dead ends. Retrieving a log survives because `list_sd_files` and
 `download_sd_file` are both allowed on a board that is neither streaming nor recording. While a log is
 still running, `stop_sd_logging` and the card are both refused, and that prompt tells the agent to say
 so and stop there. The board resources are all still served — reading a specification changes nothing.

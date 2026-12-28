@@ -191,6 +191,42 @@ public enum WireThresholdSide
     Below,
 }
 
+/// <summary>What a test says about a capture.</summary>
+public enum WireTestVerdict
+{
+    /// <summary>Every limit was checked over all of its time, and each signal stayed within it.</summary>
+    [JsonStringEnumMemberName("pass")]
+    Pass,
+
+    /// <summary>At least one signal went outside its limits.</summary>
+    [JsonStringEnumMemberName("fail")]
+    Fail,
+
+    /// <summary>Not all of it could be checked, and what was checked did not fail.</summary>
+    [JsonStringEnumMemberName("incomplete")]
+    Incomplete,
+}
+
+/// <summary>What a limit is about.</summary>
+public enum WireTestFigure
+{
+    /// <summary>Each sample on its own. One past the limit is a fail.</summary>
+    [JsonStringEnumMemberName("every_sample")]
+    EverySample,
+
+    /// <summary>The mean. For a digital channel, the fraction of samples that were high.</summary>
+    [JsonStringEnumMemberName("mean")]
+    Mean,
+
+    /// <summary>The highest sample minus the lowest one.</summary>
+    [JsonStringEnumMemberName("peak_to_peak")]
+    PeakToPeak,
+
+    /// <summary>The standard deviation, which is the noise of a steady signal.</summary>
+    [JsonStringEnumMemberName("standard_deviation")]
+    StandardDeviation,
+}
+
 /// <summary>Whether the file of a kept capture is still what this server wrote.</summary>
 public enum WireCaptureFile
 {

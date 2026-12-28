@@ -85,4 +85,31 @@ public static class DaqifiPrompts
             when the pin moved, so do not time the response from it. Drive the digital channel low again afterwards unless I say otherwise —
             leaving an output asserted is a surprise for whatever is wired to it.
             """;
+
+    [McpServerPrompt(Name = "run_bench_test", Title = "Run a test and write a report")]
+    [Description("Describe a bench test in words. The agent plans it, runs it on a DAQiFi device, checks the limits and writes a pass/fail report.")]
+    public static string RunBenchTest(
+        [Description("The test in your words: what is wired where, what to do, and what counts as a pass.")]
+        string test = "The voltage on analog channel 0 stays between 4.75 and 5.25 V for 10 seconds.")
+        => $"""
+            Run this test on my DAQiFi and give me a report:
+
+            {test}
+
+            Plan it first and show me the plan in a few lines: the channels and what is wired to them, the
+            sample rate, how long, every output you will drive and the level it has during and after the test, and each limit
+            with its unit.
+            If I did not say what counts as a pass, ask me; do not make up a limit. Wait for my yes before you
+            drive an output, because something is wired to it.
+
+            Then discover the device, connect, configure the channels, give an input its unit with
+            label_analog_channel when it has a sensor, and set the rate. Record to a file: capture_samples or
+            drive_and_capture with exportCsv, or start_capture for more than a minute. Then call test_capture with
+            the limits from the plan. Do not change a limit after you have seen the data, and do not repeat a test
+            that failed until it passes; if you repeat one, say so and report each run.
+
+            Tell me the verdict first, then what failed and when, every warning, and where the report is.
+            Incomplete is not a pass. Leave each output that you drove at the level the plan gives for after the
+            test, also when the test failed or stopped.
+            """;
 }

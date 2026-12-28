@@ -719,6 +719,10 @@
         "maxRows": {
           "type": "integer",
           "default": 500
+        },
+        "exportCsv": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -3727,6 +3731,319 @@
         "deviceId",
         "loggingToSdCard",
         "note"
+      ]
+    }
+  },
+  {
+    "name": "test_capture",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "captureId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "low": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
+              },
+              "high": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
+              },
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "figure": {
+                "type": "string",
+                "enum": [
+                  "every_sample",
+                  "mean",
+                  "peak_to_peak",
+                  "standard_deviation"
+                ],
+                "default": "every_sample"
+              },
+              "startMs": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
+              },
+              "endMs": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "column"
+            ]
+          }
+        },
+        "conditions": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "captureId",
+        "name",
+        "limits"
+      ]
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "captureId": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "fail",
+            "incomplete"
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "limits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "unit": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "figure": {
+                "type": "string",
+                "enum": [
+                  "every_sample",
+                  "mean",
+                  "peak_to_peak",
+                  "standard_deviation"
+                ]
+              },
+              "low": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "high": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "startMs": {
+                "type": "number"
+              },
+              "endMs": {
+                "type": "number"
+              },
+              "verdict": {
+                "type": "string",
+                "enum": [
+                  "pass",
+                  "fail",
+                  "incomplete"
+                ]
+              },
+              "problem": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "measured": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "firstPastAtMs": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "pastCount": {
+                "type": "integer"
+              },
+              "pastDurationMs": {
+                "type": "number"
+              },
+              "largestGapMs": {
+                "type": "number"
+              },
+              "statistics": {
+                "type": "object",
+                "properties": {
+                  "column": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "unit": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "sampleCount": {
+                    "type": "integer"
+                  },
+                  "nonFiniteSampleCount": {
+                    "type": "integer"
+                  },
+                  "minimum": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "minimumAtMs": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "maximum": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "maximumAtMs": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "mean": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "standardDeviation": {
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "column",
+                  "name",
+                  "unit",
+                  "sampleCount",
+                  "nonFiniteSampleCount",
+                  "minimum",
+                  "minimumAtMs",
+                  "maximum",
+                  "maximumAtMs",
+                  "mean",
+                  "standardDeviation"
+                ]
+              }
+            },
+            "required": [
+              "column",
+              "name",
+              "unit",
+              "figure",
+              "low",
+              "high",
+              "startMs",
+              "endMs",
+              "verdict",
+              "problem",
+              "measured",
+              "firstPastAtMs",
+              "pastCount",
+              "pastDurationMs",
+              "largestGapMs",
+              "statistics"
+            ]
+          }
+        },
+        "reportPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reportError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "captureId",
+        "sha256",
+        "verdict",
+        "warnings",
+        "limits",
+        "reportPath",
+        "reportError"
       ]
     }
   }
