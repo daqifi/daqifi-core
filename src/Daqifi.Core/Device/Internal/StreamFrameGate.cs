@@ -21,6 +21,22 @@ namespace Daqifi.Core.Device.Internal;
 /// correct across the counter's wrap (about 86 s at the 50 MHz default tick rate).
 /// </para>
 /// <para>
+/// Firmware from v3.6.0 on latches nothing (daqifi-nyquist-firmware #535). There the only frame
+/// of the previous session that can still arrive is one that was on its way when the next session
+/// began. A new session sends its first frame one sample period after the start at the earliest, so
+/// no genuine frame lies closer to the last one than the pause between the two plus that period.
+/// On that firmware the window ends just before that point. It cannot be the pause alone: the last
+/// frame can have arrived late, and the pause is then shorter than the step to the frame behind it.
+/// The window of the latch would take the first two samples of a stream at 1 Hz that is stopped and
+/// started again, because they too arrive within 2.5 sample periods.
+/// </para>
+/// <para>
+/// At a high rate many frames are on their way at once: a board sent some 20 ms of them over USB.
+/// They are known by their step. Each comes exactly one period of the previous session after the
+/// frame before it. The first frame of the new session cannot, because the stop and the start take
+/// time too.
+/// </para>
+/// <para>
 /// The first session of a device instance has no such counter value: the device's latched frame
 /// survives a disconnect, but a freshly connected instance has seen nothing to recognize it
 /// against. That session is guarded the other way round, by
@@ -51,6 +67,13 @@ internal sealed class StreamFrameGate
     internal const double LeftoverWindowSamplePeriods = 2.5;
 
     /// <summary>
+    /// The part of the first sample period of a new session in which a frame is still taken for one
+    /// of the previous session, on firmware that latches nothing. The rest of the period allows for
+    /// clocks that differ a little.
+    /// </summary>
+    internal const double FirstPeriodWithoutFrame = 0.9;
+
+    /// <summary>
     /// Rate assumed when the streaming frequency is unknown, in Hz. The device's slowest rate,
     /// which makes the window its widest — the conservative choice when there is nothing better
     /// to go on.
@@ -71,6 +94,56 @@ internal sealed class StreamFrameGate
     /// </remarks>
     internal const int MaxDiscardedFrames = 5;
 
+    /// <summary>
+    /// How long after the last frame a frame that the device sent before the new session can still
+    /// be on its way. After a longer pause, firmware that latches nothing is not checked at all: a
+    /// counter value close to the last one is then the counter having wrapped.
+    /// </summary>
+    internal static readonly TimeSpan MaxFrameTransitTime = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// How far a frame can be from its place one period after the last one and still go on from it,
+    /// in seconds. Firmware before 3.8.0 stamps a frame some microseconds late.
+    /// </summary>
+    private const double StepToleranceSeconds = 50e-6;
+
+    /// <summary>The same as a part of the sample period, which is the smaller one at a high rate.</summary>
+    private const double StepTolerancePeriods = 0.05;
+
+    /// <summary>
+    /// How far the step after a held frame can be from the sample period of the new session, as a
+    /// part of it. The device rounds the period, so this is wider than for a step already seen.
+    /// </summary>
+    private const double NewStepTolerancePeriods = 0.1;
+
+    private readonly TimeProvider _clock;
+
+    /// <summary>
+    /// How far past the session-start counter the device can have stamped a frame before the current
+    /// session began, in ticks.
+    /// </summary>
+    private double _lastTickOfPreviousSession;
+
+    /// <summary>The sample period of the session that began last, or 0 before the first one.</summary>
+    private double _samplePeriodTicks;
+
+    /// <summary>The sample period of the session before it, whose frames can still be on their way. 0 = not looked for.</summary>
+    private double _previousPeriodTicks;
+
+    private double _stepToleranceTicks;
+
+    /// <summary>The <see cref="_clock"/> reading at which the last frame arrived.</summary>
+    private long _lastFrameArrivedAt;
+
+    /// <param name="clock">
+    /// The monotonic host clock that measures the pause between two sessions.
+    /// <see cref="TimeProvider.System"/> when <see langword="null"/>.
+    /// </param>
+    internal StreamFrameGate(TimeProvider? clock = null)
+    {
+        _clock = clock ?? TimeProvider.System;
+    }
+
     /// <summary>The last frame counter value seen, or null before the first frame.</summary>
     private uint? _lastSeenDeviceTimestamp;
 
@@ -90,6 +163,12 @@ internal sealed class StreamFrameGate
         /// vouch for it (<see cref="AdmitFirstFrameOfSession"/>).
         /// </summary>
         AwaitingFirstFramePair,
+
+        /// <summary>
+        /// A frame that can be the next one of the previous session or the first one of this
+        /// session is held until its successor shows which (<see cref="HoldIfAmbiguous"/>).
+        /// </summary>
+        AwaitingStepAfterAmbiguousFrame,
     }
 
     private GateMode _mode = GateMode.Satisfied;
@@ -97,8 +176,8 @@ internal sealed class StreamFrameGate
     private double _leftoverWindowTicks;
 
     /// <summary>
-    /// The first frame of a session begun without a counter reference, withheld until its
-    /// successor can vouch for it. Null whenever nothing is held.
+    /// The first frame of a session begun without a counter reference, or an ambiguous one,
+    /// withheld until its successor can vouch for it. Null whenever nothing is held.
     /// </summary>
     private DaqifiOutMessage? _heldFirstFrame;
 
@@ -115,9 +194,11 @@ internal sealed class StreamFrameGate
     /// <summary>
     /// Gets a value indicating whether frames must go to
     /// <see cref="AdmitFirstFrameOfSession"/> rather than be evaluated one at a time, because
-    /// this session began with no counter reference to judge its first frame against.
+    /// this session began with no counter reference to judge its first frame against, or because
+    /// <see cref="HoldIfAmbiguous"/> holds a frame.
     /// </summary>
-    public bool IsAwaitingFirstFramePair => _mode == GateMode.AwaitingFirstFramePair;
+    public bool IsAwaitingFirstFramePair =>
+        _mode is GateMode.AwaitingFirstFramePair or GateMode.AwaitingStepAfterAmbiguousFrame;
 
     /// <summary>
     /// Gets the number of frames discarded since the current session began.
@@ -135,34 +216,56 @@ internal sealed class StreamFrameGate
     /// The rate the session is starting at; zero or negative falls back to
     /// <see cref="FallbackStreamingFrequencyHz"/>.
     /// </param>
-    /// <param name="validateFirstFramesWithoutReference">
-    /// Whether to guard a session that has no counter reference by holding its first frame (see
-    /// <see cref="AdmitFirstFrameOfSession"/>). Off by default because it delays the first
-    /// sample by one sample period; the caller turns it on for the firmware that latches frames
-    /// across sessions. Has no effect once the instance has a counter reference, which every
-    /// session after the first does.
+    /// <param name="deviceLatchesFrames">
+    /// Whether the firmware emits the last frame of a stopped session into the next one. If so, a
+    /// session with a counter reference uses the whole window of
+    /// <see cref="LeftoverWindowSamplePeriods"/>, and one without holds its first frame (see
+    /// <see cref="AdmitFirstFrameOfSession"/>), which delays the first sample by one sample period.
+    /// If not, only frames that were on their way when the session began are looked for.
     /// </param>
     public void BeginSession(
         uint timestampFrequency,
         int streamingFrequencyHz,
-        bool validateFirstFramesWithoutReference = false)
+        bool deviceLatchesFrames)
     {
         var ticksPerSecond = timestampFrequency != 0
             ? timestampFrequency
             : TimestampProcessor.DefaultTimestampFrequencyHz;
         var rate = streamingFrequencyHz > 0 ? streamingFrequencyHz : FallbackStreamingFrequencyHz;
-        _leftoverWindowTicks = LeftoverWindowSamplePeriods * (ticksPerSecond / (double)rate);
+        var samplePeriodTicks = ticksPerSecond / (double)rate;
+        _leftoverWindowTicks = LeftoverWindowSamplePeriods * samplePeriodTicks;
+        var previousPeriodTicks = _samplePeriodTicks;
+        _samplePeriodTicks = samplePeriodTicks;
+        _previousPeriodTicks = 0;
 
         _discardedFrameCount = 0;
         _sessionStartReference = _lastSeenDeviceTimestamp ?? 0;
 
         // A frame still held when a session ends belongs to that session and is dropped with it.
         _heldFirstFrame = null;
-        _mode = _lastSeenDeviceTimestamp is not null
-            ? GateMode.ValidatingAgainstReference
-            : validateFirstFramesWithoutReference
-                ? GateMode.AwaitingFirstFramePair
-                : GateMode.Satisfied;
+
+        if (deviceLatchesFrames)
+        {
+            _mode = _lastSeenDeviceTimestamp is not null
+                ? GateMode.ValidatingAgainstReference
+                : GateMode.AwaitingFirstFramePair;
+            return;
+        }
+
+        var pause = _clock.GetElapsedTime(_lastFrameArrivedAt);
+        if (_lastSeenDeviceTimestamp is null || pause > MaxFrameTransitTime)
+        {
+            _mode = GateMode.Satisfied;
+            return;
+        }
+
+        _leftoverWindowTicks = Math.Min(
+            _leftoverWindowTicks,
+            (pause.TotalSeconds * ticksPerSecond) + (FirstPeriodWithoutFrame * samplePeriodTicks));
+        _previousPeriodTicks = previousPeriodTicks;
+        _stepToleranceTicks = Math.Min(StepToleranceSeconds * ticksPerSecond, StepTolerancePeriods * previousPeriodTicks);
+        _lastTickOfPreviousSession = (pause + MaxFrameTransitTime).TotalSeconds * ticksPerSecond;
+        _mode = GateMode.ValidatingAgainstReference;
     }
 
     /// <summary>
@@ -179,6 +282,33 @@ internal sealed class StreamFrameGate
     public void TrackFrame(uint deviceTimestamp)
     {
         _lastSeenDeviceTimestamp = deviceTimestamp;
+        _lastFrameArrivedAt = _clock.GetTimestamp();
+    }
+
+    /// <summary>
+    /// Holds a frame that arrived while <see cref="IsValidating"/> is true if it can belong to
+    /// either session: it goes on from the previous one, and the new one can have sent it too.
+    /// </summary>
+    /// <remarks>
+    /// Only a faster session can have its first frame at the step of the previous one. A frame of a
+    /// session that is as fast or slower comes later than that. The next frame decides: it follows
+    /// at the step of the previous session, or at the shorter one of the new session.
+    /// </remarks>
+    /// <param name="message">The frame that just arrived.</param>
+    /// <returns><c>true</c> when the frame is held, and the caller has nothing to do with it yet.</returns>
+    public bool HoldIfAmbiguous(DaqifiOutMessage message)
+    {
+        if (_samplePeriodTicks >= _previousPeriodTicks - (2 * _stepToleranceTicks)
+            || TicksSince(_sessionStartReference, message.MsgTimeStamp) < _leftoverWindowTicks
+            || !GoesOnFromPreviousSession(message.MsgTimeStamp))
+        {
+            return false;
+        }
+
+        _heldFirstFrame = message;
+        _mode = GateMode.AwaitingStepAfterAmbiguousFrame;
+        TrackFrame(message.MsgTimeStamp);
+        return true;
     }
 
     /// <summary>
@@ -194,8 +324,9 @@ internal sealed class StreamFrameGate
     {
         var deviceTimestamp = message.MsgTimeStamp;
 
-        if (_discardedFrameCount < MaxDiscardedFrames
-            && TicksSince(_sessionStartReference, deviceTimestamp) < _leftoverWindowTicks)
+        if (GoesOnFromPreviousSession(deviceTimestamp)
+            || (_discardedFrameCount < MaxDiscardedFrames
+                && TicksSince(_sessionStartReference, deviceTimestamp) < _leftoverWindowTicks))
         {
             _discardedFrameCount++;
             TrackFrame(deviceTimestamp);
@@ -206,6 +337,17 @@ internal sealed class StreamFrameGate
         TrackFrame(deviceTimestamp);
         return false;
     }
+
+    /// <summary>
+    /// Whether a frame comes one period of the previous session after the last frame of that session.
+    /// The cap on discards does not count here, because many frames can be on their way. The limit is
+    /// the time of the device: the last of them was stamped before the start.
+    /// </summary>
+    private bool GoesOnFromPreviousSession(uint deviceTimestamp) =>
+        _previousPeriodTicks > 0
+        && _lastSeenDeviceTimestamp is { } last
+        && Math.Abs(TicksSince(last, deviceTimestamp) - _previousPeriodTicks) <= _stepToleranceTicks
+        && TicksSince(_sessionStartReference, deviceTimestamp) <= _lastTickOfPreviousSession;
 
     /// <summary>
     /// Decides what to do with a frame that arrived while <see cref="IsAwaitingFirstFramePair"/>
@@ -250,6 +392,11 @@ internal sealed class StreamFrameGate
         }
 
         heldFrame = held;
+        if (_mode == GateMode.AwaitingStepAfterAmbiguousFrame)
+        {
+            return AdmitAfterAmbiguousFrame(held, message);
+        }
+
         TrackFrame(message.MsgTimeStamp);
 
         if (_discardedFrameCount < MaxDiscardedFrames
@@ -263,6 +410,32 @@ internal sealed class StreamFrameGate
         _heldFirstFrame = null;
         _mode = GateMode.Satisfied;
         return StreamFrameAdmission.ReleaseHeldFrameThenThisOne;
+    }
+
+    /// <summary>Decides about the frame that <see cref="HoldIfAmbiguous"/> held, by the step to the next one.</summary>
+    private StreamFrameAdmission AdmitAfterAmbiguousFrame(DaqifiOutMessage held, DaqifiOutMessage message)
+    {
+        var goesOn = GoesOnFromPreviousSession(message.MsgTimeStamp);
+        TrackFrame(message.MsgTimeStamp);
+        if (goesOn)
+        {
+            _discardedFrameCount++;
+            _heldFirstFrame = message;
+            return StreamFrameAdmission.DiscardHeldFrame;
+        }
+
+        _heldFirstFrame = null;
+        _mode = GateMode.Satisfied;
+
+        var step = TicksSince(held.MsgTimeStamp, message.MsgTimeStamp);
+        if (Math.Abs(step - _samplePeriodTicks) <= NewStepTolerancePeriods * _samplePeriodTicks)
+        {
+            return StreamFrameAdmission.ReleaseHeldFrameThenThisOne;
+        }
+
+        // A gap: the held frame was the last one of the previous session.
+        _discardedFrameCount++;
+        return StreamFrameAdmission.DiscardHeldFrameAndReleaseThisOne;
     }
 
     /// <summary>

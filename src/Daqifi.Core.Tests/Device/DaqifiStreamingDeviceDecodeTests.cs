@@ -1070,6 +1070,7 @@ public class DaqifiStreamingDeviceDecodeTests
         device.InvokeStreamMessage(last);
         device.StopStreaming();
 
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.5.0" }); // latches frames
         // Session 2 starts a long while later, but the first frame that arrives carries a counter
         // one sample period past session 1's last frame — the latched leftover.
         device.StartStreaming();
@@ -1167,6 +1168,7 @@ public class DaqifiStreamingDeviceDecodeTests
         var device = CreateStreamingDevice(analogCount: 1);
         var ai0 = AnalogChannel(device, 0);
         ai0.SetEnabled(true);
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.5.0" }); // latches frames
         device.SampleRateHz = 100;
 
         var trailing = new DaqifiOutMessage { MsgTimeStamp = 10_000_000 };
