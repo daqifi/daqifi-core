@@ -208,16 +208,21 @@ public class StreamFrameGateTests
     }
 
     [Fact]
-    public void FramesAtTheStepOfTheOldSession_AreKeptOnceNoneCanBeOnItsWay()
+    public void FramesAtTheStepOfTheOldSession_AreKeptOnceTheyAreTooNewToBeOld()
     {
-        var clock = new FakeTimeProvider();
-        var gate = new StreamFrameGate(clock);
+        // The device cannot have stamped a frame more than a second after the last one before the
+        // new session began, so a stream is never withheld for longer.
+        var gate = new StreamFrameGate(new FakeTimeProvider());
         gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 10, deviceLatchesFrames: false);
         gate.TrackFrame(1000);
         gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 10, deviceLatchesFrames: false);
-        clock.Advance(StreamFrameGate.MaxFrameTransitTime + TimeSpan.FromMilliseconds(1));
 
-        Assert.False(gate.IsLeftoverFromPreviousSession(Frame(1100)));
+        for (uint i = 1; i <= 10; i++)
+        {
+            Assert.True(gate.IsLeftoverFromPreviousSession(Frame(1000 + (i * 100))));
+        }
+
+        Assert.False(gate.IsLeftoverFromPreviousSession(Frame(2100)));
     }
 
     [Fact]

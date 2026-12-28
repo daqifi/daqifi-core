@@ -112,8 +112,11 @@ internal sealed class StreamFrameGate
 
     private readonly TimeProvider _clock;
 
-    /// <summary>The <see cref="_clock"/> reading at which the current session began.</summary>
-    private long _sessionBeganAt;
+    /// <summary>
+    /// How far past the session-start counter the device can have stamped a frame before the current
+    /// session began, in ticks.
+    /// </summary>
+    private double _lastTickOfPreviousSession;
 
     /// <summary>The sample period of the session that began last, or 0 before the first one.</summary>
     private double _samplePeriodTicks;
@@ -247,7 +250,7 @@ internal sealed class StreamFrameGate
             (pause.TotalSeconds * ticksPerSecond) + (FirstPeriodWithoutFrame * samplePeriodTicks));
         _previousPeriodTicks = previousPeriodTicks;
         _stepToleranceTicks = Math.Min(StepToleranceSeconds * ticksPerSecond, StepTolerancePeriods * previousPeriodTicks);
-        _sessionBeganAt = _clock.GetTimestamp();
+        _lastTickOfPreviousSession = (pause + MaxFrameTransitTime).TotalSeconds * ticksPerSecond;
         _mode = GateMode.ValidatingAgainstReference;
     }
 
@@ -297,14 +300,14 @@ internal sealed class StreamFrameGate
 
     /// <summary>
     /// Whether a frame comes one period of the previous session after the last frame of that session.
-    /// The cap on discards does not count here, because many frames can be on their way; the
-    /// time since the start is the limit.
+    /// The cap on discards does not count here, because many frames can be on their way. The limit is
+    /// the time of the device: the last of them was stamped before the start.
     /// </summary>
     private bool GoesOnFromPreviousSession(uint deviceTimestamp) =>
         _previousPeriodTicks > 0
         && _lastSeenDeviceTimestamp is { } last
         && Math.Abs(TicksSince(last, deviceTimestamp) - _previousPeriodTicks) <= _stepToleranceTicks
-        && _clock.GetElapsedTime(_sessionBeganAt) <= MaxFrameTransitTime;
+        && TicksSince(_sessionStartReference, deviceTimestamp) <= _lastTickOfPreviousSession;
 
     /// <summary>
     /// Decides what to do with a frame that arrived while <see cref="IsAwaitingFirstFramePair"/>
