@@ -21,6 +21,14 @@ namespace Daqifi.Core.Device.Internal;
 /// correct across the counter's wrap (about 86 s at the 50 MHz default tick rate).
 /// </para>
 /// <para>
+/// Firmware from v3.6.0 on latches nothing (daqifi-nyquist-firmware #535). There the only frame
+/// of the previous session that can still arrive is one that was on its way when the next session
+/// began, and the device sent it before the start: its counter value is no further past the last
+/// one than the time that went by between the two. So on that firmware the window is no wider than
+/// that time. The window of the latch would take the first two samples of a stream at 1 Hz that is
+/// stopped and started again, because they too arrive within 2.5 sample periods.
+/// </para>
+/// <para>
 /// The first session of a device instance has no such counter value: the device's latched frame
 /// survives a disconnect, but a freshly connected instance has seen nothing to recognize it
 /// against. That session is guarded the other way round, by
@@ -70,6 +78,27 @@ internal sealed class StreamFrameGate
     /// which is the trap this cap exists to backstop.
     /// </remarks>
     internal const int MaxDiscardedFrames = 5;
+
+    /// <summary>
+    /// How long after the last frame a frame that the device sent before the new session can still
+    /// be on its way. After a longer pause, firmware that latches nothing is not checked at all: a
+    /// counter value close to the last one is then the counter having wrapped.
+    /// </summary>
+    internal static readonly TimeSpan MaxFrameTransitTime = TimeSpan.FromSeconds(1);
+
+    private readonly TimeProvider _clock;
+
+    /// <summary>The <see cref="_clock"/> reading at which the last frame arrived.</summary>
+    private long _lastFrameArrivedAt;
+
+    /// <param name="clock">
+    /// The monotonic host clock that measures the pause between two sessions.
+    /// <see cref="TimeProvider.System"/> when <see langword="null"/>.
+    /// </param>
+    internal StreamFrameGate(TimeProvider? clock = null)
+    {
+        _clock = clock ?? TimeProvider.System;
+    }
 
     /// <summary>The last frame counter value seen, or null before the first frame.</summary>
     private uint? _lastSeenDeviceTimestamp;
@@ -135,17 +164,17 @@ internal sealed class StreamFrameGate
     /// The rate the session is starting at; zero or negative falls back to
     /// <see cref="FallbackStreamingFrequencyHz"/>.
     /// </param>
-    /// <param name="validateFirstFramesWithoutReference">
-    /// Whether to guard a session that has no counter reference by holding its first frame (see
-    /// <see cref="AdmitFirstFrameOfSession"/>). Off by default because it delays the first
-    /// sample by one sample period; the caller turns it on for the firmware that latches frames
-    /// across sessions. Has no effect once the instance has a counter reference, which every
-    /// session after the first does.
+    /// <param name="deviceLatchesFrames">
+    /// Whether the firmware emits the last frame of a stopped session into the next one. If so, a
+    /// session with a counter reference uses the whole window of
+    /// <see cref="LeftoverWindowSamplePeriods"/>, and one without holds its first frame (see
+    /// <see cref="AdmitFirstFrameOfSession"/>), which delays the first sample by one sample period.
+    /// If not, only frames that were on their way when the session began are looked for.
     /// </param>
     public void BeginSession(
         uint timestampFrequency,
         int streamingFrequencyHz,
-        bool validateFirstFramesWithoutReference = false)
+        bool deviceLatchesFrames)
     {
         var ticksPerSecond = timestampFrequency != 0
             ? timestampFrequency
@@ -158,11 +187,24 @@ internal sealed class StreamFrameGate
 
         // A frame still held when a session ends belongs to that session and is dropped with it.
         _heldFirstFrame = null;
-        _mode = _lastSeenDeviceTimestamp is not null
-            ? GateMode.ValidatingAgainstReference
-            : validateFirstFramesWithoutReference
-                ? GateMode.AwaitingFirstFramePair
-                : GateMode.Satisfied;
+
+        if (deviceLatchesFrames)
+        {
+            _mode = _lastSeenDeviceTimestamp is not null
+                ? GateMode.ValidatingAgainstReference
+                : GateMode.AwaitingFirstFramePair;
+            return;
+        }
+
+        var pause = _clock.GetElapsedTime(_lastFrameArrivedAt);
+        if (_lastSeenDeviceTimestamp is null || pause > MaxFrameTransitTime)
+        {
+            _mode = GateMode.Satisfied;
+            return;
+        }
+
+        _leftoverWindowTicks = Math.Min(_leftoverWindowTicks, pause.TotalSeconds * ticksPerSecond);
+        _mode = GateMode.ValidatingAgainstReference;
     }
 
     /// <summary>
@@ -179,6 +221,7 @@ internal sealed class StreamFrameGate
     public void TrackFrame(uint deviceTimestamp)
     {
         _lastSeenDeviceTimestamp = deviceTimestamp;
+        _lastFrameArrivedAt = _clock.GetTimestamp();
     }
 
     /// <summary>

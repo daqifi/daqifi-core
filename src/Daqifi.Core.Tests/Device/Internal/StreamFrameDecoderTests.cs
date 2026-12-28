@@ -232,6 +232,7 @@ public class StreamFrameDecoderTests
     public void StaleLeftoverFrame_IsNeitherReRaisedNorDecoded()
     {
         var host = new FakeHost { IsStreaming = false };
+        host.UpdateMetadata(metadata => metadata with { FirmwareVersion = LatchingFirmware });
         var ai0 = host.AddAnalog(0, enabled: true);
         var decoder = new StreamFrameDecoder(host);
 
@@ -1462,6 +1463,34 @@ public class StreamFrameDecoderTests
         Assert.Equal(new[] { "discard", "raw", "raw" }, host.Calls);
         Assert.All(samples, sample => Assert.InRange(sample.Timestamp, sessionStart, sessionStart.AddSeconds(5)));
         Assert.Equal(1.0, (samples[1].Timestamp - samples[0].Timestamp).TotalSeconds, 3);
+    }
+
+    /// <summary>
+    /// A stream at a low rate is stopped and started again within its sample period, which an SD
+    /// card listing or a changed setting does. Firmware that latches nothing sends only samples of
+    /// the new session, so none of them may be taken for a leftover.
+    /// </summary>
+    [Fact]
+    public void QuickRestart_OnFirmwareThatLatchesNothing_LosesNoSample()
+    {
+        var clock = new FakeTimeProvider();
+        var host = new FakeHost { IsStreaming = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var decoder = new StreamFrameDecoder(host, clock);
+
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        var samples = Collect(ai0);
+        decoder.ProcessFrame(AnalogFrame(2200, 2f));
+        decoder.ProcessFrame(AnalogFrame(3200, 3f));
+
+        Assert.Equal(
+            new uint[] { 2200, 3200 },
+            samples.ConvertAll(sample => sample.DeviceTimestamp!.Value));
+        Assert.Equal(0, decoder.DiscardedStreamFrameCount);
     }
 
     /// <summary>

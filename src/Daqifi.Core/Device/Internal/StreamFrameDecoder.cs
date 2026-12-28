@@ -80,7 +80,9 @@ internal sealed class StreamFrameDecoder
     /// — so the defect sits inside the supported range and the first session of a connection has
     /// to be guarded against it (issue #773). Below this version the guard that holds the first
     /// frame is armed; from this version on it is not, because the frame it looks for cannot
-    /// arrive and the hold would delay every first sample by a sample period for nothing.
+    /// arrive and the hold would delay every first sample by a sample period for nothing. For the
+    /// same reason the window of the later sessions is narrower from this version on
+    /// (<see cref="StreamFrameGate"/>).
     /// </remarks>
     private static readonly FirmwareVersion FirstFirmwareWithoutFrameLatch = new(3, 6, 0, 0, null, 0);
 
@@ -103,7 +105,7 @@ internal sealed class StreamFrameDecoder
     /// Keeps frames the device latched from the previous streaming session out of this one
     /// (daqifi-nyquist-firmware #533). Re-armed by <see cref="BeginSession"/>.
     /// </summary>
-    private readonly StreamFrameGate _frameGate = new();
+    private readonly StreamFrameGate _frameGate;
 
     /// <summary>
     /// True from the start of a streaming session that begins with analog channels enabled,
@@ -193,7 +195,8 @@ internal sealed class StreamFrameDecoder
     /// <param name="host">The device that frames are decoded for.</param>
     /// <param name="timeProvider">
     /// The monotonic host clock that <see cref="_timestampProcessor"/> uses to tell a stream gap
-    /// across a counter wrap from an out-of-order frame (issue #1090).
+    /// across a counter wrap from an out-of-order frame (issue #1090), and that
+    /// <see cref="_frameGate"/> measures the pause between two sessions with.
     /// <see cref="TimeProvider.System"/> when <see langword="null"/>; tests supply a fake one.
     /// </param>
     internal StreamFrameDecoder(IDeviceOperationHost host, TimeProvider? timeProvider = null)
@@ -201,6 +204,7 @@ internal sealed class StreamFrameDecoder
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _timestampProcessor = new TimestampProcessor(
             TimestampProcessor.DefaultTickPeriod, timeProvider ?? TimeProvider.System);
+        _frameGate = new StreamFrameGate(timeProvider);
     }
 
     /// <inheritdoc cref="DaqifiStreamingDevice.DiscardedStreamFrameCount"/>
@@ -262,14 +266,13 @@ internal sealed class StreamFrameDecoder
         _suppressedWarmupFrameCount = 0;
 
         // Re-arm the cross-session leftover guard against the counter value this session
-        // inherits, and at this session's rate — the window is measured in sample periods. On
-        // the first session of this instance there is no counter value to inherit, so the gate
-        // holds the first frame and judges it against the next one instead — but only for the
-        // firmware that latches frames, because the hold costs a sample period.
+        // inherits. Only for firmware that latches frames is the window a number of sample
+        // periods, and is the first frame of an instance's first session held and judged against
+        // the next one: on other firmware both would cost samples or time for nothing.
         _frameGate.BeginSession(
             timestampFrequency,
             streamingFrequencyHz,
-            validateFirstFramesWithoutReference: DeviceLatchesFramesAcrossSessions());
+            deviceLatchesFrames: DeviceLatchesFramesAcrossSessions());
         Interlocked.Exchange(ref _discardedStreamFrameCount, 0);
         Interlocked.Exchange(ref _admittedStreamFrameCount, 0);
         lock (_failureLock)

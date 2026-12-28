@@ -1,5 +1,7 @@
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.Internal;
+using Microsoft.Extensions.Time.Testing;
+using System;
 using Xunit;
 
 namespace Daqifi.Core.Tests.Device.Internal;
@@ -19,7 +21,7 @@ public class StreamFrameGateTests
         // Nothing was ever seen, so there is nothing to compare a first frame against: the gate
         // stands aside rather than guessing.
         var gate = new StreamFrameGate();
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
 
         Assert.False(gate.IsValidating);
     }
@@ -29,7 +31,7 @@ public class StreamFrameGateTests
     {
         var gate = new StreamFrameGate();
         gate.TrackFrame(1000);
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
 
         Assert.True(gate.IsValidating);
     }
@@ -40,7 +42,7 @@ public class StreamFrameGateTests
         // 1 Hz -> 1000-tick sample period -> 2500-tick window.
         var gate = new StreamFrameGate();
         gate.TrackFrame(10_000);
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
 
         // Latched frame: one sample period past the previous session's last frame.
         Assert.True(gate.IsLeftoverFromPreviousSession(Frame(11_000)));
@@ -60,7 +62,7 @@ public class StreamFrameGateTests
         // negative delta, which would put it inside the window and drop real data.
         var gate = new StreamFrameGate();
         gate.TrackFrame(uint.MaxValue - 1000);
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
 
         Assert.False(gate.IsLeftoverFromPreviousSession(Frame(10_000)));
         Assert.Equal(0, gate.DiscardedFrameCount);
@@ -73,7 +75,7 @@ public class StreamFrameGateTests
         // 1501 ticks on in modular terms — inside the 2500-tick window.
         var gate = new StreamFrameGate();
         gate.TrackFrame(uint.MaxValue - 1000);
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
 
         Assert.True(gate.IsLeftoverFromPreviousSession(Frame(500)));
         Assert.Equal(1, gate.DiscardedFrameCount);
@@ -86,12 +88,12 @@ public class StreamFrameGateTests
         // at 10 Hz. A fixed seconds-based window would drop the second case.
         var slow = new StreamFrameGate();
         slow.TrackFrame(10_000);
-        slow.BeginSession(TicksPerSecond, streamingFrequencyHz: 1); // window 2500 ticks
+        slow.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true); // window 2500 ticks
         Assert.True(slow.IsLeftoverFromPreviousSession(Frame(10_300)));
 
         var fast = new StreamFrameGate();
         fast.TrackFrame(10_000);
-        fast.BeginSession(TicksPerSecond, streamingFrequencyHz: 10); // window 250 ticks
+        fast.BeginSession(TicksPerSecond, streamingFrequencyHz: 10, deviceLatchesFrames: true); // window 250 ticks
         Assert.False(fast.IsLeftoverFromPreviousSession(Frame(10_300)));
     }
 
@@ -102,7 +104,7 @@ public class StreamFrameGateTests
         // conservative choice: the widest window.
         var gate = new StreamFrameGate();
         gate.TrackFrame(10_000);
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 0);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 0, deviceLatchesFrames: true);
 
         Assert.True(gate.IsLeftoverFromPreviousSession(Frame(12_000)));  // inside 2500
         Assert.False(gate.IsLeftoverFromPreviousSession(Frame(13_000))); // 3000 ticks on: genuine
@@ -114,7 +116,7 @@ public class StreamFrameGateTests
         // 50 MHz default tick rate at 1 Hz -> a 125_000_000-tick window.
         var gate = new StreamFrameGate();
         gate.TrackFrame(0);
-        gate.BeginSession(timestampFrequency: 0, streamingFrequencyHz: 1);
+        gate.BeginSession(timestampFrequency: 0, streamingFrequencyHz: 1, deviceLatchesFrames: true);
 
         Assert.True(gate.IsLeftoverFromPreviousSession(Frame(100_000_000)));
         Assert.False(gate.IsLeftoverFromPreviousSession(Frame(130_000_000)));
@@ -130,12 +132,57 @@ public class StreamFrameGateTests
         // frame in the session, each sitting one period from its discarded predecessor.)
         var gate = new StreamFrameGate();
         gate.TrackFrame(0);
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1); // window 2500 ticks
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true); // window 2500 ticks
 
         Assert.True(gate.IsLeftoverFromPreviousSession(Frame(1000)));
         Assert.True(gate.IsLeftoverFromPreviousSession(Frame(2000)));
         Assert.False(gate.IsLeftoverFromPreviousSession(Frame(3000)));
         Assert.Equal(2, gate.DiscardedFrameCount);
+    }
+
+    [Fact]
+    public void QuickRestart_OnFirmwareThatLatchesNothing_KeepsEverySampleOfTheNewSession()
+    {
+        // The device is stopped and started again 200 ms after its last frame, and its counter
+        // went on meanwhile. Its first frame comes one sample period after the start.
+        var clock = new FakeTimeProvider();
+        var gate = new StreamFrameGate(clock);
+        gate.TrackFrame(1000);
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: false);
+
+        Assert.False(gate.IsLeftoverFromPreviousSession(Frame(2200)));
+        Assert.Equal(0, gate.DiscardedFrameCount);
+    }
+
+    [Fact]
+    public void FrameSentBeforeTheRestart_OnFirmwareThatLatchesNothing_IsStillRejected()
+    {
+        // The frame of tick 1100 was on its way when the new session began at tick 1200.
+        var clock = new FakeTimeProvider();
+        var gate = new StreamFrameGate(clock);
+        gate.TrackFrame(1000);
+        clock.Advance(TimeSpan.FromMilliseconds(200));
+
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 10, deviceLatchesFrames: false);
+
+        Assert.True(gate.IsLeftoverFromPreviousSession(Frame(1100)));
+        Assert.False(gate.IsLeftoverFromPreviousSession(Frame(1300)));
+    }
+
+    [Fact]
+    public void CounterThatWrappedDuringThePause_OnFirmwareThatLatchesNothing_IsNotALeftover()
+    {
+        // The counter wraps once in the pause, so the first frame is 100 ticks past the last one.
+        var clock = new FakeTimeProvider();
+        var gate = new StreamFrameGate(clock);
+        gate.TrackFrame(1000);
+        clock.Advance(TimeSpan.FromMilliseconds(uint.MaxValue));
+
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: false);
+
+        Assert.False(gate.IsValidating);
     }
 
     [Fact]
@@ -145,7 +192,7 @@ public class StreamFrameGateTests
         // cap the gate gives up and lets everything through.
         var gate = new StreamFrameGate();
         gate.TrackFrame(0);
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
 
         for (uint ts = 1; ts <= StreamFrameGate.MaxDiscardedFrames; ts++)
         {
@@ -162,12 +209,12 @@ public class StreamFrameGateTests
     {
         var gate = new StreamFrameGate();
         gate.TrackFrame(0);
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
         Assert.True(gate.IsLeftoverFromPreviousSession(Frame(1000)));
         Assert.Equal(1, gate.DiscardedFrameCount);
 
         // The next session is anchored to the last frame seen (1000), not to the old reference.
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
         Assert.Equal(0, gate.DiscardedFrameCount);
         Assert.True(gate.IsLeftoverFromPreviousSession(Frame(2000)));  // 1000 ticks past 1000
         Assert.False(gate.IsLeftoverFromPreviousSession(Frame(60_000)));
@@ -182,7 +229,7 @@ public class StreamFrameGateTests
     public void BeginSession_ArmsTheHoldInsteadOfTheReferencePath()
     {
         var gate = new StreamFrameGate();
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, validateFirstFramesWithoutReference: true);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
 
         Assert.True(gate.IsAwaitingFirstFramePair);
         Assert.False(gate.IsValidating); // the two paths are mutually exclusive
@@ -194,7 +241,7 @@ public class StreamFrameGateTests
         // The hold costs a sample period of latency, so the caller turns it on only for the
         // firmware that latches a frame across sessions.
         var gate = new StreamFrameGate();
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: false);
 
         Assert.False(gate.IsAwaitingFirstFramePair);
     }
@@ -206,7 +253,7 @@ public class StreamFrameGateTests
         // arrival and nothing has to be held.
         var gate = new StreamFrameGate();
         gate.TrackFrame(1000);
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, validateFirstFramesWithoutReference: true);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
 
         Assert.False(gate.IsAwaitingFirstFramePair);
         Assert.True(gate.IsValidating);
@@ -216,7 +263,7 @@ public class StreamFrameGateTests
     public void TheFirstFrameIsHeld()
     {
         var gate = new StreamFrameGate();
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, validateFirstFramesWithoutReference: true);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
 
         Assert.Equal(StreamFrameAdmission.Hold, gate.AdmitFirstFrameOfSession(Frame(1000), out var held));
         Assert.Null(held);
@@ -229,7 +276,7 @@ public class StreamFrameGateTests
         // 1 Hz -> 1000-tick sample period -> 2500-tick window. Two frames one period apart
         // belong to the same session, and the held one is the session's anchor.
         var gate = new StreamFrameGate();
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, validateFirstFramesWithoutReference: true);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
         gate.AdmitFirstFrameOfSession(Frame(1000), out _);
 
         var admission = gate.AdmitFirstFrameOfSession(Frame(2000), out var held);
@@ -244,7 +291,7 @@ public class StreamFrameGateTests
     public void AFrameWhoseSuccessorIsAWholeGapOn_IsDiscarded_AndTheSuccessorIsHeldInstead()
     {
         var gate = new StreamFrameGate();
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, validateFirstFramesWithoutReference: true);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
         gate.AdmitFirstFrameOfSession(Frame(10_000), out _);
 
         // 66.841 s on: the latched frame and the session's own first frame.
@@ -269,7 +316,7 @@ public class StreamFrameGateTests
         // wrap; measured naively the successor would look like a huge jump back and the
         // session's own first frame would be thrown away.
         var gate = new StreamFrameGate();
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, validateFirstFramesWithoutReference: true);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
         gate.AdmitFirstFrameOfSession(Frame(uint.MaxValue - 400), out _);
 
         var admission = gate.AdmitFirstFrameOfSession(Frame(599), out var held);
@@ -285,7 +332,7 @@ public class StreamFrameGateTests
         // A device whose counter jumps on every frame would otherwise hold back the whole
         // session, one frame at a time.
         var gate = new StreamFrameGate();
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, validateFirstFramesWithoutReference: true);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
         gate.AdmitFirstFrameOfSession(Frame(100_000), out _);
 
         for (uint ts = 200_000; ts <= 600_000; ts += 100_000)
@@ -308,12 +355,12 @@ public class StreamFrameGateTests
         // The stream stopped while a frame was held. That frame belongs to the session that
         // ended, so the next session must not release it into its own data.
         var gate = new StreamFrameGate();
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, validateFirstFramesWithoutReference: true);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
         gate.AdmitFirstFrameOfSession(Frame(1000), out _);
 
         // The held frame was seen, so the next session has a counter reference and uses the
         // reference path — which recognizes a latched frame one sample period past it.
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, validateFirstFramesWithoutReference: true);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: true);
 
         Assert.False(gate.IsAwaitingFirstFramePair);
         Assert.True(gate.IsValidating);
