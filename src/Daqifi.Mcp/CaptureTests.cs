@@ -16,7 +16,7 @@ internal static class CaptureTests
 
     internal static CaptureTestResult Run(
         StoredCapture stored, CaptureResult capture, string name, IReadOnlyList<CaptureLimit> limits,
-        string? conditions, CancellationToken cancellationToken)
+        string? conditions, bool withDeviceId, CancellationToken cancellationToken)
     {
         var (result, plots) = Check(stored, capture, name, limits, cancellationToken);
         var path = Path.Combine(
@@ -25,7 +25,7 @@ internal static class CaptureTests
         {
             using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
             using var writer = new StreamWriter(file);
-            writer.Write(CaptureTestReport.Html(result, capture, plots, conditions, DateTimeOffset.Now));
+            writer.Write(CaptureTestReport.Html(result, capture, plots, conditions, withDeviceId, DateTimeOffset.Now));
             return result with { ReportPath = path };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

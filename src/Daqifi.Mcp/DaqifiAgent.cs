@@ -2183,13 +2183,13 @@ public sealed class DaqifiAgent
 
     /// <summary>Checks a kept capture against limits and writes a report. See <see cref="CaptureTests"/>.</summary>
     public Task<CaptureTestResult> TestCaptureAsync(
-        string captureId, string name, CaptureLimit[] limits, string? conditions,
+        string captureId, string name, CaptureLimit[] limits, string? conditions, bool withDeviceId = false,
         CancellationToken cancellationToken = default)
     {
         var capture = RequireCapture(captureId);
         var stored = Find(captureId);
         return Task.Run(
-            () => CaptureTests.Run(stored, capture, name, limits, conditions, cancellationToken), cancellationToken);
+            () => CaptureTests.Run(stored, capture, name, limits, conditions, withDeviceId, cancellationToken), cancellationToken);
     }
 
     /// <summary>

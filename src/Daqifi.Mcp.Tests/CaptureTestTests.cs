@@ -169,6 +169,20 @@ public sealed class CaptureTestTests : IDisposable
         Assert.Contains("limit 4.75", report);
     }
 
+    [Fact]
+    public async Task TheReport_NamesTheDeviceOnlyWhenAsked()
+    {
+        var id = await StoreAsync([5, 5]);
+        CaptureLimit[] limits = [new("AI0", 4, 6)];
+
+        var plain = await ReportAsync(await _agent.TestCaptureAsync(id, "Supply", limits, null));
+        var named = await ReportAsync(await _agent.TestCaptureAsync(id, "Supply", limits, null, withDeviceId: true));
+
+        Assert.DoesNotContain(AgentHarness.DeviceId, plain);
+        Assert.DoesNotContain(Path.GetTempPath(), plain);
+        Assert.Contains(AgentHarness.DeviceId, named);
+    }
+
     // One sample in half a million: thinning the plot out must not lose the one that failed.
     [Fact]
     public void ThePlot_KeepsASingleSpike()

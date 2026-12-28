@@ -3810,6 +3810,10 @@
             "null"
           ],
           "default": null
+        },
+        "withDeviceId": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [

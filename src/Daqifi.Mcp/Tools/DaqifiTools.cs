@@ -341,8 +341,9 @@ public static class DaqifiTools
         [Description("The name of the test, which is the title of the report.")] string name,
         [Description("The limits, 1 to 50. A channel can have several, e.g. one for its level and one for its noise.")] CaptureLimit[] limits,
         [Description("What the report says about how the test was done: what was tested, the wiring, what was driven.")] string? conditions = null,
+        [Description("Name the device in the report (default false). Its deviceId has the serial number, and a report is often sent to others.")] bool withDeviceId = false,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.TestCaptureAsync(captureId, name, limits, conditions, cancellationToken));
+        => GuardAsync(() => agent.TestCaptureAsync(captureId, name, limits, conditions, withDeviceId, cancellationToken));
 
     [McpServerTool(Name = "drive_and_capture", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
     [Description("capture_samples with a digital edge inside it, to record what an output does to an input. Sets the pin to the opposite level, starts capturing, drives it to `high` after delayMs, and with pulseWidthMs returns it. Needs an analog channel enabled. Also enable the driven channel: its DIO column is where the edge is; edgeIssuedAtMs is only when this host issued the command. Refused while PWM runs on the pin.")]

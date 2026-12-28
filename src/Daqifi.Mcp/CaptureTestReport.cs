@@ -9,7 +9,8 @@ namespace Daqifi.Mcp;
 /// </summary>
 /// <remarks>
 /// It has no script, and every text in it goes through <see cref="Text"/>: names, units and conditions
-/// come from a caller. Numbers are written the same on every machine, because a report is passed on.
+/// come from a caller. A report is often sent to others, so it names the device, whose id has the serial
+/// number, only on request, and the data file without its folder. Numbers are written the same on every machine, because a report is passed on.
 /// </remarks>
 internal static class CaptureTestReport
 {
@@ -21,7 +22,8 @@ internal static class CaptureTestReport
     private const int Bottom = 28;
 
     internal static string Html(
-        CaptureTestResult test, CaptureResult capture, IReadOnlyList<SignalPlot> plots, string? conditions, DateTimeOffset now)
+        CaptureTestResult test, CaptureResult capture, IReadOnlyList<SignalPlot> plots, string? conditions,
+        bool withDeviceId, DateTimeOffset now)
     {
         var html = new StringBuilder();
         var (word, color, meaning) = test.Verdict switch
@@ -79,9 +81,9 @@ internal static class CaptureTestReport
             <h2>Data</h2>
             <dl>
             <dt>Report written</dt><dd>{now:yyyy-MM-dd HH:mm:ss zzz}</dd>
-            <dt>Device</dt><dd>{Text(capture.DeviceId)}</dd>
+            {(withDeviceId ? $"<dt>Device</dt><dd>{Text(capture.DeviceId)}</dd>" : "")}
             <dt>Capture</dt><dd>{Text(test.CaptureId)}: {Number(capture.RowSpanMs)} ms, {capture.RowCount} rows, set to {capture.SampleRateHz} Hz</dd>
-            <dt>File</dt><dd>{Text(capture.CsvPath)}</dd>
+            <dt>File</dt><dd>{Text(Path.GetFileName(capture.CsvPath))}</dd>
             <dt>SHA-256 of the file</dt><dd>{Text(test.Sha256)}</dd>
             <dt>Written by</dt><dd>{Text($"{ServerVersion.PackageId} {ServerVersion.Current}")}</dd>
             </dl>

@@ -106,8 +106,8 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > `incomplete`, for example when a limit asks about a time after the capture ended. `warnings` names samples
 > that this computer dropped and a capture that was stopped early; neither changes the verdict. The
 > report is one HTML file in the temp directory, with the limits, the measured values, a plot of each
-> signal and the hash of the data. It opens in any browser and prints to PDF. It contains the
-> `deviceId`, which has the serial number of the board, so look at it before you pass it on.
+> signal and the hash of the data. It opens in any browser and prints to PDF. It names
+> the device only with `withDeviceId`, because a `deviceId` has the serial number of the board.
 >
 > **Say what is wired to an input.** An input reads volts; what matters is often a current or a
 > temperature. `label_analog_channel` takes a name, a unit, and the sensor's gain and offset: for a
@@ -130,6 +130,12 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 > and a failed call also undoes a step. An edge that is not due before the capture ends is never
 > sent: `edgeIssuedAtMs` comes back null and the pin stays at its baseline. A capture that ends
 > mid-pulse releases the pin on its way out, so the pulse can be shorter than you asked for.
+>
+> **Who asks before an output moves.** This server does not. It marks each tool that drives a pin as
+> destructive, and most AI apps then ask you before they call it, unless you told them to always allow
+> it. The prompt `run_bench_test` tells the agent to show a plan and wait for your yes, but that is an
+> instruction to the agent and not a lock. To make sure that no output moves, use `--read-only`, or
+> disconnect what is wired to the pins.
 >
 > **Find the edge in the `DIO` column, not from the timestamps.** Enable the driven channel with
 > `configure_digital_channels`: the firmware reads the pin back, so its `DIO` column shows the real
@@ -216,7 +222,7 @@ supports MCP prompts:
 | `summarize_sd_log` | Stop the log, download it, and summarize a channel. |
 | `read_voltage_now` | What is on one analog input right now. |
 | `drive_and_measure` | Drive a digital output inside a capture (`drive_and_capture`) and report what an analog input did across the edge. |
-| `run_bench_test` | Describe a test in words. The agent plans it, waits for your yes before it drives an output, runs it and writes the report. |
+| `run_bench_test` | Describe a test in words. The agent is told to plan it, wait for your yes before it drives an output, run it and write the report. |
 
 The tool descriptions say what each tool does on its own; what they cannot say is which four to
 call, in what order, to answer "is this signal noisy?". That is what these carry.
