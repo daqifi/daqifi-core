@@ -80,6 +80,17 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken);
 
     /// <summary>
+    /// Asks the device, one time and for a short time, whether another client has it since the log of
+    /// this object. <c>false</c> without a clear answer, and when there is no log or no way to ask.
+    /// </summary>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <exception cref="OperationCanceledException">The caller cancelled.</exception>
+    Task<bool> AnotherClientTookTheLogOverAsync(CancellationToken cancellationToken);
+
+    /// <summary>Records that the log of this object has ended, and sends nothing.</summary>
+    void EndSdCardLogWithoutStop();
+
+    /// <summary>
     /// How long one SD card download may go on with no more of its file arriving, read through the
     /// device so a subclass's override of it still applies.
     /// </summary>

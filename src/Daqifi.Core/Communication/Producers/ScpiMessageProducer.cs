@@ -484,6 +484,18 @@ public static class ScpiMessageProducer
     public static IOutboundMessage<string> GetDeviceIdentity { get; } = new ScpiMessage("*IDN?");
 
     /// <summary>
+    /// Asks whether the device streams, where to, and whether SD logging is on, in one line with
+    /// <c>*IDN?</c>. The answer is one line too, <c>DAQiFi,Nq1,&lt;serial&gt;,01-02;1;0;0</c>, so it
+    /// can be told from the frames of a stream. A bare number cannot.
+    /// </summary>
+    /// <remarks>
+    /// In the short form of the commands, because firmware 3.0.0b1 and older has an input buffer of 64
+    /// bytes. It throws a longer line away, and then the device looks as if it does not answer.
+    /// </remarks>
+    internal static IOutboundMessage<string> GetStreamState { get; } = new ScpiMessage(
+        "*IDN?;:SYST:StreamData?;:SYST:STR:INT?;:SYST:STOR:SD:ENA?");
+
+    /// <summary>
     /// Creates a query message to get the current streaming target interface.
     /// </summary>
     /// <remarks>
@@ -729,6 +741,23 @@ public static class ScpiMessageProducer
 
         return new ScpiMessage($"PWM:CHannel:ENable {channel},{(enabled ? 1 : 0)}");
     }
+
+    /// <summary>
+    /// Creates a query message for whether PWM runs on a digital channel. Changes nothing on the device.
+    /// </summary>
+    /// <param name="channel">The digital channel number.</param>
+    /// <remarks>
+    /// Command: PWM:CHannel:ENable? channel. The device answers with a bare <c>0</c> or <c>1</c>.
+    /// </remarks>
+    internal static IOutboundMessage<string> GetPwmChannelEnabled(int channel)
+    {
+        ValidateChannel(channel);
+
+        return new ScpiMessage($"{PwmChannelEnabledQuery}{channel}");
+    }
+
+    /// <summary>What every <see cref="GetPwmChannelEnabled"/> begins with.</summary>
+    internal const string PwmChannelEnabledQuery = "PWM:CHannel:ENable? ";
 
     /// <summary>
     /// Creates a command message to set the PWM frequency.

@@ -310,7 +310,9 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// <para>
     /// Core records PWM as off on every channel when the connection ends (#945): the device stops
     /// PWM if it restarts, and keeps it running if only the link was lost, and Core cannot tell
-    /// which happened. Call this again after a reconnect — <c>true</c> to carry on, <c>false</c> to stop.
+    /// which happened. The next connect asks the device and records what it answers; without an
+    /// answer PWM stays recorded as off. A digital write that waited for that answer and finds PWM
+    /// running is not sent, and is reported through <see cref="DaqifiDevice.ErrorOccurred"/>.
     /// </para>
     /// </remarks>
     void SetPwmEnabled(IDigitalChannel channel, bool enabled);
@@ -396,7 +398,9 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// a voltage. The staged value is held in this library. Until the latch,
     /// <see cref="Daqifi.Core.Channel.IAnalogOutputChannel.PendingVoltage"/> reports the staged
     /// value and <see cref="Daqifi.Core.Channel.IAnalogOutputChannel.OutputVoltage"/> still
-    /// reports what the pin is driving. Analog output is available on NQ3 hardware only.
+    /// reports what the pin is driving. A voltage that is still staged when the connection ends, by a
+    /// disconnect or a lost link, is dropped: the next connection never sends it. Analog output is
+    /// available on NQ3 hardware only.
     /// </remarks>
     /// <exception cref="ArgumentException">The channel does not belong to this device.</exception>
     /// <exception cref="ArgumentOutOfRangeException">The voltage falls outside the channel's range.</exception>

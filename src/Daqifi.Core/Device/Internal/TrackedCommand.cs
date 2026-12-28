@@ -12,7 +12,12 @@ namespace Daqifi.Core.Device.Internal;
 /// <param name="wentOut">Runs once the command has gone out.</param>
 /// <param name="notSent">Runs when it will not be.</param>
 /// <param name="goingOut">Runs when it is about to go out.</param>
-internal sealed class TrackedCommand(Action wentOut, Action? notSent = null, Action? goingOut = null) : ITrackedSend
+/// <param name="turnCame">
+/// Runs first when the turn of a command that was held back has come. One that throws keeps the command
+/// from going out.
+/// </param>
+internal sealed class TrackedCommand(
+    Action wentOut, Action? notSent = null, Action? goingOut = null, Action? turnCame = null) : ITrackedSend
 {
     private int _finished;
 
@@ -43,6 +48,7 @@ internal sealed class TrackedCommand(Action wentOut, Action? notSent = null, Act
 
     void ITrackedSend.Replay(Action send)
     {
+        turnCame?.Invoke();
         goingOut?.Invoke();
         send();
         WentOut();
@@ -110,7 +116,11 @@ internal sealed class TrackedMessage(Func<IOutboundMessage<string>> message, Tra
 /// Runs after a command's state has been recorded, once the lock of this state is released;
 /// <c>null</c> for nothing. Not run for a command that is dropped or refused.
 /// </param>
-internal sealed class CommandedState<T>(Func<T> get, Action<T> record, Func<bool>? takesEffect = null, Action? recorded = null)
+/// <param name="turnCame">
+/// Runs first when the turn of a command that was held back has come. One that throws drops the command.
+/// </param>
+internal sealed class CommandedState<T>(
+    Func<T> get, Action<T> record, Func<bool>? takesEffect = null, Action? recorded = null, Action? turnCame = null)
 {
     /// <summary>Guards the list below. Taken before the channels lock, and never held across a send.</summary>
     private readonly Lock _lock = new();
@@ -253,7 +263,8 @@ internal sealed class CommandedState<T>(Func<T> get, Action<T> record, Func<bool
                 {
                     outstanding.IsFixed = true;
                 }
-            });
+            },
+            turnCame: turnCame);
 
         lock (_lock)
         {

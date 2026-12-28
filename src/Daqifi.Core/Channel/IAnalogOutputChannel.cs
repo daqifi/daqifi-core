@@ -47,7 +47,7 @@ public interface IAnalogOutputChannel : IChannel
 
     /// <summary>
     /// Gets the voltage staged for this channel and not yet latched, or <c>null</c> when nothing is
-    /// pending. Staged values take effect on the next latch.
+    /// pending. Staged values take effect on the next latch, and are dropped when the connection ends.
     /// </summary>
     double? PendingVoltage { get; }
 

@@ -1169,8 +1169,15 @@ public sealed class DaqifiAgent
 
         return await device.RunExclusiveAsync(async ct =>
         {
+            var wasLogging = sd.IsLoggingToSdCard;
             await sd.StopSdCardLoggingAsync(ct).ConfigureAwait(false);
-            return new StopLoggingResult(deviceId, sd.IsLoggingToSdCard);
+            return new StopLoggingResult(
+                deviceId,
+                sd.IsLoggingToSdCard,
+                wasLogging && device.LastSdCardLogWasTakenOver
+                    ? "Another program had taken the board before this stop, so the log ended earlier than now. "
+                      + "The stream of that program was not stopped. Tell the user."
+                    : null);
         }, cancellationToken).ConfigureAwait(false);
     }
 

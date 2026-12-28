@@ -94,6 +94,28 @@ public class StartAfterASecondClientTests
         AssertTheSecondClientStillLogs(board);
     }
 
+    /// <summary>The board says that it records. The stop of a stream that never came must not end that.</summary>
+    [Theory]
+    [InlineData(true, "3.5.0")]
+    [InlineData(true, "3.10.0")]
+    [InlineData(false, "3.10.0")]
+    public async Task StopStreaming_BeforeTheFirstFrameWhileASecondClientLogsToTheCard_LeavesTheLogAlone(
+        bool usb, string firmware)
+    {
+        var board = new SdBoardDouble { IsUsbConnection = usb, Firmware = firmware };
+        using var device = await ConnectWithAnalog0AndDigital0Async(board);
+        LogForASecondClient(board);
+        device.StartStreaming();
+        await board.Received("SYSTem:StartStreamData");
+
+        device.StopStreaming();
+        device.Disconnect();
+
+        Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands);
+        Assert.False(device.IsStreaming);
+        AssertTheSecondClientStillLogs(board);
+    }
+
     [Theory]
     [InlineData(true, "3.5.0")]
     [InlineData(true, "3.10.0")]

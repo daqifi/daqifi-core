@@ -20,7 +20,7 @@ public interface IDigitalChannel : IChannel
 
     /// <summary>
     /// Gets whether PWM output is enabled on this channel. This is local bookkeeping mirroring
-    /// the last commanded state; use <c>IStreamingDevice.SetPwmEnabled</c> to change the device.
+    /// the last commanded state, or what the device answered during the connect; use <c>IStreamingDevice.SetPwmEnabled</c> to change the device.
     /// </summary>
     bool IsPwmEnabled { get; }
 
@@ -29,7 +29,7 @@ public interface IDigitalChannel : IChannel
     /// </summary>
     /// <remarks>
     /// Core records PWM as off when a connection ends, because it can no longer vouch for the
-    /// device; enable PWM again after a reconnect (#945). The default implementation derives the
+    /// device (#945), and asks the device again during the next connect. The default implementation derives the
     /// mode from <see cref="IsPwmEnabled"/> and <see cref="IChannel.Direction"/>, so an existing
     /// implementation of this interface keeps compiling.
     /// </remarks>

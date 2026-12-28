@@ -91,7 +91,7 @@ public class DigitalChannel : IDigitalChannel, IChannelEnablementNotifier
     /// Changed only by the <c>IStreamingDevice</c> commands (<c>SetDioDirection</c>,
     /// <c>SetPwmEnabled</c>), after the command has been sent, and by the device's own status
     /// message. Core records PWM as off when a connection ends, because it can no longer vouch
-    /// for the device; enable PWM again after a reconnect (#945).
+    /// for the device (#945), and asks the device again during the next connect.
     /// </remarks>
     public DigitalPinMode Mode
     {

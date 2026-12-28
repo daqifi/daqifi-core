@@ -224,6 +224,18 @@ internal interface ITextExchangeHost
     bool IsExchangeTerminatorReply(string line);
 
     /// <summary>
+    /// Whether the reply that ends the exchange now running can be taken from a line that came in before
+    /// the exchange knew that its commands were out. That is so when no reply to an earlier question can
+    /// still come in and look the same.
+    /// </summary>
+    /// <remarks>
+    /// On a busy computer a fast answer is in before the setup action returns. Mostly that costs only the
+    /// wait for the line to go quiet. It never goes quiet while the device streams, and the answer would
+    /// be lost to the time limit of the caller.
+    /// </remarks>
+    bool TerminatorCanComeEarly => false;
+
+    /// <summary>
     /// The device's logger. The engine wraps every call to it, so a throwing logger cannot take
     /// down an exchange.
     /// </summary>

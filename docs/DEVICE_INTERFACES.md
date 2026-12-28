@@ -577,9 +577,39 @@ await device.InitializeAsync();
 | `SYSTem:STReam:INTerface` (USB routing) | sent | **skipped** — would steal the stream |
 | `SYSTem:SYSInfoPB?` + capability query (+ `SYSTem:STReam:START?` on firmware 3.9.0+) | sent | sent — read-only |
 
+**To ask before you take over**, connect without the initialization, ask, and then go on or close:
+
+```csharp
+var options = new DeviceConnectionOptions { InitializeDevice = false };
+await using var device = await DaqifiDeviceFactory.ConnectTcpAsync(ip, DaqifiDeviceFactory.DefaultTcpDataPort, options);
+
+var owner = await device.GetStreamOwnerAsync();   // Only questions. Nothing on the board changes.
+var isFree = owner is DeviceStreamOwner.None or DeviceStreamOwner.ThisConnection;
+if (!isFree && !UserWantsToTakeOver(owner))
+{
+    return;                                       // Closes the link. The board goes on as it was.
+}
+
+await device.InitializeAsync();                   // Takes control, as a connect with the default options does.
+```
+
+| `GetStreamOwnerAsync()` | What the board does |
+|---|---|
+| `None` | It does not stream. |
+| `ThisConnection` | Its stream comes to this link only, so no other program gets it. For example, a program ended without a stop. |
+| `OtherClient` | It streams to the other link. |
+| `SdCard` | It records to its SD card, and this connection did not start that. It can be a log that the same user started earlier. The board can stream to USB at the same time. |
+| `NotSupported` | It answers and streams, but its firmware (before 3.5.0) is too old to say where all of the stream goes. |
+| `Unknown` | It gave no complete answer in time. This is not an error, and `InitializeAsync()` can still work. |
+
+Leave `PreserveActiveStream` off for this: an observing session that is `Ready` cannot take control later.
+WiFi takes one client. While another program is connected over WiFi, the board closes a second WiFi
+connection, so there is nothing to ask. Another program can still start a stream after the answer.
+
 **The SD card operations ask first.** List, download, delete, format, storage query and log start all
-have to stop the device's stream. When another client streams or records, they change nothing and throw
-`SdCardInUseByOtherClientException`, a `SdCardBusyException`. This holds also when this object started a
+have to stop the device's stream. When another client streams, or the board records and this connection
+did not start that, they change nothing and throw `SdCardInUseByOtherClientException`, a
+`SdCardBusyException`. This holds also when this object started a
 stream and the other client has taken it over since. A device that does not say whose stream it runs is
 left alone too, and the operation throws `SdCardOperationException`. So does an answer that takes longer
 than a second; right after a stop of this object, which can close a log first, the device has seven. When
@@ -601,6 +631,11 @@ and sends no stop when the device streams or records for another client; a devic
 stopped. It does not notice a program that takes a running stream away: its stop then ends the stream of
 that program. A program that starts with `StartStreamingAsync()` does not take a running stream.
 `StopStreamingAsync()` always stops the device.
+
+**The stop of an SD log asks too**, with `StopSdCardLoggingAsync()` and with `StopStreaming()`. When the
+device says that its stream goes to another client, nothing is sent, and `IsLoggingToSdCard` becomes
+`false`. In each other case the stop is sent, also with no answer. The device does not say which log it
+writes, so a log that another program started after this one is ended.
 
 The observing session is fully usable for status, metadata, and channel inspection, and reaches
 `DeviceState.Ready` exactly as a normal connection does. What it is **not** is configured to stream:
@@ -1013,7 +1048,8 @@ whole port rather than a per-channel mask, so sending it directly tells the devi
 what it should be after an outage of unknown length:
 
 - DIO directions and output levels, PWM enable/duty/frequency, analog outputs, and calibration
-  written only to device RAM;
+  written only to device RAM (each connect does ask the device which pins have PWM running, so
+  `IsPwmEnabled` says what it does);
 - an SD card logging session — the device keeps logging or does not, entirely on its own;
 - **any operation that was in flight.** An SD card download interrupted by a drop fails, and is
   neither resumed nor retried; run it again once `Reconnected` says the device is back.

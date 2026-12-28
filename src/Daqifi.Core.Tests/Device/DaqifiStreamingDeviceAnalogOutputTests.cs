@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Messages;
+using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
 using Xunit;
@@ -505,6 +506,26 @@ public class DaqifiStreamingDeviceAnalogOutputTests
 
         Assert.Equal(new[] { 8.0, 5.0 }, seen);
         Assert.Equal(5.0, output.OutputVoltage);
+    }
+
+    [Fact]
+    public void AStagedVoltage_IsNotSentOnTheNextConnection()
+    {
+        var device = ConnectedDeviceWith(TwoDacDocument);
+        device.SyncAnalogOutputChannelsFromCapabilities();
+        device.StageAnalogOutput(Output(device, 0), 7.5);
+
+        device.Disconnect();
+        Assert.Null(Output(device, 0).PendingVoltage);
+
+        device.Connect();
+        device.SentCommands.Clear();
+        device.SetAnalogOutput(Output(device, 1), 1.0);
+
+        Assert.Equal(
+            [ScpiMessageProducer.SetAnalogOutputVoltage(1, 1.0).Data, ScpiMessageProducer.UpdateDacOutputs.Data],
+            device.SentCommands);
+        Assert.Null(Output(device, 0).OutputVoltage);
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System;
+using Daqifi.Core.Communication.Consumers;
 
 namespace Daqifi.Core.Device.Internal;
 
@@ -48,6 +49,12 @@ internal sealed class TextReplyCapture
         _onLine = onLine ?? throw new ArgumentNullException(nameof(onLine));
         _onLineProgress = onLineProgress;
     }
+
+    /// <summary>
+    /// Reads the lines for an exchange that expects stream frames among them, or <c>null</c> for one that
+    /// does not.
+    /// </summary>
+    internal LinesAmongFramesParser? LinesAmongFrames { get; init; }
 
     /// <summary>
     /// True once the exchange that opened this capture has stopped listening.

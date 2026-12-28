@@ -552,8 +552,8 @@ internal sealed class StreamingSessionController
     }
 
     /// <summary>
-    /// Records that the start of <paramref name="session"/> did not take effect — the device refused
-    /// it, or the command could not be sent — so that session is not running.
+    /// Records that <paramref name="session"/> is not running, without a stop: the device refused its
+    /// start, or runs the stream of another client now.
     /// </summary>
     /// <returns>
     /// <c>false</c>, with nothing changed, when that session is no longer the current one: what is

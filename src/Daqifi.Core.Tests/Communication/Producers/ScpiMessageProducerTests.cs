@@ -59,6 +59,7 @@ public class ScpiMessageProducerTests
         { () => ScpiMessageProducer.SaveDeviceName, "SYSTem:DEVice:NAME:SAVE" },
         { () => ScpiMessageProducer.GetIdentify, "SYSTem:IDENtify?" },
         { () => ScpiMessageProducer.GetDeviceIdentity, "*IDN?" },
+        { () => ScpiMessageProducer.GetStreamState, "*IDN?;:SYST:StreamData?;:SYST:STR:INT?;:SYST:STOR:SD:ENA?" },
         { () => ScpiMessageProducer.GetSystemError, "SYSTem:ERRor?" },
 
         // SD card

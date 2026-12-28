@@ -371,9 +371,10 @@ public sealed record StartLoggingResult(
 
 /// <summary>
 /// Result of stopping SD-card logging: the same <c>loggingToSdCard</c> flag
-/// <see cref="DeviceStatus"/> reports, as it stands afterwards.
+/// <see cref="DeviceStatus"/> reports, as it stands afterwards. <see cref="Note"/> says that another
+/// program had ended the log before, or is null.
 /// </summary>
-public sealed record StopLoggingResult(string DeviceId, bool LoggingToSdCard);
+public sealed record StopLoggingResult(string DeviceId, bool LoggingToSdCard, string? Note);
 
 /// <summary>
 /// One file in the device's SD-card directory listing. <see cref="SizeBytes"/> and

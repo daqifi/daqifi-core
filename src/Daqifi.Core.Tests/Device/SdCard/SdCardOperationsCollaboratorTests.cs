@@ -4205,6 +4205,11 @@ public partial class SdCardOperationsCollaboratorTests
             return Task.FromResult(DeviceStreamOwner.ThisConnection);
         }
 
+        public Task<bool> AnotherClientTookTheLogOverAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(false);
+
+        public void EndSdCardLogWithoutStop() => IsStreaming = false;
+
         public void StartSdCardLogStream(int rateHz)
         {
             Send(ScpiMessageProducer.StartStreaming(rateHz));

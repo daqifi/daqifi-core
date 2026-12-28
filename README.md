@@ -144,7 +144,8 @@ await using var device = await DaqifiDeviceFactory.ConnectTcpAsync("192.168.1.10
 > default connect sequence stops it — so connecting to a device another session is already streaming
 > silently ends that session's data. Use `DeviceConnectionOptions.Observing` for a secondary session
 > that only needs to look, and `DaqifiDeviceRegistry` to avoid opening the same unit twice in one
-> process. See
+> process. To ask first whose stream runs, connect with `InitializeDevice = false`, call
+> `GetStreamOwnerAsync()`, and then `InitializeAsync()` to take over or a dispose to leave it alone. See
 > [Connecting stops any stream already running](https://github.com/daqifi/daqifi-core/blob/main/docs/DEVICE_INTERFACES.md#connecting-stops-any-stream-already-running).
 
 ### Device discovery
@@ -351,7 +352,9 @@ streaming tick, until which it is high-impedance. A pin whose direction is `Inpu
 `IDigitalChannel.Mode` gives the pin's one mode — `Input`, `Output` or `Pwm` — and changes only
 once the command has been sent. Core records PWM as off when a connection ends, because the device
 stops PWM if it restarts and Core cannot tell; a device that only lost the link keeps its PWM
-running. After a reconnect, call `SetPwmEnabled` again (`true` to carry on, `false` to stop).
+running. The next connect asks the device which pins have PWM running and records that. If the
+device does not answer, PWM stays recorded as off; call `SetPwmEnabled` then to be sure. Core does
+not ask for the duty cycle and the frequency.
 
 ### Network configuration
 
