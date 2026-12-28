@@ -152,6 +152,11 @@ internal sealed class SdCardJsonFileParser
 
         var header = await ReadHeaderAsync(openLines, options.IntegerValueUnits, ct).ConfigureAwait(false);
 
+        // Anchored once, here, rather than inside the iterator: a session whose samples can
+        // be enumerated more than once must not shift its timestamps between reads when the
+        // file name carries no date.
+        var baseTime = fileCreatedDate ?? DateTime.UtcNow;
+
         if (!header.SawAnyObject)
         {
             // No object to take a sample from. Unless the file is empty, enumerating it still
@@ -161,15 +166,19 @@ internal sealed class SdCardJsonFileParser
                 fileCreatedDate,
                 null,
                 header.SawLoss
-                    ? ParseJsonObjects(
-                        openLines,
-                        totalBytes,
-                        header.Config,
-                        null,
-                        fileCreatedDate ?? DateTime.UtcNow,
-                        null,
-                        options.IntegerValueUnits,
-                        options.Progress,
+                    ? SdCardTimestampReconstructor.ReadAsync(
+                        header.Config.TimestampFrequencyHz,
+                        clock => ParseJsonObjects(
+                            openLines,
+                            totalBytes,
+                            header.Config,
+                            null,
+                            baseTime,
+                            null,
+                            options.IntegerValueUnits,
+                            options.Progress,
+                            clock,
+                            ct),
                         ct)
                     : SdCardTextFileSource.EmptySamples());
         }
@@ -191,18 +200,19 @@ internal sealed class SdCardJsonFileParser
         // caller's list covers the legacy "analog" array, which names none.
         var optionChannels = options.AnalogChannelNumbers?.ToArray();
 
-        var samples = ParseJsonObjects(
-            openLines,
-            totalBytes,
-            config,
-            optionChannels,
-            // Anchored once, here, rather than inside the iterator: a session whose samples can
-            // be enumerated more than once must not shift its timestamps between reads when the
-            // file name carries no date.
-            fileCreatedDate ?? DateTime.UtcNow,
-            header.FirstAnalogValueUnit,
-            options.IntegerValueUnits,
-            options.Progress,
+        var samples = SdCardTimestampReconstructor.ReadAsync(
+            config.TimestampFrequencyHz,
+            clock => ParseJsonObjects(
+                openLines,
+                totalBytes,
+                config,
+                optionChannels,
+                baseTime,
+                header.FirstAnalogValueUnit,
+                options.IntegerValueUnits,
+                options.Progress,
+                clock,
+                ct),
             ct);
 
         return new SdCardLogSession(fileName, fileCreatedDate, config, samples)
@@ -431,11 +441,9 @@ internal sealed class SdCardJsonFileParser
         SdCardAnalogValueUnit? leadingUnit,
         SdCardIntegerValueUnits? integerValueUnits,
         IProgress<SdCardParseProgress>? progress,
+        SdCardTimestampReconstructor timestampReconstructor,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
-        var timestampReconstructor =
-            SdCardTimestampReconstructor.ForTimestampFrequency(config.TimestampFrequencyHz);
-
         var samplesProduced = 0;
         var bytesRead = 0L;
         var totalBytes = totalBytesProvider();

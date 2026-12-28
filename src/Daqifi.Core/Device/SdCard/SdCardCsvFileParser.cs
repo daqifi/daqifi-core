@@ -227,20 +227,25 @@ internal sealed class SdCardCsvFileParser
             };
         }
 
-        var samples = ParseCsvLines(
-            openLines,
-            header.DataStartIndex,
-            totalBytes,
-            config,
-            layout,
-            // Anchored once, here, rather than inside the iterator: a session whose samples can
-            // be enumerated more than once must not shift its timestamps between reads when the
-            // file name carries no date.
-            fileCreatedDate ?? DateTime.UtcNow,
-            header.StatedUnit,
-            header.LeadingUnit,
-            options.IntegerValueUnits,
-            options.Progress,
+        // Anchored once, here, rather than inside the iterator: a session whose samples can
+        // be enumerated more than once must not shift its timestamps between reads when the
+        // file name carries no date.
+        var baseTime = fileCreatedDate ?? DateTime.UtcNow;
+        var samples = SdCardTimestampReconstructor.ReadAsync(
+            config.TimestampFrequencyHz,
+            clock => ParseCsvLines(
+                openLines,
+                header.DataStartIndex,
+                totalBytes,
+                config,
+                layout,
+                baseTime,
+                header.StatedUnit,
+                header.LeadingUnit,
+                options.IntegerValueUnits,
+                options.Progress,
+                clock,
+                ct),
             ct);
 
         return new SdCardLogSession(fileName, fileCreatedDate, config, samples)
@@ -689,11 +694,9 @@ internal sealed class SdCardCsvFileParser
         SdCardAnalogValueUnit? leadingUnit,
         SdCardIntegerValueUnits? integerValueUnits,
         IProgress<SdCardParseProgress>? progress,
+        SdCardTimestampReconstructor timestampReconstructor,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
-        var timestampReconstructor =
-            SdCardTimestampReconstructor.ForTimestampFrequency(config.TimestampFrequencyHz);
-
         var linesProcessed = 0;
         var bytesRead = 0L;
         var totalBytes = totalBytesProvider();

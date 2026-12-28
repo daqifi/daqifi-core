@@ -238,17 +238,21 @@ internal sealed class SdCardFileParser
         // none, which is every log from firmware before 3.10.0 (daqifi/daqifi-nyquist-firmware#1377).
         var channelNumbers = scanner.AnalogChannelNumbers ?? options.AnalogChannelNumbers?.ToArray();
 
-        var samples = ProduceSamples(
-            openMessages,
-            options.Progress,
-            readProgress,
-            // Anchored once, here, rather than inside the iterator: a session whose samples can
-            // be enumerated more than once must not shift its timestamps between reads when the
-            // file name carries no date.
-            fileCreatedDate ?? DateTime.UtcNow,
+        // Anchored once, here, rather than inside the iterator: a session whose samples can
+        // be enumerated more than once must not shift its timestamps between reads when the
+        // file name carries no date.
+        var baseTime = fileCreatedDate ?? DateTime.UtcNow;
+        var samples = SdCardTimestampReconstructor.ReadAsync(
             timestampFrequency,
-            config,
-            channelNumbers,
+            clock => ProduceSamples(
+                openMessages,
+                options.Progress,
+                readProgress,
+                baseTime,
+                config,
+                channelNumbers,
+                clock,
+                ct),
             ct);
 
         return new SdCardLogSession(fileName, fileCreatedDate, config, samples)
@@ -431,12 +435,33 @@ internal sealed class SdCardFileParser
         {
             var offset = 0;
             var framesFromCarry = 0;
+            var paddingStart = carry.AsSpan().LastIndexOfAnyExcept((byte)0) + 1;
 
             while (offset < carry.Length)
             {
                 var step = parser.TryReadFrame(carry, offset, framesFromCarry > 0, out var frame, out var nextOffset);
                 if (step == ProtobufFrameStep.EndOfBuffer)
                 {
+                    // A damaged length can claim more bytes than the file has left, up to 4 KB of
+                    // good samples. No more bytes will come, so look for the samples behind it.
+                    var next = FindSamplesBehindDamage(parser, carry, offset + 1);
+                    if (next < 0)
+                    {
+                        break;
+                    }
+
+                    offset = next;
+                    (progress as SkipCountingProgress)?.CountSkipped();
+                    continue;
+                }
+
+                // As above: zeros at the end of the file can stand in for the rest of a cut record.
+                if (offset < paddingStart && nextOffset < carry.Length
+                    && ProtobufMessageParser.StepFrame(
+                        carry.AsSpan(0, paddingStart), offset, framesFromCarry > 0, out _, out _)
+                        == ProtobufFrameStep.EndOfBuffer)
+                {
+                    paddedCut = true;
                     break;
                 }
 
@@ -468,6 +493,32 @@ internal sealed class SdCardFileParser
     }
 
     /// <summary>
+    /// Finds where the samples go on behind a record that does not end inside the file.
+    /// </summary>
+    /// <returns>The offset of the first sample, or -1 when the record is the cut last one.</returns>
+    /// <remarks>
+    /// Values inside a cut record can read as a sample by chance. So two samples in a row are asked
+    /// for, each with a time and with readings, the second right behind the first.
+    /// </remarks>
+    private static int FindSamplesBehindDamage(ProtobufMessageParser parser, byte[] data, int start)
+    {
+        for (var offset = start; offset < data.Length; offset++)
+        {
+            if (TryReadSample(offset, out var second) && TryReadSample(second, out _))
+            {
+                return offset;
+            }
+        }
+
+        return -1;
+
+        bool TryReadSample(int offset, out int nextOffset) =>
+            parser.TryReadFrame(data, offset, anyFrameRead: true, out var frame, out nextOffset) == ProtobufFrameStep.Frame
+            && frame!.MsgTimeStamp != 0
+            && HasStreamPayload(frame);
+    }
+
+    /// <summary>
     /// Produces <see cref="SdCardLogEntry"/> samples, decoding the log as they are consumed.
     /// </summary>
     private static async IAsyncEnumerable<SdCardLogEntry> ProduceSamples(
@@ -475,14 +526,12 @@ internal sealed class SdCardFileParser
         IProgress<SdCardParseProgress>? callerProgress,
         SdCardParseProgress? readProgress,
         DateTime baseTime,
-        uint timestampFrequency,
         SdCardDeviceConfiguration? config,
         IReadOnlyList<int>? channelNumbers,
+        SdCardTimestampReconstructor timestampReconstructor,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
         var progress = callerProgress == null ? null : new SkipCountingProgress(callerProgress, readProgress);
-        var timestampReconstructor =
-            SdCardTimestampReconstructor.ForTimestampFrequency(timestampFrequency);
         var previousTimeWasDigital = false;
 
         var enumerator = openMessages(progress, ct).GetAsyncEnumerator(ct);
@@ -722,7 +771,7 @@ internal sealed class SdCardFileParser
         IProgress<SdCardParseProgress> inner,
         SdCardParseProgress? lastReport = null) : IProgress<SdCardParseProgress>
     {
-        private int _rowsSkipped;
+        private int _rowsSkipped = lastReport?.RowsSkipped ?? 0;
 
         /// <summary>Gets the last report made, or the one this was created with.</summary>
         public SdCardParseProgress? LastReport { get; private set; } = lastReport;
@@ -734,7 +783,7 @@ internal sealed class SdCardFileParser
             inner.Report(LastReport);
         }
 
-        /// <summary>Counts one message whose analog values were left out.</summary>
+        /// <summary>Counts one message that was damaged, or whose analog values were left out.</summary>
         public void CountSkipped() => _rowsSkipped++;
 
         /// <summary>Repeats the last report if messages have been skipped since.</summary>
