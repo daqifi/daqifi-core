@@ -40,7 +40,7 @@
          `Check the package validation baseline` step in ci.yml, and
          CONTRIBUTING.md. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>2.5.1</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>2.5.2</PackageValidationBaselineVersion>
   </PropertyGroup>
 
   <ItemGroup>
