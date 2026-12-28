@@ -23,10 +23,12 @@ namespace Daqifi.Core.Device.Internal;
 /// <para>
 /// Firmware from v3.6.0 on latches nothing (daqifi-nyquist-firmware #535). There the only frame
 /// of the previous session that can still arrive is one that was on its way when the next session
-/// began, and the device sent it before the start: its counter value is no further past the last
-/// one than the time that went by between the two. So on that firmware the window is no wider than
-/// that time. The window of the latch would take the first two samples of a stream at 1 Hz that is
-/// stopped and started again, because they too arrive within 2.5 sample periods.
+/// began. A new session sends its first frame one sample period after the start at the earliest, so
+/// no genuine frame lies closer to the last one than the pause between the two plus that period.
+/// On that firmware the window ends just before that point. It cannot be the pause alone: the last
+/// frame can have arrived late, and the pause is then shorter than the step to the frame behind it.
+/// The window of the latch would take the first two samples of a stream at 1 Hz that is stopped and
+/// started again, because they too arrive within 2.5 sample periods.
 /// </para>
 /// <para>
 /// The first session of a device instance has no such counter value: the device's latched frame
@@ -57,6 +59,13 @@ internal sealed class StreamFrameGate
     /// at 20 Hz the window is 125 ms, not the 2.5 s a fixed window would impose.
     /// </remarks>
     internal const double LeftoverWindowSamplePeriods = 2.5;
+
+    /// <summary>
+    /// The part of the first sample period of a new session in which a frame is still taken for one
+    /// of the previous session, on firmware that latches nothing. The rest of the period allows for
+    /// clocks that differ a little.
+    /// </summary>
+    internal const double FirstPeriodWithoutFrame = 0.9;
 
     /// <summary>
     /// Rate assumed when the streaming frequency is unknown, in Hz. The device's slowest rate,
@@ -180,7 +189,8 @@ internal sealed class StreamFrameGate
             ? timestampFrequency
             : TimestampProcessor.DefaultTimestampFrequencyHz;
         var rate = streamingFrequencyHz > 0 ? streamingFrequencyHz : FallbackStreamingFrequencyHz;
-        _leftoverWindowTicks = LeftoverWindowSamplePeriods * (ticksPerSecond / (double)rate);
+        var samplePeriodTicks = ticksPerSecond / (double)rate;
+        _leftoverWindowTicks = LeftoverWindowSamplePeriods * samplePeriodTicks;
 
         _discardedFrameCount = 0;
         _sessionStartReference = _lastSeenDeviceTimestamp ?? 0;
@@ -203,7 +213,9 @@ internal sealed class StreamFrameGate
             return;
         }
 
-        _leftoverWindowTicks = Math.Min(_leftoverWindowTicks, pause.TotalSeconds * ticksPerSecond);
+        _leftoverWindowTicks = Math.Min(
+            _leftoverWindowTicks,
+            (pause.TotalSeconds * ticksPerSecond) + (FirstPeriodWithoutFrame * samplePeriodTicks));
         _mode = GateMode.ValidatingAgainstReference;
     }
 

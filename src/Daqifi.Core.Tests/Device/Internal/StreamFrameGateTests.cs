@@ -140,35 +140,43 @@ public class StreamFrameGateTests
         Assert.Equal(2, gate.DiscardedFrameCount);
     }
 
-    [Fact]
-    public void QuickRestart_OnFirmwareThatLatchesNothing_KeepsEverySampleOfTheNewSession()
+    [Theory]
+    [InlineData(1, 0)]
+    [InlineData(1, 200)]
+    [InlineData(1, 999)]
+    [InlineData(10, 20)]
+    [InlineData(10, 500)]
+    public void QuickRestart_OnFirmwareThatLatchesNothing_KeepsEverySampleOfTheNewSession(int rateHz, int pauseMs)
     {
-        // The device is stopped and started again 200 ms after its last frame, and its counter
+        // The device is stopped and started again shortly after its last frame, and its counter
         // went on meanwhile. Its first frame comes one sample period after the start.
         var clock = new FakeTimeProvider();
         var gate = new StreamFrameGate(clock);
         gate.TrackFrame(1000);
-        clock.Advance(TimeSpan.FromMilliseconds(200));
+        clock.Advance(TimeSpan.FromMilliseconds(pauseMs));
 
-        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: false);
+        gate.BeginSession(TicksPerSecond, rateHz, deviceLatchesFrames: false);
 
-        Assert.False(gate.IsLeftoverFromPreviousSession(Frame(2200)));
+        Assert.False(gate.IsLeftoverFromPreviousSession(Frame((uint)(1000 + pauseMs + (1000 / rateHz)))));
         Assert.Equal(0, gate.DiscardedFrameCount);
     }
 
-    [Fact]
-    public void FrameSentBeforeTheRestart_OnFirmwareThatLatchesNothing_IsStillRejected()
+    [Theory]
+    [InlineData(200, 1300)]
+    [InlineData(95, 1205)] // the last frame arrived 10 ms late, and the new session began at tick 1105
+    [InlineData(60, 1210)] // 50 ms late, and it began at tick 1110
+    public void FrameSentBeforeTheRestart_OnFirmwareThatLatchesNothing_IsStillRejected(int pauseMs, uint firstOfNewSession)
     {
-        // The frame of tick 1100 was on its way when the new session began at tick 1200.
+        // The frame of tick 1100 was on its way when the new session began.
         var clock = new FakeTimeProvider();
         var gate = new StreamFrameGate(clock);
         gate.TrackFrame(1000);
-        clock.Advance(TimeSpan.FromMilliseconds(200));
+        clock.Advance(TimeSpan.FromMilliseconds(pauseMs));
 
         gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 10, deviceLatchesFrames: false);
 
         Assert.True(gate.IsLeftoverFromPreviousSession(Frame(1100)));
-        Assert.False(gate.IsLeftoverFromPreviousSession(Frame(1300)));
+        Assert.False(gate.IsLeftoverFromPreviousSession(Frame(firstOfNewSession)));
     }
 
     [Fact]
