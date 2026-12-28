@@ -162,14 +162,86 @@ public class SdCardTimestampReconstructorTests
     }
 
     [Theory]
+    [InlineData("bin", 1, 28)] // no step before it says how long a sample is
+    [InlineData("bin", 1, 31)]
+    [InlineData("bin", 2, 28)]
+    [InlineData("bin", 40, 28)]
+    [InlineData("bin", 98, 28)] // one sample from the end
+    [InlineData("csv", 1, 28)] // no step before it says how long a sample is
+    [InlineData("csv", 1, 31)]
+    [InlineData("csv", 2, 28)]
+    [InlineData("csv", 40, 28)]
+    [InlineData("csv", 98, 28)] // one sample from the end
+    [InlineData("json", 1, 28)] // no step before it says how long a sample is
+    [InlineData("json", 1, 31)]
+    [InlineData("json", 2, 28)]
+    [InlineData("json", 40, 28)]
+    [InlineData("json", 98, 28)] // one sample from the end
+    public async Task ParseAsync_OneDamagedTickCount_DoesNotMoveTheRestOfTheLog(string extension, int damaged, int bit)
+    {
+        var counters = CountersAt100Hz();
+        counters[damaged] ^= 1u << bit;
+
+        var times = await ParseTimesAsync(extension, counters);
+
+        Assert.Equal(100, times.Count);
+        for (var i = 0; i < 100; i++)
+        {
+            if (i != damaged)
+            {
+                Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(i * 10), times[i]);
+            }
+        }
+    }
+
+    [Theory]
     [InlineData("bin")]
     [InlineData("csv")]
     [InlineData("json")]
-    public async Task ParseAsync_OneDamagedTickCount_DoesNotMoveTheRestOfTheLog(string extension)
+    public async Task ParseAsync_DamagedTickCountAfterAMissingSample_DoesNotMoveTheRestOfTheLog(string extension)
+    {
+        // Damage often costs one sample as a whole and the next one its time.
+        var counters = CountersAt100Hz();
+        counters[41] ^= 1u << 28;
+
+        var times = await ParseTimesAsync(extension, counters.Where((_, i) => i != 40).ToArray());
+
+        Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(390), times[39]);
+        Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(420), times[41]);
+        Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(990), times[98]);
+    }
+
+    [Theory]
+    [InlineData("bin", 1)]
+    [InlineData("csv", 1)]
+    [InlineData("json", 1)]
+    [InlineData("bin", 2)] // the pause is the second step, as after a damaged second count
+    [InlineData("csv", 2)]
+    [InlineData("json", 2)]
+    [InlineData("bin", 50)]
+    [InlineData("csv", 50)]
+    [InlineData("json", 50)]
+    public async Task ParseAsync_PauseThatEndsJustBeforeTheCounterWraps_IsKept(string extension, int firstAfterPause)
+    {
+        const uint pause = uint.MaxValue - 209_999; // half a sample less than one turn
+        var counters = CountersAt100Hz()
+            .Select((t, i) => i < firstAfterPause ? t : unchecked(t - 420_000 + pause)).ToArray();
+
+        var times = await ParseTimesAsync(extension, counters);
+
+        for (var i = 0; i < 100; i++)
+        {
+            var ticks = (i * 420_000L) + (i < firstAfterPause ? 0 : pause - 420_000L);
+            Assert.Equal(DateTime.UnixEpoch.AddTicks(ticks * 10 / 42), times[i]);
+        }
+    }
+
+    private static uint[] CountersAt100Hz() =>
+        Enumerable.Range(0, 100).Select(i => 594_573_857u + ((uint)i * 420_000u)).ToArray();
+
+    private static async Task<List<DateTime>> ParseTimesAsync(string extension, uint[] counters)
     {
         const uint frequency = 42_000_000;
-        var counters = Enumerable.Range(0, 100).Select(i => 594_573_857u + ((uint)i * 420_000u)).ToArray();
-        counters[40] ^= 1u << 28;
         using var stream = extension switch
         {
             "csv" => SdCardTestCsvFileBuilder.BuildCsvFileSharedTimestamp("Test", "1", frequency,
@@ -192,9 +264,6 @@ public class SdCardTimestampReconstructorTests
             times.Add(sample.Timestamp);
         }
 
-        Assert.Equal(100, times.Count);
-        Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(390), times[39]);
-        Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(410), times[41]);
-        Assert.Equal(DateTime.UnixEpoch.AddMilliseconds(990), times[99]);
+        return times;
     }
 }

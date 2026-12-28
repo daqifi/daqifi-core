@@ -238,17 +238,21 @@ internal sealed class SdCardFileParser
         // none, which is every log from firmware before 3.10.0 (daqifi/daqifi-nyquist-firmware#1377).
         var channelNumbers = scanner.AnalogChannelNumbers ?? options.AnalogChannelNumbers?.ToArray();
 
-        var samples = ProduceSamples(
-            openMessages,
-            options.Progress,
-            readProgress,
-            // Anchored once, here, rather than inside the iterator: a session whose samples can
-            // be enumerated more than once must not shift its timestamps between reads when the
-            // file name carries no date.
-            fileCreatedDate ?? DateTime.UtcNow,
+        // Anchored once, here, rather than inside the iterator: a session whose samples can
+        // be enumerated more than once must not shift its timestamps between reads when the
+        // file name carries no date.
+        var baseTime = fileCreatedDate ?? DateTime.UtcNow;
+        var samples = SdCardTimestampReconstructor.ReadAsync(
             timestampFrequency,
-            config,
-            channelNumbers,
+            clock => ProduceSamples(
+                openMessages,
+                options.Progress,
+                readProgress,
+                baseTime,
+                config,
+                channelNumbers,
+                clock,
+                ct),
             ct);
 
         return new SdCardLogSession(fileName, fileCreatedDate, config, samples)
@@ -522,14 +526,12 @@ internal sealed class SdCardFileParser
         IProgress<SdCardParseProgress>? callerProgress,
         SdCardParseProgress? readProgress,
         DateTime baseTime,
-        uint timestampFrequency,
         SdCardDeviceConfiguration? config,
         IReadOnlyList<int>? channelNumbers,
+        SdCardTimestampReconstructor timestampReconstructor,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
         var progress = callerProgress == null ? null : new SkipCountingProgress(callerProgress, readProgress);
-        var timestampReconstructor =
-            SdCardTimestampReconstructor.ForTimestampFrequency(timestampFrequency);
         var previousTimeWasDigital = false;
 
         var enumerator = openMessages(progress, ct).GetAsyncEnumerator(ct);
