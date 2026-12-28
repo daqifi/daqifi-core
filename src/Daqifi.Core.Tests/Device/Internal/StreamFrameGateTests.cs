@@ -2,6 +2,7 @@ using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.Internal;
 using Microsoft.Extensions.Time.Testing;
 using System;
+using System.Collections.Generic;
 using Xunit;
 
 namespace Daqifi.Core.Tests.Device.Internal;
@@ -182,7 +183,6 @@ public class StreamFrameGateTests
     [Theory]
     [InlineData(1000, 1000)]
     [InlineData(1000, 1)] // the old samples must not get into a stream at another rate either
-    [InlineData(100, 1000)]
     public void ManyFramesOnTheirWay_OnFirmwareThatLatchesNothing_AreAllRejected(int oldRateHz, int newRateHz)
     {
         // Seen on a Nyquist 1 with firmware 3.10.0 over USB: stopped and started again at once at
@@ -205,6 +205,42 @@ public class StreamFrameGateTests
         Assert.False(gate.IsLeftoverFromPreviousSession(Frame(5000 + (20 * oldPeriod) + 900_000 + newPeriod)));
         Assert.False(gate.IsValidating);
         Assert.Equal(20, gate.DiscardedFrameCount);
+    }
+
+    [Fact]
+    public void FirstFrameOfAFasterSession_AtTheStepOfTheOldOne_IsKept()
+    {
+        // 1 Hz, stopped 900 ms after its last frame and started at 10 Hz: the first new frame is due
+        // at the very tick at which the old stream would have sent its next one.
+        var clock = new FakeTimeProvider();
+        var gate = new StreamFrameGate(clock);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 1, deviceLatchesFrames: false);
+        gate.TrackFrame(1000);
+        clock.Advance(TimeSpan.FromMilliseconds(900));
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 10, deviceLatchesFrames: false);
+
+        Assert.Equal([2000u, 2100u, 2200u], Deliver(gate, 2000, 2100, 2200));
+        Assert.Equal(0, gate.DiscardedFrameCount);
+    }
+
+    [Theory]
+    [InlineData(2350)] // the new session begins after a gap
+    [InlineData(2200)] // its first frame is at the step of the old one
+    public void ManyFramesOnTheirWay_IntoAFasterSession_AreAllRejected(uint firstOfNewSession)
+    {
+        var gate = new StreamFrameGate(new FakeTimeProvider());
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 10, deviceLatchesFrames: false);
+        gate.TrackFrame(1500);
+        gate.BeginSession(TicksPerSecond, streamingFrequencyHz: 100, deviceLatchesFrames: false);
+
+        var delivered = Deliver(
+            gate,
+            1600, 1700, 1800, 1900, 2000, 2100,
+            firstOfNewSession, firstOfNewSession + 10, firstOfNewSession + 20);
+
+        Assert.Equal([firstOfNewSession, firstOfNewSession + 10, firstOfNewSession + 20], delivered);
+        Assert.Equal(6, gate.DiscardedFrameCount);
+        Assert.False(gate.IsAwaitingFirstFramePair);
     }
 
     [Fact]
@@ -424,4 +460,39 @@ public class StreamFrameGateTests
     #endregion
 
     private static DaqifiOutMessage Frame(uint timestamp) => new() { MsgTimeStamp = timestamp };
+
+    /// <summary>Offers frames to the gate as the decoder does, and returns those it lets through.</summary>
+    private static List<uint> Deliver(StreamFrameGate gate, params uint[] ticks)
+    {
+        var delivered = new List<uint>();
+        foreach (var tick in ticks)
+        {
+            var frame = Frame(tick);
+            if (gate.IsValidating && (gate.HoldIfAmbiguous(frame) || gate.IsLeftoverFromPreviousSession(frame)))
+            {
+                continue;
+            }
+
+            if (!gate.IsAwaitingFirstFramePair)
+            {
+                gate.TrackFrame(tick);
+                delivered.Add(tick);
+                continue;
+            }
+
+            var admission = gate.AdmitFirstFrameOfSession(frame, out var held);
+            if (admission == StreamFrameAdmission.ReleaseHeldFrameThenThisOne)
+            {
+                delivered.Add(held!.MsgTimeStamp);
+            }
+
+            if (admission is StreamFrameAdmission.ReleaseHeldFrameThenThisOne
+                or StreamFrameAdmission.DiscardHeldFrameAndReleaseThisOne)
+            {
+                delivered.Add(tick);
+            }
+        }
+
+        return delivered;
+    }
 }

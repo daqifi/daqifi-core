@@ -110,6 +110,12 @@ internal sealed class StreamFrameGate
     /// <summary>The same as a part of the sample period, which is the smaller one at a high rate.</summary>
     private const double StepTolerancePeriods = 0.05;
 
+    /// <summary>
+    /// How far the step after a held frame can be from the sample period of the new session, as a
+    /// part of it. The device rounds the period, so this is wider than for a step already seen.
+    /// </summary>
+    private const double NewStepTolerancePeriods = 0.1;
+
     private readonly TimeProvider _clock;
 
     /// <summary>
@@ -157,6 +163,12 @@ internal sealed class StreamFrameGate
         /// vouch for it (<see cref="AdmitFirstFrameOfSession"/>).
         /// </summary>
         AwaitingFirstFramePair,
+
+        /// <summary>
+        /// A frame that can be the next one of the previous session or the first one of this
+        /// session is held until its successor shows which (<see cref="HoldIfAmbiguous"/>).
+        /// </summary>
+        AwaitingStepAfterAmbiguousFrame,
     }
 
     private GateMode _mode = GateMode.Satisfied;
@@ -164,8 +176,8 @@ internal sealed class StreamFrameGate
     private double _leftoverWindowTicks;
 
     /// <summary>
-    /// The first frame of a session begun without a counter reference, withheld until its
-    /// successor can vouch for it. Null whenever nothing is held.
+    /// The first frame of a session begun without a counter reference, or an ambiguous one,
+    /// withheld until its successor can vouch for it. Null whenever nothing is held.
     /// </summary>
     private DaqifiOutMessage? _heldFirstFrame;
 
@@ -182,9 +194,11 @@ internal sealed class StreamFrameGate
     /// <summary>
     /// Gets a value indicating whether frames must go to
     /// <see cref="AdmitFirstFrameOfSession"/> rather than be evaluated one at a time, because
-    /// this session began with no counter reference to judge its first frame against.
+    /// this session began with no counter reference to judge its first frame against, or because
+    /// <see cref="HoldIfAmbiguous"/> holds a frame.
     /// </summary>
-    public bool IsAwaitingFirstFramePair => _mode == GateMode.AwaitingFirstFramePair;
+    public bool IsAwaitingFirstFramePair =>
+        _mode is GateMode.AwaitingFirstFramePair or GateMode.AwaitingStepAfterAmbiguousFrame;
 
     /// <summary>
     /// Gets the number of frames discarded since the current session began.
@@ -272,6 +286,32 @@ internal sealed class StreamFrameGate
     }
 
     /// <summary>
+    /// Holds a frame that arrived while <see cref="IsValidating"/> is true if it can belong to
+    /// either session: it goes on from the previous one, and the new one can have sent it too.
+    /// </summary>
+    /// <remarks>
+    /// Only a faster session can have its first frame at the step of the previous one. A frame of a
+    /// session that is as fast or slower comes later than that. The next frame decides: it follows
+    /// at the step of the previous session, or at the shorter one of the new session.
+    /// </remarks>
+    /// <param name="message">The frame that just arrived.</param>
+    /// <returns><c>true</c> when the frame is held, and the caller has nothing to do with it yet.</returns>
+    public bool HoldIfAmbiguous(DaqifiOutMessage message)
+    {
+        if (_samplePeriodTicks >= _previousPeriodTicks - (2 * _stepToleranceTicks)
+            || TicksSince(_sessionStartReference, message.MsgTimeStamp) < _leftoverWindowTicks
+            || !GoesOnFromPreviousSession(message.MsgTimeStamp))
+        {
+            return false;
+        }
+
+        _heldFirstFrame = message;
+        _mode = GateMode.AwaitingStepAfterAmbiguousFrame;
+        TrackFrame(message.MsgTimeStamp);
+        return true;
+    }
+
+    /// <summary>
     /// Decides whether a frame that arrived while <see cref="IsValidating"/> is true belongs to
     /// the previous streaming session.
     /// </summary>
@@ -352,6 +392,11 @@ internal sealed class StreamFrameGate
         }
 
         heldFrame = held;
+        if (_mode == GateMode.AwaitingStepAfterAmbiguousFrame)
+        {
+            return AdmitAfterAmbiguousFrame(held, message);
+        }
+
         TrackFrame(message.MsgTimeStamp);
 
         if (_discardedFrameCount < MaxDiscardedFrames
@@ -365,6 +410,32 @@ internal sealed class StreamFrameGate
         _heldFirstFrame = null;
         _mode = GateMode.Satisfied;
         return StreamFrameAdmission.ReleaseHeldFrameThenThisOne;
+    }
+
+    /// <summary>Decides about the frame that <see cref="HoldIfAmbiguous"/> held, by the step to the next one.</summary>
+    private StreamFrameAdmission AdmitAfterAmbiguousFrame(DaqifiOutMessage held, DaqifiOutMessage message)
+    {
+        var goesOn = GoesOnFromPreviousSession(message.MsgTimeStamp);
+        TrackFrame(message.MsgTimeStamp);
+        if (goesOn)
+        {
+            _discardedFrameCount++;
+            _heldFirstFrame = message;
+            return StreamFrameAdmission.DiscardHeldFrame;
+        }
+
+        _heldFirstFrame = null;
+        _mode = GateMode.Satisfied;
+
+        var step = TicksSince(held.MsgTimeStamp, message.MsgTimeStamp);
+        if (Math.Abs(step - _samplePeriodTicks) <= NewStepTolerancePeriods * _samplePeriodTicks)
+        {
+            return StreamFrameAdmission.ReleaseHeldFrameThenThisOne;
+        }
+
+        // A gap: the held frame was the last one of the previous session.
+        _discardedFrameCount++;
+        return StreamFrameAdmission.DiscardHeldFrameAndReleaseThisOne;
     }
 
     /// <summary>

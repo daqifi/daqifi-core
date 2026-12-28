@@ -304,6 +304,11 @@ internal sealed class StreamFrameDecoder
         // arrived, and a subscriber can end that session partway through delivering it.
         var generation = Interlocked.Read(ref _sessionGeneration);
 
+        if (_host.IsStreaming && _frameGate.IsValidating && _frameGate.HoldIfAmbiguous(message))
+        {
+            return;
+        }
+
         if (_host.IsStreaming && _frameGate.IsValidating && _frameGate.IsLeftoverFromPreviousSession(message))
         {
             RaiseStreamFrameDiscarded(
@@ -334,7 +339,7 @@ internal sealed class StreamFrameDecoder
     }
 
     /// <summary>
-    /// Runs a frame of a session that began with no counter reference through the gate's
+    /// Runs a frame that cannot be judged without its neighbor through the gate's
     /// hold-and-compare guard, and acts on its verdict.
     /// </summary>
     /// <remarks>
@@ -354,11 +359,12 @@ internal sealed class StreamFrameDecoder
                 return;
 
             case StreamFrameAdmission.DiscardHeldFrame:
-                RaiseStreamFrameDiscarded(
-                    StreamFrameDiscardReason.StaleLeftoverFrame,
-                    heldFrame!,
-                    CountAnalogValues(heldFrame!),
-                    GetActiveAnalogChannels().Length);
+                ReportHeldFrameDiscarded(heldFrame!);
+                return;
+
+            case StreamFrameAdmission.DiscardHeldFrameAndReleaseThisOne:
+                ReportHeldFrameDiscarded(heldFrame!);
+                DeliverSecondOfReleasedPair(message, generation);
                 return;
 
             default: // StreamFrameAdmission.ReleaseHeldFrameThenThisOne
@@ -367,6 +373,13 @@ internal sealed class StreamFrameDecoder
                 return;
         }
     }
+
+    private void ReportHeldFrameDiscarded(DaqifiOutMessage heldFrame) =>
+        RaiseStreamFrameDiscarded(
+            StreamFrameDiscardReason.StaleLeftoverFrame,
+            heldFrame,
+            CountAnalogValues(heldFrame),
+            GetActiveAnalogChannels().Length);
 
     /// <summary>
     /// Delivers the second frame of a released pair, unless a subscriber to the first one ended

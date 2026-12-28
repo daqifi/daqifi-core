@@ -7,7 +7,8 @@ namespace Daqifi.Core.Device.Internal;
 /// </summary>
 /// <remarks>
 /// A reference-less session cannot judge its first frame on arrival, so the gate holds that frame
-/// and judges it against its successor instead. The three outcomes below are the three things a
+/// and judges it against its successor instead. So does one that fits
+/// both the end of the previous session and the start of a faster one. The outcomes below are what a
 /// caller then has to do with it: nothing yet, report it dropped, or deliver it.
 /// </remarks>
 internal enum StreamFrameAdmission
@@ -24,6 +25,12 @@ internal enum StreamFrameAdmission
     /// either.
     /// </summary>
     DiscardHeldFrame,
+
+    /// <summary>
+    /// The held frame is a leftover from the previous session and must be dropped and reported.
+    /// The frame just offered is genuine and is delivered.
+    /// </summary>
+    DiscardHeldFrameAndReleaseThisOne,
 
     /// <summary>
     /// The held frame is genuine. Deliver it first and then the frame just offered, in that

@@ -1494,6 +1494,36 @@ public class StreamFrameDecoderTests
     }
 
     /// <summary>
+    /// A stream at 1 Hz is started again at 10 Hz, and a frame arrives one second after the last one.
+    /// The old stream can have sent it, or it is the first one of the new stream. The next frame shows
+    /// which it is, and only then is it delivered or reported as dropped.
+    /// </summary>
+    [Theory]
+    [InlineData(2100, new uint[] { 2000, 2100, 2200 })]
+    [InlineData(2350, new uint[] { 2350, 2450 })]
+    public void RestartAtAFasterRate_AFrameThatFitsBothSessions_IsJudgedByTheNextOne(uint second, uint[] expected)
+    {
+        var clock = new FakeTimeProvider();
+        var host = new FakeHost { IsStreaming = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var decoder = new StreamFrameDecoder(host, clock);
+
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 1);
+        decoder.ProcessFrame(AnalogFrame(1000, 1f));
+        clock.Advance(TimeSpan.FromMilliseconds(900));
+
+        decoder.BeginSession(TicksPerSecond, streamingFrequencyHz: 10);
+        var samples = Collect(ai0);
+        decoder.ProcessFrame(AnalogFrame(2000, 2f));
+        Assert.Empty(samples);
+        decoder.ProcessFrame(AnalogFrame(second, 3f));
+        decoder.ProcessFrame(AnalogFrame(second + 100, 4f));
+
+        Assert.Equal(expected, samples.ConvertAll(sample => sample.DeviceTimestamp!.Value));
+        Assert.Equal(3 - expected.Length, decoder.DiscardedStreamFrameCount);
+    }
+
+    /// <summary>
     /// A reconnect builds a new device instance, and with it a new decoder that has seen no
     /// frames — but the device still holds the frame it latched before the connection dropped.
     /// </summary>
