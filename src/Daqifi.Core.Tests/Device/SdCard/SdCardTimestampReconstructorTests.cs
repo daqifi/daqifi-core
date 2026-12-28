@@ -236,6 +236,31 @@ public class SdCardTimestampReconstructorTests
         }
     }
 
+    [Theory]
+    [InlineData("bin", new long[] { 0, 10, 20, 60_020, 120_020, 120_030, 120_040 })] // two pauses that together pass one turn (102 s)
+    [InlineData("csv", new long[] { 0, 10, 20, 60_020, 120_020, 120_030, 120_040 })]
+    [InlineData("json", new long[] { 0, 10, 20, 60_020, 120_020, 120_030, 120_040 })]
+    [InlineData("bin", new long[] { 0, 60_000, 120_000, 120_010, 120_020 })] // at the start, where no step before them is known
+    [InlineData("csv", new long[] { 0, 60_000, 120_000, 120_010, 120_020 })]
+    [InlineData("json", new long[] { 0, 60_000, 120_000, 120_010, 120_020 })]
+    [InlineData("bin", new long[] { 0, 10, 20, 20_020, 80_020, 155_020, 155_030, 155_040 })] // the step before the two is a pause as well
+    [InlineData("csv", new long[] { 0, 10, 20, 20_020, 80_020, 155_020, 155_030, 155_040 })]
+    [InlineData("json", new long[] { 0, 10, 20, 20_020, 80_020, 155_020, 155_030, 155_040 })]
+    [InlineData("bin", new long[] { 0, 10, 20, 60_020, 120_020, 140_020, 140_030, 140_040 })] // the step after them is
+    [InlineData("csv", new long[] { 0, 10, 20, 60_020, 120_020, 140_020, 140_030, 140_040 })]
+    [InlineData("json", new long[] { 0, 10, 20, 60_020, 120_020, 140_020, 140_030, 140_040 })]
+    [InlineData("bin", new long[] { 0, 10, 20, 60_020, 120_020 })] // the log ends with them
+    [InlineData("csv", new long[] { 0, 10, 20, 60_020, 120_020 })]
+    [InlineData("json", new long[] { 0, 10, 20, 60_020, 120_020 })]
+    public async Task ParseAsync_PausesShorterThanATurnOfTheCounter_AreKept(string extension, long[] milliseconds)
+    {
+        var counters = milliseconds.Select(ms => unchecked((uint)(594_573_857L + (42_000L * ms)))).ToArray();
+
+        var times = await ParseTimesAsync(extension, counters);
+
+        Assert.Equal(milliseconds.Select(ms => DateTime.UnixEpoch.AddMilliseconds(ms)), times);
+    }
+
     private static uint[] CountersAt100Hz() =>
         Enumerable.Range(0, 100).Select(i => 594_573_857u + ((uint)i * 420_000u)).ToArray();
 

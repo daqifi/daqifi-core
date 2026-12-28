@@ -26,8 +26,8 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
     private const long CounterTurn = 1L << 32;
 
     /// <summary>
-    /// The time <see cref="Advance"/> returned last, if only the next sample can show whether it is
-    /// right. <see langword="null"/> when it is certain.
+    /// The time <see cref="Advance"/> returned last, if the next sample can still show that it is
+    /// wrong. <see langword="null"/> when it is certain.
     /// </summary>
     private UndecidedTime? _undecided;
 
@@ -61,7 +61,7 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
             }
         }
 
-        // No sample follows that could decide.
+        // No sample follows that could decide, so the time from the samples before stays.
         foreach (var (entry, _) in held)
         {
             yield return entry;
@@ -90,8 +90,9 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
     /// <remarks>
     /// A damaged tick count costs its own sample the right time and no other. The way out to a wrong
     /// count and back is one whole turn of the counter too long (102 s at 42 MHz), and that turn is
-    /// taken off again. So the sample after the damaged one can be earlier than it. A damaged first
-    /// tick count is not found: it looks the same as a pause after the first sample.
+    /// taken off again. So the sample after the damaged one can be earlier than it. The turn stays when
+    /// the time without it does not fit the samples around it, because it can be the time of real pauses.
+    /// A damaged first tick count is not found: it looks the same as a pause after the first sample.
     /// </remarks>
     public DateTime Advance(uint rawTimestamp, DateTime baseTime, bool mayStepBack = false)
     {
@@ -103,7 +104,7 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
 
         if (mayStepBack)
         {
-            Decide(turnTooLong: false, baseTime);
+            Decide(_undecided?.IsTurnTakenOff ?? false, baseTime);
             _elapsedDeviceTicks += unchecked((int)(rawTimestamp - _previousTimestamp.Value));
             _forwardSteps = null;
         }
@@ -112,28 +113,29 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
             var step = SdCardTickDelta.Compute(_previousTimestamp.Value, rawTimestamp);
             if (_undecided is { } undecided)
             {
-                var turnTooLong = IsTimeOfTwoSamples(undecided.TicksBeyondTurn, step);
+                // The shorter of the steps around the two is the usual one. The other can be a pause.
+                var usualStep = undecided.StepBefore == 0 || (step > 0 && step < undecided.StepBefore)
+                    ? step
+                    : undecided.StepBefore;
+                var turnTooLong = IsTimeOfAFewSamples(undecided.TicksBeyondTurn, usualStep);
                 Decide(turnTooLong, baseTime);
-                if (turnTooLong)
-                {
-                    // The two steps by way of the wrong count say nothing about the rate.
-                    _forwardSteps = null;
-                }
+                _forwardSteps = turnTooLong ? (usualStep, usualStep) : undecided.Steps;
             }
 
             _elapsedDeviceTicks += step;
             var (lastStep, stepBefore) = _forwardSteps ?? (0, 0);
             var ticksBeyondTurn = lastStep + step - CounterTurn;
             _forwardSteps = (step, lastStep);
-            if (IsTimeOfTwoSamples(ticksBeyondTurn, stepBefore))
+            if (ticksBeyondTurn > 0)
             {
-                _elapsedDeviceTicks -= CounterTurn;
-                _forwardSteps = (stepBefore, stepBefore);
-            }
-            else if (ticksBeyondTurn > 0)
-            {
-                // The step before can be missing, at the start of a log, or be a long one itself.
-                _undecided = new UndecidedTime(ticksBeyondTurn);
+                var turnTooLong = IsTimeOfAFewSamples(ticksBeyondTurn, stepBefore);
+                if (turnTooLong)
+                {
+                    _elapsedDeviceTicks -= CounterTurn;
+                }
+
+                // The step before can be missing, at the start of a log, or be a pause itself.
+                _undecided = new UndecidedTime((step, lastStep), stepBefore, turnTooLong);
             }
         }
 
@@ -158,9 +160,9 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
             return;
         }
 
-        if (turnTooLong)
+        if (turnTooLong != _undecided.IsTurnTakenOff)
         {
-            _elapsedDeviceTicks -= CounterTurn;
+            _elapsedDeviceTicks += turnTooLong ? -CounterTurn : CounterTurn;
         }
 
         _undecided.Decide(CurrentTime(baseTime));
@@ -169,16 +171,26 @@ internal sealed class SdCardTimestampReconstructor(uint timestampFrequencyHz)
 
     /// <summary>
     /// Whether two steps that together pass one turn of the counter went out to a wrong count and back.
-    /// What is beyond that turn is then the time of at least two samples. After a real pause that ends
-    /// just before a wraparound, it is shorter than one sample.
+    /// What is beyond that turn is then the time of two samples, or of a few when some are missing.
+    /// After a real pause that ends just before a wraparound it is shorter than one sample, and after
+    /// two real pauses it is nearly always much longer.
     /// </summary>
-    private static bool IsTimeOfTwoSamples(long ticksBeyondTurn, long usualStep) =>
-        usualStep > 0 && ticksBeyondTurn > usualStep + (usualStep / 2);
+    private static bool IsTimeOfAFewSamples(long ticksBeyondTurn, long usualStep) =>
+        2 * ticksBeyondTurn > 3 * usualStep && 2 * ticksBeyondTurn < 9 * usualStep;
 
     /// <summary>A time that the next sample decides.</summary>
-    private sealed class UndecidedTime(long ticksBeyondTurn)
+    /// <param name="steps">The two steps that together pass one turn of the counter, the newest first.</param>
+    /// <param name="stepBefore">The step before those two, or zero when unknown.</param>
+    /// <param name="isTurnTakenOff">Whether the time so far is without that turn.</param>
+    private sealed class UndecidedTime((long Last, long Before) steps, long stepBefore, bool isTurnTakenOff)
     {
-        public long TicksBeyondTurn { get; } = ticksBeyondTurn;
+        public (long Last, long Before) Steps { get; } = steps;
+
+        public long StepBefore { get; } = stepBefore;
+
+        public bool IsTurnTakenOff { get; } = isTurnTakenOff;
+
+        public long TicksBeyondTurn => Steps.Last + Steps.Before - CounterTurn;
 
         public bool IsDecided { get; private set; }
 
