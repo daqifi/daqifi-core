@@ -194,8 +194,6 @@ internal sealed class PulseMeasurementOperations
                         "The connection to the device ended before the measurement did.", ex);
                 }
 
-                ct.ThrowIfCancellationRequested();
-
                 var answers = Answers(lines);
                 if (answers.Count != 1
                     || !double.TryParse(answers[0], NumberStyles.Float, CultureInfo.InvariantCulture, out measured)
@@ -215,19 +213,21 @@ internal sealed class PulseMeasurementOperations
     /// <param name="commands">The commands. A refusal is reported for the last one.</param>
     /// <param name="responseTimeout">How long the board can take for its first reply.</param>
     /// <param name="whyRefused">The likely reasons for a refusal, for the message.</param>
-    /// <param name="beforeSend">Cancels until the commands are sent.</param>
-    /// <param name="afterSend">Cancels the wait for the replies.</param>
+    /// <param name="cancellationToken">
+    /// The caller's. It cancels at once until the commands are sent, and after that once the replies are in.
+    /// </param>
+    /// <param name="replyWait">Cancels the wait for the replies.</param>
     private async Task<IReadOnlyList<string>> ExchangeAsync(
         IReadOnlyList<IOutboundMessage<string>> commands,
         TimeSpan responseTimeout,
         string whyRefused,
-        CancellationToken beforeSend,
-        CancellationToken afterSend)
+        CancellationToken cancellationToken,
+        CancellationToken replyWait)
     {
         var command = commands[^1].Data;
 
         // An older entry in the queue would be taken for the verdict on this command.
-        if (!await _host.DrainErrorQueueToEmptyAsync(ErrorQueueDrainCap, beforeSend).ConfigureAwait(false))
+        if (!await _host.DrainErrorQueueToEmptyAsync(ErrorQueueDrainCap, cancellationToken).ConfigureAwait(false))
         {
             throw DeviceCommandFailedException.NotSent(
                 command,
@@ -235,12 +235,15 @@ internal sealed class PulseMeasurementOperations
                     "The device did not answer when it was asked for older errors, so its answer could not have been told from an older one."));
         }
 
-        beforeSend.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         var lines = await _host.ExecuteTextCommandAsync(
             () => SendAll([.. commands, ScpiMessageProducer.GetSystemError]),
             responseTimeout,
             VerdictCompletionTimeout,
-            cancellationToken: afterSend).ConfigureAwait(false);
+            cancellationToken: replyWait).ConfigureAwait(false);
+
+        // Ahead of the verdict: a caller that gave up is not told that the board refused.
+        cancellationToken.ThrowIfCancellationRequested();
 
         var verdict = ErrorQueueVerdict.Read(lines);
         if (verdict.ErrorCode == UndefinedHeader)

@@ -58,13 +58,20 @@ public class PulseMeasurementTests
         Assert.Equal(2_000_000, await device.MeasurePeriodMicrosecondsAsync(PulseBoardDouble.Pin(device, 4)).WaitAsync(SdBoardDouble.Bound));
     }
 
-    [Fact]
-    public async Task ACancelledMeasurement_IsWaitedOut_SoItsAnswerIsNotTakenForTheNextOne()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACancelledMeasurement_IsWaitedOut_SoItsAnswerIsNotTakenForTheNextOne(bool hasSignal)
     {
         var board = new PulseBoardDouble
         {
-            Signals = { ["DIO:MEASure:FREQuency? 4"] = "1000", ["DIO:MEASure:FREQuency? 5"] = "50" },
+            Signals = { ["DIO:MEASure:FREQuency? 5"] = "50" },
         };
+        if (hasSignal)
+        {
+            board.Signals["DIO:MEASure:FREQuency? 4"] = "1000";
+        }
+
         using var device = await board.ConnectAsync();
         using var measuring = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
