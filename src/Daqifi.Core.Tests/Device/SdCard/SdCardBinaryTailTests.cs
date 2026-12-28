@@ -229,4 +229,43 @@ public class SdCardBinaryTailTests
     {
         public override bool CanSeek => false;
     }
+
+    // The length reads as 2,568 bytes, more than the file has left.
+    [Theory]
+    [InlineData(7, true)]
+    [InlineData(65536, true)]
+    [InlineData(7, false)]
+    public async Task DamagedLengthNearTheEnd_CostsOneSampleAndNotTheRest(int size, bool seekable)
+    {
+        var log = Log([.. DamagedRecord, .. Enumerable.Repeat(FinalFrame, 20).SelectMany(f => f)]);
+        using Stream file = seekable ? new MemoryStream(log) : new ForwardOnlyStream(log);
+
+        var session = await SdCardLogFile.ParseAsync(file, "log.bin", Options(size));
+
+        Assert.Equal(21, await ReadAllAsync(session));
+        Assert.False(_reports[^1].TruncatedFinalRow);
+        Assert.Equal(1, _reports[^1].RowsSkipped);
+        Assert.Equal(21, _reports[^1].MessagesRead);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(512)]
+    public async Task DamagedLengthBeforeACutLastRecord_InventsNoReading(int padding)
+    {
+        var last = FloatFrame(Enumerable.Range(0, 8).Select(i => i + 0.5f).ToArray());
+        for (var cut = 1; cut < last.Length; cut++)
+        {
+            _reports.Clear();
+            using var file = new MemoryStream(
+                Log([.. DamagedRecord, .. FinalFrame, .. FinalFrame, .. last[..cut], .. new byte[padding]]));
+
+            var session = await SdCardLogFile.ParseAsync(file, "log.bin", Options(65536));
+
+            Assert.Equal(3, await ReadAllAsync(session));
+            Assert.True(_reports[^1].TruncatedFinalRow, $"Cut at byte {cut} of {last.Length}");
+        }
+    }
+
+    private static readonly byte[] DamagedRecord = Convert.FromHexString("881408E1D2CDF2031200");
 }

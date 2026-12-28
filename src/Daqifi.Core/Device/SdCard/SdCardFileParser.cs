@@ -431,12 +431,33 @@ internal sealed class SdCardFileParser
         {
             var offset = 0;
             var framesFromCarry = 0;
+            var paddingStart = carry.AsSpan().LastIndexOfAnyExcept((byte)0) + 1;
 
             while (offset < carry.Length)
             {
                 var step = parser.TryReadFrame(carry, offset, framesFromCarry > 0, out var frame, out var nextOffset);
                 if (step == ProtobufFrameStep.EndOfBuffer)
                 {
+                    // A damaged length can claim more bytes than the file has left, up to 4 KB of
+                    // good samples. No more bytes will come, so look for the samples behind it.
+                    var next = FindSamplesBehindDamage(parser, carry, offset + 1);
+                    if (next < 0)
+                    {
+                        break;
+                    }
+
+                    offset = next;
+                    (progress as SkipCountingProgress)?.CountSkipped();
+                    continue;
+                }
+
+                // As above: zeros at the end of the file can stand in for the rest of a cut record.
+                if (offset < paddingStart && nextOffset < carry.Length
+                    && ProtobufMessageParser.StepFrame(
+                        carry.AsSpan(0, paddingStart), offset, framesFromCarry > 0, out _, out _)
+                        == ProtobufFrameStep.EndOfBuffer)
+                {
+                    paddedCut = true;
                     break;
                 }
 
@@ -465,6 +486,32 @@ internal sealed class SdCardFileParser
                 TruncatedFinalRow = paddedCut || carry.AsSpan(offset).ContainsAnyExcept((byte)0xFF)
             });
         }
+    }
+
+    /// <summary>
+    /// Finds where the samples go on behind a record that does not end inside the file.
+    /// </summary>
+    /// <returns>The offset of the first sample, or -1 when the record is the cut last one.</returns>
+    /// <remarks>
+    /// Values inside a cut record can read as a sample by chance. So two samples in a row are asked
+    /// for, each with a time and with readings, the second right behind the first.
+    /// </remarks>
+    private static int FindSamplesBehindDamage(ProtobufMessageParser parser, byte[] data, int start)
+    {
+        for (var offset = start; offset < data.Length; offset++)
+        {
+            if (TryReadSample(offset, out var second) && TryReadSample(second, out _))
+            {
+                return offset;
+            }
+        }
+
+        return -1;
+
+        bool TryReadSample(int offset, out int nextOffset) =>
+            parser.TryReadFrame(data, offset, anyFrameRead: true, out var frame, out nextOffset) == ProtobufFrameStep.Frame
+            && frame!.MsgTimeStamp != 0
+            && HasStreamPayload(frame);
     }
 
     /// <summary>
@@ -722,7 +769,7 @@ internal sealed class SdCardFileParser
         IProgress<SdCardParseProgress> inner,
         SdCardParseProgress? lastReport = null) : IProgress<SdCardParseProgress>
     {
-        private int _rowsSkipped;
+        private int _rowsSkipped = lastReport?.RowsSkipped ?? 0;
 
         /// <summary>Gets the last report made, or the one this was created with.</summary>
         public SdCardParseProgress? LastReport { get; private set; } = lastReport;
@@ -734,7 +781,7 @@ internal sealed class SdCardFileParser
             inner.Report(LastReport);
         }
 
-        /// <summary>Counts one message whose analog values were left out.</summary>
+        /// <summary>Counts one message that was damaged, or whose analog values were left out.</summary>
         public void CountSkipped() => _rowsSkipped++;
 
         /// <summary>Repeats the last report if messages have been skipped since.</summary>

@@ -45,7 +45,8 @@ public sealed record SdCardParseProgress
     /// Also reported by the binary path, for messages whose analog values were left out because
     /// nothing says which channels they belong to: fewer values than enabled channels, and no
     /// usable <c>analog_in_data_mask</c> (issue #1255). The digital state of such a message is
-    /// still returned.
+    /// still returned. Damage that hides the end of a message counts here too when it lies in the
+    /// last 4 KB of the file and samples follow it.
     /// </para>
     /// </remarks>
     public int RowsSkipped { get; init; }
