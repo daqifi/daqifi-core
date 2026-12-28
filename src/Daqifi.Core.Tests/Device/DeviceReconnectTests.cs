@@ -636,6 +636,34 @@ public class DeviceReconnectTests
     }
 
     [Fact]
+    public async Task AfterADrop_NoOutputIsSetAgain()
+    {
+        // INV-RECON-2. After an outage of unknown length, Core does not know what an output must do.
+        using var transport = new ScriptedReconnectTransport();
+        using var device = new ScriptedStreamingDevice("Output Device", transport);
+        device.ReconnectOptions = FastPolicy();
+
+        ConnectAndInitialize(device);
+        device.StartStreaming();
+        device.ClearSentCommands();
+
+        var digital = device.Channels.OfType<IDigitalChannel>().First();
+        device.SetDioDirection(digital, ChannelDirection.Output);
+        device.SetDioValue(digital, true);
+        var outputCommands = device.SentCommands;
+        Assert.Equal(2, outputCommands.Count);
+
+        var reconnected = WaitFor<ReconnectedEventArgs>(h => device.Reconnected += h);
+        device.ClearSentCommands();
+
+        transport.SimulateDrop();
+        var result = await reconnected;
+
+        Assert.True(result.StreamingResumed);
+        Assert.Empty(device.SentCommands.Intersect(outputCommands));
+    }
+
+    [Fact]
     public async Task ADeviceThatRefusesTheFirstAttempts_IsRetriedUntilItAnswers()
     {
         using var transport = new ScriptedReconnectTransport();
