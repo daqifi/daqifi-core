@@ -113,6 +113,23 @@ public sealed record StreamStats
     public ulong? WifiTcpInflightOverflow => GetValue("WifiTcpInflightOverflow");
 
     /// <summary>
+    /// Gets the bytes of an SD card log that did not reach the card since the start, or
+    /// <see langword="null"/> if absent.
+    /// </summary>
+    /// <remarks>
+    /// This is where data shows that is lost to a card with write errors. The device goes on with the log
+    /// in a new file each time, and <see cref="QueueDroppedSamples"/> stays 0. The device keeps the
+    /// counter after the stop, until the next start, and it rises once more when the stop closes the file.
+    /// </remarks>
+    public ulong? SdDroppedBytes => GetValue("SdDroppedBytes");
+
+    /// <summary>
+    /// Gets the number of writes to the SD card that failed since the start, or
+    /// <see langword="null"/> if absent. Data can be lost without one: see <see cref="SdDroppedBytes"/>.
+    /// </summary>
+    public ulong? SdWriteErrors => GetValue("SdWriteErrors");
+
+    /// <summary>
     /// Gets the percentage of samples the firmware dropped this session, unrounded, or
     /// <see langword="null"/> if <see cref="TotalSamplesStreamed"/> or
     /// <see cref="QueueDroppedSamples"/> is absent.

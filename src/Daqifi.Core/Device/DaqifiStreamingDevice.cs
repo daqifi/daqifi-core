@@ -384,8 +384,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </para>
     /// <para>
     /// <c>false</c> is no proof that the log is complete: the device can fail to answer, and a log that
-    /// goes on in a new file after a write error has not ended. A new log and the end of the connection
-    /// set this back to <c>false</c>.
+    /// goes on in a new file after a write error has not ended, although it has a gap there. Data that is
+    /// lost that way shows in <see cref="Diagnostics.StreamStats.SdDroppedBytes"/>, also after the stop. A
+    /// new log and the end of the connection set this back to <c>false</c>.
     /// </para>
     /// </remarks>
     public bool LastSdCardLogEndedEarly => SdCardLogEndedEarly;

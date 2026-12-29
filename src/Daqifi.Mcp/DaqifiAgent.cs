@@ -9,6 +9,7 @@ using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
 using Daqifi.Core.Device.Discovery;
+using Daqifi.Core.Device.Diagnostics;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Export;
 using Daqifi.Mcp.Tools;
@@ -1195,8 +1196,38 @@ public sealed class DaqifiAgent
                     ? "The board had stopped recording to the SD card before this stop, so the log is shorter than "
                       + "expected. The usual cause is a card that failed or was taken out. Tell the user."
                 : null;
+            if (wasLogging && !device.LastSdCardLogWasTakenOver
+                && await DescribeSdLossAsync(device, ct).ConfigureAwait(false) is { } loss)
+            {
+                note = note is null ? loss : $"{note} {loss}";
+            }
+
             return new StopLoggingResult(deviceId, sd.IsLoggingToSdCard, note);
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// What the log that was just stopped has lost on its way to the card, or <c>null</c> when the board
+    /// counted no loss or does not say.
+    /// </summary>
+    private static async Task<string?> DescribeSdLossAsync(DaqifiStreamingDevice device, CancellationToken cancellationToken)
+    {
+        StreamStats stats;
+        try
+        {
+            // The board answers nothing until it has closed the file, which can take seconds. This
+            // question allows for that time, and the one for the counters does not.
+            await device.GetStreamOwnerAsync(cancellationToken).ConfigureAwait(false);
+            stats = await device.GetStreamStatsAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return null; // The log has been stopped, and only this remark is missing.
+        }
+
+        return stats.SdDroppedBytes is not > 0 ? null
+            : $"The board could not write {stats.SdDroppedBytes} of {stats.TotalBytesStreamed} bytes of this log to the "
+              + "SD card, so the recording has gaps and can be split into several files. Tell the user.";
     }
 
     // ------------------------------------------------------------ SD card retrieval

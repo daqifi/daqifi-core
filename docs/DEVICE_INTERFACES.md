@@ -643,6 +643,10 @@ A board that loses its card during a log ends the log by itself and streams to U
 `LastSdCardLogEndedEarly` after the stop: `true` means that the file is shorter than the time between the
 start and the stop. `false` is no proof that it is complete.
 
+After a write error the board goes on with the log in a new file, with a gap. Its state looks healthy
+then. Only `SdDroppedBytes` of `GetStreamStatsAsync()` shows it, during the log and after the stop, until
+the next start. A log with no loss has 0.
+
 The observing session is fully usable for status, metadata, and channel inspection, and reaches
 `DeviceState.Ready` exactly as a normal connection does. What it is **not** is configured to stream:
 the format and destination interface are left as the other session set them, and frames keep going

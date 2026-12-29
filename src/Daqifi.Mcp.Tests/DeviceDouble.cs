@@ -200,8 +200,12 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
                 exchange.Contains("SYSTem:ERRor?") ? new[] { answer, "0,\"No error\"" } : new[] { answer });
         }
 
-        return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+        return Task.FromResult(
+            exchange.Contains("SYSTem:STReam:STATS?") ? StreamStatsAnswer : Array.Empty<string>());
     }
+
+    /// <summary>What the device answers when it is asked for the counters of its stream.</summary>
+    internal IReadOnlyList<string> StreamStatsAnswer { get; set; } = [];
 
     // ----------------------------------------------------------------- live samples
 
