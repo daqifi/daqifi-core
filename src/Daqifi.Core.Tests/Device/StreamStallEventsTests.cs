@@ -17,6 +17,8 @@ public class StreamStallEventsTests
 
     private readonly FakeTimeProvider _clock = new();
     private readonly List<string> _events = [];
+    private TaskCompletionSource _awaited = new();
+    private int _awaitedCount;
     private TimeSpan _lastSilentTime;
 
     [Fact]
@@ -229,6 +231,10 @@ public class StreamStallEventsTests
         {
             _events.Add(name);
             _lastSilentTime = args.SilentTime;
+            if (_events.Count == _awaitedCount)
+            {
+                _awaited.TrySetResult();
+            }
         }
     }
 
@@ -252,11 +258,22 @@ public class StreamStallEventsTests
     private Task PumpUntilEventsAsync(int count) =>
         FakeClockPump.UntilAsync(_clock, EventsAsync(count), OneSecond, $"Event {count} never came.");
 
-    private async Task EventsAsync(int count)
+    /// <summary>
+    /// Done in the moment that the event comes. A look from time to time would see it late, and the
+    /// clock runs on until then: on a busy computer far enough for the next stall.
+    /// </summary>
+    private Task EventsAsync(int count)
     {
-        while (Events().Length < count)
+        lock (_events)
         {
-            await Task.Delay(1);
+            _awaitedCount = count;
+            _awaited = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (_events.Count >= count)
+            {
+                _awaited.SetResult();
+            }
+
+            return _awaited.Task;
         }
     }
 
