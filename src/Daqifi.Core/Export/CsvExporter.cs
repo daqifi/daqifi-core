@@ -155,11 +155,12 @@ public sealed class CsvExporter
         CancellationToken cancellationToken)
     {
         var sb = new StringBuilder(4 * 1024);
+        var fields = new NumberFields(options.Delimiter);
         var zone = options.TimeZone ?? TimeZoneInfo.Local;
         TimeSpan? clockOffset = null;
         long? firstTicks = null;
         long? currentTick = null;
-        var bucket = new List<SampleRow>();
+        var row = new RowValues(channelKeys);
         var processed = 0L;
         var reporter = new ProgressReporter(progress, totalSamples);
 
@@ -170,18 +171,18 @@ public sealed class CsvExporter
 
             if (currentTick.HasValue && sample.TimestampTicks != currentTick.Value)
             {
-                await WriteTimestampRowAsync(writer, sb, bucket, channelKeys, firstTicks.Value, options, zone, clockOffset).ConfigureAwait(false);
-                processed += bucket.Count;
+                await WriteTimestampRowAsync(writer, sb, fields, row, currentTick.Value, firstTicks.Value, options, zone, clockOffset).ConfigureAwait(false);
+                processed += row.SampleCount;
                 reporter.Advance(processed);
-                bucket.Clear();
+                row.Clear();
             }
 
             currentTick = sample.TimestampTicks;
-            bucket.Add(sample);
+            row.Add(sample);
         }
 
-        if (bucket.Count > 0)
-            await WriteTimestampRowAsync(writer, sb, bucket, channelKeys, firstTicks!.Value, options, zone, clockOffset).ConfigureAwait(false);
+        if (currentTick.HasValue)
+            await WriteTimestampRowAsync(writer, sb, fields, row, currentTick.Value, firstTicks!.Value, options, zone, clockOffset).ConfigureAwait(false);
 
         progress?.Report(100);
     }
@@ -189,37 +190,102 @@ public sealed class CsvExporter
     private static async Task WriteTimestampRowAsync(
         TextWriter writer,
         StringBuilder sb,
-        List<SampleRow> bucket,
-        List<string> channelKeys,
+        NumberFields fields,
+        RowValues row,
+        long ticks,
         long firstTicks,
         CsvExportOptions options,
         TimeZoneInfo zone,
         TimeSpan? clockOffset)
     {
-        var ticks = bucket[0].TimestampTicks;
         sb.Clear();
         // Data fields use formulaSafe=false: timestamps and numeric values are
         // internally generated; their leading '-' is a sign on negative numbers,
         // not a formula char.
         sb.Append(EscapeCsvField(
-            FormatTimestamp(ticks, bucket[0].TimestampKind, firstTicks, options.UseRelativeTime, zone, clockOffset),
+            FormatTimestamp(ticks, row.TimestampKind, firstTicks, options.UseRelativeTime, zone, clockOffset),
             options.Delimiter, formulaSafe: false));
 
-        var lookup = new Dictionary<string, double>(bucket.Count);
-        foreach (var row in bucket)
-            lookup[row.ChannelKey] = row.Value;
-
-        foreach (var key in channelKeys)
+        for (var column = 0; column < row.ColumnCount; column++)
         {
             sb.Append(options.Delimiter);
-            if (lookup.TryGetValue(key, out var value))
-                sb.Append(EscapeCsvField(
-                    value.ToString("G", CultureInfo.InvariantCulture),
-                    options.Delimiter, formulaSafe: false));
+            if (row.TryGet(column, out var value))
+                sb.Append(fields.Of(value));
         }
 
         sb.AppendLine();
         await writer.WriteAsync(sb.ToString()).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The field of a number, kept for the next time that the same number comes.
+    /// </summary>
+    /// <remarks>
+    /// To find the shortest text of a double was more than half the time of an export. The values of a channel
+    /// come from the steps of its converter, so a recording has few different ones, often repeated. A number
+    /// has one possible place, and a new one there replaces the old, so the memory has a limit.
+    /// </remarks>
+    private sealed class NumberFields(char delimiter)
+    {
+        private const int PlaceBits = 15;
+
+        private readonly (long Bits, string? Field)[] _places = new (long, string?)[1 << PlaceBits];
+
+        public string Of(double value)
+        {
+            var bits = BitConverter.DoubleToInt64Bits(value);
+
+            // Fibonacci hashing: the upper bits of the product depend on all bits of the number.
+            ref var place = ref _places[(int)(((ulong)bits * 0x9E3779B97F4A7C15UL) >> (64 - PlaceBits))];
+            if (place.Field is null || place.Bits != bits)
+            {
+                place = (bits, EscapeCsvField(value.ToString("G", CultureInfo.InvariantCulture), delimiter, formulaSafe: false));
+            }
+
+            return place.Field!;
+        }
+    }
+
+    /// <summary>The samples of one timestamp, by column. One object serves all rows of an export.</summary>
+    private sealed class RowValues(List<string> channelKeys)
+    {
+        private readonly double[] _values = new double[channelKeys.Count];
+        private readonly bool[] _hasValue = new bool[channelKeys.Count];
+        private readonly Dictionary<string, int> _columns =
+            channelKeys.Select((key, column) => (key, column)).ToDictionary(entry => entry.key, entry => entry.column);
+
+        public int ColumnCount => _values.Length;
+
+        /// <summary>How many samples were added, also those of a channel without a column.</summary>
+        public int SampleCount { get; private set; }
+
+        /// <summary>The kind of the first sample's timestamp.</summary>
+        public DateTimeKind TimestampKind { get; private set; }
+
+        /// <summary>Adds a sample. The last one of a channel counts.</summary>
+        public void Add(SampleRow sample)
+        {
+            if (SampleCount++ == 0)
+                TimestampKind = sample.TimestampKind;
+
+            if (_columns.TryGetValue(sample.ChannelKey, out var column))
+            {
+                _values[column] = sample.Value;
+                _hasValue[column] = true;
+            }
+        }
+
+        public bool TryGet(int column, out double value)
+        {
+            value = _values[column];
+            return _hasValue[column];
+        }
+
+        public void Clear()
+        {
+            SampleCount = 0;
+            Array.Clear(_hasValue);
+        }
     }
 
     private static async Task ExportAveragedAsync(
@@ -235,6 +301,7 @@ public sealed class CsvExporter
         var totals = channelKeys.ToDictionary(k => k, _ => 0.0);
         var counts = channelKeys.ToDictionary(k => k, _ => 0);
         var sb = new StringBuilder(4 * 1024);
+        var fields = new NumberFields(options.Delimiter);
         var zone = options.TimeZone ?? TimeZoneInfo.Local;
         TimeSpan? clockOffset = null;
         long? firstTicks = null;
@@ -256,7 +323,7 @@ public sealed class CsvExporter
             {
                 if (windowRows == window)
                 {
-                    await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, lastKind, firstTicks!.Value, options, zone, clockOffset).ConfigureAwait(false);
+                    await WriteAveragedRowAsync(writer, sb, fields, channelKeys, totals, counts, lastTick, lastKind, firstTicks!.Value, options, zone, clockOffset).ConfigureAwait(false);
 
                     foreach (var key in channelKeys)
                     {
@@ -287,7 +354,7 @@ public sealed class CsvExporter
 
         // Flush the last window, full or not.
         if (windowRows > 0)
-            await WriteAveragedRowAsync(writer, sb, channelKeys, totals, counts, lastTick, lastKind, firstTicks!.Value, options, zone, clockOffset).ConfigureAwait(false);
+            await WriteAveragedRowAsync(writer, sb, fields, channelKeys, totals, counts, lastTick, lastKind, firstTicks!.Value, options, zone, clockOffset).ConfigureAwait(false);
 
         progress?.Report(100);
     }
@@ -295,6 +362,7 @@ public sealed class CsvExporter
     private static async Task WriteAveragedRowAsync(
         TextWriter writer,
         StringBuilder sb,
+        NumberFields fields,
         List<string> channelKeys,
         Dictionary<string, double> totals,
         Dictionary<string, int> counts,
@@ -314,9 +382,7 @@ public sealed class CsvExporter
         {
             sb.Append(options.Delimiter);
             if (counts[key] > 0)
-                sb.Append(EscapeCsvField(
-                    (totals[key] / counts[key]).ToString("G", CultureInfo.InvariantCulture),
-                    options.Delimiter, formulaSafe: false));
+                sb.Append(fields.Of(totals[key] / counts[key]));
         }
 
         sb.AppendLine();

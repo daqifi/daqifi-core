@@ -1095,4 +1095,38 @@ public class CsvExporterTests
 
         Assert.Equal("Time," + string.Join(",", channels.Select(c => c.Key)), header);
     }
+
+    /// <summary>
+    /// The exporter keeps the texts of numbers for the next time. This has more different numbers than it
+    /// keeps, some that come again, and pairs that differ only in the sign or the last bit.
+    /// </summary>
+    [Theory]
+    [InlineData(',')]
+    [InlineData('.')]
+    [InlineData('-')]
+    public async Task ExportAsync_WithManyRepeatedNumbers_WritesEachAsItIs(char delimiter)
+    {
+        var random = new Random(1);
+        double[] close = [0.0, -0.0, 1.0, Math.BitIncrement(1.0), double.NaN, double.PositiveInfinity, double.Epsilon, -double.MaxValue];
+        var values = Enumerable.Range(0, 100_000)
+            .Select(i => (i % 4) switch
+            {
+                0 => close[random.Next(close.Length)],
+                1 => random.Next(4_096) / 4_095.0 * 5.0,
+                _ => random.NextDouble() - 0.5,
+            })
+            .ToArray();
+        var channel = new ChannelDescriptor("Device", "SN", "AI0", ChannelType.Analog);
+        var source = new InMemorySampleSource([channel], values.Select((value, i) => new SampleRow(i + 1L, channel.Key, value)));
+        using var writer = new StringWriter();
+
+        await new CsvExporter().ExportAsync(source, writer, new CsvExportOptions { Delimiter = delimiter, UseRelativeTime = true });
+
+        var fields = writer.ToString().Split(Environment.NewLine).Skip(1).Take(values.Length)
+            .Select(line => line[(line.IndexOf(delimiter, line.StartsWith('"') ? line.IndexOf('"', 1) : 0) + 1)..]);
+        Assert.Equal(
+            values.Select(value => value.ToString("G", CultureInfo.InvariantCulture))
+                .Select(text => text.Contains(delimiter) ? $"\"{text}\"" : text),
+            fields);
+    }
 }
