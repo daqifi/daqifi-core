@@ -149,5 +149,12 @@ public enum DeviceFeature
     /// Core sends it over USB when a download ends before the file does, such as on a cancellation.
     /// Without it the device sends the file to its end, and the next operation waits for that.
     /// </remarks>
-    SdTransferAbort = 12
+    SdTransferAbort = 12,
+
+    /// <summary>
+    /// Pulse counters and signal measurements on the digital terminals (<c>DIO:COUNter:*</c> and
+    /// <c>DIO:MEASure:*</c>), behind <see cref="IPulseMeasurement"/>. Firmware-gated: introduced by
+    /// firmware <c>#666</c>/<c>#667</c> and first released in <b>v3.8.0</b>; every board has them.
+    /// </summary>
+    PulseMeasurement = 13
 }
