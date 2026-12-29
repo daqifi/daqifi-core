@@ -201,7 +201,8 @@ public class StreamTransportCancellationTests
         var connect = serial.Transport.ConnectAsync(LongConnect);
 
         Assert.False(connect.IsCompleted);
-        var open = await serial.NextOpenAsync();
+        // Without an await: that gives this thread back, and on a busy computer the open can then start on it.
+        var open = serial.NextOpen();
         Assert.NotEqual(callerThread, open.ThreadId);
 
         open.Release();
@@ -535,6 +536,9 @@ public class StreamTransportCancellationTests
         public int OpenCount => _all.Count;
 
         public Task<HeldOpen> NextOpenAsync() => _opens.Reader.ReadAsync().AsTask().WaitAsync(Budget);
+
+        /// <summary>As <see cref="NextOpenAsync"/>, but keeps the calling thread until the open runs.</summary>
+        public HeldOpen NextOpen() => NextOpenAsync().GetAwaiter().GetResult();
 
         public void Dispose()
         {
