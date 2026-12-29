@@ -57,9 +57,31 @@ internal sealed class DeviceAdministrationOperations
                 nameof(name));
         }
 
-        // Each command has its own verdict, so a refused name is not followed by a save.
-        await SendInOrderConfirmedAsync(
-            [ScpiMessageProducer.SetDeviceName(name), ScpiMessageProducer.SaveDeviceName],
+        _host.EnsureConnected(cancellationToken);
+        var setName = ScpiMessageProducer.SetDeviceName(name);
+        await _host.RunExclusiveAsync(
+            async ct =>
+            {
+                // In here, no start of another caller can come before the exchanges. They would lose
+                // samples of a stream, and the firmware refuses the name then anyway.
+                if (_host.IsAcquiringOnDevice)
+                {
+                    throw new InvalidOperationException(
+                        "The device cannot be renamed while it streams or logs to the SD card. Stop first, then rename it.");
+                }
+
+                // An older entry in the queue would be taken for the verdict on the name.
+                if (!await _host.DrainErrorQueueToEmptyAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false))
+                {
+                    throw DeviceCommandFailedException.NotSent(
+                        setName.Data,
+                        new InvalidOperationException(
+                            "The device did not answer when it was asked for older errors, so its answer could not have been told from an older one."));
+                }
+
+                // Each command has its own verdict, so a refused name is not followed by a save.
+                await SendEachConfirmedAsync([setName, ScpiMessageProducer.SaveDeviceName], ct).ConfigureAwait(false);
+            },
             cancellationToken).ConfigureAwait(false);
 
         // The device does not send the new name until its next status message.
@@ -333,15 +355,7 @@ internal sealed class DeviceAdministrationOperations
     /// <see cref="DaqifiDevice.DrainErrorQueueAsync"/> before calling this.
     /// </para>
     /// </remarks>
-    private Task SendConfirmedAsync(IOutboundMessage<string> command, CancellationToken cancellationToken)
-        => SendInOrderConfirmedAsync([command], cancellationToken);
-
-    /// <summary>
-    /// <see cref="SendConfirmedAsync"/> for a sequence that nothing may split: each command is sent only after the device accepted the one before it.
-    /// </summary>
-    private async Task SendInOrderConfirmedAsync(
-        IReadOnlyList<IOutboundMessage<string>> commands,
-        CancellationToken cancellationToken)
+    private async Task SendConfirmedAsync(IOutboundMessage<string> command, CancellationToken cancellationToken)
     {
         _host.EnsureConnected(cancellationToken);
 
@@ -349,24 +363,34 @@ internal sealed class DeviceAdministrationOperations
             async ct =>
             {
                 await _host.DrainErrorQueueAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
-
-                // One drain is enough: an accepted command leaves the queue as empty as it found it.
-                foreach (var command in commands)
-                {
-                    var lines = await _host.ExecuteTextCommandAsync(
-                        () =>
-                        {
-                            _host.Send(command);
-                            _host.Send(ScpiMessageProducer.GetSystemError);
-                        },
-                        responseTimeout: ConfirmationResponseTimeout,
-                        completionTimeout: ConfirmationCompletionTimeout,
-                        cancellationToken: ct).ConfigureAwait(false);
-
-                    ThrowIfNotAccepted(command.Data, lines);
-                }
+                await SendEachConfirmedAsync([command], ct).ConfigureAwait(false);
             },
             cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Sends each command only after the device accepted the one before it. The caller holds the device
+    /// and drained the queue. One drain is enough: an accepted command leaves the queue as empty as it
+    /// found it.
+    /// </summary>
+    private async Task SendEachConfirmedAsync(
+        IReadOnlyList<IOutboundMessage<string>> commands,
+        CancellationToken cancellationToken)
+    {
+        foreach (var command in commands)
+        {
+            var lines = await _host.ExecuteTextCommandAsync(
+                () =>
+                {
+                    _host.Send(command);
+                    _host.Send(ScpiMessageProducer.GetSystemError);
+                },
+                responseTimeout: ConfirmationResponseTimeout,
+                completionTimeout: ConfirmationCompletionTimeout,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            ThrowIfNotAccepted(command.Data, lines);
+        }
     }
 
     /// <summary>

@@ -30,8 +30,7 @@ public interface IDeviceIdentification
     /// <para>
     /// The error queue is drained first, so entries of earlier commands are discarded. Read them with
     /// <see cref="DaqifiDevice.DrainErrorQueueAsync"/> before this call if they matter. The exchanges
-    /// stop decoding protobuf frames and hold the device's operation lock, so stop a stream first.
-    /// Firmware 3.10.0 and later refuse a new name while the device streams.
+    /// hold the device's operation lock. Stop a stream or a log to the SD card of this object first.
     /// </para>
     /// </remarks>
     /// <param name="name">
@@ -43,7 +42,11 @@ public interface IDeviceIdentification
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="name"/> is null.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="name"/> fails validation.</exception>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
-    /// <exception cref="DeviceCommandFailedException">Thrown when the device refused a command, or did not confirm it.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when this object streams or logs to the SD card. Nothing was sent.</exception>
+    /// <exception cref="DeviceCommandFailedException">
+    /// Thrown when the device refused a command, or did not confirm it. Also when it did not answer
+    /// before the first one; the new name was not sent then.
+    /// </exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is cancelled.</exception>
     Task SetFriendlyNameAsync(string name, CancellationToken cancellationToken = default);
 

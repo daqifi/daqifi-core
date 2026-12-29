@@ -116,6 +116,39 @@ public class DeviceAdministrationOperationsTests
         Assert.Equal("Original", host.Metadata.FriendlyName);
     }
 
+    /// <summary>The exchanges would lose samples of the stream.</summary>
+    [Fact]
+    public async Task SetFriendlyNameAsync_WhileStreaming_ThrowsBeforeAnyExchange()
+    {
+        var host = new FakeHost { IsConnected = true, IsStreaming = true, ExchangeResponse = new[] { NoError } };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => new DeviceAdministrationOperations(host).SetFriendlyNameAsync("Bench01"));
+
+        Assert.Equal(new[] { "exclusive:enter", "exclusive:exit" }, host.Calls);
+        Assert.True(host.IsStreaming);
+    }
+
+    /// <summary>The error of an earlier command would be taken for the answer to the name.</summary>
+    [Fact]
+    public async Task SetFriendlyNameAsync_WhenOlderErrorsCannotBeRead_SendsNothing()
+    {
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            DrainReachesEmpty = false,
+            ExchangeResponse = new[] { ExecutionError },
+        };
+        host.UpdateMetadata(metadata => metadata with { FriendlyName = "Original" });
+
+        var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => new DeviceAdministrationOperations(host).SetFriendlyNameAsync("Bench01"));
+
+        Assert.Null(ex.ErrorCode);
+        Assert.DoesNotContain(host.Calls, call => call.StartsWith("send:", StringComparison.Ordinal));
+        Assert.Equal("Original", host.Metadata.FriendlyName);
+    }
+
     [Fact]
     public async Task SetFriendlyNameAsync_WhenTheDeviceDoesNotAnswer_ThrowsAndLeavesMetadataUnchanged()
     {

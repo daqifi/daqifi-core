@@ -43,6 +43,7 @@ public class DaqifiStreamingDeviceFriendlyNameTests
         Assert.Equal(
             new[]
             {
+                "SYSTem:ERRor?",
                 "SYSTem:DEVice:NAME \"Lab Nq1\"", "SYSTem:ERRor?",
                 "SYSTem:DEVice:NAME:SAVE", "SYSTem:ERRor?",
             },
