@@ -15,21 +15,8 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 /// first. Only the answer that another client has the board holds it back; without a clear answer the
 /// stop goes out.
 /// </summary>
-public class SdLogStopAsksFirstTests
+public class SdLogStopAsksFirstTests : SdLogStopTestBase
 {
-    private const string StopStream = "SYSTem:StopStreamData";
-
-    private static readonly string[] Questions = ["*IDN?", "SYSTem:StreamData?", "SYSTem:STReam:INTerface?"];
-
-    /// <summary>What ends a log over USB, and over WiFi, where the LAN is the link itself.</summary>
-    private static string[] StopSequence(bool overUsb) =>
-    [
-        StopStream,
-        "SYSTem:STReam:FORmat 0",
-        "SYSTem:STORage:SD:ENAble 0",
-        .. overUsb ? (string[])["SYSTem:STReam:INTerface 0", "SYSTem:COMMunicate:LAN:ENAbled 1"] : [],
-    ];
-
     [Theory]
     [InlineData("StopSdCardLoggingAsync", true)]
     [InlineData("StopSdCardLoggingAsync", false)]
@@ -112,23 +99,28 @@ public class SdLogStopAsksFirstTests
         Assert.True(board.SdEnabled);
         Assert.False(device.IsLoggingToSdCard);
     }
+}
 
-    public static TheoryData<string, bool, string> AnswersThatDoNotNameAnotherClient()
+/// <summary>The stop of an own log when no answer names another client. One class per link, so that they run at the same time.</summary>
+public abstract class SdLogStopWithoutAnotherClientTests(bool overUsb) : SdLogStopTestBase
+{
+    public class OverUsb() : SdLogStopWithoutAnotherClientTests(overUsb: true);
+
+    public class OverWifi() : SdLogStopWithoutAnotherClientTests(overUsb: false);
+
+    public static TheoryData<string, string> AnswersThatDoNotNameAnotherClient()
     {
-        var data = new TheoryData<string, bool, string>();
+        var data = new TheoryData<string, string>();
         foreach (var stop in new[] { "StopSdCardLoggingAsync", "StopStreaming" })
         {
-            foreach (var overUsb in new[] { true, false })
-            {
-                // The board does not say whose log it writes. So this is the answer for a log of
-                // another client too, and the stop ends that one.
-                data.Add(stop, overUsb, "it records");
-                data.Add(stop, overUsb, "it streams to this link");
-                data.Add(stop, overUsb, "it does not stream");
-                data.Add(stop, overUsb, "none");
-                data.Add(stop, overUsb, "late");
-                data.Add(stop, overUsb, "not where the stream goes");
-            }
+            // The board does not say whose log it writes. So this is the answer for a log of
+            // another client too, and the stop ends that one.
+            data.Add(stop, "it records");
+            data.Add(stop, "it streams to this link");
+            data.Add(stop, "it does not stream");
+            data.Add(stop, "none");
+            data.Add(stop, "late");
+            data.Add(stop, "not where the stream goes");
         }
 
         return data;
@@ -136,8 +128,7 @@ public class SdLogStopAsksFirstTests
 
     [Theory]
     [MemberData(nameof(AnswersThatDoNotNameAnotherClient))]
-    public async Task StopOfAnOwnLog_WhenTheAnswerDoesNotNameAnotherClient_SendsAllOfIt(
-        string stop, bool overUsb, string answer)
+    public async Task StopOfAnOwnLog_WhenTheAnswerDoesNotNameAnotherClient_SendsAllOfIt(string stop, string answer)
     {
         var board = new SdBoardDouble { Firmware = "3.10.1", AnswersStreamInterface = answer != "not where the stream goes" };
         using var device = await LogAsync(board, overUsb);
@@ -170,7 +161,11 @@ public class SdLogStopAsksFirstTests
         Assert.False(device.IsLoggingToSdCard);
         Assert.False(device.IsStreaming);
     }
+}
 
+/// <summary>The stop of an own log that the board ended by itself.</summary>
+public class SdLogStopAfterAnEarlyEndTests : SdLogStopTestBase
+{
     /// <summary>
     /// Firmware 3.10.0, when the card is not back 3 seconds after a write error: SD logging goes off, and
     /// the stream goes on over USB. Its samples can hide the answer to the question of the stop.
@@ -221,7 +216,11 @@ public class SdLogStopAsksFirstTests
         await StopAsync(device, "StopSdCardLoggingAsync");
         Assert.False(device.LastSdCardLogEndedEarly);
     }
+}
 
+/// <summary>The stop of an own log while something else goes on, and stops that do not ask.</summary>
+public class SdLogStopDuringOtherWorkTests : SdLogStopTestBase
+{
     /// <summary>A question would wait for the other operation, and the stop has to be in the queue at once.</summary>
     [Theory]
     [InlineData("StopSdCardLoggingAsync")]
@@ -347,9 +346,26 @@ public class SdLogStopAsksFirstTests
 
         Assert.Equal(sent, board.Commands.Count);
     }
+}
+
+/// <summary>What the tests of the stop of an own log have in common.</summary>
+public abstract class SdLogStopTestBase
+{
+    private protected const string StopStream = "SYSTem:StopStreamData";
+
+    private protected static readonly string[] Questions = ["*IDN?", "SYSTem:StreamData?", "SYSTem:STReam:INTerface?"];
+
+    /// <summary>What ends a log over USB, and over WiFi, where the LAN is the link itself.</summary>
+    private protected static string[] StopSequence(bool overUsb) =>
+    [
+        StopStream,
+        "SYSTem:STReam:FORmat 0",
+        "SYSTem:STORage:SD:ENAble 0",
+        .. overUsb ? (string[])["SYSTem:STReam:INTerface 0", "SYSTem:COMMunicate:LAN:ENAbled 1"] : [],
+    ];
 
     /// <summary>Has the device write a log of its own.</summary>
-    private static async Task<SdBoardDevice> LogAsync(SdBoardDouble board, bool overUsb)
+    private protected static async Task<SdBoardDevice> LogAsync(SdBoardDouble board, bool overUsb)
     {
         var device = await board.ConnectInitializedDeviceAsync();
         await device.StartSdCardLoggingAsync("own.bin").WaitAsync(SdBoardDouble.Bound);
@@ -360,7 +376,7 @@ public class SdLogStopAsksFirstTests
     }
 
     /// <summary>Another client has stopped the log and streams CSV to itself, over the other link.</summary>
-    private static void StreamForAnotherClient(SdBoardDouble board)
+    private protected static void StreamForAnotherClient(SdBoardDouble board)
     {
         board.SdEnabled = false;
         board.Interface = board.IsUsbConnection ? StreamInterface.Wifi : StreamInterface.Usb;
@@ -368,7 +384,7 @@ public class SdLogStopAsksFirstTests
         board.IsStreaming = true;
     }
 
-    private static async Task StopAsync(SdBoardDevice device, string stop)
+    private protected static async Task StopAsync(SdBoardDevice device, string stop)
     {
         if (stop == "StopStreaming")
         {
@@ -381,6 +397,6 @@ public class SdLogStopAsksFirstTests
     }
 
     /// <summary>The board answers in order, so a command sent before this has come in when it returns.</summary>
-    private static Task AnswerToAQuestionAsync(SdBoardDevice device) =>
+    private protected static Task AnswerToAQuestionAsync(SdBoardDevice device) =>
         device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound);
 }

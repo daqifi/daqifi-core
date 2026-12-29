@@ -47,10 +47,12 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
-  <!-- xunit.runner.json raises maxParallelThreads from xUnit's default of one per core to two.
+  <!-- xunit.runner.json raises maxParallelThreads from xUnit's default of one per core to four.
        The suite's long tests mostly wait - timeouts, slow-link fakes, stuck-reader restarts -
        and a waiting test still holds its slot, so on CI's 3-4 core runners the Test step was
-       capped by the slot count (~90-130 s), not by CPU. The algorithm stays "conservative":
+       capped by the slot count, not by CPU: a full run waits for 1,600 s and computes for 84 s.
+       For the same reason, split a class whose tests wait into several: the tests of one class
+       run one after the other. The algorithm stays "conservative":
        "aggressive", which starts every test and lets awaiting ones release their slot, failed
        timeout-bound tests (MdnsDeviceFinderTests, ProcessExternalProcessRunnerTests,
        DeviceErrorSurfaceTests) on every one of six local runs, because many tests here block a
