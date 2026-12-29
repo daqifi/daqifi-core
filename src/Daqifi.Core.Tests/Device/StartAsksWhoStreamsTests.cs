@@ -16,27 +16,8 @@ namespace Daqifi.Core.Tests.Device;
 /// that stream again with the channels of the other client, and can send it to this connection. So a
 /// confirming start asks first.
 /// </summary>
-public class StartAsksWhoStreamsTests
+public class StartAsksWhoStreamsTests : StartAsksWhoStreamsTestBase
 {
-    private static async Task<SdBoardDevice> ConnectWithAnalog0Async(SdBoardDouble board)
-    {
-        var device = await board.ConnectInitializedDeviceAsync();
-        device.EnableChannel(device.Channels.First(channel => channel.Type == ChannelType.Analog));
-        await board.Received("ENAble:VOLTage:DC 1");
-        return device;
-    }
-
-    private static void StreamForAnotherClient(SdBoardDouble board, StreamInterface to)
-    {
-        board.AnalogMask = 0b10;
-        board.Interface = to;
-        board.SdEnabled = to is StreamInterface.SdCard or StreamInterface.All;
-        board.StreamRateHz = OtherClientsRateHz;
-        board.IsStreaming = true;
-    }
-
-    private const int OtherClientsRateHz = 1000;
-
     [Theory]
     [InlineData(false, StreamInterface.Usb, "3.5.0")]
     [InlineData(false, StreamInterface.Usb, "3.10.0")]
@@ -148,7 +129,11 @@ public class StartAsksWhoStreamsTests
         Assert.Equal(0b01u, board.AnalogMask);
         Assert.All(raw, value => Assert.Equal(88, value));
     }
+}
 
+/// <summary>A start whose first frame comes during a question.</summary>
+public class StartAsksWhoStreamsFirstFrameTests : StartAsksWhoStreamsTestBase
+{
     /// <summary>
     /// A slow computer or link can deliver the first frame while the device is asked why none came. The
     /// frames then hide the answers, but they are the proof that the stream runs.
@@ -194,7 +179,11 @@ public class StartAsksWhoStreamsTests
 
         await frames.WaitAsync(SdBoardDouble.Bound);
     }
+}
 
+/// <summary>A start and the stop after it, with and without another client.</summary>
+public class StopAfterAStartThatAskedTests : StartAsksWhoStreamsTestBase
+{
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -299,7 +288,11 @@ public class StartAsksWhoStreamsTests
         Assert.Equal(0b01u, board.AnalogMask);
         Assert.True(board.IsStreaming);
     }
+}
 
+/// <summary>A stop around the first frame, and the way out of a stream without an owner.</summary>
+public class StopBeforeTheFirstFrameTests : StartAsksWhoStreamsTestBase
+{
     /// <summary>
     /// Only a clear answer that the board works for another client, or records, holds the stop back.
     /// With each other answer the stream can be the one of this object, and that is always stopped.
@@ -340,8 +333,6 @@ public class StartAsksWhoStreamsTests
         Assert.Equal(!sendsStop, board.IsStreaming);
         Assert.False(device.IsStreaming);
     }
-
-    private const string OldIdentification = "DAQiFi,Nq1,0,01-02";
 
     [Theory]
     [InlineData(true)]
@@ -453,4 +444,29 @@ public class StartAsksWhoStreamsTests
             Assert.Equal(0, board.TakenOverStreams);
         }
     }
+}
+
+/// <summary>What the tests of a start that asks first have in common.</summary>
+public abstract class StartAsksWhoStreamsTestBase
+{
+    private protected const string OldIdentification = "DAQiFi,Nq1,0,01-02";
+
+    private protected static async Task<SdBoardDevice> ConnectWithAnalog0Async(SdBoardDouble board)
+    {
+        var device = await board.ConnectInitializedDeviceAsync();
+        device.EnableChannel(device.Channels.First(channel => channel.Type == ChannelType.Analog));
+        await board.Received("ENAble:VOLTage:DC 1");
+        return device;
+    }
+
+    private protected static void StreamForAnotherClient(SdBoardDouble board, StreamInterface to)
+    {
+        board.AnalogMask = 0b10;
+        board.Interface = to;
+        board.SdEnabled = to is StreamInterface.SdCard or StreamInterface.All;
+        board.StreamRateHz = OtherClientsRateHz;
+        board.IsStreaming = true;
+    }
+
+    private protected const int OtherClientsRateHz = 1000;
 }
