@@ -1,6 +1,7 @@
 using Daqifi.Core.Communication;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.SdCard;
+using Daqifi.Core.Tests.TestSupport;
 using System;
 using System.Linq;
 using System.Threading;
@@ -164,9 +165,61 @@ public class SdLogStopAsksFirstTests
 
         Assert.Equal(StopSequence(overUsb), board.Commands.Skip(sent).Where(command => !command.EndsWith('?')));
         Assert.Equal(1, board.Commands.Skip(sent).Count(command => command == "*IDN?"));
+        Assert.Equal(answer is "it streams to this link" or "it does not stream", device.LastSdCardLogEndedEarly);
         Assert.False(board.IsStreaming);
         Assert.False(device.IsLoggingToSdCard);
         Assert.False(device.IsStreaming);
+    }
+
+    /// <summary>
+    /// Firmware 3.10.0, when the card is not back 3 seconds after a write error: SD logging goes off, and
+    /// the stream goes on over USB. Its samples can hide the answer to the question of the stop.
+    /// </summary>
+    [Theory]
+    [InlineData("StopSdCardLoggingAsync", false)]
+    [InlineData("StopSdCardLoggingAsync", true)]
+    [InlineData("StopStreaming", false)]
+    [InlineData("StopStreaming", true)]
+    [InlineData("StopStreamingAsync", true)]
+    public async Task StopOfAnOwnLog_ThatTheBoardEndedWhenItLostItsCard_StopsTheBoardAndSaysSo(
+        string stop, bool onlySamplesTellIt)
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.1" };
+        using var device = await LogAsync(board, overUsb: true);
+        Assert.False(device.LastSdCardLogEndedEarly);
+        board.SdEnabled = false;
+        board.Interface = StreamInterface.Usb;
+        if (onlySamplesTellIt)
+        {
+            var samples = 0;
+            device.StreamFrameDecoded += (_, _) => Interlocked.Increment(ref samples);
+            board.SendSamples(value: 10, count: 5);
+            await WaitUntil.ThatAsync(() => Volatile.Read(ref samples) > 0, "the samples to arrive");
+            board.StreamingStateAnswers = 0;
+        }
+
+        if (stop == "StopStreamingAsync")
+        {
+            await Record.ExceptionAsync(() => device.StopStreamingAsync().WaitAsync(SdBoardDouble.Bound));
+        }
+        else
+        {
+            await StopAsync(device, stop);
+        }
+
+        await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
+        Assert.False(board.IsStreaming);
+        Assert.False(device.IsLoggingToSdCard);
+        Assert.True(device.LastSdCardLogEndedEarly);
+
+        // A second stop does not take the answer back, and a new log does.
+        board.StreamingStateAnswers = int.MaxValue;
+        await StopAsync(device, "StopSdCardLoggingAsync");
+        Assert.True(device.LastSdCardLogEndedEarly);
+        await device.StartSdCardLoggingAsync("next.bin").WaitAsync(SdBoardDouble.Bound);
+        Assert.False(device.LastSdCardLogEndedEarly);
+        await StopAsync(device, "StopSdCardLoggingAsync");
+        Assert.False(device.LastSdCardLogEndedEarly);
     }
 
     /// <summary>A question would wait for the other operation, and the stop has to be in the queue at once.</summary>

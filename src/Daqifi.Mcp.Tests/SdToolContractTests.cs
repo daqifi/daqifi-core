@@ -445,6 +445,21 @@ public class SdCardToolContractTests
     }
 
     [Fact]
+    public async Task StopSdLogging_AfterTheBoardLostItsCard_SaysThatTheLogIsShort()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        await agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+        device.LogEndedByTheBoard = true;
+
+        var result = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var again = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+
+        Assert.False(result.LoggingToSdCard);
+        Assert.Contains("stopped recording to the SD card before this stop", result.Note);
+        Assert.Null(again.Note);
+    }
+
+    [Fact]
     public async Task StartSdLogging_IsRefusedInReadOnlyMode()
     {
         var (agent, device) = AgentHarness.WithConnectedDevice(readOnly: true);

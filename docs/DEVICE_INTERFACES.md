@@ -639,6 +639,10 @@ device says that its stream goes to another client, nothing is sent, and `IsLogg
 `false`. In each other case the stop is sent, also with no answer. The device does not say which log it
 writes, so a log that another program started after this one is ended.
 
+A board that loses its card during a log ends the log by itself and streams to USB instead. Read
+`LastSdCardLogEndedEarly` after the stop: `true` means that the file is shorter than the time between the
+start and the stop. `false` is no proof that it is complete.
+
 The observing session is fully usable for status, metadata, and channel inspection, and reaches
 `DeviceState.Ready` exactly as a normal connection does. What it is **not** is configured to stream:
 the format and destination interface are left as the other session set them, and frames keep going

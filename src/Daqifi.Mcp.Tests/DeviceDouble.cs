@@ -310,6 +310,11 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
 
     internal override bool LastSdCardLogWasTakenOver => LogWasTakenOver && !_logging;
 
+    /// <summary>Whether a stop finds that the board has ended the log by itself.</summary>
+    internal bool LogEndedByTheBoard { get; set; }
+
+    internal override bool SdCardLogEndedEarly => LogEndedByTheBoard && !_logging;
+
     Task ISdCardOperations.StopSdCardLoggingAsync(CancellationToken cancellationToken)
     {
         _logging = false;

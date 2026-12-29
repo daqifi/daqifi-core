@@ -537,6 +537,71 @@ public class SdCardDownloadChannelTests : IDisposable
         Assert.Null(report.CsvError);
     }
 
+    /// <summary>
+    /// The board goes on in a new file when a log gets too large or a write fails, and it can put a file
+    /// in a bucket folder. Each of these files belongs to the log that this server started.
+    /// </summary>
+    [Theory]
+    [InlineData("long-1.bin", false)]
+    [InlineData("LONG-12.BIN", false)]
+    [InlineData("P001/long.bin", false)]
+    [InlineData("P002/long-9999.bin", false)]
+    // The first file is saved and deleted before the next one is fetched.
+    [InlineData("long-1.bin", true)]
+    public async Task FileThatALogOfThisServerWentOnIn_IsNamedAndScaledByItsChannels(string file, bool firstIsDeleted)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "long.bin", 1, 3);
+        if (firstIsDeleted)
+        {
+            device.SdFiles.Add(new SdCardFileInfo("long.bin"));
+            await agent.DeleteSdFileAsync(AgentHarness.DeviceId, "long.bin", CancellationToken.None);
+        }
+
+        var report = await DownloadAsync(agent, device, file, WriteBinLog([10, 100], [11, 101]));
+
+        Assert.Equal([20, 22], Millivolts(report, "AI1"));
+        Assert.Equal([400, 404], Millivolts(report, "AI3"));
+        Assert.DoesNotContain("which analog channels", report.CsvError);
+    }
+
+    [Theory]
+    [InlineData("long-0.bin")]
+    [InlineData("long-01.bin")]
+    [InlineData("long-10000.bin")]
+    [InlineData("long-1.json")]
+    [InlineData("long-a.bin")]
+    [InlineData("longer-1.bin")]
+    public async Task FileThatIsNoPartOfALogOfThisServer_IsNotGivenItsChannels(string file)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "long.bin", 1, 3);
+        var path = WriteBinLog([10, 100]);
+        if (file.EndsWith(".json", StringComparison.Ordinal))
+        {
+            path = Path.Combine(_directory, "other.json");
+            File.WriteAllText(path, "{\"ts\":2000,\"analog\":[10,100]}\n");
+        }
+
+        var report = await DownloadAsync(agent, device, file, path);
+
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    /// <summary>A log can have the name that a part of another one would have.</summary>
+    [Fact]
+    public async Task LogWithTheNameOfAPart_KeepsItsOwnChannels()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "long.bin", 1, 3);
+        await RecordAsync(agent, "long-1.bin", 0, 2);
+
+        var report = await DownloadAsync(agent, device, "long-1.bin", WriteBinLog([10, 100]));
+
+        Assert.Equal([10], Millivolts(report, "AI0"));
+        Assert.Equal([300], Millivolts(report, "AI2"));
+    }
+
     [Fact]
     public async Task LogWhoseChannelsNobodyKnows_SaysTheColumnsAreByPosition()
     {

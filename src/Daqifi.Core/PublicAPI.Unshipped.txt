@@ -1,5 +1,6 @@
 #nullable enable
 Daqifi.Core.Device.DaqifiStreamingDevice.GetPulseCountAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<long?>!
+Daqifi.Core.Device.DaqifiStreamingDevice.LastSdCardLogEndedEarly.get -> bool
 Daqifi.Core.Device.DaqifiStreamingDevice.MeasureDutyCyclePercentAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
 Daqifi.Core.Device.DaqifiStreamingDevice.MeasureFrequencyHzAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.TimeSpan? gate = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
 Daqifi.Core.Device.DaqifiStreamingDevice.MeasurePeriodMicrosecondsAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!

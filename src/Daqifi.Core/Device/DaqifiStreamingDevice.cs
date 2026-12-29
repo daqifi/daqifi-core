@@ -371,6 +371,29 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public bool IsLoggingToSdCard => _session.IsLoggingToSdCard;
 
     /// <summary>
+    /// Gets a value indicating whether the last SD card log of this object is known to have ended
+    /// before its stop, so the file holds less than the time between the start and the stop.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The device ends a log by itself when it loses its card, for example after a write error. It then
+    /// streams to USB instead, or stops, and does not tell the program. Core finds out at the stop: from
+    /// samples that came over this connection during the log, or from the answer to the question that
+    /// <see cref="StopSdCardLoggingAsync"/> and <see cref="StopStreaming"/> ask first. It is
+    /// <c>true</c> too when another program ended the log.
+    /// </para>
+    /// <para>
+    /// <c>false</c> is no proof that the log is complete: the device can fail to answer, and a log that
+    /// goes on in a new file after a write error has not ended. A new log and the end of the connection
+    /// set this back to <c>false</c>.
+    /// </para>
+    /// </remarks>
+    public bool LastSdCardLogEndedEarly => SdCardLogEndedEarly;
+
+    /// <summary><see cref="LastSdCardLogEndedEarly"/>. A seam for a test double that has no device.</summary>
+    internal virtual bool SdCardLogEndedEarly => _sdCardOperations.LastLogEndedEarly;
+
+    /// <summary>
     /// Gets a value indicating whether the device is connected over USB (serial transport).
     /// The SD card and the WiFi/LAN module share one SPI bus, so this decides how every SD
     /// operation prepares that bus, what a silent transport means to a file transfer, and
@@ -842,25 +865,32 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// </remarks>
     /// <param name="cancellationToken">A cancellation token to observe.</param>
     /// <exception cref="OperationCanceledException">The caller cancelled.</exception>
-    private async Task<bool> AnotherClientHasTheStreamAsync(CancellationToken cancellationToken)
+    private async Task<bool> AnotherClientHasTheStreamAsync(CancellationToken cancellationToken) =>
+        // During a log of this object, a log on the card is ThisConnection, so its own stop goes out.
+        (await AskAheadOfStopAsync(cancellationToken).ConfigureAwait(false)).Owner
+            is DeviceStreamOwner.OtherClient or DeviceStreamOwner.SdCard;
+
+    /// <summary>Asks as <see cref="AnotherClientHasTheStreamAsync"/> does, and gives all of the answer.</summary>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <exception cref="OperationCanceledException">The caller cancelled.</exception>
+    private async Task<StreamAnswer> AskAheadOfStopAsync(CancellationToken cancellationToken)
     {
         try
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             limit.CancelAfter(StopOwnerQuestionLimit);
-            var owner = DeviceStreamOwner.Unknown;
+            var answer = StreamAnswer.None;
             await RunExclusiveAsync(
-                async ct => owner = await AskStreamOwnerCoreAsync(ct).ConfigureAwait(false),
+                async ct => answer = await AskStreamOwnerCoreAsync(ct).ConfigureAwait(false),
                 limit.Token).ConfigureAwait(false);
 
-            // During a log of this object, a log on the card is ThisConnection, so its own stop goes out.
-            return owner is DeviceStreamOwner.OtherClient or DeviceStreamOwner.SdCard;
+            return answer;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
             // A stream of this object must always be stopped, so no answer does not hold the stop back.
             SafeTrace(() => $"[{nameof(StopStreaming)}] Could not ask whose stream the device runs: {ex.Message}");
-            return false;
+            return StreamAnswer.None;
         }
     }
 
@@ -1475,7 +1505,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
                 try
                 {
-                    owner = await AskStreamOwnerCoreAsync(linked.Token).ConfigureAwait(false);
+                    owner = (await AskStreamOwnerCoreAsync(linked.Token).ConfigureAwait(false)).Owner;
                 }
                 catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
                 {
@@ -1492,11 +1522,20 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                 : owner;
     }
 
-    private async Task<DeviceStreamOwner> AskStreamOwnerCoreAsync(CancellationToken cancellationToken)
+    /// <summary>What the device said about its stream.</summary>
+    /// <param name="Owner">Whose stream it is.</param>
+    /// <param name="Destination">Where it goes, or <c>null</c> when the device did not say.</param>
+    private readonly record struct StreamAnswer(DeviceStreamOwner Owner, StreamInterface? Destination)
+    {
+        /// <summary>The device gave no clear answer.</summary>
+        internal static StreamAnswer None => new(DeviceStreamOwner.Unknown, null);
+    }
+
+    private async Task<StreamAnswer> AskStreamOwnerCoreAsync(CancellationToken cancellationToken)
     {
         if (State != DeviceState.Ready)
         {
-            return await AskStreamOwnerOnNewConnectionAsync(cancellationToken).ConfigureAwait(false);
+            return new(await AskStreamOwnerOnNewConnectionAsync(cancellationToken).ConfigureAwait(false), null);
         }
 
         // Both answers are bare numbers, and a 1 is "it streams" as well as "to WiFi". So no earlier
@@ -1507,7 +1546,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         if (!await WaitForEarlierRepliesAsync(firstReplyTimeout, StreamOwnerResponseTimeout, cancellationToken)
             .ConfigureAwait(false))
         {
-            return DeviceStreamOwner.Unknown;
+            return StreamAnswer.None;
         }
 
         var isStreaming = await AskNumberOnceAsync(ScpiMessageProducer.GetStreamingState, cancellationToken)
@@ -1519,7 +1558,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         if (isStreaming != 1)
         {
-            return isStreaming == 0 ? DeviceStreamOwner.None : DeviceStreamOwner.Unknown;
+            return isStreaming == 0 ? new(DeviceStreamOwner.None, null) : StreamAnswer.None;
         }
 
         // While it streams, the device answers with the interface the stream goes to, also when the
@@ -1527,7 +1566,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         var destination = (StreamInterface?)await AskNumberOnceAsync(
             ScpiMessageProducer.GetStreamInterface, cancellationToken).ConfigureAwait(false);
 
-        return OwnerOfStreamTo(destination);
+        return new(OwnerOfStreamTo(destination), destination);
     }
 
     /// <summary>
@@ -3092,12 +3131,25 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     Task<DeviceStreamOwner> ISdCardOperationHost.AskStreamOwnerAsync(CancellationToken cancellationToken)
         => AskStreamOwnerAsync(cancellationToken);
 
-    async Task<bool> ISdCardOperationHost.AnotherClientTookTheLogOverAsync(CancellationToken cancellationToken) =>
-        IsLoggingToSdCard
-        && Transport != null
-        && IsConnected
-        && !SendsAreHeldBack
-        && await AnotherClientHasTheStreamAsync(cancellationToken).ConfigureAwait(false);
+    async Task<SdCardLogFate> ISdCardOperationHost.AskWhatBecameOfTheLogAsync(CancellationToken cancellationToken)
+    {
+        if (!IsLoggingToSdCard || Transport == null || !IsConnected || SendsAreHeldBack)
+        {
+            return SdCardLogFate.Unknown;
+        }
+
+        return await AskAheadOfStopAsync(cancellationToken).ConfigureAwait(false) switch
+        {
+            { Owner: DeviceStreamOwner.OtherClient or DeviceStreamOwner.SdCard } => SdCardLogFate.TakenOver,
+            { Owner: DeviceStreamOwner.None } or { Destination: StreamInterface.Usb or StreamInterface.Wifi } => SdCardLogFate.Ended,
+            _ => SdCardLogFate.Unknown,
+        };
+    }
+
+    // A log sends no samples to this machine. Those of a live stream before it are read or discarded
+    // before the log starts, and the count begins again with each session.
+    bool ISdCardOperationHost.SamplesCameDuringTheLog =>
+        IsLoggingToSdCard && _frameDecoder.AdmittedStreamFrameCount > 0;
 
     void ISdCardOperationHost.EndSdCardLogWithoutStop()
     {
