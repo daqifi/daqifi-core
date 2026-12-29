@@ -18,14 +18,14 @@ namespace Daqifi.Core.Device.Internal;
 /// <para>
 /// They are grouped here because none of them touches the channel collection, the streaming
 /// session, or any device state — the two exceptions being <see cref="Reboot"/>'s local teardown
-/// and <see cref="SetFriendlyNameAsync"/>'s optimistic metadata write, both of which go back
+/// and <see cref="SetFriendlyNameAsync"/>'s metadata write, both of which go back
 /// through the host rather than being done here. <see cref="GetIdentifyAsync"/> is the one query:
 /// it reads a single <c>1</c>/<c>0</c> back in a text exchange, and the device's verdict on it from
 /// the error queue.
 /// </para>
 /// <para>
-/// The calibration and voltage-precision commands are confirming: each sends its primitive and then
-/// reads the device's SCPI error queue so a refusal cannot pass for a success (see
+/// The calibration, voltage-precision and friendly-name commands are confirming: each sends its
+/// primitive and then reads the device's SCPI error queue so a refusal cannot pass for a success (see
 /// <see cref="SendConfirmedAsync"/>). The others are fire-and-forget.
 /// </para>
 /// <para>
@@ -43,7 +43,7 @@ internal sealed class DeviceAdministrationOperations
     }
 
     /// <inheritdoc cref="DaqifiStreamingDevice.SetFriendlyNameAsync(string, CancellationToken)" />
-    internal Task SetFriendlyNameAsync(string name, CancellationToken cancellationToken = default)
+    internal async Task SetFriendlyNameAsync(string name, CancellationToken cancellationToken = default)
     {
         if (name is null)
         {
@@ -57,13 +57,13 @@ internal sealed class DeviceAdministrationOperations
                 nameof(name));
         }
 
-        _host.EnsureConnected(cancellationToken);
+        // Each command has its own verdict, so a refused name is not followed by a save.
+        await SendInOrderConfirmedAsync(
+            [ScpiMessageProducer.SetDeviceName(name), ScpiMessageProducer.SaveDeviceName],
+            cancellationToken).ConfigureAwait(false);
 
-        _host.Send(ScpiMessageProducer.SetDeviceName(name));
-        _host.Send(ScpiMessageProducer.SaveDeviceName);
+        // The device does not send the new name until its next status message.
         _host.UpdateMetadata(metadata => metadata with { FriendlyName = name });
-
-        return Task.CompletedTask;
     }
 
     /// <inheritdoc cref="DaqifiStreamingDevice.SetIdentifyAsync(bool, CancellationToken)" />
@@ -333,7 +333,15 @@ internal sealed class DeviceAdministrationOperations
     /// <see cref="DaqifiDevice.DrainErrorQueueAsync"/> before calling this.
     /// </para>
     /// </remarks>
-    private async Task SendConfirmedAsync(IOutboundMessage<string> command, CancellationToken cancellationToken)
+    private Task SendConfirmedAsync(IOutboundMessage<string> command, CancellationToken cancellationToken)
+        => SendInOrderConfirmedAsync([command], cancellationToken);
+
+    /// <summary>
+    /// <see cref="SendConfirmedAsync"/> for a sequence that nothing may split: each command is sent only after the device accepted the one before it.
+    /// </summary>
+    private async Task SendInOrderConfirmedAsync(
+        IReadOnlyList<IOutboundMessage<string>> commands,
+        CancellationToken cancellationToken)
     {
         _host.EnsureConnected(cancellationToken);
 
@@ -342,17 +350,21 @@ internal sealed class DeviceAdministrationOperations
             {
                 await _host.DrainErrorQueueAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
 
-                var lines = await _host.ExecuteTextCommandAsync(
-                    () =>
-                    {
-                        _host.Send(command);
-                        _host.Send(ScpiMessageProducer.GetSystemError);
-                    },
-                    responseTimeout: ConfirmationResponseTimeout,
-                    completionTimeout: ConfirmationCompletionTimeout,
-                    cancellationToken: ct).ConfigureAwait(false);
+                // One drain is enough: an accepted command leaves the queue as empty as it found it.
+                foreach (var command in commands)
+                {
+                    var lines = await _host.ExecuteTextCommandAsync(
+                        () =>
+                        {
+                            _host.Send(command);
+                            _host.Send(ScpiMessageProducer.GetSystemError);
+                        },
+                        responseTimeout: ConfirmationResponseTimeout,
+                        completionTimeout: ConfirmationCompletionTimeout,
+                        cancellationToken: ct).ConfigureAwait(false);
 
-                ThrowIfNotAccepted(command.Data, lines);
+                    ThrowIfNotAccepted(command.Data, lines);
+                }
             },
             cancellationToken).ConfigureAwait(false);
     }
