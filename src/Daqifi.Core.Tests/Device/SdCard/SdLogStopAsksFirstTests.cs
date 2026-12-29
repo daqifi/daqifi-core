@@ -48,7 +48,7 @@ public class SdLogStopAsksFirstTests : SdLogStopTestBase
         await device.StartSdCardLoggingAsync("next.bin").WaitAsync(SdBoardDouble.Bound);
         sent = board.Commands.Count;
         await StopAsync(device, stop);
-        await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
+        await board.Received("SYSTem:COMMunicate:LAN:POWer 1");
         Assert.Contains(StopStream, board.Commands.Skip(sent));
     }
 
@@ -65,7 +65,7 @@ public class SdLogStopAsksFirstTests : SdLogStopTestBase
         var sent = board.Commands.Count;
 
         await StopAsync(device, stop);
-        await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
+        await board.Received("SYSTem:COMMunicate:LAN:POWer 1");
 
         Assert.Equal(StopSequence(overUsb: true), board.Commands.Skip(sent).Where(command => !command.EndsWith('?')));
         Assert.False(board.IsStreaming);
@@ -152,7 +152,7 @@ public abstract class SdLogStopWithoutAnotherClientTests(bool overUsb) : SdLogSt
         var sent = board.Commands.Count;
 
         await StopAsync(device, stop);
-        await board.Received(overUsb ? "SYSTem:COMMunicate:LAN:ENAbled 1" : "SYSTem:STORage:SD:ENAble 0");
+        await board.Received(overUsb ? "SYSTem:COMMunicate:LAN:POWer 1" : "SYSTem:STORage:SD:ENAble 0");
 
         Assert.Equal(StopSequence(overUsb), board.Commands.Skip(sent).Where(command => !command.EndsWith('?')));
         Assert.Equal(1, board.Commands.Skip(sent).Count(command => command == "*IDN?"));
@@ -202,7 +202,7 @@ public class SdLogStopAfterAnEarlyEndTests : SdLogStopTestBase
             await StopAsync(device, stop);
         }
 
-        await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
+        await board.Received("SYSTem:COMMunicate:LAN:POWer 1");
         Assert.False(board.IsStreaming);
         Assert.False(device.IsLoggingToSdCard);
         Assert.True(device.LastSdCardLogEndedEarly);
@@ -243,7 +243,7 @@ public class SdLogStopDuringOtherWorkTests : SdLogStopTestBase
         Assert.Equal(sent, board.Commands.Count);
         ended.SetResult();
         await operation;
-        await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
+        await board.Received("SYSTem:COMMunicate:LAN:POWer 1");
 
         Assert.Equal(StopSequence(overUsb: true), board.Commands.Skip(sent));
     }
@@ -278,7 +278,7 @@ public class SdLogStopDuringOtherWorkTests : SdLogStopTestBase
         Assert.Throws<SdCardBusyException>(device.StopStreaming);
         await Assert.ThrowsAsync<SdCardBusyException>(() => device.GetSdCardFilesAsync());
         await first.WaitAsync(SdBoardDouble.Bound);
-        await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
+        await board.Received("SYSTem:COMMunicate:LAN:POWer 1");
 
         Assert.False(board.IsStreaming);
         Assert.False(device.IsLoggingToSdCard);
@@ -301,7 +301,7 @@ public class SdLogStopDuringOtherWorkTests : SdLogStopTestBase
         Assert.True(board.IsStreaming);
 
         await device.StopSdCardLoggingAsync().WaitAsync(SdBoardDouble.Bound);
-        await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
+        await board.Received("SYSTem:COMMunicate:LAN:POWer 1");
         Assert.False(board.IsStreaming);
     }
 
@@ -314,7 +314,7 @@ public class SdLogStopDuringOtherWorkTests : SdLogStopTestBase
 
         await Assert.ThrowsAnyAsync<Exception>(
             () => device.StartSdCardLoggingAsync("new.bin").WaitAsync(SdBoardDouble.Bound));
-        await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
+        await board.Received("SYSTem:COMMunicate:LAN:POWer 1");
 
         Assert.Equal(1, board.Commands.Count(command => command == "SYSTem:StreamData?"));
         Assert.Contains(StopStream, board.Commands);

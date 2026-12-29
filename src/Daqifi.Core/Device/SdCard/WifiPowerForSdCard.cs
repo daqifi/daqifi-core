@@ -40,10 +40,11 @@ internal sealed class WifiPowerForSdCard(
     Func<(int Connection, string? SerialNumber)> board,
     Func<bool> isCardInUse)
 {
-    /// <summary>The board whose power this object has taken and not given back, with the connection.</summary>
+    /// <summary>A board whose power this object has taken and not given back, with the connection.</summary>
     private sealed record Debt(int Connection, string? SerialNumber);
 
-    private Debt? _debt;
+    /// <summary>One for each board, because another one can be on the port after a reconnect. Also the lock.</summary>
+    private readonly List<Debt> _debts = [];
 
     /// <summary>1 while the device has confirmed on this connection that the module is off.</summary>
     private int _isKnownOff;
@@ -91,8 +92,7 @@ internal sealed class WifiPowerForSdCard(
             beforeSend?.Invoke();
 
             // Ahead of the send: one that fails can have reached the device.
-            var (connection, serialNumber) = board();
-            Volatile.Write(ref _debt, new Debt(connection, serialNumber));
+            AddDebtToThisBoard();
             host.Send(ScpiMessageProducer.PowerOffNetworkLan);
             await Task.Delay(host.WifiPowerDownDelay, host.TimeProvider, cancellationToken).ConfigureAwait(false);
             before = await AskAsync(beforeSend, cancellationToken).ConfigureAwait(false);
@@ -124,13 +124,39 @@ internal sealed class WifiPowerForSdCard(
     /// <summary>What this object owes the board that is up, or <c>null</c>, also when that board is not known.</summary>
     private Debt? DebtToThisBoard()
     {
-        var debt = Volatile.Read(ref _debt);
         var (connection, serialNumber) = board();
-        return debt != null
-            && (debt.Connection == connection
-                || (!string.IsNullOrEmpty(debt.SerialNumber) && debt.SerialNumber == serialNumber))
-            ? debt
-            : null;
+        lock (_debts)
+        {
+            return _debts.Find(debt => debt.Connection == connection
+                || (!string.IsNullOrEmpty(debt.SerialNumber) && debt.SerialNumber == serialNumber));
+        }
+    }
+
+    private void AddDebtToThisBoard()
+    {
+        if (DebtToThisBoard() != null)
+        {
+            return;
+        }
+
+        var (connection, serialNumber) = board();
+        AddDebt(new Debt(connection, serialNumber));
+    }
+
+    private void AddDebt(Debt debt)
+    {
+        lock (_debts)
+        {
+            _debts.Add(debt);
+        }
+    }
+
+    private bool TryRemoveDebt(Debt debt)
+    {
+        lock (_debts)
+        {
+            return _debts.Remove(debt);
+        }
     }
 
     /// <summary>
@@ -213,7 +239,7 @@ internal sealed class WifiPowerForSdCard(
     {
         if (!host.IsUsbConnection
             || DebtToThisBoard() is not { } debt
-            || Interlocked.CompareExchange(ref _debt, null, debt) != debt)
+            || !TryRemoveDebt(debt))
         {
             return;
         }
@@ -225,14 +251,25 @@ internal sealed class WifiPowerForSdCard(
         }
         catch
         {
-            Interlocked.CompareExchange(ref _debt, debt, null);
+            AddDebt(debt);
             throw;
         }
     }
 
-    /// <summary>What the device said about the module on the connection that ended counts no more.</summary>
+    /// <summary>
+    /// What the device said about the module counts no more. A debt to a board that never said its serial
+    /// number ends too, because no later connection can tell that it is the same board. Call it while the
+    /// connection that ends is still the current one.
+    /// </summary>
     internal void OnConnectionEnded()
     {
+        var (connection, serialNumber) = board();
+        if (DebtToThisBoard() is { } debt && string.IsNullOrEmpty(debt.SerialNumber) && TryRemoveDebt(debt)
+            && !string.IsNullOrEmpty(serialNumber))
+        {
+            AddDebt(new Debt(connection, serialNumber));
+        }
+
         Volatile.Write(ref _isKnownOff, 0);
         Interlocked.Increment(ref _lastTimer);
         Interlocked.Exchange(ref _timer, null)?.Dispose();

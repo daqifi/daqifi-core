@@ -193,6 +193,36 @@ public class WifiPowerForSdCardTests
         Assert.Equal(1, board.Commands.Count(command => command == PowerOn));
     }
 
+    /// <summary>Each board gets its own WiFi back, also when the second one uses its card in between.</summary>
+    [Fact]
+    public async Task SecondBoardThatListsItsCard_DoesNotTakeThePowerThatTheFirstIsOwed()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.0" };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        await StartAsync(device);
+        await device.DisconnectAsync().WaitAsync(SdBoardDouble.Bound);
+
+        board.SerialNumber = 5678;
+        board.WifiHasPower = true;
+        board.LanEnabled = true;
+        await device.ConnectAsync().WaitAsync(SdBoardDouble.Bound);
+        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
+        // The status of the board double always names an older firmware.
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = board.Firmware });
+        await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound);
+        await device.DisconnectAsync().WaitAsync(SdBoardDouble.Bound);
+        Assert.Equal(1, board.Commands.Count(command => command == PowerOn));
+
+        board.SerialNumber = 1234;
+        board.WifiHasPower = false;
+        await device.ConnectAsync().WaitAsync(SdBoardDouble.Bound);
+        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
+        await device.DisconnectAsync().WaitAsync(SdBoardDouble.Bound);
+
+        Assert.True(board.WifiHasPower);
+        Assert.Equal(2, board.Commands.Count(command => command == PowerOn));
+    }
+
     /// <summary>The time of the first list is over while the caller has the device, and a second list follows.</summary>
     [Fact]
     public async Task TimerOfAnEarlierList_ThatWaitedForTheOperationOfTheCaller_DoesNotSwitchTheModuleOn()
