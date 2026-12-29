@@ -30,7 +30,7 @@ namespace Daqifi.Core.Device;
 /// Represents a DAQiFi device that supports data streaming functionality.
 /// Extends the base DaqifiDevice with streaming-specific operations.
 /// </summary>
-public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, IPulseMeasurement, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IStreamingSessionHost, IConsoleKeepAliveHost, IStreamStallHost
+public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, IPulseMeasurement, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IWakeHost, IStreamingSessionHost, IConsoleKeepAliveHost, IStreamStallHost
 {
     /// <summary>
     /// Shortest time <see cref="StartStreamingAsync"/> gives the device to send its first stream
@@ -504,6 +504,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         _channelControl = new ChannelControlOperations(this);
         _administration = new DeviceAdministrationOperations(this);
         _pulseMeasurement = new PulseMeasurementOperations(this);
+        _wake = new WakeOperations(this);
         _networkOperations = new NetworkConfigurationOperations(this);
         _wifiLinkStatusOperations = new WifiLinkStatusOperations(this);
         _sdCardOperations = new SdCardOperations(this);
@@ -1489,6 +1490,32 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         cancellationToken.ThrowIfCancellationRequested();
         EnsureConnected();
         return await AskStreamOwnerAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Asks the device whether it is in standby. If it is, switches it on and waits until it says that it
+    /// is on.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The button of a board puts it in standby, and over USB it stays connected. It then refuses a start
+    /// until about 1 s after it was switched on. A connect switches it on too, so this is for a board
+    /// that is connected already. Call it before a start.
+    /// </para>
+    /// <para>
+    /// Nothing else changes on the device. During a stream or a log of this object nothing is asked,
+    /// because the device is on then. The questions take a moment, and the whole call at most about 8 s.
+    /// </para>
+    /// </remarks>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <returns>What the device said, and whether it was switched on.</returns>
+    /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
+    public async Task<DeviceWakeResult> WakeAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureConnected();
+        return await _wake.WakeAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -2556,6 +2583,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <summary>Pulse counters and signal measurements (<see cref="IPulseMeasurement"/>).</summary>
     private PulseMeasurementOperations _pulseMeasurement = null!;
+    private WakeOperations _wake = null!;
 
     /// <summary>WiFi/LAN configuration (<see cref="INetworkConfigurable"/>).</summary>
     private NetworkConfigurationOperations _networkOperations = null!;
@@ -2961,6 +2989,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     internal ConsoleKeepAlive ConsoleKeepAlive => _consoleKeepAlive;
 
     TimeProvider IConsoleKeepAliveHost.Clock => Clock;
+
+    TimeProvider IWakeHost.Clock => Clock;
+
+    async Task<int?> IWakeHost.AskNumberAsync(IOutboundMessage<string> question, CancellationToken cancellationToken) =>
+        await WaitForEarlierRepliesAsync(StreamOwnerResponseTimeout, StreamOwnerResponseTimeout, cancellationToken).ConfigureAwait(false)
+            ? await AskNumberOnceAsync(question, cancellationToken).ConfigureAwait(false)
+            : null;
 
     ILogger IConsoleKeepAliveHost.Logger => DiagnosticsLogger;
 

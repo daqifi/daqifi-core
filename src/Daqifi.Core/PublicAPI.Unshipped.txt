@@ -28,3 +28,9 @@ static Daqifi.Core.Communication.Producers.ScpiMessageProducer.MeasureFrequency(
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.MeasurePeriod(int channel) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.MeasurePulseWidth(int channel, bool high) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.SetPulseCounterEnabled(int channel, bool enabled) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
+Daqifi.Core.Device.DaqifiStreamingDevice.WakeAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.DeviceWakeResult>!
+Daqifi.Core.Device.DeviceWakeResult
+Daqifi.Core.Device.DeviceWakeResult.AlreadyOn = 1 -> Daqifi.Core.Device.DeviceWakeResult
+Daqifi.Core.Device.DeviceWakeResult.StillInStandby = 3 -> Daqifi.Core.Device.DeviceWakeResult
+Daqifi.Core.Device.DeviceWakeResult.Unknown = 0 -> Daqifi.Core.Device.DeviceWakeResult
+Daqifi.Core.Device.DeviceWakeResult.Woken = 2 -> Daqifi.Core.Device.DeviceWakeResult

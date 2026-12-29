@@ -628,6 +628,12 @@ send it to this connection, where the values are taken for those of other channe
 throws `DeviceCommandFailedException`, and you can try again. `StartStreaming()` cannot ask. Use it only
 where no other program can use the device.
 
+**A board in standby refuses a start.** Its button puts it in standby, and over USB it stays connected.
+`WakeAsync()` asks the board, switches it on when it has to, and waits until it is on, which takes about
+1 s. Call it before a start. Ask `GetStreamOwnerAsync()` again after `Woken`: another program can have
+started a stream in the meantime. Right after standby a board can refuse a log to its SD card, and then a
+second start works.
+
 `StopStreaming()` sends the stop at once when a frame has come in since the start. Before that it asks,
 and sends no stop when the device streams or records for another client; a device that gives no answer is
 stopped. It does not notice a program that takes a running stream away: its stop then ends the stream of
