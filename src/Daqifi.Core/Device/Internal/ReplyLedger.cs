@@ -128,6 +128,18 @@ internal sealed partial class ReplyLedger
     /// </summary>
     internal void ForgetIdentificationReplies() => Volatile.Write(ref _identificationReplies, 0);
 
+    /// <summary>
+    /// As <see cref="ForgetIdentificationReplies"/>, when one <c>*IDN?</c> went out behind the question
+    /// that the device has answered: the reply to that one can still come in.
+    /// </summary>
+    internal void ForgetIdentificationRepliesButTheLast()
+    {
+        if (IdentificationRepliesOwed > 1)
+        {
+            Volatile.Write(ref _identificationReplies, 1);
+        }
+    }
+
     /// <summary>Records a reply to <c>*IDN?</c>, and answers whether it was the last one owed.</summary>
     internal bool SettleIdentificationReply() => Settle(ref _identificationReplies);
 

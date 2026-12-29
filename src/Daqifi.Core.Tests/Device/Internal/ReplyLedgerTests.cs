@@ -133,5 +133,13 @@ public class ReplyLedgerTests
         ledger.RecordSent("*IDN?");
         ledger.ForgetIdentificationReplies();
         Assert.Equal(0, ledger.IdentificationRepliesOwed);
+
+        ledger.ForgetIdentificationRepliesButTheLast();
+        Assert.Equal(0, ledger.IdentificationRepliesOwed);
+        ledger.RecordSent("*IDN?");
+        ledger.RecordSent("*IDN?");
+        ledger.RecordSent("*IDN?");
+        ledger.ForgetIdentificationRepliesButTheLast();
+        Assert.Equal(1, ledger.IdentificationRepliesOwed);
     }
 }

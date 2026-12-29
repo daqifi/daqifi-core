@@ -1673,6 +1673,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         {
             NoteEarlierRepliesAreIn();
         }
+        else if (answer != null)
+        {
+            // Else lost replies would add up until nothing more is asked, and a stop would go out unasked.
+            NoteOnlyTheLastReplyIsOwed();
+        }
 
         return answer;
     }

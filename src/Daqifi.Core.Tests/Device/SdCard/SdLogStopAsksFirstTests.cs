@@ -52,6 +52,32 @@ public class SdLogStopAsksFirstTests : SdLogStopTestBase
         Assert.Contains(StopStream, board.Commands.Skip(sent));
     }
 
+    /// <summary>A number shows that all earlier replies are in or lost, so lost ones must not add up.</summary>
+    [Theory]
+    [InlineData("StopSdCardLoggingAsync")]
+    [InlineData("StopStreaming")]
+    public async Task StopOfAnOwnLog_AfterManyLostRepliesBehindANumber_StillAsksFirst(string stop)
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.1" };
+        using var device = await LogAsync(board, overUsb: true);
+        board.LosesIdentificationBehindANumber = true;
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.Equal(
+                DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        }
+
+        board.LosesIdentificationBehindANumber = false;
+        StreamForAnotherClient(board);
+        var sent = board.Commands.Count;
+
+        await StopAsync(device, stop);
+        await AnswerToAQuestionAsync(device);
+
+        Assert.All(board.Commands.Skip(sent), command => Assert.EndsWith("?", command));
+        Assert.True(board.IsStreaming);
+    }
+
     /// <summary>A log on the card is "not this connection" for others, but not for the object that started one.</summary>
     [Theory]
     [InlineData("StopSdCardLoggingAsync")]
