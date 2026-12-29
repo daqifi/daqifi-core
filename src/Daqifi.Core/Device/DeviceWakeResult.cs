@@ -5,7 +5,7 @@ public enum DeviceWakeResult
 {
     /// <summary>
     /// The device did not say whether it is in standby. Nothing was changed. Firmware that does not know
-    /// the question gives this too.
+    /// the question gives this too, and so does a device that another operation of this object held too long.
     /// </summary>
     Unknown = 0,
 

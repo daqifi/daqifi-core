@@ -34,13 +34,13 @@ public class WakeTests
     public async Task WakeAsync_WhenTheBoardIsInStandby_SwitchesItOnAndWaits()
     {
         var board = new SdBoardDouble();
-        using var device = await ConnectAsync(board, "0", "0", null, "0", "1");
+        using var device = await ConnectAsync(board, "0", "0", null, "99", "0", "1");
         var powerOns = board.PowerOns;
 
         Assert.Equal(DeviceWakeResult.Woken, await device.WakeAsync().WaitAsync(SdBoardDouble.Bound));
 
         Assert.Equal(powerOns + 1, board.PowerOns);
-        Assert.Equal(5, board.Commands.Count(command => command == PowerQuestion));
+        Assert.Equal(6, board.Commands.Count(command => command == PowerQuestion));
     }
 
     [Fact]
@@ -60,6 +60,7 @@ public class WakeTests
     [Theory]
     [InlineData(null)]
     [InlineData("0\r\n1")]
+    [InlineData("99")]
     [InlineData("**ERROR: -113, \"Undefined header\"")]
     public async Task WakeAsync_WithoutAClearAnswer_ChangesNothing(string? answer)
     {
@@ -82,6 +83,30 @@ public class WakeTests
 
         Assert.Equal(DeviceWakeResult.AlreadyOn, await device.WakeAsync().WaitAsync(SdBoardDouble.Bound));
 
+        Assert.DoesNotContain(PowerQuestion, board.Commands);
+    }
+
+    /// <summary>A wake that runs much later than the caller expects can come at a bad time.</summary>
+    [Fact]
+    public async Task WakeAsync_WhileAnotherOperationHoldsTheDevice_GivesUpAndSendsNothing()
+    {
+        var board = new SdBoardDouble();
+        using var device = await ConnectAsync(board, "0");
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var free = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var other = device.RunExclusiveAsync(async _ =>
+        {
+            held.SetResult();
+            await free.Task;
+        });
+        await held.Task.WaitAsync(SdBoardDouble.Bound);
+
+        using var cancelled = new System.Threading.CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => device.WakeAsync(cancelled.Token).WaitAsync(SdBoardDouble.Bound));
+        Assert.Equal(DeviceWakeResult.Unknown, await device.WakeAsync().WaitAsync(SdBoardDouble.Bound));
+
+        free.SetResult();
+        await other.WaitAsync(SdBoardDouble.Bound);
         Assert.DoesNotContain(PowerQuestion, board.Commands);
     }
 

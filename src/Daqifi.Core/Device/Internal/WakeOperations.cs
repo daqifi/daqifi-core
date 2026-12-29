@@ -30,7 +30,8 @@ internal sealed class WakeOperations(IWakeHost host)
     private const int Standby = 0;
 
     /// <summary>
-    /// How long the first question can take. Data that comes in without a pause would hold it open.
+    /// How long the first question can take, with the wait for another operation on the device. Data that
+    /// comes in without a pause would hold it open.
     /// </summary>
     private static readonly TimeSpan QuestionLimit = TimeSpan.FromSeconds(4);
 
@@ -43,50 +44,52 @@ internal sealed class WakeOperations(IWakeHost host)
     internal async Task<DeviceWakeResult> WakeAsync(CancellationToken cancellationToken)
     {
         var result = DeviceWakeResult.Unknown;
-        await host.RunExclusiveAsync(
-            async ct =>
-            {
-                // A board that streams or records is on, and a question would cost samples.
-                if (host.IsAcquiringOnDevice)
-                {
-                    result = DeviceWakeResult.AlreadyOn;
-                    return;
-                }
 
-                using var limit = new CancellationTokenSource(QuestionLimit, host.Clock);
-                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
-                try
+        // From here, so that the wait for another operation on the device counts too.
+        using var limit = new CancellationTokenSource(QuestionLimit, host.Clock);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
+        try
+        {
+            await host.RunExclusiveAsync(
+                async ct =>
                 {
-                    var power = await host.AskNumberAsync(ScpiMessageProducer.GetPowerState, linked.Token).ConfigureAwait(false);
-                    if (power != Standby)
+                    // A board that streams or records is on, and a question would cost samples.
+                    if (host.IsAcquiringOnDevice)
                     {
-                        result = power is null ? DeviceWakeResult.Unknown : DeviceWakeResult.AlreadyOn;
+                        result = DeviceWakeResult.AlreadyOn;
                         return;
                     }
 
+                    var power = await host.AskNumberAsync(ScpiMessageProducer.GetPowerState, ct).ConfigureAwait(false);
+                    if (power != Standby)
+                    {
+                        result = IsOn(power) ? DeviceWakeResult.AlreadyOn : DeviceWakeResult.Unknown;
+                        return;
+                    }
+
+                    ct.ThrowIfCancellationRequested();
                     result = DeviceWakeResult.StillInStandby;
-                    linked.Token.ThrowIfCancellationRequested();
                     host.Send(ScpiMessageProducer.TurnDeviceOn);
                     limit.CancelAfter(WakeLimit);
-                    while (true)
-                    {
-                        await Task.Delay(PollInterval, host.Clock, linked.Token).ConfigureAwait(false);
 
-                        // No answer says nothing, so the next one decides.
-                        if (await host.AskNumberAsync(ScpiMessageProducer.GetPowerState, linked.Token).ConfigureAwait(false)
-                            is not (null or Standby))
-                        {
-                            result = DeviceWakeResult.Woken;
-                            return;
-                        }
+                    // An unclear answer says nothing, so the next one decides.
+                    do
+                    {
+                        await Task.Delay(PollInterval, host.Clock, ct).ConfigureAwait(false);
                     }
-                }
-                catch (OperationCanceledException) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
-                {
-                    // The result says how far it came.
-                }
-            },
-            cancellationToken).ConfigureAwait(false);
+                    while (!IsOn(await host.AskNumberAsync(ScpiMessageProducer.GetPowerState, ct).ConfigureAwait(false)));
+
+                    result = DeviceWakeResult.Woken;
+                },
+                linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // The result says how far it came.
+        }
+
         return result;
     }
+
+    private static bool IsOn(int? power) => power is 1 or 2;
 }
