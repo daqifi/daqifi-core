@@ -28,20 +28,33 @@ namespace Daqifi.Core.Device.SdCard;
 /// <para>
 /// The device keeps the module off until it is told otherwise, goes to standby or restarts. So the
 /// power that this object owes the device stays owed until <see cref="GiveBack"/> has sent it, also
-/// past the end of the connection.
+/// past the end of the connection. A later connection gets it only when the board there has reported the
+/// serial number of the one that this object switched off.
 /// </para>
 /// </remarks>
 /// <param name="host">The device.</param>
+/// <param name="board">The connection that is up, and the serial number reported on it, if any.</param>
 /// <param name="isCardInUse">Whether an operation, a log or a format has the card.</param>
-internal sealed class WifiPowerForSdCard(ISdCardOperationHost host, Func<bool> isCardInUse)
+internal sealed class WifiPowerForSdCard(
+    ISdCardOperationHost host,
+    Func<(int Connection, string? SerialNumber)> board,
+    Func<bool> isCardInUse)
 {
-    /// <summary>1 while this object has taken the power and not given it back.</summary>
-    private int _isOwed;
+    /// <summary>The board whose power this object has taken and not given back, with the connection.</summary>
+    private sealed record Debt(int Connection, string? SerialNumber);
+
+    private Debt? _debt;
 
     /// <summary>1 while the device has confirmed on this connection that the module is off.</summary>
     private int _isKnownOff;
 
     private ITimer? _timer;
+
+    /// <summary>
+    /// Counts the timers. A callback can wait for the operation lock long after its time, and then only
+    /// the last timer counts.
+    /// </summary>
+    private int _lastTimer;
 
     /// <summary>
     /// Switches the module off if it is on, and waits until it is down. Says whether the device confirmed
@@ -55,9 +68,13 @@ internal sealed class WifiPowerForSdCard(ISdCardOperationHost host, Func<bool> i
     /// <param name="cancellationToken">A cancellation token to observe.</param>
     internal async Task<bool> TakeAsync(Action? beforeSend, CancellationToken cancellationToken)
     {
-        if (!host.TurnsWifiOffForSdCard
-            || !host.IsUsbConnection
-            || !host.Supports(DeviceFeature.WifiPowerControl))
+        if (!host.TurnsWifiOffForSdCard)
+        {
+            await EndDebtAsync(cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+
+        if (!host.IsUsbConnection || !host.Supports(DeviceFeature.WifiPowerControl))
         {
             return false;
         }
@@ -74,16 +91,46 @@ internal sealed class WifiPowerForSdCard(ISdCardOperationHost host, Func<bool> i
             beforeSend?.Invoke();
 
             // Ahead of the send: one that fails can have reached the device.
-            Volatile.Write(ref _isOwed, 1);
+            var (connection, serialNumber) = board();
+            Volatile.Write(ref _debt, new Debt(connection, serialNumber));
             host.Send(ScpiMessageProducer.PowerOffNetworkLan);
             await Task.Delay(host.WifiPowerDownDelay, host.TimeProvider, cancellationToken).ConfigureAwait(false);
             before = await AskAsync(beforeSend, cancellationToken).ConfigureAwait(false);
         }
 
         // Not when someone else switched it off: then it is not ours to switch on.
-        var isOff = before is { HasPower: false } && Volatile.Read(ref _isOwed) == 1;
+        var isOff = before is { HasPower: false } && DebtToThisBoard() != null;
         Volatile.Write(ref _isKnownOff, isOff ? 1 : 0);
         return isOff;
+    }
+
+    /// <summary>
+    /// The program has just chosen to keep WiFi on, and the module is still off from an operation before.
+    /// The next one gets it back first, and time for it to start.
+    /// </summary>
+    private async Task EndDebtAsync(CancellationToken cancellationToken)
+    {
+        if (DebtToThisBoard() == null || !host.IsUsbConnection)
+        {
+            return;
+        }
+
+        GiveBack();
+
+        // A module that starts was back within this time too.
+        await Task.Delay(host.WifiPowerDownDelay, host.TimeProvider, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>What this object owes the board that is up, or <c>null</c>, also when that board is not known.</summary>
+    private Debt? DebtToThisBoard()
+    {
+        var debt = Volatile.Read(ref _debt);
+        var (connection, serialNumber) = board();
+        return debt != null
+            && (debt.Connection == connection
+                || (!string.IsNullOrEmpty(debt.SerialNumber) && debt.SerialNumber == serialNumber))
+            ? debt
+            : null;
     }
 
     /// <summary>
@@ -91,7 +138,7 @@ internal sealed class WifiPowerForSdCard(ISdCardOperationHost host, Func<bool> i
     /// </summary>
     internal void GiveBackSoon()
     {
-        if (Volatile.Read(ref _isOwed) == 0)
+        if (DebtToThisBoard() == null)
         {
             return;
         }
@@ -102,6 +149,8 @@ internal sealed class WifiPowerForSdCard(ISdCardOperationHost host, Func<bool> i
             return;
         }
 
+        var number = Interlocked.Increment(ref _lastTimer);
+
         // The timer would else carry the operation lock of this flow into its callback.
         var isSuppressed = ExecutionContext.IsFlowSuppressed();
         var flow = isSuppressed ? default : ExecutionContext.SuppressFlow();
@@ -109,7 +158,7 @@ internal sealed class WifiPowerForSdCard(ISdCardOperationHost host, Func<bool> i
         try
         {
             timer = host.TimeProvider.CreateTimer(
-                _ => _ = GiveBackWhenUnusedAsync(), null, host.WifiPowerUpDelay, Timeout.InfiniteTimeSpan);
+                _ => _ = GiveBackWhenUnusedAsync(number), null, host.WifiPowerUpDelay, Timeout.InfiniteTimeSpan);
         }
         finally
         {
@@ -122,14 +171,14 @@ internal sealed class WifiPowerForSdCard(ISdCardOperationHost host, Func<bool> i
         Interlocked.Exchange(ref _timer, timer)?.Dispose();
     }
 
-    private async Task GiveBackWhenUnusedAsync()
+    private async Task GiveBackWhenUnusedAsync(int number)
     {
         try
         {
             await host.RunExclusiveAsync(_ =>
             {
                 // The start or the end of a log sees to the power then.
-                if (!host.IsConnected || host.IsStreaming)
+                if (number != Volatile.Read(ref _lastTimer) || !host.IsConnected || host.IsStreaming)
                 {
                     return Task.CompletedTask;
                 }
@@ -162,7 +211,9 @@ internal sealed class WifiPowerForSdCard(ISdCardOperationHost host, Func<bool> i
     /// </summary>
     internal void GiveBack()
     {
-        if (!host.IsUsbConnection || Interlocked.Exchange(ref _isOwed, 0) == 0)
+        if (!host.IsUsbConnection
+            || DebtToThisBoard() is not { } debt
+            || Interlocked.CompareExchange(ref _debt, null, debt) != debt)
         {
             return;
         }
@@ -174,7 +225,7 @@ internal sealed class WifiPowerForSdCard(ISdCardOperationHost host, Func<bool> i
         }
         catch
         {
-            Volatile.Write(ref _isOwed, 1);
+            Interlocked.CompareExchange(ref _debt, debt, null);
             throw;
         }
     }
@@ -183,6 +234,7 @@ internal sealed class WifiPowerForSdCard(ISdCardOperationHost host, Func<bool> i
     internal void OnConnectionEnded()
     {
         Volatile.Write(ref _isKnownOff, 0);
+        Interlocked.Increment(ref _lastTimer);
         Interlocked.Exchange(ref _timer, null)?.Dispose();
     }
 

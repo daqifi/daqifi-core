@@ -162,22 +162,75 @@ public class WifiPowerForSdCardTests
         Assert.True(board.WifiHasPower);
     }
 
-    [Fact]
-    public async Task ConnectionThatEndsDuringTheLog_SwitchesTheModuleOnAgainAtTheNextConnect()
+    /// <summary>Another board can be on the port after a reconnect, and its WiFi is off for a reason of its own.</summary>
+    [Theory]
+    [InlineData(1234, true)]
+    [InlineData(5678, false)]
+    [InlineData(0, false)]
+    public async Task ConnectionThatEndsDuringTheLog_SwitchesTheModuleOnAgain_OnlyOnTheSameBoard(
+        int nextSerialNumber, bool isSwitchedOn)
     {
         var board = new SdBoardDouble { Firmware = "3.10.0" };
         using var device = await board.ConnectInitializedDeviceAsync();
         await StartAsync(device);
         await device.DisconnectAsync().WaitAsync(SdBoardDouble.Bound);
         Assert.False(board.WifiHasPower);
+        board.SerialNumber = (ulong)nextSerialNumber;
 
         await device.ConnectAsync().WaitAsync(SdBoardDouble.Bound);
         await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
+        await device.DisconnectAsync().WaitAsync(SdBoardDouble.Bound);
 
-        await board.Received(PowerOn);
         Assert.False(board.IsStreaming);
-        Assert.True(board.WifiHasPower);
+        Assert.Equal(isSwitchedOn, board.WifiHasPower);
+        Assert.Equal(isSwitchedOn ? 1 : 0, board.Commands.Count(command => command == PowerOn));
+
+        // The first board gets it later, when it is back.
+        board.SerialNumber = 1234;
+        await device.ConnectAsync().WaitAsync(SdBoardDouble.Bound);
+        await device.InitializeAsync().WaitAsync(SdBoardDouble.Bound);
+        await board.Received(PowerOn);
         Assert.Equal(1, board.Commands.Count(command => command == PowerOn));
+    }
+
+    /// <summary>The time of the first list is over while the caller has the device, and a second list follows.</summary>
+    [Fact]
+    public async Task TimerOfAnEarlierList_ThatWaitedForTheOperationOfTheCaller_DoesNotSwitchTheModuleOn()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.0" };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        device.WifiComesBackAfter = TimeSpan.FromMilliseconds(1);
+
+        await device.RunExclusiveAsync(async _ =>
+        {
+            await device.GetSdCardFilesAsync();
+            device.WifiComesBackAfter = TimeSpan.FromHours(1);
+            // It takes much longer than the time of the first timer.
+            await device.GetSdCardFilesAsync();
+        }).WaitAsync(SdBoardDouble.Bound);
+
+        // Behind the callback, which has waited for the lock since the first list.
+        await device.RunExclusiveAsync(_ => Task.CompletedTask).WaitAsync(SdBoardDouble.Bound);
+        await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound);
+        Assert.DoesNotContain(PowerOn, board.Commands);
+        Assert.False(board.WifiHasPower);
+    }
+
+    [Fact]
+    public async Task LogAfterTheProgramChoseToKeepWifiOn_StartsWithTheModuleOnAgain()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.0" };
+        using var device = await board.ConnectInitializedDeviceAsync();
+        device.WifiComesBackAfter = TimeSpan.FromHours(1);
+        await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound);
+        Assert.False(board.WifiHasPower);
+
+        device.TurnsWifiOffForSdCard = false;
+        var recording = await StartAsync(device);
+
+        Assert.False(recording.WifiIsOff);
+        Assert.True(board.WifiHasPower);
+        Assert.True(device.IsLoggingToSdCard);
     }
 
     /// <summary>A module that starts disturbs the list and the downloads that follow a log.</summary>

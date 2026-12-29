@@ -633,9 +633,6 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         {
             await SwitchSdLoggingOffAndConfirmAsync(SdLoggingOffConnectLimit, cancellationToken).ConfigureAwait(false);
         }
-
-        // The connection ended during a log of this object, and the stop before this ended the log.
-        _sdCardOperations.GiveWifiPowerBack();
     }
 
     /// <summary>
@@ -649,6 +646,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     private protected override async Task OnDeviceDescribedAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+
+        // The last connection of this object ended while the module was off, for example during a log, which
+        // the stop of this initialization has ended. The serial number of the board is known here.
+        _sdCardOperations.GiveWifiPowerBack();
 
         try
         {

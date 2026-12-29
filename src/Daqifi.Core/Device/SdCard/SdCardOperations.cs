@@ -709,6 +709,12 @@ internal sealed class SdCardOperations
             ? board.SerialNumber
             : null;
 
+    private (int Connection, string? SerialNumber) BoardUpNow()
+    {
+        var connection = ConnectionGeneration;
+        return (connection, BoardIdentifiedOn(connection));
+    }
+
     /// <summary>
     /// True while an SD log owns the bus: starting, recording or stopping. Every other SD
     /// operation refuses in that case, because each of them ends by switching SD storage off
@@ -744,7 +750,9 @@ internal sealed class SdCardOperations
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _wifiPower = new WifiPowerForSdCard(
-            host, () => Volatile.Read(ref _fileOperationsInFlight) > 0 || IsBusHeld());
+            host,
+            BoardUpNow,
+            () => Volatile.Read(ref _fileOperationsInFlight) > 0 || IsBusHeld());
     }
 
     /// <summary>

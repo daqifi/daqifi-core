@@ -62,6 +62,9 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     public bool FindsCard { get; set; } = true;
     public bool LanEnabled { get; set; } = true;
 
+    /// <summary>What the status says, 0 for a board that does not say it.</summary>
+    public ulong SerialNumber { get; set; } = 1234;
+
     /// <summary>Whether the WiFi module has power.</summary>
     public bool WifiHasPower { get; set; } = true;
 
@@ -665,7 +668,7 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     private DaqifiOutMessage Status() => new()
     {
         DevicePn = "Nq1",
-        DeviceSn = 1234,
+        DeviceSn = SerialNumber,
         DeviceFwRev = "3.4.4",
         AnalogInPortNum = 2,
         DigitalPortNum = DigitalPorts,
