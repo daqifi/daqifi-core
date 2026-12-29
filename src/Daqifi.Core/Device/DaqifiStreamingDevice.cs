@@ -1552,11 +1552,6 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
         var isStreaming = await AskNumberOnceAsync(ScpiMessageProducer.GetStreamingState, cancellationToken)
             .ConfigureAwait(false);
-        if (isStreaming != null)
-        {
-            NoteEarlierRepliesAreIn();
-        }
-
         if (isStreaming != 1)
         {
             return isStreaming == 0 ? new(DeviceStreamOwner.None, null) : StreamAnswer.None;
@@ -1638,16 +1633,38 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// Asks a question whose answer is a number, one time. <c>null</c> when the answer did not come in
     /// time, or when more than one number came.
     /// </summary>
+    /// <remarks>
+    /// Nothing in a bare number says that it is the last line, so <c>*IDN?</c> goes out behind the question.
+    /// The device answers in order, so its reply ends the exchange, and a start does not wait out the quiet
+    /// window. When it does not come, the exchange ends as any other.
+    /// While an earlier reply to <c>*IDN?</c> is missing, the next one would not end anything. So it does not
+    /// go out, and one start adds at most one lost reply to those that
+    /// <see cref="DaqifiDevice.WaitForEarlierRepliesAsync"/> has to wait for. The missing one can come ahead of
+    /// the number, which still has its full time then.
+    /// </remarks>
     private async Task<int?> AskNumberOnceAsync(IOutboundMessage<string> question, CancellationToken cancellationToken)
     {
+        var asksForIdentification = !OwesIdentification;
+        using var scope = EndExchangesOn(
+            asksForIdentification ? FinalReply.IdentificationBehindAnswer : FinalReply.NoneButIdentificationIsLate);
         var lines = await ExecuteTextCommandAsync(
-            () => Send(question),
+            () =>
+            {
+                Send(question);
+                if (asksForIdentification)
+                {
+                    Send(ScpiMessageProducer.GetDeviceIdentity);
+                }
+            },
             responseTimeout: StreamOwnerResponseTimeout,
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
         int? answer = null;
+        var isIdentificationIn = false;
         foreach (var line in lines)
         {
+            // One ahead of the answer is late, and then the one behind it can still come in.
+            isIdentificationIn |= answer != null && IdentificationReply.IsIn(line);
             if (!int.TryParse(line.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number))
             {
                 continue;
@@ -1659,6 +1676,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             }
 
             answer = number;
+        }
+
+        if (isIdentificationIn || (answer != null && !asksForIdentification))
+        {
+            NoteEarlierRepliesAreIn();
         }
 
         return answer;

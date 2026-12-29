@@ -668,21 +668,24 @@ internal sealed class TextExchangeEngine
                 // dropped as a pre-send leftover. A raw count comparison against staleLineCount
                 // is NOT equivalent to this: such a blank bumps the count but is discarded
                 // later, and treating it as evidence would flip the wait loop into the short
-                // completion-timeout phase before the real response has a chance to arrive.
+                // completion-timeout phase before the real response has a chance to arrive. So
+                // would a late reply to an earlier question. The host knows those, and is asked
+                // with the gate released.
                 bool HasResponseEvidenceBeyondStaleBoundary()
                 {
+                    var candidates = new List<string>();
                     lock (collectedLinesGate)
                     {
                         for (var i = staleLineCount; i < collectedLines.Count; i++)
                         {
                             if (!IsPreSendBlank(i, collectedLines[i]))
                             {
-                                return true;
+                                candidates.Add(collectedLines[i].Text);
                             }
                         }
-
-                        return false;
                     }
+
+                    return candidates.Exists(line => !_host.IsLateReply(line));
                 }
 
                 // Whether any line in [from, to) is the reply that ends this exchange — the

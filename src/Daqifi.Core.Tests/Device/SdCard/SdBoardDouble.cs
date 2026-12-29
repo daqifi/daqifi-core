@@ -85,6 +85,9 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// <summary>Whether the board answers when it is asked which board it is.</summary>
     public bool AnswersIdentification { get; set; } = true;
 
+    /// <summary>Whether the reply is lost when that question comes right behind <c>SYSTem:StreamData?</c>.</summary>
+    public bool LosesIdentificationBehindStreamData { get; set; }
+
     /// <summary>What the board says it is. Before firmware 3.5.0 it had a 0 for the serial number.</summary>
     public string Identification { get; init; } = "DAQiFi,Nq1,00000000000004D2,01-02";
 
@@ -628,7 +631,10 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         }
         else if (command == "*IDN?" && AnswersIdentification)
         {
-            Answer(command, Identification);
+            if (!LosesIdentificationBehindStreamData || _commands.LastOrDefault() != "SYSTem:StreamData?")
+            {
+                Answer(command, Identification);
+            }
         }
         else if (command == "SYSTem:SYSInfoPB?")
         {

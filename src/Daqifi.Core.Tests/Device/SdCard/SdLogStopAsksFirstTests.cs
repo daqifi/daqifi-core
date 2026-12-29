@@ -52,6 +52,75 @@ public class SdLogStopAsksFirstTests : SdLogStopTestBase
         Assert.Contains(StopStream, board.Commands.Skip(sent));
     }
 
+    /// <summary>A number shows that all earlier replies are in or lost, so lost ones must not add up.</summary>
+    [Theory]
+    [InlineData("StopSdCardLoggingAsync")]
+    [InlineData("StopStreaming")]
+    public async Task StopOfAnOwnLog_AfterManyLostRepliesBehindANumber_StillAsksFirst(string stop)
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.1" };
+        using var device = await LogAsync(board, overUsb: true);
+        board.LosesIdentificationBehindStreamData = true;
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.Equal(
+                DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        }
+
+        board.LosesIdentificationBehindStreamData = false;
+        StreamForAnotherClient(board);
+        var sent = board.Commands.Count;
+
+        await StopAsync(device, stop);
+        await AnswerToAQuestionAsync(device);
+
+        Assert.All(board.Commands.Skip(sent), command => Assert.EndsWith("?", command));
+        Assert.True(board.IsStreaming);
+    }
+
+    /// <summary>The late reply to the first question comes ahead of the slow answer to the second.</summary>
+    [Theory]
+    [InlineData("StopSdCardLoggingAsync", true)]
+    [InlineData("StopSdCardLoggingAsync", false)]
+    [InlineData("StopStreaming", true)]
+    [InlineData("StopStreaming", false)]
+    public async Task StopOfAnOwnLog_WhenALateReplyComesAheadOfTheAnswer_StillWaitsForTheAnswer(string stop, bool overUsb)
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.1" };
+        using var device = await LogAsync(board, overUsb);
+        StreamForAnotherClient(board);
+        board.DelayAnswers("*IDN?", 0, 400);
+        board.DelayAnswers("SYSTem:STReam:INTerface?", 750);
+        var sent = board.Commands.Count;
+
+        await StopAsync(device, stop);
+        await AnswerToAQuestionAsync(device);
+
+        Assert.All(board.Commands.Skip(sent), command => Assert.EndsWith("?", command));
+        Assert.True(board.IsStreaming);
+        Assert.False(device.IsLoggingToSdCard);
+    }
+
+    /// <summary>
+    /// Every question asks for all replies that are missing and one more, and past a limit Core asks nothing
+    /// for a while. So one round may add one lost reply at most.
+    /// </summary>
+    [Fact]
+    public async Task GetStreamOwnerAsync_WhenTheRepliesBehindTheNumbersAreLost_AsksForOneMoreNextTime()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.1", AnswersStreamInterface = false };
+        using var device = await LogAsync(board, overUsb: true);
+        board.LosesIdentificationBehindStreamData = true;
+        var sent = board.Commands.Count;
+
+        await AnswerToAQuestionAsync(device);
+        Assert.Equal(["*IDN?", "SYSTem:StreamData?", "*IDN?", "SYSTem:STReam:INTerface?"], board.Commands.Skip(sent));
+        sent = board.Commands.Count;
+
+        await AnswerToAQuestionAsync(device);
+        Assert.Equal(["*IDN?", "*IDN?", "SYSTem:StreamData?"], board.Commands.Skip(sent).Take(3));
+    }
+
     /// <summary>A log on the card is "not this connection" for others, but not for the object that started one.</summary>
     [Theory]
     [InlineData("StopSdCardLoggingAsync")]
@@ -155,7 +224,10 @@ public abstract class SdLogStopWithoutAnotherClientTests(bool overUsb) : SdLogSt
         await board.Received(overUsb ? "SYSTem:COMMunicate:LAN:ENAbled 1" : "SYSTem:STORage:SD:ENAble 0");
 
         Assert.Equal(StopSequence(overUsb), board.Commands.Skip(sent).Where(command => !command.EndsWith('?')));
-        Assert.Equal(1, board.Commands.Skip(sent).Count(command => command == "*IDN?"));
+        // One before the questions, which is not asked again, and one behind each question for a number.
+        var numbers = board.Commands.Skip(sent).Count(
+            command => command is "SYSTem:StreamData?" or "SYSTem:STReam:INTerface?");
+        Assert.Equal(1 + numbers, board.Commands.Skip(sent).Count(command => command == "*IDN?"));
         Assert.Equal(answer is "it streams to this link" or "it does not stream", device.LastSdCardLogEndedEarly);
         Assert.False(board.IsStreaming);
         Assert.False(device.IsLoggingToSdCard);
@@ -353,7 +425,7 @@ public abstract class SdLogStopTestBase
 {
     private protected const string StopStream = "SYSTem:StopStreamData";
 
-    private protected static readonly string[] Questions = ["*IDN?", "SYSTem:StreamData?", "SYSTem:STReam:INTerface?"];
+    private protected static readonly string[] Questions = ["*IDN?", "SYSTem:StreamData?", "*IDN?", "SYSTem:STReam:INTerface?", "*IDN?"];
 
     /// <summary>What ends a log over USB, and over WiFi, where the LAN is the link itself.</summary>
     private protected static string[] StopSequence(bool overUsb) =>

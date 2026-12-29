@@ -12,6 +12,18 @@ internal enum FinalReply
     /// <summary>The reply to <c>*IDN?</c>.</summary>
     Identification,
 
+    /// <summary>
+    /// The reply to a <c>*IDN?</c> that went out behind a question. It counts only when no earlier one can
+    /// still come in, because that one could come ahead of the answer.
+    /// </summary>
+    IdentificationBehindAnswer,
+
+    /// <summary>
+    /// None, as <see cref="None"/>. But a reply to <c>*IDN?</c> answers an earlier question, so the exchange
+    /// still waits for its first line.
+    /// </summary>
+    NoneButIdentificationIsLate,
+
     /// <summary>The <c>&lt;code&gt;,"&lt;message&gt;"</c> reply to <c>SYSTem:ERRor?</c>.</summary>
     ErrorQueueEntry,
 
