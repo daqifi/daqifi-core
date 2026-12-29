@@ -1227,8 +1227,9 @@ public sealed class DaqifiAgent
         }
 
         return stats.SdDroppedBytes is not > 0 ? null
-            : $"The board could not write {stats.SdDroppedBytes} of {stats.TotalBytesStreamed} bytes of this log to the "
-              + "SD card, so the recording has gaps and can be split into several files. Tell the user.";
+            : $"The board could not write {stats.SdDroppedBytes}"
+              + (stats.TotalBytesStreamed is { } total ? $" of {total}" : string.Empty)
+              + " bytes of this log to the SD card, so the recording has gaps and can be split into several files. Tell the user.";
     }
 
     // ------------------------------------------------------------ SD card retrieval
@@ -1788,8 +1789,10 @@ public sealed class DaqifiAgent
         DaqifiDevice device, string deviceId, string fileName, IReadOnlyList<SdCardFileInfo> listing)
     {
         var name = NameWithoutFolder(fileName);
-        var found = listing.Count(f => string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase));
-        return found > 1 || (found == 0 && name != fileName.Trim()) ? null : LookUpChannels(device, deviceId, name);
+        var found = listing.Where(f => string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase)).ToList();
+        var path = fileName.Trim();
+        var isListedPath = found is [var only] && string.Equals(only.RelativePath, path, StringComparison.OrdinalIgnoreCase);
+        return found.Count > 1 || (name != path && !isListedPath) ? null : LookUpChannels(device, deviceId, name);
     }
 
     private IReadOnlyList<int>? LookUpChannels(DaqifiDevice device, string deviceId, string fileName) =>

@@ -470,6 +470,18 @@ public class SdCardToolContractTests
     }
 
     [Fact]
+    public async Task StopSdLogging_WhenTheBoardGivesNoTotal_SaysHowMuchIsLost()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        await agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+        device.StreamStatsAnswer = ["SdDroppedBytes=863"];
+
+        var result = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+
+        Assert.Contains("could not write 863 bytes of this log", result.Note);
+    }
+
+    [Fact]
     public async Task StopSdLogging_AfterTheBoardLostItsCard_SaysThatTheLogIsShort()
     {
         var (agent, device) = AgentHarness.WithConnectedDevice();

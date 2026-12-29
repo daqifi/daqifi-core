@@ -255,6 +255,9 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
     /// <summary>When set, every card query fails with it — how a busy or collapsed card behaves.</summary>
     internal Exception? SdFailure { get; set; }
 
+    /// <summary>When set, only the listing fails with it. A download goes on.</summary>
+    internal Exception? SdListingFailure { get; set; }
+
     /// <summary>When set, a log start fails with it, as one the device does not confirm.</summary>
     internal Exception? SdStartFailure { get; set; }
 
@@ -276,7 +279,7 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
 
     // A list and a start are refused during a log, as in Core.
     Task<IReadOnlyList<SdCardFileInfo>> ISdCardOperations.GetSdCardFilesAsync(CancellationToken cancellationToken) =>
-        (SdFailure ?? BusyWithALog) is { } failure
+        (SdFailure ?? SdListingFailure ?? BusyWithALog) is { } failure
             ? Task.FromException<IReadOnlyList<SdCardFileInfo>>(failure)
             : Task.FromResult(_listing = SdFiles.ToList());
 

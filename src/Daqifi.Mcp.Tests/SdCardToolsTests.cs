@@ -628,6 +628,26 @@ public class SdCardDownloadChannelTests : IDisposable
         Assert.Contains("does not say which analog channels", report.CsvError);
     }
 
+    /// <summary>The last listing shows the name once, in another folder, and no new listing can be read.</summary>
+    [Theory]
+    [InlineData("P002/long.bin", false)]
+    [InlineData("P001/long.bin", true)]
+    [InlineData("p001/LONG.BIN", true)]
+    public async Task FileInAFolder_WhenOnlyAnOldListingIsThere_HasTheChannelsOnlyWithThatPath(string file, bool isKnown)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "long.bin", 1, 3);
+        device.SdFiles.Add(FileAt("P001/long.bin"));
+        await agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
+        device.SdListingFailure = new TimeoutException("The card did not answer.");
+        device.DownloadPath = WriteBinLog([10, 100]);
+
+        var report = await agent.DownloadSdFileAsync(AgentHarness.DeviceId, file, exportCsv: true, CancellationToken.None);
+
+        Assert.Equal([isKnown ? 20 : 10], Millivolts(report, isKnown ? "AI1" : "AI0"));
+        Assert.Equal(!isKnown, report.CsvError?.Contains("does not say which analog channels") == true);
+    }
+
     /// <summary>A log can have the name that a part of another one would have.</summary>
     [Fact]
     public async Task LogWithTheNameOfAPart_KeepsItsOwnChannels()
