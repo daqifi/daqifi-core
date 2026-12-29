@@ -235,6 +235,25 @@ public class StopAfterAStartThatAskedTests : StartAsksWhoStreamsTestBase
         }
     }
 
+    /// <summary>On a busy computer the replies are in before the exchange knows that its questions are out.</summary>
+    [Fact]
+    public async Task GetStreamOwnerAsync_WhenTheRepliesComeBeforeTheSendReturns_AsksTheShortWay()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.0" };
+        using var device = await ConnectWithAnalog0Async(board);
+        board.IsStreaming = true;
+        device.BeforeSendReturns = () => Thread.Sleep(50);
+        var sent = board.Commands.Count;
+
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.NotEqual(DeviceStreamOwner.None, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        }
+
+        string[] questions = ["*IDN?", "SYSTem:StreamData?", "*IDN?", "SYSTem:STReam:INTerface?", "*IDN?"];
+        Assert.Equal([.. questions, .. questions], board.Commands.Skip(sent));
+    }
+
     /// <summary>The reply that ends the question can be late. It must not pass for the one of the next question.</summary>
     [Fact]
     public async Task GetStreamOwnerAsync_WhenTheReplyBehindTheAnswerIsLate_WaitsForItNextTime()

@@ -3188,9 +3188,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <inheritdoc />
     /// <remarks>
     /// The question about the stream goes out only when no earlier answer to it can still come in; see
-    /// <see cref="WaitForEarlierStreamStateAsync"/>.
+    /// <see cref="WaitForEarlierStreamStateAsync"/>. The same holds for a <c>*IDN?</c> behind a question.
     /// </remarks>
-    bool ITextExchangeHost.TerminatorCanComeEarly => _finalReply.Value == FinalReply.StreamState;
+    bool ITextExchangeHost.TerminatorCanComeEarly =>
+        _finalReply.Value is FinalReply.StreamState or FinalReply.IdentificationBehindAnswer;
 
     /// <summary>
     /// The most <c>*IDN?</c> questions one <see cref="WaitForEarlierRepliesAsync"/> sends.
@@ -3254,12 +3255,24 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             responseTimeout: firstReplyTimeout,
             completionTimeout: nextReplyTimeout,
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        return lines.Count(IdentificationReply.IsIn) >= questions;
+        if (lines.Count(IdentificationReply.IsIn) < questions)
+        {
+            return false;
+        }
+
+        if (questions == 1)
+        {
+            // On a busy computer the reply can be in before the exchange knows that the question is out.
+            // Then the exchange returns it, but the ledger has not counted it.
+            NoteEarlierRepliesAreIn();
+        }
+
+        return true;
     }
 
     /// <summary>
-    /// The device has answered a question that went out behind <see cref="WaitForEarlierRepliesAsync"/>.
-    /// It answers in order, so no reply to what was asked before can still come in.
+    /// The device has answered the last question that went out. It answers in order, so no reply to what was
+    /// asked before can still come in.
     /// </summary>
     private protected void NoteEarlierRepliesAreIn() => _replyLedger.ForgetIdentificationReplies();
 
