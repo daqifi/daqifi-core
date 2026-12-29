@@ -375,6 +375,7 @@ internal sealed class SdCardOperations
     internal void OnConnectionEnded()
     {
         LastLogWasTakenOver = false;
+        LastLogEndedEarly = false;
 
         // The signal is swapped before the counter moves, so a binding that reads the counter and
         // then the signal never takes an older connection's signal for a newer connection (#1151).
@@ -2087,6 +2088,7 @@ internal sealed class SdCardOperations
             // on it and the cleanup below is this start's own — so this cannot miss.
             MoveBusMode(SdBusMode.LogStarting, SdBusMode.Logging);
             LastLogWasTakenOver = false;
+            LastLogEndedEarly = false;
         }
         catch
         {
@@ -2266,7 +2268,7 @@ internal sealed class SdCardOperations
         ClaimBusForLogStop();
         try
         {
-            EndClaimedLog(await _host.AnotherClientTookTheLogOverAsync(cancellationToken).ConfigureAwait(false));
+            EndClaimedLog(await _host.AskWhatBecameOfTheLogAsync(cancellationToken).ConfigureAwait(false));
         }
         finally
         {
@@ -2293,7 +2295,7 @@ internal sealed class SdCardOperations
                 return false;
             }
 
-            EndClaimedLog(Task.Run(() => _host.AnotherClientTookTheLogOverAsync(CancellationToken.None))
+            EndClaimedLog(Task.Run(() => _host.AskWhatBecameOfTheLogAsync(CancellationToken.None))
                 .GetAwaiter().GetResult());
             return true;
         }
@@ -2308,18 +2310,23 @@ internal sealed class SdCardOperations
     /// </summary>
     internal bool LastLogWasTakenOver { get; private set; }
 
+    /// <inheritdoc cref="DaqifiStreamingDevice.LastSdCardLogEndedEarly"/>
+    internal bool LastLogEndedEarly { get; private set; }
+
     /// <summary>Ends the log this stop has claimed the bus for.</summary>
-    /// <param name="takenOver">Whether the device said that another client has it.</param>
-    private void EndClaimedLog(bool takenOver)
+    /// <param name="fate">What the device said about the log.</param>
+    private void EndClaimedLog(SdCardLogFate fate)
     {
-        if (!takenOver)
+        if (fate != SdCardLogFate.TakenOver)
         {
             SendLogStopSequence();
+            LastLogEndedEarly |= fate == SdCardLogFate.Ended;
             return;
         }
 
         // The stop would end their stream, and the commands after it would change its format and route.
         LastLogWasTakenOver = true;
+        LastLogEndedEarly = true;
         _host.EndSdCardLogWithoutStop();
     }
 
@@ -2419,8 +2426,12 @@ internal sealed class SdCardOperations
 
     private void SendLogStopSequence()
     {
+        // Read ahead of the stop, which ends the session.
+        var endedEarly = _host.SamplesCameDuringTheLog;
+
         // Defensive: always send stop command even if IsStreaming is stale (see issue #118)
         _host.SendStreamStop();
+        LastLogEndedEarly |= endedEarly;
 
         // Put the stream encoding back to protobuf, the format the library runs live streaming in
         // (DaqifiDevice.InitializeAsync sets it at connect time, and the frame decoder reads

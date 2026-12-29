@@ -444,6 +444,58 @@ public class SdCardToolContractTests
         Assert.Contains("ended earlier", result.Note);
     }
 
+    /// <summary>The counters are those of a board whose card had write errors, and of one without.</summary>
+    [Theory]
+    [InlineData(105916, 16776, 15, true)]
+    [InlineData(3864, 863, 0, true)]
+    [InlineData(106824, 0, 0, false)]
+    public async Task StopSdLogging_SaysWhatDidNotReachTheCard(int streamed, int dropped, int errors, bool says)
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        await agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+        device.StreamStatsAnswer =
+            [$"TotalBytesStreamed={streamed}", $"SdDroppedBytes={dropped}", $"SdWriteErrors={errors}"];
+
+        var result = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+
+        Assert.False(result.LoggingToSdCard);
+        if (says)
+        {
+            Assert.Contains($"could not write {dropped} of {streamed} bytes", result.Note);
+        }
+        else
+        {
+            Assert.Null(result.Note);
+        }
+    }
+
+    [Fact]
+    public async Task StopSdLogging_WhenTheBoardGivesNoTotal_SaysHowMuchIsLost()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        await agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+        device.StreamStatsAnswer = ["SdDroppedBytes=863"];
+
+        var result = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+
+        Assert.Contains("could not write 863 bytes of this log", result.Note);
+    }
+
+    [Fact]
+    public async Task StopSdLogging_AfterTheBoardLostItsCard_SaysThatTheLogIsShort()
+    {
+        var (agent, device) = AgentHarness.WithConnectedDevice();
+        await agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+        device.LogEndedByTheBoard = true;
+
+        var result = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var again = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+
+        Assert.False(result.LoggingToSdCard);
+        Assert.Contains("stopped recording to the SD card before this stop", result.Note);
+        Assert.Null(again.Note);
+    }
+
     [Fact]
     public async Task StartSdLogging_IsRefusedInReadOnlyMode()
     {

@@ -9,6 +9,7 @@ using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
 using Daqifi.Core.Device.Discovery;
+using Daqifi.Core.Device.Diagnostics;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Export;
 using Daqifi.Mcp.Tools;
@@ -1064,6 +1065,8 @@ public sealed class DaqifiAgent
                 // The file this server knew by that name is gone from the card. A start that is
                 // refused before this, because a log is running, leaves what is known about it.
                 _recordedChannels.TryRemove(RecordingKey(device, deviceId, logName), out _);
+                _recordedChannels.TryRemove(LaterFilesKey(device, deviceId, logName), out _);
+                ForgetLogsNamedAsPartsOf(device, deviceId, logName);
 
                 session = await sd.StartSdCardLoggingAsync(logName, fmt, ct)
                     .ConfigureAwait(false);
@@ -1074,6 +1077,7 @@ public sealed class DaqifiAgent
             }
 
             _recordedChannels[RecordingKey(device, deviceId, session.FileName)] = session.AnalogChannelNumbers;
+            _recordedChannels[LaterFilesKey(device, deviceId, session.FileName)] = session.AnalogChannelNumbers;
 
             return new StartLoggingResult(
                 deviceId, session.FileName, session.Format.ToWire(), device.SampleRateHz, EnabledAnalog(device),
@@ -1144,21 +1148,35 @@ public sealed class DaqifiAgent
     /// </summary>
     private static SdCardFileInfo? FindFileALogWouldReplace(IEnumerable<SdCardFileInfo> files, string logName)
     {
-        var name = logName.Trim();
-        name = name[(name.LastIndexOfAny(['/', '\\']) + 1)..];
-        var extension = Path.GetExtension(name);
-        var partPrefix = name[..^extension.Length] + "-";
-
+        var name = NameWithoutFolder(logName);
         return files.FirstOrDefault(f =>
-            string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase) || IsPart(f.FileName));
+            string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(LogOfPart(f.FileName), name, StringComparison.OrdinalIgnoreCase));
+    }
 
-        bool IsPart(string listed) =>
-            listed.Length > partPrefix.Length + extension.Length
-            && listed.StartsWith(partPrefix, StringComparison.OrdinalIgnoreCase)
-            && listed.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
-            && listed[partPrefix.Length..^extension.Length] is { Length: <= 4 } number
+    /// <summary>
+    /// The first file of the log that <paramref name="fileName"/> would be a later file of, as
+    /// <c>test.bin</c> for <c>test-1.bin</c> to <c>test-9999.bin</c>, or <c>null</c> for another name.
+    /// </summary>
+    /// <param name="fileName">A file name without a folder.</param>
+    private static string? LogOfPart(string fileName)
+    {
+        var extension = Path.GetExtension(fileName);
+        var stem = fileName[..^extension.Length];
+        var dash = stem.LastIndexOf('-');
+        return dash > 0
+            && stem[(dash + 1)..] is { Length: >= 1 and <= 4 } number
             && number[0] != '0'
-            && number.All(char.IsAsciiDigit);
+            && number.All(char.IsAsciiDigit)
+                ? stem[..dash] + extension
+                : null;
+    }
+
+    /// <summary>The device picks a bucket folder for a file itself, so a log is known without one.</summary>
+    private static string NameWithoutFolder(string fileName)
+    {
+        var name = fileName.Trim();
+        return name[(name.LastIndexOfAny(['/', '\\']) + 1)..];
     }
 
     public async Task<StopLoggingResult> StopLoggingAsync(string deviceId, CancellationToken cancellationToken)
@@ -1171,14 +1189,47 @@ public sealed class DaqifiAgent
         {
             var wasLogging = sd.IsLoggingToSdCard;
             await sd.StopSdCardLoggingAsync(ct).ConfigureAwait(false);
-            return new StopLoggingResult(
-                deviceId,
-                sd.IsLoggingToSdCard,
-                wasLogging && device.LastSdCardLogWasTakenOver
+            var note = !wasLogging ? null
+                : device.LastSdCardLogWasTakenOver
                     ? "Another program had taken the board before this stop, so the log ended earlier than now. "
                       + "The stream of that program was not stopped. Tell the user."
-                    : null);
+                : device.LastSdCardLogEndedEarly
+                    ? "The board had stopped recording to the SD card before this stop, so the log is shorter than "
+                      + "expected. The usual cause is a card that failed or was taken out. Tell the user."
+                : null;
+            if (wasLogging && !device.LastSdCardLogWasTakenOver
+                && await DescribeSdLossAsync(device, ct).ConfigureAwait(false) is { } loss)
+            {
+                note = note is null ? loss : $"{note} {loss}";
+            }
+
+            return new StopLoggingResult(deviceId, sd.IsLoggingToSdCard, note);
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// What the log that was just stopped has lost on its way to the card, or <c>null</c> when the board
+    /// counted no loss or does not say.
+    /// </summary>
+    private static async Task<string?> DescribeSdLossAsync(DaqifiStreamingDevice device, CancellationToken cancellationToken)
+    {
+        StreamStats stats;
+        try
+        {
+            // The board answers nothing until it has closed the file, which can take seconds. This
+            // question allows for that time, and the one for the counters does not.
+            await device.GetStreamOwnerAsync(cancellationToken).ConfigureAwait(false);
+            stats = await device.GetStreamStatsAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            return null; // The log has been stopped, and only this remark is missing.
+        }
+
+        return stats.SdDroppedBytes is not > 0 ? null
+            : $"The board could not write {stats.SdDroppedBytes}"
+              + (stats.TotalBytesStreamed is { } total ? $" of {total}" : string.Empty)
+              + " bytes of this log to the SD card, so the recording has gaps and can be split into several files. Tell the user.";
     }
 
     // ------------------------------------------------------------ SD card retrieval
@@ -1293,7 +1344,7 @@ public sealed class DaqifiAgent
                 (csvPath, rowCount, sampleCount, csvError) =
                     await ExportCsvAsync(
                         localPath, name, liveConfig, device.Name, cancellationToken,
-                        _recordedChannels.GetValueOrDefault(RecordingKey(device, deviceId, name))).ConfigureAwait(false);
+                        RecordedChannelsOf(device, deviceId, name, sd.SdCardFiles)).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -1702,7 +1753,53 @@ public sealed class DaqifiAgent
     /// under another id still finds it, and the file on its card.
     /// </summary>
     private static string RecordingKey(DaqifiDevice device, string deviceId, string fileName) =>
-        $"{KnownSerialNumber(device.Metadata.SerialNumber) ?? deviceId}\n{fileName.Trim()}";
+        $"{KnownSerialNumber(device.Metadata.SerialNumber) ?? deviceId}\n{NameWithoutFolder(fileName)}";
+
+    /// <summary>
+    /// Names the later files of a recording, which the board begins when one gets too large or a write
+    /// fails. Apart from <see cref="RecordingKey"/>, because they stay when the first file is deleted.
+    /// </summary>
+    private static string LaterFilesKey(DaqifiDevice device, string deviceId, string logName) =>
+        RecordingKey(device, deviceId, logName) + "\n";
+
+    /// <summary>
+    /// Forgets the logs whose names the later files of a new log can get. They are gone from the card, as
+    /// the new log can only start then, so a file with such a name is from now on one of the new log.
+    /// </summary>
+    private void ForgetLogsNamedAsPartsOf(DaqifiDevice device, string deviceId, string logName)
+    {
+        var board = RecordingKey(device, deviceId, "");
+        var log = NameWithoutFolder(logName);
+        foreach (var key in _recordedChannels.Keys)
+        {
+            if (key.StartsWith(board, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(LogOfPart(key[board.Length..]), log, StringComparison.OrdinalIgnoreCase))
+            {
+                _recordedChannels.TryRemove(key, out _);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The analog channels of the log that a file belongs to, when this server started it. <c>null</c>
+    /// also when the card has that file name in more than one folder, or when a folder was asked for and
+    /// no listing shows the file: the server does not know the folder of its log.
+    /// </summary>
+    private IReadOnlyList<int>? RecordedChannelsOf(
+        DaqifiDevice device, string deviceId, string fileName, IReadOnlyList<SdCardFileInfo> listing)
+    {
+        var name = NameWithoutFolder(fileName);
+        var found = listing.Where(f => string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase)).ToList();
+        var path = fileName.Trim();
+        var isListedPath = found is [var only] && string.Equals(only.RelativePath, path, StringComparison.OrdinalIgnoreCase);
+        return found.Count > 1 || (name != path && !isListedPath) ? null : LookUpChannels(device, deviceId, name);
+    }
+
+    private IReadOnlyList<int>? LookUpChannels(DaqifiDevice device, string deviceId, string fileName) =>
+        _recordedChannels.TryGetValue(RecordingKey(device, deviceId, fileName), out var own) ? own
+        : LogOfPart(fileName) is { } log
+            ? _recordedChannels.GetValueOrDefault(LaterFilesKey(device, deviceId, log))
+            : null;
 
     /// <summary>
     /// Keeps the last parse report, which carries the totals of the file. <see cref="Progress{T}"/>

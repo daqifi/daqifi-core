@@ -499,11 +499,15 @@ public class SdCardDownloadChannelTests : IDisposable
         await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
     }
 
+    /// <summary>A file as a listing has it: its name, and the path with the bucket folder.</summary>
+    private static SdCardFileInfo FileAt(string path) =>
+        new(path[(path.LastIndexOf('/') + 1)..]) { RelativePath = path };
+
     private static Task<SdDownloadReport> DownloadAsync(
         DaqifiAgent agent, FakeStreamingDevice device, string fileName, string localPath)
     {
         device.SdFiles.Clear();
-        device.SdFiles.Add(new SdCardFileInfo(fileName));
+        device.SdFiles.Add(FileAt(fileName));
         device.DownloadPath = localPath;
         return agent.DownloadSdFileAsync(AgentHarness.DeviceId, fileName, exportCsv: true, CancellationToken.None);
     }
@@ -535,6 +539,127 @@ public class SdCardDownloadChannelTests : IDisposable
         Assert.Equal([20, 22], Millivolts(report, "AI1"));
         Assert.Equal([400, 404], Millivolts(report, "AI3"));
         Assert.Null(report.CsvError);
+    }
+
+    /// <summary>
+    /// The board goes on in a new file when a log gets too large or a write fails, and it can put a file
+    /// in a bucket folder. Each of these files belongs to the log that this server started.
+    /// </summary>
+    [Theory]
+    [InlineData("long-1.bin", false)]
+    [InlineData("LONG-12.BIN", false)]
+    [InlineData("P001/long.bin", false)]
+    [InlineData("P002/long-9999.bin", false)]
+    // The first file is saved and deleted before the next one is fetched.
+    [InlineData("long-1.bin", true)]
+    public async Task FileThatALogOfThisServerWentOnIn_IsNamedAndScaledByItsChannels(string file, bool firstIsDeleted)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "long.bin", 1, 3);
+        if (firstIsDeleted)
+        {
+            device.SdFiles.Add(new SdCardFileInfo("long.bin"));
+            await agent.DeleteSdFileAsync(AgentHarness.DeviceId, "long.bin", CancellationToken.None);
+        }
+
+        var report = await DownloadAsync(agent, device, file, WriteBinLog([10, 100], [11, 101]));
+
+        Assert.Equal([20, 22], Millivolts(report, "AI1"));
+        Assert.Equal([400, 404], Millivolts(report, "AI3"));
+        Assert.DoesNotContain("which analog channels", report.CsvError);
+    }
+
+    [Theory]
+    [InlineData("long-0.bin")]
+    [InlineData("long-01.bin")]
+    [InlineData("long-10000.bin")]
+    [InlineData("long-1.json")]
+    [InlineData("long-a.bin")]
+    [InlineData("longer-1.bin")]
+    public async Task FileThatIsNoPartOfALogOfThisServer_IsNotGivenItsChannels(string file)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "long.bin", 1, 3);
+        var path = WriteBinLog([10, 100]);
+        if (file.EndsWith(".json", StringComparison.Ordinal))
+        {
+            path = Path.Combine(_directory, "other.json");
+            File.WriteAllText(path, "{\"ts\":2000,\"analog\":[10,100]}\n");
+        }
+
+        var report = await DownloadAsync(agent, device, file, path);
+
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    /// <summary>The older log is gone from the card, so the file is a part of the newer one.</summary>
+    [Fact]
+    public async Task PartWithTheNameOfAnOlderLog_IsNamedAndScaledByTheChannelsOfItsOwnLog()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "long-1.bin", 0, 2);
+        await RecordAsync(agent, "long.bin", 1, 3);
+
+        var report = await DownloadAsync(agent, device, "long-1.bin", WriteBinLog([10, 100]));
+
+        Assert.Equal([20], Millivolts(report, "AI1"));
+        Assert.Equal([400], Millivolts(report, "AI3"));
+    }
+
+    /// <summary>The server started one log of that name and does not know which of the files is that log.</summary>
+    [Theory]
+    [InlineData("P001/long.bin")]
+    [InlineData("P002/long.bin")]
+    [InlineData("P001/long-1.bin")]
+    [InlineData("P002/long-1.bin")]
+    public async Task FileNameThatTheCardHasInTwoFolders_IsNotGivenTheChannelsOfALog(string file)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "long.bin", 1, 3);
+        foreach (var path in new[] { "P001/long.bin", "P002/long.bin", "P001/long-1.bin", "P002/long-1.bin" })
+        {
+            device.SdFiles.Add(FileAt(path));
+        }
+
+        device.DownloadPath = WriteBinLog([10, 100]);
+        var report = await agent.DownloadSdFileAsync(AgentHarness.DeviceId, file, exportCsv: true, CancellationToken.None);
+
+        Assert.Equal([10], Millivolts(report, "AI0"));
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    /// <summary>The last listing shows the name once, in another folder, and no new listing can be read.</summary>
+    [Theory]
+    [InlineData("P002/long.bin", false)]
+    [InlineData("P001/long.bin", true)]
+    [InlineData("p001/LONG.BIN", true)]
+    public async Task FileInAFolder_WhenOnlyAnOldListingIsThere_HasTheChannelsOnlyWithThatPath(string file, bool isKnown)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "long.bin", 1, 3);
+        device.SdFiles.Add(FileAt("P001/long.bin"));
+        await agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
+        device.SdListingFailure = new TimeoutException("The card did not answer.");
+        device.DownloadPath = WriteBinLog([10, 100]);
+
+        var report = await agent.DownloadSdFileAsync(AgentHarness.DeviceId, file, exportCsv: true, CancellationToken.None);
+
+        Assert.Equal([isKnown ? 20 : 10], Millivolts(report, isKnown ? "AI1" : "AI0"));
+        Assert.Equal(!isKnown, report.CsvError?.Contains("does not say which analog channels") == true);
+    }
+
+    /// <summary>A log can have the name that a part of another one would have.</summary>
+    [Fact]
+    public async Task LogWithTheNameOfAPart_KeepsItsOwnChannels()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "long.bin", 1, 3);
+        await RecordAsync(agent, "long-1.bin", 0, 2);
+
+        var report = await DownloadAsync(agent, device, "long-1.bin", WriteBinLog([10, 100]));
+
+        Assert.Equal([10], Millivolts(report, "AI0"));
+        Assert.Equal([300], Millivolts(report, "AI2"));
     }
 
     [Fact]

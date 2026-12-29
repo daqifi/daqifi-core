@@ -1,5 +1,6 @@
 #nullable enable
 Daqifi.Core.Device.DaqifiStreamingDevice.GetPulseCountAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<long?>!
+Daqifi.Core.Device.DaqifiStreamingDevice.LastSdCardLogEndedEarly.get -> bool
 Daqifi.Core.Device.DaqifiStreamingDevice.MeasureDutyCyclePercentAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
 Daqifi.Core.Device.DaqifiStreamingDevice.MeasureFrequencyHzAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.TimeSpan? gate = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
 Daqifi.Core.Device.DaqifiStreamingDevice.MeasurePeriodMicrosecondsAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
@@ -8,6 +9,8 @@ Daqifi.Core.Device.DaqifiStreamingDevice.ResetPulseCountAsync(Daqifi.Core.Channe
 Daqifi.Core.Device.DaqifiStreamingDevice.StartPulseCounterAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.StopPulseCounterAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DeviceFeature.PulseMeasurement = 13 -> Daqifi.Core.Device.DeviceFeature
+Daqifi.Core.Device.Diagnostics.StreamStats.SdDroppedBytes.get -> ulong?
+Daqifi.Core.Device.Diagnostics.StreamStats.SdWriteErrors.get -> ulong?
 Daqifi.Core.Device.IPulseMeasurement
 Daqifi.Core.Device.IPulseMeasurement.GetPulseCountAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<long?>!
 Daqifi.Core.Device.IPulseMeasurement.MeasureDutyCyclePercentAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!

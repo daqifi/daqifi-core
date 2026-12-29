@@ -4205,8 +4205,10 @@ public partial class SdCardOperationsCollaboratorTests
             return Task.FromResult(DeviceStreamOwner.ThisConnection);
         }
 
-        public Task<bool> AnotherClientTookTheLogOverAsync(CancellationToken cancellationToken) =>
-            Task.FromResult(false);
+        public Task<SdCardLogFate> AskWhatBecameOfTheLogAsync(CancellationToken cancellationToken) =>
+            Task.FromResult(SdCardLogFate.Unknown);
+
+        public bool SamplesCameDuringTheLog => false;
 
         public void EndSdCardLogWithoutStop() => IsStreaming = false;
 

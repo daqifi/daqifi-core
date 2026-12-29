@@ -98,6 +98,9 @@ public class StreamStallEventsTests
 
         device.SendFrame();
         await PumpUntilEventsAsync(2);
+
+        // The clock can have run ahead of the watch, and a new silence would soon count from there.
+        device.SendFrame();
         await PumpAsync(seconds: 3);
         Assert.Equal(["stalled", "resumed"], Events());
     }

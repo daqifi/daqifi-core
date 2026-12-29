@@ -200,8 +200,12 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
                 exchange.Contains("SYSTem:ERRor?") ? new[] { answer, "0,\"No error\"" } : new[] { answer });
         }
 
-        return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+        return Task.FromResult(
+            exchange.Contains("SYSTem:STReam:STATS?") ? StreamStatsAnswer : Array.Empty<string>());
     }
+
+    /// <summary>What the device answers when it is asked for the counters of its stream.</summary>
+    internal IReadOnlyList<string> StreamStatsAnswer { get; set; } = [];
 
     // ----------------------------------------------------------------- live samples
 
@@ -251,6 +255,9 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
     /// <summary>When set, every card query fails with it — how a busy or collapsed card behaves.</summary>
     internal Exception? SdFailure { get; set; }
 
+    /// <summary>When set, only the listing fails with it. A download goes on.</summary>
+    internal Exception? SdListingFailure { get; set; }
+
     /// <summary>When set, a log start fails with it, as one the device does not confirm.</summary>
     internal Exception? SdStartFailure { get; set; }
 
@@ -272,9 +279,14 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
 
     // A list and a start are refused during a log, as in Core.
     Task<IReadOnlyList<SdCardFileInfo>> ISdCardOperations.GetSdCardFilesAsync(CancellationToken cancellationToken) =>
-        (SdFailure ?? BusyWithALog) is { } failure
+        (SdFailure ?? SdListingFailure ?? BusyWithALog) is { } failure
             ? Task.FromException<IReadOnlyList<SdCardFileInfo>>(failure)
-            : Task.FromResult<IReadOnlyList<SdCardFileInfo>>(SdFiles.ToList());
+            : Task.FromResult(_listing = SdFiles.ToList());
+
+    private IReadOnlyList<SdCardFileInfo> _listing = [];
+
+    /// <summary>The last listing, which is all that Core knows of the card.</summary>
+    IReadOnlyList<SdCardFileInfo> ISdCardOperations.SdCardFiles => _listing;
 
     Task<IReadOnlyList<SdCardFileInfo>> ISdCardOperations.GetSdCardFilesWithManifestsAsync(CancellationToken cancellationToken) =>
         ((ISdCardOperations)this).GetSdCardFilesAsync(cancellationToken);
@@ -309,6 +321,11 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
     internal bool LogWasTakenOver { get; set; }
 
     internal override bool LastSdCardLogWasTakenOver => LogWasTakenOver && !_logging;
+
+    /// <summary>Whether a stop finds that the board has ended the log by itself.</summary>
+    internal bool LogEndedByTheBoard { get; set; }
+
+    internal override bool SdCardLogEndedEarly => LogEndedByTheBoard && !_logging;
 
     Task ISdCardOperations.StopSdCardLoggingAsync(CancellationToken cancellationToken)
     {
