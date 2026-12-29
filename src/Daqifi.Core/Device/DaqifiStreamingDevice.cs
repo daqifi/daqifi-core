@@ -1637,15 +1637,22 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// Nothing in a bare number says that it is the last line, so <c>*IDN?</c> goes out behind the question.
     /// The device answers in order, so its reply ends the exchange, and a start does not wait out the quiet
     /// window. When it does not come, the exchange ends as any other.
+    /// While an earlier reply to <c>*IDN?</c> is missing, the next one would not end anything. So it does not
+    /// go out, and one start adds at most one lost reply to those that
+    /// <see cref="DaqifiDevice.WaitForEarlierRepliesAsync"/> has to wait for.
     /// </remarks>
     private async Task<int?> AskNumberOnceAsync(IOutboundMessage<string> question, CancellationToken cancellationToken)
     {
-        using var scope = EndExchangesOn(FinalReply.IdentificationBehindAnswer);
+        var asksForIdentification = !OwesIdentification;
+        using var scope = asksForIdentification ? EndExchangesOn(FinalReply.IdentificationBehindAnswer) : null;
         var lines = await ExecuteTextCommandAsync(
             () =>
             {
                 Send(question);
-                Send(ScpiMessageProducer.GetDeviceIdentity);
+                if (asksForIdentification)
+                {
+                    Send(ScpiMessageProducer.GetDeviceIdentity);
+                }
             },
             responseTimeout: StreamOwnerResponseTimeout,
             cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -1669,14 +1676,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             answer = number;
         }
 
-        if (isIdentificationIn)
+        if (isIdentificationIn || (answer != null && !asksForIdentification))
         {
             NoteEarlierRepliesAreIn();
-        }
-        else if (answer != null)
-        {
-            // Else lost replies would add up until nothing more is asked, and a stop would go out unasked.
-            NoteOnlyTheLastReplyIsOwed();
         }
 
         return answer;

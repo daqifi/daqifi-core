@@ -3210,8 +3210,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// The device answers in order, and no number looks like a reply to <c>*IDN?</c>. So this asks that
     /// once more than the connection still owes replies to it: when as many have come in, at least one
     /// is new, and everything asked before is answered or lost. The caller has to hold the device, and
-    /// calls <see cref="NoteEarlierRepliesAreIn"/> once the device has answered its own question, or
-    /// <see cref="NoteOnlyTheLastReplyIsOwed"/> while the reply to a <c>*IDN?</c> behind that is missing.
+    /// calls <see cref="NoteEarlierRepliesAreIn"/> once the device has answered its own question and any
+    /// <c>*IDN?</c> it sent behind that.
     /// </remarks>
     /// <param name="firstReplyTimeout">How long the device has for the first reply.</param>
     /// <param name="nextReplyTimeout">How long it has for each one after that.</param>
@@ -3259,11 +3259,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </summary>
     private protected void NoteEarlierRepliesAreIn() => _replyLedger.ForgetIdentificationReplies();
 
-    /// <summary>
-    /// As <see cref="NoteEarlierRepliesAreIn"/>, when the reply to a <c>*IDN?</c> that went out behind the
-    /// answered question has not come in yet.
-    /// </summary>
-    private protected void NoteOnlyTheLastReplyIsOwed() => _replyLedger.ForgetIdentificationRepliesButTheLast();
+    /// <summary>Whether a reply to an earlier <c>*IDN?</c> can still come in.</summary>
+    private protected bool OwesIdentification => _replyLedger.IdentificationRepliesOwed > 0;
 
     /// <summary>
     /// Waits, when an earlier answer to <see cref="ScpiMessageProducer.GetStreamState"/> can still come in,

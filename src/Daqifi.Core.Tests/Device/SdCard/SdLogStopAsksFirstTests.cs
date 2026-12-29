@@ -60,14 +60,14 @@ public class SdLogStopAsksFirstTests : SdLogStopTestBase
     {
         var board = new SdBoardDouble { Firmware = "3.10.1" };
         using var device = await LogAsync(board, overUsb: true);
-        board.LosesIdentificationBehindANumber = true;
+        board.LosesIdentificationBehindStreamData = true;
         for (var i = 0; i < 4; i++)
         {
             Assert.Equal(
                 DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
         }
 
-        board.LosesIdentificationBehindANumber = false;
+        board.LosesIdentificationBehindStreamData = false;
         StreamForAnotherClient(board);
         var sent = board.Commands.Count;
 
@@ -76,6 +76,26 @@ public class SdLogStopAsksFirstTests : SdLogStopTestBase
 
         Assert.All(board.Commands.Skip(sent), command => Assert.EndsWith("?", command));
         Assert.True(board.IsStreaming);
+    }
+
+    /// <summary>
+    /// Every question asks for all replies that are missing and one more, and past a limit Core asks nothing
+    /// for a while. So one round may add one lost reply at most.
+    /// </summary>
+    [Fact]
+    public async Task GetStreamOwnerAsync_WhenTheRepliesBehindTheNumbersAreLost_AsksForOneMoreNextTime()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.1", AnswersStreamInterface = false };
+        using var device = await LogAsync(board, overUsb: true);
+        board.LosesIdentificationBehindStreamData = true;
+        var sent = board.Commands.Count;
+
+        await AnswerToAQuestionAsync(device);
+        Assert.Equal(["*IDN?", "SYSTem:StreamData?", "*IDN?", "SYSTem:STReam:INTerface?"], board.Commands.Skip(sent));
+        sent = board.Commands.Count;
+
+        await AnswerToAQuestionAsync(device);
+        Assert.Equal(["*IDN?", "*IDN?", "SYSTem:StreamData?"], board.Commands.Skip(sent).Take(3));
     }
 
     /// <summary>A log on the card is "not this connection" for others, but not for the object that started one.</summary>
