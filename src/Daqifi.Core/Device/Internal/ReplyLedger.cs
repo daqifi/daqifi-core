@@ -128,8 +128,8 @@ internal sealed partial class ReplyLedger
     /// </summary>
     internal void ForgetIdentificationReplies() => Volatile.Write(ref _identificationReplies, 0);
 
-    /// <summary>Records a reply to <c>*IDN?</c>.</summary>
-    internal void SettleIdentificationReply() => Settle(ref _identificationReplies);
+    /// <summary>Records a reply to <c>*IDN?</c>, and answers whether it was the last one owed.</summary>
+    internal bool SettleIdentificationReply() => Settle(ref _identificationReplies);
 
     /// <summary>
     /// Whether an answer to <see cref="ScpiMessageProducer.GetStreamState"/> can still come in. It would

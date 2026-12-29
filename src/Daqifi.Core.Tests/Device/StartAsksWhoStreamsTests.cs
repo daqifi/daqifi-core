@@ -2,6 +2,8 @@ using Daqifi.Core.Channel;
 using Daqifi.Core.Communication;
 using Daqifi.Core.Device;
 using Daqifi.Core.Tests.Device.SdCard;
+using Daqifi.Core.Tests.TestSupport;
+using Microsoft.Extensions.Time.Testing;
 using System;
 using System.Collections.Concurrent;
 using System.Linq;
@@ -204,8 +206,49 @@ public class StopAfterAStartThatAskedTests : StartAsksWhoStreamsTestBase
         var questions = board.Commands.Skip(sent)
             .TakeWhile(command => !command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal))
             .Where(command => command is "*IDN?" or "SYSTem:StreamData?" or "SYSTem:STReam:INTerface?");
-        Assert.Equal(["*IDN?", "SYSTem:StreamData?"], questions);
+        Assert.Equal(["*IDN?", "SYSTem:StreamData?", "*IDN?"], questions);
         Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands.Skip(sent));
+    }
+
+    /// <summary>The quiet window behind a bare number made each start 0.25 s longer.</summary>
+    [Fact]
+    public async Task GetStreamOwnerAsync_WhenTheBoardHasAnswered_WaitsForNothingMore()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.0" };
+        using var device = await ConnectWithAnalog0Async(board);
+        var clock = new FakeTimeProvider();
+        device.SetTimeProviderForTesting(clock);
+        var sent = board.Commands.Count;
+
+        var owner = device.GetStreamOwnerAsync();
+        await FakeClockPump.UntilAsync(clock, AskedAsync(), TimeSpan.FromMilliseconds(5), "The question never went out.");
+
+        // From here on the clock stands still, so any wait would last for good.
+        Assert.Equal(DeviceStreamOwner.None, await owner.WaitAsync(SdBoardDouble.Bound));
+
+        async Task AskedAsync()
+        {
+            while (!board.Commands.Skip(sent).Contains("SYSTem:StreamData?"))
+            {
+                await Task.Delay(1);
+            }
+        }
+    }
+
+    /// <summary>The reply that ends the question can be late. It must not pass for the one of the next question.</summary>
+    [Fact]
+    public async Task GetStreamOwnerAsync_WhenTheReplyBehindTheAnswerIsLate_WaitsForItNextTime()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.0" };
+        using var device = await ConnectWithAnalog0Async(board);
+        board.DelayAnswers("*IDN?", 0, 1000);
+        Assert.Equal(DeviceStreamOwner.None, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+
+        board.IsStreaming = true;
+        var sent = board.Commands.Count;
+
+        Assert.NotEqual(DeviceStreamOwner.None, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        Assert.Equal(["*IDN?", "*IDN?", "SYSTem:StreamData?"], board.Commands.Skip(sent).Take(3));
     }
 
     [Fact]

@@ -460,7 +460,7 @@ public class StreamOwnerLostAnswerTests : SdOtherClientRecordingTestBase
         Assert.Equal(DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
         sent = board.Commands.Count;
         Assert.Equal(DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
-        Assert.Equal(["*IDN?", "SYSTem:StreamData?", "SYSTem:STReam:INTerface?"], board.Commands.Skip(sent));
+        Assert.Equal(["*IDN?", "SYSTem:StreamData?", "*IDN?", "SYSTem:STReam:INTerface?", "*IDN?"], board.Commands.Skip(sent));
     }
 }
 

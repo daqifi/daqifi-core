@@ -3176,8 +3176,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         }
 
         // A late reply to an earlier *IDN? says the same thing, so any one ends the exchange.
-        _replyLedger.SettleIdentificationReply();
-        return finalReply == FinalReply.Identification;
+        var isLast = _replyLedger.SettleIdentificationReply();
+        return finalReply == FinalReply.Identification
+            || (isLast && finalReply == FinalReply.IdentificationBehindAnswer);
     }
 
     /// <inheritdoc />
@@ -3209,7 +3210,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// The device answers in order, and no number looks like a reply to <c>*IDN?</c>. So this asks that
     /// once more than the connection still owes replies to it: when as many have come in, at least one
     /// is new, and everything asked before is answered or lost. The caller has to hold the device, and
-    /// calls <see cref="NoteEarlierRepliesAreIn"/> once the device has answered its own question.
+    /// calls <see cref="NoteEarlierRepliesAreIn"/> once the device has answered its own question and every
+    /// <c>*IDN?</c> it sent behind that.
     /// </remarks>
     /// <param name="firstReplyTimeout">How long the device has for the first reply.</param>
     /// <param name="nextReplyTimeout">How long it has for each one after that.</param>

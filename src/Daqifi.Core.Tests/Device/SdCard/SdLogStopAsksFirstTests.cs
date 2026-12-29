@@ -155,7 +155,10 @@ public abstract class SdLogStopWithoutAnotherClientTests(bool overUsb) : SdLogSt
         await board.Received(overUsb ? "SYSTem:COMMunicate:LAN:ENAbled 1" : "SYSTem:STORage:SD:ENAble 0");
 
         Assert.Equal(StopSequence(overUsb), board.Commands.Skip(sent).Where(command => !command.EndsWith('?')));
-        Assert.Equal(1, board.Commands.Skip(sent).Count(command => command == "*IDN?"));
+        // One before the questions, which is not asked again, and one behind each question for a number.
+        var numbers = board.Commands.Skip(sent).Count(
+            command => command is "SYSTem:StreamData?" or "SYSTem:STReam:INTerface?");
+        Assert.Equal(1 + numbers, board.Commands.Skip(sent).Count(command => command == "*IDN?"));
         Assert.Equal(answer is "it streams to this link" or "it does not stream", device.LastSdCardLogEndedEarly);
         Assert.False(board.IsStreaming);
         Assert.False(device.IsLoggingToSdCard);
@@ -353,7 +356,7 @@ public abstract class SdLogStopTestBase
 {
     private protected const string StopStream = "SYSTem:StopStreamData";
 
-    private protected static readonly string[] Questions = ["*IDN?", "SYSTem:StreamData?", "SYSTem:STReam:INTerface?"];
+    private protected static readonly string[] Questions = ["*IDN?", "SYSTem:StreamData?", "*IDN?", "SYSTem:STReam:INTerface?", "*IDN?"];
 
     /// <summary>What ends a log over USB, and over WiFi, where the LAN is the link itself.</summary>
     private protected static string[] StopSequence(bool overUsb) =>
