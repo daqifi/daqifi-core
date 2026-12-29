@@ -1639,12 +1639,14 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// window. When it does not come, the exchange ends as any other.
     /// While an earlier reply to <c>*IDN?</c> is missing, the next one would not end anything. So it does not
     /// go out, and one start adds at most one lost reply to those that
-    /// <see cref="DaqifiDevice.WaitForEarlierRepliesAsync"/> has to wait for.
+    /// <see cref="DaqifiDevice.WaitForEarlierRepliesAsync"/> has to wait for. The missing one can come ahead of
+    /// the number, which still has its full time then.
     /// </remarks>
     private async Task<int?> AskNumberOnceAsync(IOutboundMessage<string> question, CancellationToken cancellationToken)
     {
         var asksForIdentification = !OwesIdentification;
-        using var scope = asksForIdentification ? EndExchangesOn(FinalReply.IdentificationBehindAnswer) : null;
+        using var scope = EndExchangesOn(
+            asksForIdentification ? FinalReply.IdentificationBehindAnswer : FinalReply.NoneButIdentificationIsLate);
         var lines = await ExecuteTextCommandAsync(
             () =>
             {

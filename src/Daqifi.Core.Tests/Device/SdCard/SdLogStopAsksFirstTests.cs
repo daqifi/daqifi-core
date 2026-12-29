@@ -78,6 +78,29 @@ public class SdLogStopAsksFirstTests : SdLogStopTestBase
         Assert.True(board.IsStreaming);
     }
 
+    /// <summary>The late reply to the first question comes ahead of the slow answer to the second.</summary>
+    [Theory]
+    [InlineData("StopSdCardLoggingAsync", true)]
+    [InlineData("StopSdCardLoggingAsync", false)]
+    [InlineData("StopStreaming", true)]
+    [InlineData("StopStreaming", false)]
+    public async Task StopOfAnOwnLog_WhenALateReplyComesAheadOfTheAnswer_StillWaitsForTheAnswer(string stop, bool overUsb)
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.1" };
+        using var device = await LogAsync(board, overUsb);
+        StreamForAnotherClient(board);
+        board.DelayAnswers("*IDN?", 0, 400);
+        board.DelayAnswers("SYSTem:STReam:INTerface?", 750);
+        var sent = board.Commands.Count;
+
+        await StopAsync(device, stop);
+        await AnswerToAQuestionAsync(device);
+
+        Assert.All(board.Commands.Skip(sent), command => Assert.EndsWith("?", command));
+        Assert.True(board.IsStreaming);
+        Assert.False(device.IsLoggingToSdCard);
+    }
+
     /// <summary>
     /// Every question asks for all replies that are missing and one more, and past a limit Core asks nothing
     /// for a while. So one round may add one lost reply at most.

@@ -18,6 +18,12 @@ internal enum FinalReply
     /// </summary>
     IdentificationBehindAnswer,
 
+    /// <summary>
+    /// None, as <see cref="None"/>. But a reply to <c>*IDN?</c> answers an earlier question, so the exchange
+    /// still waits for its first line.
+    /// </summary>
+    NoneButIdentificationIsLate,
+
     /// <summary>The <c>&lt;code&gt;,"&lt;message&gt;"</c> reply to <c>SYSTem:ERRor?</c>.</summary>
     ErrorQueueEntry,
 

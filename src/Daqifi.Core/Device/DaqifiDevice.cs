@@ -3182,6 +3182,10 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     }
 
     /// <inheritdoc />
+    bool ITextExchangeHost.IsLateReply(string line) =>
+        _finalReply.Value == FinalReply.NoneButIdentificationIsLate && IdentificationReply.IsIn(line);
+
+    /// <inheritdoc />
     /// <remarks>
     /// The question about the stream goes out only when no earlier answer to it can still come in; see
     /// <see cref="WaitForEarlierStreamStateAsync"/>.
