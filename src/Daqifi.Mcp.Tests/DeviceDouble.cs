@@ -278,7 +278,12 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
     Task<IReadOnlyList<SdCardFileInfo>> ISdCardOperations.GetSdCardFilesAsync(CancellationToken cancellationToken) =>
         (SdFailure ?? BusyWithALog) is { } failure
             ? Task.FromException<IReadOnlyList<SdCardFileInfo>>(failure)
-            : Task.FromResult<IReadOnlyList<SdCardFileInfo>>(SdFiles.ToList());
+            : Task.FromResult(_listing = SdFiles.ToList());
+
+    private IReadOnlyList<SdCardFileInfo> _listing = [];
+
+    /// <summary>The last listing, which is all that Core knows of the card.</summary>
+    IReadOnlyList<SdCardFileInfo> ISdCardOperations.SdCardFiles => _listing;
 
     Task<IReadOnlyList<SdCardFileInfo>> ISdCardOperations.GetSdCardFilesWithManifestsAsync(CancellationToken cancellationToken) =>
         ((ISdCardOperations)this).GetSdCardFilesAsync(cancellationToken);

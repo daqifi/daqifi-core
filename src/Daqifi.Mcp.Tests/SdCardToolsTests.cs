@@ -499,11 +499,15 @@ public class SdCardDownloadChannelTests : IDisposable
         await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
     }
 
+    /// <summary>A file as a listing has it: its name, and the path with the bucket folder.</summary>
+    private static SdCardFileInfo FileAt(string path) =>
+        new(path[(path.LastIndexOf('/') + 1)..]) { RelativePath = path };
+
     private static Task<SdDownloadReport> DownloadAsync(
         DaqifiAgent agent, FakeStreamingDevice device, string fileName, string localPath)
     {
         device.SdFiles.Clear();
-        device.SdFiles.Add(new SdCardFileInfo(fileName));
+        device.SdFiles.Add(FileAt(fileName));
         device.DownloadPath = localPath;
         return agent.DownloadSdFileAsync(AgentHarness.DeviceId, fileName, exportCsv: true, CancellationToken.None);
     }
@@ -585,6 +589,42 @@ public class SdCardDownloadChannelTests : IDisposable
 
         var report = await DownloadAsync(agent, device, file, path);
 
+        Assert.Contains("does not say which analog channels", report.CsvError);
+    }
+
+    /// <summary>The older log is gone from the card, so the file is a part of the newer one.</summary>
+    [Fact]
+    public async Task PartWithTheNameOfAnOlderLog_IsNamedAndScaledByTheChannelsOfItsOwnLog()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "long-1.bin", 0, 2);
+        await RecordAsync(agent, "long.bin", 1, 3);
+
+        var report = await DownloadAsync(agent, device, "long-1.bin", WriteBinLog([10, 100]));
+
+        Assert.Equal([20], Millivolts(report, "AI1"));
+        Assert.Equal([400], Millivolts(report, "AI3"));
+    }
+
+    /// <summary>The server started one log of that name and does not know which of the files is that log.</summary>
+    [Theory]
+    [InlineData("P001/long.bin")]
+    [InlineData("P002/long.bin")]
+    [InlineData("P001/long-1.bin")]
+    [InlineData("P002/long-1.bin")]
+    public async Task FileNameThatTheCardHasInTwoFolders_IsNotGivenTheChannelsOfALog(string file)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, "long.bin", 1, 3);
+        foreach (var path in new[] { "P001/long.bin", "P002/long.bin", "P001/long-1.bin", "P002/long-1.bin" })
+        {
+            device.SdFiles.Add(FileAt(path));
+        }
+
+        device.DownloadPath = WriteBinLog([10, 100]);
+        var report = await agent.DownloadSdFileAsync(AgentHarness.DeviceId, file, exportCsv: true, CancellationToken.None);
+
+        Assert.Equal([10], Millivolts(report, "AI0"));
         Assert.Contains("does not say which analog channels", report.CsvError);
     }
 

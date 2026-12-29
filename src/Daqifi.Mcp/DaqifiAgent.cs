@@ -1066,6 +1066,7 @@ public sealed class DaqifiAgent
                 // refused before this, because a log is running, leaves what is known about it.
                 _recordedChannels.TryRemove(RecordingKey(device, deviceId, logName), out _);
                 _recordedChannels.TryRemove(LaterFilesKey(device, deviceId, logName), out _);
+                ForgetLogsNamedAsPartsOf(device, deviceId, logName);
 
                 session = await sd.StartSdCardLoggingAsync(logName, fmt, ct)
                     .ConfigureAwait(false);
@@ -1342,7 +1343,7 @@ public sealed class DaqifiAgent
                 (csvPath, rowCount, sampleCount, csvError) =
                     await ExportCsvAsync(
                         localPath, name, liveConfig, device.Name, cancellationToken,
-                        RecordedChannelsOf(device, deviceId, name)).ConfigureAwait(false);
+                        RecordedChannelsOf(device, deviceId, name, sd.SdCardFiles)).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -1760,10 +1761,40 @@ public sealed class DaqifiAgent
     private static string LaterFilesKey(DaqifiDevice device, string deviceId, string logName) =>
         RecordingKey(device, deviceId, logName) + "\n";
 
-    /// <summary>The analog channels of the log that a file belongs to, when this server started it.</summary>
-    private IReadOnlyList<int>? RecordedChannelsOf(DaqifiDevice device, string deviceId, string fileName) =>
+    /// <summary>
+    /// Forgets the logs whose names the later files of a new log can get. They are gone from the card, as
+    /// the new log can only start then, so a file with such a name is from now on one of the new log.
+    /// </summary>
+    private void ForgetLogsNamedAsPartsOf(DaqifiDevice device, string deviceId, string logName)
+    {
+        var board = RecordingKey(device, deviceId, "");
+        var log = NameWithoutFolder(logName);
+        foreach (var key in _recordedChannels.Keys)
+        {
+            if (key.StartsWith(board, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(LogOfPart(key[board.Length..]), log, StringComparison.OrdinalIgnoreCase))
+            {
+                _recordedChannels.TryRemove(key, out _);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The analog channels of the log that a file belongs to, when this server started it. <c>null</c>
+    /// also when the card has that file name in more than one folder, or when a folder was asked for and
+    /// no listing shows the file: the server does not know the folder of its log.
+    /// </summary>
+    private IReadOnlyList<int>? RecordedChannelsOf(
+        DaqifiDevice device, string deviceId, string fileName, IReadOnlyList<SdCardFileInfo> listing)
+    {
+        var name = NameWithoutFolder(fileName);
+        var found = listing.Count(f => string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase));
+        return found > 1 || (found == 0 && name != fileName.Trim()) ? null : LookUpChannels(device, deviceId, name);
+    }
+
+    private IReadOnlyList<int>? LookUpChannels(DaqifiDevice device, string deviceId, string fileName) =>
         _recordedChannels.TryGetValue(RecordingKey(device, deviceId, fileName), out var own) ? own
-        : LogOfPart(NameWithoutFolder(fileName)) is { } log
+        : LogOfPart(fileName) is { } log
             ? _recordedChannels.GetValueOrDefault(LaterFilesKey(device, deviceId, log))
             : null;
 
