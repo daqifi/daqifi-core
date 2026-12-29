@@ -133,6 +133,15 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     /// </remarks>
     TimeSpan SdInterfaceSettleDelay { get; }
 
+    /// <inheritdoc cref="DaqifiStreamingDevice.TurnsWifiOffForSdCard"/>
+    bool TurnsWifiOffForSdCard { get; }
+
+    /// <inheritdoc cref="DaqifiStreamingDevice.WifiPowerDownDelay"/>
+    TimeSpan WifiPowerDownDelay { get; }
+
+    /// <inheritdoc cref="DaqifiStreamingDevice.WifiPowerUpDelay"/>
+    TimeSpan WifiPowerUpDelay { get; }
+
     /// <summary>
     /// Step of the recheck schedule after the device answered "No SD Card Detected" — the
     /// <c>n</c>th recheck waits <c>n</c> times this — read through the device so a subclass's

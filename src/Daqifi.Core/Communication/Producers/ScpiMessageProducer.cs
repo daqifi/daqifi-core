@@ -1485,6 +1485,39 @@ public static class ScpiMessageProducer
     /// Command: SYSTem:COMMunicate:LAN:ENAbled 1
     /// </remarks>
     public static IOutboundMessage<string> EnableNetworkLan { get; } = new ScpiMessage("SYSTem:COMMunicate:LAN:ENAbled 1");
+
+    /// <summary>
+    /// Creates a command message to switch the WiFi module off.
+    /// </summary>
+    /// <remarks>
+    /// Command: SYSTem:COMMunicate:LAN:POWer 0. The module goes down a little after the device took the
+    /// command, and WiFi connections end. It stays off until <see cref="PowerOnNetworkLan"/>, standby or a
+    /// restart. The device refuses the command while it streams.
+    /// </remarks>
+    public static IOutboundMessage<string> PowerOffNetworkLan { get; } = new ScpiMessage("SYSTem:COMMunicate:LAN:POWer 0");
+
+    /// <summary>
+    /// Creates a command message to switch the WiFi module on again, which also enables WiFi.
+    /// </summary>
+    /// <remarks>
+    /// Command: SYSTem:COMMunicate:LAN:POWer 1. The module needs some seconds until it is back on its
+    /// network. The device refuses the command while it streams.
+    /// </remarks>
+    public static IOutboundMessage<string> PowerOnNetworkLan { get; } = new ScpiMessage("SYSTem:COMMunicate:LAN:POWer 1");
+
+    /// <summary>
+    /// Asks whether the WiFi module has power, whether WiFi is enabled, and for the WiFi mode that is set,
+    /// in one line. The answer is one line too, <c>1;1;4</c>.
+    /// </summary>
+    internal static IOutboundMessage<string> GetNetworkLanPowerState { get; } = new ScpiMessage(
+        ":SYST:COMM:LAN:POW?;:SYST:COMM:LAN:ENA?;:SYST:COMM:LAN:NETT?");
+
+    /// <summary>
+    /// <see cref="GetNetworkLanPowerState"/>, and last the WiFi mode that runs, 0 for none. For firmware
+    /// 3.9.0 or later.
+    /// </summary>
+    internal static IOutboundMessage<string> GetNetworkLanPowerStateWithActiveMode { get; } = new ScpiMessage(
+        ":SYST:COMM:LAN:POW?;:SYST:COMM:LAN:ENA?;:SYST:COMM:LAN:NETT?;:SYST:COMM:LAN:NETT? 1");
         
     /// <summary>
     /// Creates a command message to apply the LAN configuration.

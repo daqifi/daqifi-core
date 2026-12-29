@@ -186,6 +186,8 @@ internal sealed class SdCardOperations
 
     private readonly ISdCardOperationHost _host;
 
+    private readonly WifiPowerForSdCard _wifiPower;
+
     /// <summary>
     /// The last listing, with the connection (<see cref="_connectionGeneration"/>) it was read on.
     /// Replaced wholesale, never mutated, so a reader's snapshot is consistent. Only a listing from
@@ -376,6 +378,7 @@ internal sealed class SdCardOperations
     {
         LastLogWasTakenOver = false;
         LastLogEndedEarly = false;
+        _wifiPower.OnConnectionEnded();
 
         // The signal is swapped before the counter moves, so a binding that reads the counter and
         // then the signal never takes an older connection's signal for a newer connection (#1151).
@@ -740,6 +743,8 @@ internal sealed class SdCardOperations
     internal SdCardOperations(ISdCardOperationHost host)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
+        _wifiPower = new WifiPowerForSdCard(
+            host, () => Volatile.Read(ref _fileOperationsInFlight) > 0 || IsBusHeld());
     }
 
     /// <summary>
@@ -978,6 +983,8 @@ internal sealed class SdCardOperations
 
         try
         {
+            await _wifiPower.TakeAsync(connection.EnsureCurrent, cancellationToken).ConfigureAwait(false);
+
             SdListVerdict verdict = default;
             var transientRetries = 0;
             var noCardRechecks = 0;
@@ -1089,6 +1096,8 @@ internal sealed class SdCardOperations
         }
         finally
         {
+            _wifiPower.GiveBackSoon();
+
             // Only on the connection the stream was paused on (#1151).
             RestoreStreamingIfNeeded(wasStreaming, connection.EnsureCurrent);
         }
@@ -2019,6 +2028,10 @@ internal sealed class SdCardOperations
             // fails resumes it (RestoreStreamingIfNeeded below).
             wasLiveStreaming = streamsHere && _host.IsStreaming && PauseStreamingForSdOperation();
 
+            // Ahead of emptying the queue: a device that refuses this has an error there, and the log
+            // can start all the same.
+            var wifiIsOff = await _wifiPower.TakeAsync(beforeSend: null, cancellationToken).ConfigureAwait(false);
+
             // Empty the error queue, so what it holds after the start came from the start and not
             // from an earlier command (issue #1086). Asked again when a reply goes missing; if no
             // read reaches "No error", nothing is sent, since an earlier error left there would
@@ -2080,6 +2093,7 @@ internal sealed class SdCardOperations
             {
                 AnalogChannelNumbers = analogChannels,
                 DigitalChannelNumbers = recordedDigital,
+                WifiIsOff = wifiIsOff,
             };
 
             await ConfirmLogStartAsync(logFileName, startCommand, cancellationToken).ConfigureAwait(false);
@@ -2424,6 +2438,9 @@ internal sealed class SdCardOperations
         SdBusMode.LogEnding,
         _host.IsLoggingToSdCard ? SdBusMode.Logging : SdBusMode.LanActive);
 
+    /// <inheritdoc cref="WifiPowerForSdCard.GiveBack"/>
+    internal void GiveWifiPowerBack() => _wifiPower.GiveBack();
+
     private void SendLogStopSequence()
     {
         // Read ahead of the stop, which ends the session.
@@ -2469,6 +2486,7 @@ internal sealed class SdCardOperations
             // logged over USB, disconnected, and came back over WiFi could otherwise call this
             // and cut itself off (#327).
             _host.Send(ScpiMessageProducer.EnableNetworkLan);
+            _wifiPower.GiveBackSoon();
         }
     }
 
@@ -2525,6 +2543,8 @@ internal sealed class SdCardOperations
 
         try
         {
+            await _wifiPower.TakeAsync(connection.EnsureCurrent, cancellationToken).ConfigureAwait(false);
+
             var (files, goneFromCard) = await DeleteFileAndRelistAsync(connection, fileName, cancellationToken)
                 .ConfigureAwait(false);
 
@@ -2540,6 +2560,8 @@ internal sealed class SdCardOperations
         }
         finally
         {
+            _wifiPower.GiveBackSoon();
+
             // Only on the connection the stream was paused on (#1151), and not while a manifest's
             // download that was given up on still reads the link, as after any download (#399).
             RestoreStreamingIfNeeded(wasStreaming && linkIsFree, connection.EnsureCurrent);
@@ -3545,6 +3567,8 @@ internal sealed class SdCardOperations
 
         try
         {
+            await _wifiPower.TakeAsync(EnsureOnStartingConnection, cancellationToken).ConfigureAwait(false);
+
             await RunWithHardDeadlineAsync(
                 // One operation from echo-off to the end of the capture on both paths, so no other
                 // caller's command (an echo-on among them) lands in between (#1083). Abandonable,
@@ -3913,6 +3937,8 @@ internal sealed class SdCardOperations
         }
         finally
         {
+            _wifiPower.GiveBackSoon();
+
             // The worker has put the bus back. The stream this download paused starts again here
             // (#533), but not when the worker was abandoned: it is still alive and still owns the
             // transport (#399/#401), and by the time it is done the caller may have stopped

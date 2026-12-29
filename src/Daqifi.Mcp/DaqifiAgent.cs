@@ -1082,7 +1082,10 @@ public sealed class DaqifiAgent
             return new StartLoggingResult(
                 deviceId, session.FileName, session.Format.ToWire(), device.SampleRateHz, EnabledAnalog(device),
                 "The log ends when stop_sd_logging is called, or when this server closes, for example because "
-                + "the user quits the assistant app. Tell the user.");
+                + "the user quits the assistant app. Tell the user."
+                + (session.WifiIsOff
+                    ? " WiFi on the board is off until the log ends, because it can make the SD card fail."
+                    : string.Empty));
         }, cancellationToken).ConfigureAwait(false);
     }
 

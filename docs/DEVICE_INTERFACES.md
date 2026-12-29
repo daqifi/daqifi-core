@@ -647,6 +647,20 @@ After a write error the board goes on with the log in a new file, with a gap. It
 then. Only `SdDroppedBytes` of `GetStreamStatsAsync()` shows it, during the log and after the stop, until
 the next start. A log with no loss has 0.
 
+**WiFi can be off while the SD card is in use over USB.** The WiFi module and the card share a bus. When the
+board is set up for an existing WiFi network, a log can end early, a download can stop part-way and a listing
+can fail. So Core switches the module off for a log, a listing, a download and a delete. The first of them
+takes about 3 seconds longer. The module comes back about 3 seconds after the last one, and earlier when a live
+stream starts or you disconnect; WiFi then needs some seconds. `SdCardRecording.WifiIsOff` is `true` when the
+board confirmed it for a log; tell the user that WiFi is away until the log ends. Core leaves the module alone
+when the board is its own access point, and on firmware before 3.7.2. Set `TurnsWifiOffForSdCard` to `false` to
+keep WiFi on.
+
+If the USB cable is pulled while the module is off, or you disconnect during a log, WiFi stays off on a board
+that runs on a battery. It comes back when the same device object connects over USB again, or when the board
+goes to standby or restarts. A new object, for example after a restart of the program, does not know that WiFi
+was on before.
+
 The observing session is fully usable for status, metadata, and channel inspection, and reaches
 `DeviceState.Ready` exactly as a normal connection does. What it is **not** is configured to stream:
 the format and destination interface are left as the other session set them, and frames keep going

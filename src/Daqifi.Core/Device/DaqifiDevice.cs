@@ -2105,7 +2105,28 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // quietly alive behind the caller's back.
         _callerWantsDisconnected = true;
         _reconnect.Supersede();
+        LeaveInOrder();
         DisconnectCore(DeviceState.Disconnected);
+    }
+
+    private void LeaveInOrder()
+    {
+        try
+        {
+            OnCallerDisconnects();
+        }
+        catch
+        {
+            // The caller gets the disconnect, also over a link that takes no more commands.
+        }
+    }
+
+    /// <summary>
+    /// Sends what the device has to be told before the caller's own disconnect. Not called when the link is
+    /// lost. The base implementation does nothing.
+    /// </summary>
+    private protected virtual void OnCallerDisconnects()
+    {
     }
 
     /// <summary>
@@ -2243,6 +2264,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // Same intent-first ordering as Disconnect: see the comment there.
         _callerWantsDisconnected = true;
         _reconnect.Supersede();
+        LeaveInOrder();
         await DisconnectCoreAsync(DeviceState.Disconnected, cancellationToken).ConfigureAwait(false);
     }
 

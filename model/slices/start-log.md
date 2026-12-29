@@ -13,7 +13,7 @@ A log is a stream that the board writes to a file. It is often the only copy of 
 here protect the file first and the caller's convenience second.
 
 The card, the WiFi module and the stream share hardware on the board. List, download, delete and format
-need the stream to stop. The firmware before 3.10.0 empties a file when a log starts with its name.
+need the stream to stop. A WiFi module that uses an existing network can make the card fail during a log, a listing or a download. The firmware before 3.10.0 empties a file when a log starts with its name.
 
 ## Invariants
 
@@ -39,6 +39,8 @@ The three results of a stop without a confirmed end (withheld, not taken, unconf
 | Given | When | Then |
 | --- | --- | --- |
 | The card is free | The program starts a log | Log Started, with the file name, the format and the channels that the board records. |
+| The board is on an existing WiFi network or set up for one, and the program is connected over USB | The program starts a log, lists, downloads or deletes | Core switches the WiFi module off before the board uses the card, and on again shortly after the last use, before a live stream, or when the program disconnects. Core leaves it alone when the board is its own access point, or gives no clear answer. A module that stays on does not hold the log or the file operation back. |
+| Core switched the WiFi module off, and the USB connection ends before it is on again | The same program connects over USB again | Core switches the module on again. Until then WiFi is off. |
 | The card has a file with that name | The program starts a log with the name | Log Start Refused. The file is unchanged. |
 | The card has a file with that name | The program starts a log with the name and asks to replace the file | Log Started. The new log replaces the file. |
 | The board refuses the start | The program starts a log | Log Start Refused, with the reason of the board. A live stream that ran before runs again. |
@@ -57,4 +59,4 @@ The three results of a stop without a confirmed end (withheld, not taken, unconf
 
 ## Open Questions
 
-None.
+- Is WiFi off during a log and a file operation by default, or only when a program asks for it? The rows above say by default.

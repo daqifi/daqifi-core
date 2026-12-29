@@ -156,5 +156,11 @@ public enum DeviceFeature
     /// <c>DIO:MEASure:*</c>), behind <see cref="IPulseMeasurement"/>. Firmware-gated: introduced by
     /// firmware <c>#666</c>/<c>#667</c> and first released in <b>v3.8.0</b>; every board has them.
     /// </summary>
-    PulseMeasurement = 13
+    PulseMeasurement = 13,
+
+    /// <summary>
+    /// Switching the WiFi module off and on (<c>SYSTem:COMMunicate:LAN:POWer</c>), which Core does around
+    /// an SD card log. Firmware-gated: Core uses it from <b>v3.7.2</b> on; requires WiFi hardware.
+    /// </summary>
+    WifiPowerControl = 14
 }

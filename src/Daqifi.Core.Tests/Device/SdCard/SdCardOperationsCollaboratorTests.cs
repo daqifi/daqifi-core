@@ -4254,6 +4254,12 @@ public partial class SdCardOperationsCollaboratorTests
         /// </summary>
         public TimeSpan SdInterfaceSettleDelay { get; set; } = TimeSpan.FromMilliseconds(100);
 
+        public bool TurnsWifiOffForSdCard { get; set; } = true;
+
+        public TimeSpan WifiPowerDownDelay { get; set; } = TimeSpan.Zero;
+
+        public TimeSpan WifiPowerUpDelay { get; set; } = TimeSpan.Zero;
+
         /// <summary>
         /// Zero by default, so a test of a missing card does not wait out the real rechecks; the
         /// tests of the recheck schedule set it and step <see cref="TimeProvider"/> through it.
@@ -4391,7 +4397,12 @@ public partial class SdCardOperationsCollaboratorTests
 
         public bool Supports(DeviceFeature feature)
         {
-            Record("supports:" + feature);
+            // Each log start asks for this one, and these tests are about the steps after it.
+            if (feature != DeviceFeature.WifiPowerControl)
+            {
+                Record("supports:" + feature);
+            }
+
             return UnsupportedFeature != feature && SupportedFeatures.Contains(feature);
         }
 

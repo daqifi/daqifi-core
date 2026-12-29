@@ -3845,6 +3845,8 @@ public partial class SdCardOperationsTests
         public RetryableSdCardStreamingDevice(string name)
             : base(name)
         {
+            // Its questions would use up canned replies. WifiPowerForSdCardTests cover it.
+            TurnsWifiOffForSdCard = false;
         }
 
         /// <summary>
@@ -4083,6 +4085,8 @@ public partial class SdCardOperationsTests
         public TestableSdCardStreamingDevice(string name)
             : base(name)
         {
+            // Its questions would use up canned replies. WifiPowerForSdCardTests cover it.
+            TurnsWifiOffForSdCard = false;
         }
 
         /// <summary>
@@ -4362,6 +4366,8 @@ public partial class SdCardOperationsTests
         public TestableDownloadDevice(string name)
             : base(name)
         {
+            // Its questions would use up canned replies. WifiPowerForSdCardTests cover it.
+            TurnsWifiOffForSdCard = false;
         }
 
         public override bool IsUsbConnection => true;
@@ -4574,6 +4580,8 @@ public partial class SdCardOperationsTests
         public TestableRetryDownloadDevice(params byte[][] fileDataPerAttempt)
             : base("TestDevice")
         {
+            // Its questions would use up canned replies. WifiPowerForSdCardTests cover it.
+            TurnsWifiOffForSdCard = false;
             _stream = new MultiAttemptSdFileStream(fileDataPerAttempt);
         }
 

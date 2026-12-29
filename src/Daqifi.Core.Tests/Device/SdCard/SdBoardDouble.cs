@@ -60,7 +60,16 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// gone one moment and back the next, so a start can still write to it.
     /// </summary>
     public bool FindsCard { get; set; } = true;
-    public bool LanEnabled { get; private set; } = true;
+    public bool LanEnabled { get; set; } = true;
+
+    /// <summary>Whether the WiFi module has power.</summary>
+    public bool WifiHasPower { get; set; } = true;
+
+    /// <summary>The WiFi mode that is set: 1 for an existing network, 4 for an own access point.</summary>
+    public int WifiMode { get; set; } = 1;
+
+    /// <summary>The WiFi mode that runs while the module has power, 0 for none.</summary>
+    public int ActiveWifiMode { get; set; } = 1;
     public bool IsStreaming { get; set; }
     public StreamInterface Interface { get; set; } = StreamInterface.Usb;
 
@@ -100,6 +109,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// <summary>What a new connection asks: all that it has to know, in one line.</summary>
     public const string StreamStateQuestion =
         "*IDN?;:SYST:StreamData?;:SYST:STR:INT?;:SYST:STOR:SD:ENA?";
+
+    /// <summary>
+    /// How the question for <see cref="WifiHasPower"/>, <see cref="LanEnabled"/> and
+    /// <see cref="WifiMode"/> starts. Firmware from 3.9.0 on is asked for <see cref="ActiveWifiMode"/> too.
+    /// </summary>
+    public const string WifiPowerQuestion = ":SYST:COMM:LAN:POW?;:SYST:COMM:LAN:ENA?;:SYST:COMM:LAN:NETT?";
 
     /// <summary>
     /// How many of the next answers to it have a line of a CSV stream inside, and behind which part. Core
@@ -202,6 +217,7 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         }
 
         return command.StartsWith("ENAble:VOLTage:DC ", StringComparison.Ordinal)
+            || command.StartsWith("SYSTem:COMMunicate:LAN:POWer ", StringComparison.Ordinal)
             || (Version.Parse(Firmware) >= new Version(3, 9, 0)
                 && (command.StartsWith("SYSTem:STReam:FORmat ", StringComparison.Ordinal)
                     || command.StartsWith("SYSTem:STReam:INTerface ", StringComparison.Ordinal)
@@ -484,6 +500,15 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         else if (command.StartsWith("SYSTem:COMMunicate:LAN:ENAbled ", StringComparison.Ordinal))
         {
             LanEnabled = argument == "1";
+        }
+        else if (command.StartsWith("SYSTem:COMMunicate:LAN:POWer ", StringComparison.Ordinal))
+        {
+            WifiHasPower = LanEnabled = argument == "1";
+        }
+        else if (command.StartsWith(WifiPowerQuestion, StringComparison.Ordinal))
+        {
+            var active = command == WifiPowerQuestion ? string.Empty : $";{(WifiHasPower ? ActiveWifiMode : 0)}";
+            Answer(command, $"{(WifiHasPower ? 1 : 0)};{(LanEnabled ? 1 : 0)};{WifiMode}{active}");
         }
         else if (IsBeforeFirmware320 && command.StartsWith("SYSTem:STReam:INTerface", StringComparison.Ordinal))
         {
@@ -774,6 +799,14 @@ internal sealed class SdBoardDevice(SdBoardDouble board) : DaqifiStreamingDevice
     }
 
     internal override TimeSpan SdInterfaceSettleDelay => TimeSpan.Zero;
+
+    internal override TimeSpan WifiPowerDownDelay => WifiGoesDownWithin;
+
+    public TimeSpan WifiGoesDownWithin { get; set; } = TimeSpan.Zero;
+
+    internal override TimeSpan WifiPowerUpDelay => WifiComesBackAfter;
+
+    public TimeSpan WifiComesBackAfter { get; set; } = TimeSpan.Zero;
 
     /// <summary>How long a reply of the board can be on its way.</summary>
     public TimeSpan? RepliesComeWithin { get; set; }

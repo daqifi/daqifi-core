@@ -371,6 +371,28 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public bool IsLoggingToSdCard => _session.IsLoggingToSdCard;
 
     /// <summary>
+    /// Gets or sets whether Core switches the WiFi module off over USB while it logs to the SD card, lists
+    /// it, or downloads or deletes a file. <c>true</c> by default. A change counts from the next operation.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The module shares a bus with the card. When the device is on an existing WiFi network, or set up for
+    /// one, a log can end early, a download can stop part-way, and a listing can fail. Core switches the
+    /// module off only then, on firmware 3.7.2 or later. A device that is its own access point keeps WiFi.
+    /// Core switches the module on again about 3 seconds after the last of these operations, and at the
+    /// latest before a live stream or when the caller disconnects. WiFi then needs some seconds to come back.
+    /// <see cref="SdCardRecording.WifiIsOff"/> says whether WiFi is off during a log.
+    /// </para>
+    /// <para>
+    /// Programs that are connected to the device over WiFi lose their connection. If the USB cable is
+    /// pulled while the module is off and the device has a battery, WiFi stays off until this object connects
+    /// over USB again, or until the device goes to standby or restarts. The same holds for a disconnect during
+    /// a log.
+    /// </para>
+    /// </remarks>
+    public bool TurnsWifiOffForSdCard { get; set; } = true;
+
+    /// <summary>
     /// Gets a value indicating whether the last SD card log of this object is known to have ended
     /// before its stop, so the file holds less than the time between the start and the stop.
     /// </summary>
@@ -611,6 +633,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         {
             await SwitchSdLoggingOffAndConfirmAsync(SdLoggingOffConnectLimit, cancellationToken).ConfigureAwait(false);
         }
+
+        // The connection ended during a log of this object, and the stop before this ended the log.
+        _sdCardOperations.GiveWifiPowerBack();
     }
 
     /// <summary>
@@ -790,7 +815,30 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// cannot start again, because its stream is stuck. The start command is not sent, since
     /// nothing would read the stream; reconnect the device (issue #975).
     /// </exception>
-    public void StartStreaming() => _session.StartStreaming();
+    public void StartStreaming()
+    {
+        GiveWifiPowerBackBeforeStream();
+        _session.StartStreaming();
+    }
+
+    /// <summary>The device refuses the command during a stream, and WiFi would stay off until its end.</summary>
+    private void GiveWifiPowerBackBeforeStream()
+    {
+        if (IsConnected && !IsStreaming)
+        {
+            _sdCardOperations.GiveWifiPowerBack();
+        }
+    }
+
+    /// <inheritdoc />
+    private protected override void OnCallerDisconnects()
+    {
+        // Not during a log, which goes on without this connection.
+        if (IsConnected && !IsStreaming)
+        {
+            _sdCardOperations.GiveWifiPowerBack();
+        }
+    }
 
     /// <summary>
     /// Stops streaming data from the device.
@@ -966,6 +1014,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             await Task.Delay(settle, Clock, cancellationToken).ConfigureAwait(false);
         }
 
+        GiveWifiPowerBackBeforeStream();
         var (session, startSent) = _session.StartStreaming();
         var framesBefore = startSent || _session.IsStartHeldBack(session) ? 0L : _frameDecoder.AdmittedStreamFrameCount;
 
@@ -2783,6 +2832,24 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     internal virtual TimeSpan SdInterfaceSettleDelay => TimeSpan.FromMilliseconds(100);
 
     /// <summary>
+    /// How long to wait after switching the WiFi module off before the SD card uses the bus they share.
+    /// The device takes the command at once and shuts the module down after that.
+    /// </summary>
+    /// <remarks>
+    /// Measured on one board with firmware 3.10.0: with no wait, 1 of 3 logs did not start; with 1 second or
+    /// more, 9 of 9 were complete. The commands of that test added about 3 seconds to each wait. Virtual as a test seam, for the same reason as
+    /// <see cref="SdInterfaceSettleDelay"/>.
+    /// </remarks>
+    internal virtual TimeSpan WifiPowerDownDelay => TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// How long nothing has to use the SD card over USB before the WiFi module is switched on again. A list
+    /// and downloads often follow a log, and a module that starts can make them fail.
+    /// </summary>
+    /// <remarks>Virtual as a test seam. With zero the module is switched on at once.</remarks>
+    internal virtual TimeSpan WifiPowerUpDelay => TimeSpan.FromSeconds(3);
+
+    /// <summary>
     /// The step of the recheck schedule after the device reports no SD card (#896): the
     /// <c>n</c>th recheck waits <c>n</c> times this.
     /// </summary>
@@ -3170,6 +3237,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     TimeSpan ISdCardOperationHost.SdCardTransferIdleTimeout => SdCardTransferIdleTimeout;
 
     TimeSpan ISdCardOperationHost.SdInterfaceSettleDelay => SdInterfaceSettleDelay;
+
+    TimeSpan ISdCardOperationHost.WifiPowerDownDelay => WifiPowerDownDelay;
+
+    TimeSpan ISdCardOperationHost.WifiPowerUpDelay => WifiPowerUpDelay;
 
     TimeSpan ISdCardOperationHost.SdNoCardRecheckDelay => SdNoCardRecheckDelay;
 

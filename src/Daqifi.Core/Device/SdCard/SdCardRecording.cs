@@ -79,4 +79,11 @@ public sealed class SdCardRecording
     /// the device had not described its channels yet.
     /// </remarks>
     public IReadOnlyList<int> DigitalChannelNumbers { get; init; } = Array.Empty<int>();
+
+    /// <summary>
+    /// Gets whether Core switched the WiFi module off for this log and the device confirmed it; see
+    /// <see cref="DaqifiStreamingDevice.TurnsWifiOffForSdCard"/>. The device cannot be reached over
+    /// WiFi until the log ends.
+    /// </summary>
+    public bool WifiIsOff { get; init; }
 }

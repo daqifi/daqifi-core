@@ -155,6 +155,12 @@ internal static class DeviceFeatureRequirements
     /// </summary>
     internal static readonly FirmwareVersion PulseMeasurementMinFirmware = new(3, 8, 0, 0, null, 0);
 
+    /// <summary>
+    /// Minimum firmware for switching the WiFi module off and on. The command came with <b>v3.7.1</b>,
+    /// but that version lost memory each time it was used.
+    /// </summary>
+    internal static readonly FirmwareVersion WifiPowerControlMinFirmware = new(3, 7, 2, 0, null, 0);
+
     private static readonly ImmutableArray<DeviceType> Nyquist3Only =
         ImmutableArray.Create(DeviceType.Nyquist3);
 
@@ -241,7 +247,12 @@ internal static class DeviceFeatureRequirements
             [DeviceFeature.PulseMeasurement] = new(
                 MinVersion: PulseMeasurementMinFirmware,
                 Boards: null,
-                Hardware: HardwareRequirement.None)
+                Hardware: HardwareRequirement.None),
+
+            [DeviceFeature.WifiPowerControl] = new(
+                MinVersion: WifiPowerControlMinFirmware,
+                Boards: null,
+                Hardware: HardwareRequirement.Wifi)
         };
 
     /// <summary>

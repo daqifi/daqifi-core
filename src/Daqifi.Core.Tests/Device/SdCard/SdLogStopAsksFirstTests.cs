@@ -361,7 +361,7 @@ public abstract class SdLogStopTestBase
         StopStream,
         "SYSTem:STReam:FORmat 0",
         "SYSTem:STORage:SD:ENAble 0",
-        .. overUsb ? (string[])["SYSTem:STReam:INTerface 0", "SYSTem:COMMunicate:LAN:ENAbled 1"] : [],
+        .. overUsb ? (string[])["SYSTem:STReam:INTerface 0", "SYSTem:COMMunicate:LAN:ENAbled 1", "SYSTem:COMMunicate:LAN:POWer 1"] : [],
     ];
 
     /// <summary>Has the device write a log of its own.</summary>
