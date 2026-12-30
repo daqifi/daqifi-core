@@ -22,6 +22,7 @@ public class DaqifiDeviceExceptionTests
     {
         [typeof(DeviceNotConnectedException)] = typeof(InvalidOperationException),
         [typeof(ChannelPopulationTimeoutException)] = typeof(TimeoutException),
+        [typeof(DeviceIdentityTimeoutException)] = typeof(TimeoutException),
         [typeof(SerialPortConnectException)] = typeof(IOException),
         [typeof(TransportNotConnectedException)] = typeof(InvalidOperationException),
         [typeof(ConsumerThreadNotExitedException)] = typeof(InvalidOperationException),
