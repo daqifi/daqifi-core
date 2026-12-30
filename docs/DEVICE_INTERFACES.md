@@ -217,7 +217,7 @@ await using var device = await DaqifiDeviceFactory.ConnectFromDeviceInfoAsync(in
 ```
 
 Initialization first reads `SYSTem:SYSInfoPB?` on the very same transport. If no status
-comes, it asks `*IDN?`, because firmware 3.10.0 refuses the status request while the
+comes, it asks `*IDN?`, because some firmware builds refuse the status request while the
 board streams or records. A missing or different serial in the answer raises
 `DeviceIdentityMismatchException`. No answer to either query
 within the channel population timeout raises `DeviceIdentityTimeoutException`, a
