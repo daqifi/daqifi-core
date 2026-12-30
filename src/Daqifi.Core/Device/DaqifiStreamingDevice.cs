@@ -346,7 +346,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// setter that rejected against it would fail a perfectly reasonable
     /// "set the rate, then enable the channels" ordering. Nothing needs to be called to have it
     /// applied — <see cref="StartStreaming"/> lowers the rate to this figure itself, so a rate
-    /// above it can no longer reach the device.
+    /// above it can no longer reach the device. The device computes the figure for the inputs that are
+    /// on when it is asked, so after some are switched off it can be lower than need be:
+    /// <see cref="StartStreamingAsync"/> then asks again if the rate would be lowered.
+    /// <see cref="StartStreaming"/> cannot, so call
+    /// <see cref="DaqifiDevice.ReadCapabilityDocumentAsync"/> before it.
     /// </remarks>
     public int CurrentMaximumSampleRateHz => SampleRateCap.ComputeForDevice(this);
 
@@ -1058,11 +1062,11 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// no-op and because the read is a text exchange that would interrupt the live stream.
     /// </para>
     /// <para>
-    /// <b>Why only when something was added.</b> A text exchange on the bench NQ1 costs about a
-    /// second, which is far too much to add to every start. It is also only ever needed in one
-    /// direction: the cap falls as analog inputs are enabled, so when every input now enabled was
-    /// enabled at the read, the true cap is no lower than the known one, and clamping to the
-    /// known figure is safe — at worst conservative. An input that was <i>not</i> enabled then is
+    /// <b>Why only when it can change the start.</b> A text exchange on the bench NQ1 costs about a
+    /// second, which is far too much to add to every start. The cap falls as analog inputs are
+    /// enabled, so when every input now enabled was enabled at the read, the true cap is no lower
+    /// than the known one, and a rate below the known one needs no read. A rate above it does, once
+    /// an input was switched off: the known cap would lower it for nothing (issue #1402). An input that was <i>not</i> enabled then is
     /// where the known figure can be too high, which is exactly the case that produces a dead
     /// stream, and that is when the read is paid for. The number of inputs does not tell: one that
     /// shares a converter lowers the cap more than one with a converter of its own. A stream that
@@ -1079,11 +1083,20 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         }
 
         if (_lastCapabilityRead is { } lastRead
-            && ReferenceEquals(lastRead.Document, Metadata.CapabilityDocument)
-            && EnabledAnalogInputs().IsSubsetOf(lastRead.AnalogInputs)
-            && (lastRead.StreamsToSdCard || !_session.CardSelectedForLiveStream))
+            && ReferenceEquals(lastRead.Document, Metadata.CapabilityDocument))
         {
-            return;
+            var analogInputs = EnabledAnalogInputs();
+            var toSdCard = _session.CardSelectedForLiveStream;
+            var capIsExact = analogInputs.SetEquals(lastRead.AnalogInputs) && toSdCard == lastRead.StreamsToSdCard;
+            var capCannotBeTooHigh = analogInputs.IsSubsetOf(lastRead.AnalogInputs) && (lastRead.StreamsToSdCard || !toSdCard);
+
+            // 0 is the cap with no analog input on, which lowers no rate.
+            var capHz = CurrentMaximumSampleRateHz;
+            var capWouldLowerTheRate = capHz > 0 && SampleRateHz > capHz;
+            if (capIsExact || (capCannotBeTooHigh && !capWouldLowerTheRate))
+            {
+                return;
+            }
         }
 
         try
