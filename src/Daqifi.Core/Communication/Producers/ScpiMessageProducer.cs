@@ -192,6 +192,15 @@ public static class ScpiMessageProducer
     public static IOutboundMessage<string> TurnDeviceOn { get; } = new ScpiMessage("SYSTem:POWer:STATe 1");
 
     /// <summary>
+    /// Creates a query for the power of the device. It answers <c>0</c> in standby, <c>1</c> when it is on,
+    /// and <c>2</c> when it is on with the supply for sensors off.
+    /// </summary>
+    /// <remarks>
+    /// Command: SYSTem:POWer:STATe?
+    /// </remarks>
+    internal static IOutboundMessage<string> GetPowerState { get; } = new ScpiMessage("SYSTem:POWer:STATe?");
+
+    /// <summary>
     /// Creates a command message to disable echo functionality.
     /// </summary>
     /// <remarks>

@@ -84,6 +84,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// <summary>How often the board still answers when it is asked whether it is streaming.</summary>
     public int StreamingStateAnswers { get; set; } = int.MaxValue;
 
+    /// <summary>The answers to <c>SYSTem:POWer:STATe?</c>, where null is none. Empty: the board does not know the question.</summary>
+    public Queue<string?> PowerStates { get; } = new();
+
+    /// <summary>How often the board was switched on.</summary>
+    public int PowerOns { get; private set; }
+
     /// <summary>Whether the board answers when it is asked which board it is.</summary>
     public bool AnswersIdentification { get; set; } = true;
 
@@ -618,6 +624,18 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         else if (command == "SYSTem:STORage:SD:ENAble?" && AnswersSdState && Environment.TickCount64 - _abortedAt > 200)
         {
             Send(SdEnabled ? "1\r\n" : "0\r\n");
+        }
+        else if (command == "SYSTem:POWer:STATe 1")
+        {
+            PowerOns++;
+        }
+        else if (command == "SYSTem:POWer:STATe?" && PowerStates.Count > 0)
+        {
+            // The last answer stays.
+            if ((PowerStates.Count > 1 ? PowerStates.Dequeue() : PowerStates.Peek()) is { } power)
+            {
+                Answer(command, power);
+            }
         }
         else if (command == "SYSTem:StreamData?" && StreamingStateAnswers-- > 0)
         {
