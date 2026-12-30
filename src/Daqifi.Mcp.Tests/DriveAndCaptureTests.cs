@@ -458,6 +458,32 @@ public class DriveAndCaptureContractTests
         Assert.True(result.Capture.RowCount > 0);
     }
 
+    // A bench test drives something and then checks limits, and the limits are checked in a file.
+    [Fact]
+    public async Task ADrivenCapture_CanGoToAFileAndBeTested()
+    {
+        var (agent, device) = await ReadyDeviceAsync();
+        using var pump = new SamplePump(device, pourWhen: AfterPinWrites(device, 4));
+
+        // One row fills the budget at once, so the edge is in the data only when a file has no budget.
+        var driven = agent.DriveAndCaptureAsync(
+            Id, Pin, high: true, delayMs: 20, pulseWidthMs: 20, durationMs: 1000, maxRows: 1, CancellationToken.None, exportCsv: true);
+        var capture = (await driven.WaitAsync(Bound)).Capture;
+        try
+        {
+            Assert.True(capture.RowCount > 1);
+            Assert.Empty(capture.Rows);
+            var test = await agent.TestCaptureAsync(capture.CaptureId!, "Driven", [new CaptureLimit("AI0", High: 1e9)], null);
+            Assert.Equal(capture.Sha256, test.Sha256);
+            Assert.NotEqual(WireTestVerdict.Fail, test.Verdict);
+            File.Delete(test.ReportPath!);
+        }
+        finally
+        {
+            File.Delete(capture.CsvPath!);
+        }
+    }
+
     [Fact]
     public async Task AStep_IsLeftAtTheNewLevel_AndSaysSo()
     {
