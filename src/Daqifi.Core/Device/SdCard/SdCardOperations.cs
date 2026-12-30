@@ -104,6 +104,15 @@ internal sealed class SdCardOperations
     private static readonly TimeSpan SdLogStartErrorReplyTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
+    /// How long the query of the free space waits for its first reply.
+    /// </summary>
+    /// <remarks>
+    /// The firmware can have to read the whole allocation table of the card first, and it answers nothing until
+    /// then. A 32 GB card, as sold, took 5.6 s (firmware 3.10.0). The query ends as soon as the answer is in.
+    /// </remarks>
+    private static readonly TimeSpan SdSpaceResponseTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>
     /// How many times an SD log start reads the error queue to empty it before the start, when a
     /// read gets no reply or stops before "No error".
     /// </summary>
@@ -1150,7 +1159,8 @@ internal sealed class SdCardOperations
     private async Task<SdExchange> ExecuteSdExchangeAfterDrainAsync(
         SdOperationConnection connection,
         Action send,
-        TimeSpan? completionTimeout)
+        TimeSpan? completionTimeout,
+        TimeSpan? responseTimeout = null)
     {
         IReadOnlyList<string> lines = Array.Empty<string>();
         var queueWasEmpty = false;
@@ -1163,7 +1173,7 @@ internal sealed class SdCardOperations
 
                 lines = await _host.ExecuteTextCommandAsync(
                     send,
-                    responseTimeout: TimeSpan.FromSeconds(3),
+                    responseTimeout: responseTimeout ?? TimeSpan.FromSeconds(3),
                     completionTimeout: completionTimeout,
                     cancellationToken: ct,
                     prepareAsync: prepareCt => PrepareSdInterfaceAndSettleAsync(connection, prepareCt),
@@ -1422,7 +1432,8 @@ internal sealed class SdCardOperations
                         connection.Send(ScpiMessageProducer.GetSdSpace);
                         connection.Send(ScpiMessageProducer.GetSystemError);
                     },
-                    completionTimeout: null).ConfigureAwait(false);
+                    completionTimeout: null,
+                    responseTimeout: SdSpaceResponseTimeout).ConfigureAwait(false);
                 lines = exchange.Lines;
 
                 // "No SD Card Detected" is not trusted on first sight. The firmware answers it from
