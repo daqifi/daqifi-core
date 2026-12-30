@@ -113,7 +113,7 @@ internal sealed class SdCardOperations
     private static readonly TimeSpan SdSpaceResponseTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
-    /// A refusal of the query of the free space that took at least this long came from a board that began to count.
+    /// A <c>-200</c> to the query of the free space that took at least this long can come from a board that began to count.
     /// </summary>
     /// <remarks>
     /// The firmware planned as 3.11.0 answers -200 after 10 s, goes on counting in the background, and refuses at
@@ -134,6 +134,11 @@ internal sealed class SdCardOperations
     /// "no card": it stays a generic failure (issue #1145).
     /// </summary>
     internal const int ScpiErrorCodeHardwareMissing = -241;
+
+    /// <summary>
+    /// libscpi's <c>SCPI_ERROR_EXECUTION_ERROR</c>: a command that the device knows, but could not do.
+    /// </summary>
+    private const int ScpiErrorCodeExecutionError = -200;
 
     /// <summary>
     /// Inactivity window that ends the SD listing text exchange, in milliseconds.
@@ -1418,7 +1423,7 @@ internal sealed class SdCardOperations
             SdExchange exchange;
             var transientRetries = 0;
             var noCardRechecks = 0;
-            var isStillCounting = false;
+            var canStillBeCounting = false;
             TimeSpan? delayBeforeNextAttempt = null;
 
             while (true)
@@ -1471,10 +1476,11 @@ internal sealed class SdCardOperations
                 var refused = ScpiResponseClassifier.ContainsScpiError(lines)
                     || (AttributedQueueVerdict(exchange).IsRefusal && !SdCardSpaceParser.TryParseLines(lines, out _));
 
-                // The count goes on on the board, so a retry now is refused too.
-                isStillCounting = refused && Clock.GetElapsedTime(askedAt) >= SdSpaceCountingRefusalTime;
+                // The retry goes out all the same: other firmware can refuse late for another reason, and answer then.
+                canStillBeCounting |= refused
+                    && AttributedQueueVerdict(exchange).ErrorCode == ScpiErrorCodeExecutionError
+                    && Clock.GetElapsedTime(askedAt) >= SdSpaceCountingRefusalTime;
                 if (!refused
-                    || isStillCounting
                     || transientRetries++ >= SD_LIST_MAX_RETRIES)
                 {
                     break;
@@ -1515,7 +1521,7 @@ internal sealed class SdCardOperations
             }
 
             throw new SdCardOperationException(
-                isStillCounting
+                canStillBeCounting && queueVerdict.ErrorCode == ScpiErrorCodeExecutionError
                     ? "The device can still be counting the free space of the SD card. Ask again in 30 s. It answered: " + lastScpiError
                     : lastScpiError != null
                     ? "The SD card storage query failed: " + lastScpiError
