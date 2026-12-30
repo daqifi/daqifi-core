@@ -113,6 +113,15 @@ internal sealed class SdCardOperations
     private static readonly TimeSpan SdSpaceResponseTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
+    /// A <c>-200</c> to the query of the free space that took at least this long can come from a board that began to count.
+    /// </summary>
+    /// <remarks>
+    /// The firmware planned as 3.11.0 answers -200 after 10 s, goes on counting in the background, and refuses at
+    /// once until it is done. Asked again 30 s later, it had the figures for a 64 GB card.
+    /// </remarks>
+    private static readonly TimeSpan SdSpaceCountingRefusalTime = TimeSpan.FromSeconds(5);
+
+    /// <summary>
     /// How many times an SD log start reads the error queue to empty it before the start, when a
     /// read gets no reply or stops before "No error".
     /// </summary>
@@ -125,6 +134,11 @@ internal sealed class SdCardOperations
     /// "no card": it stays a generic failure (issue #1145).
     /// </summary>
     internal const int ScpiErrorCodeHardwareMissing = -241;
+
+    /// <summary>
+    /// libscpi's <c>SCPI_ERROR_EXECUTION_ERROR</c>: a command that the device knows, but could not do.
+    /// </summary>
+    private const int ScpiErrorCodeExecutionError = -200;
 
     /// <summary>
     /// Inactivity window that ends the SD listing text exchange, in milliseconds.
@@ -1409,6 +1423,7 @@ internal sealed class SdCardOperations
             SdExchange exchange;
             var transientRetries = 0;
             var noCardRechecks = 0;
+            var canStillBeCounting = false;
             TimeSpan? delayBeforeNextAttempt = null;
 
             while (true)
@@ -1420,6 +1435,8 @@ internal sealed class SdCardOperations
                     await Task.Delay(delay, Clock, connection.Token).ConfigureAwait(false);
                 }
 
+                var askedAt = Clock.GetTimestamp();
+
                 // SYSTem:ERRor? after the query carries the device's verdict: strict-SCPI firmware
                 // (daqifi-nyquist-firmware#1274) answers a refused query with nothing at all and
                 // queues the error, so without it a missing card read as an unparseable reply
@@ -1429,6 +1446,7 @@ internal sealed class SdCardOperations
                     connection,
                     () =>
                     {
+                        askedAt = Clock.GetTimestamp();
                         connection.Send(ScpiMessageProducer.GetSdSpace);
                         connection.Send(ScpiMessageProducer.GetSystemError);
                     },
@@ -1457,6 +1475,11 @@ internal sealed class SdCardOperations
                 // back. Figures that parse are the device's answer whatever the queue says.
                 var refused = ScpiResponseClassifier.ContainsScpiError(lines)
                     || (AttributedQueueVerdict(exchange).IsRefusal && !SdCardSpaceParser.TryParseLines(lines, out _));
+
+                // The retry goes out all the same: other firmware can refuse late for another reason, and answer then.
+                canStillBeCounting |= refused
+                    && AttributedQueueVerdict(exchange).ErrorCode == ScpiErrorCodeExecutionError
+                    && Clock.GetElapsedTime(askedAt) >= SdSpaceCountingRefusalTime;
                 if (!refused
                     || transientRetries++ >= SD_LIST_MAX_RETRIES)
                 {
@@ -1498,7 +1521,9 @@ internal sealed class SdCardOperations
             }
 
             throw new SdCardOperationException(
-                lastScpiError != null
+                canStillBeCounting && queueVerdict.ErrorCode == ScpiErrorCodeExecutionError
+                    ? "The device can still be counting the free space of the SD card. Ask again in 30 s. It answered: " + lastScpiError
+                    : lastScpiError != null
                     ? "The SD card storage query failed: " + lastScpiError
                     : "The SD card storage query returned an unparseable response.",
                 lines,
