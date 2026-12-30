@@ -3208,6 +3208,13 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private long _lastIdentificationQuestion;
 
     /// <summary>
+    /// Whether <see cref="WaitForEarlierRepliesAsync"/> would ask now. If not, it returns <c>false</c> at once.
+    /// </summary>
+    private protected bool CanAskForEarlierReplies =>
+        _replyLedger.IdentificationRepliesOwed < MaxIdentificationQuestions
+        || _timeProvider.GetElapsedTime(Volatile.Read(ref _lastIdentificationQuestion)) >= LatestReply;
+
+    /// <summary>
     /// Waits until no reply to a question sent before this call can still come in, for a caller that
     /// must not take a late number for the answer to its own question.
     /// </summary>
@@ -3229,16 +3236,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     internal async Task<bool> WaitForEarlierRepliesAsync(
         TimeSpan firstReplyTimeout, TimeSpan nextReplyTimeout, CancellationToken cancellationToken)
     {
-        var questions = _replyLedger.IdentificationRepliesOwed + 1;
-        if (questions > MaxIdentificationQuestions)
+        if (!CanAskForEarlierReplies)
         {
-            if (_timeProvider.GetElapsedTime(Volatile.Read(ref _lastIdentificationQuestion)) < LatestReply)
-            {
-                return false;
-            }
-
-            questions = MaxIdentificationQuestions;
+            return false;
         }
+
+        var questions = Math.Min(_replyLedger.IdentificationRepliesOwed + 1, MaxIdentificationQuestions);
 
         Volatile.Write(ref _lastIdentificationQuestion, _timeProvider.GetTimestamp());
 

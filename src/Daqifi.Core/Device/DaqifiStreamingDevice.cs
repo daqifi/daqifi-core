@@ -1576,9 +1576,16 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         var startedAt = Clock.GetTimestamp();
         do
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (!await WaitForEarlierStreamStateAsync(StreamOwnerResponseTimeout, cancellationToken).ConfigureAwait(false))
             {
-                // A board can lose a question and the *IDN? behind it, and answer the next one.
+                // A board can lose a question and the *IDN? behind it, and answer the next one. After too
+                // many without a reply, nothing more goes out for a while.
+                if (!CanAskForEarlierReplies)
+                {
+                    break;
+                }
+
                 continue;
             }
 

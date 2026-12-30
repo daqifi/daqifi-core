@@ -150,6 +150,27 @@ public class StreamOwnerAtConnectTests
     }
 
     /// <summary>
+    /// After some questions without a reply, core asks nothing more for 30 s. The question about the stream must
+    /// end at once then, not hold the device until its time is over.
+    /// </summary>
+    [Fact]
+    public async Task ABoardThatStaysSilent_IsNotWaitedForWhenNothingCanBeAsked()
+    {
+        var board = BoardOf(overUsb: false, isStreaming: true, StreamInterface.Usb);
+        board.AnswersIdentification = false;
+        await using var device = board.ConnectDevice();
+        Assert.Equal(DeviceStreamOwner.Unknown, await device.GetStreamOwnerAsync());
+        Assert.Equal(DeviceStreamOwner.Unknown, await device.GetStreamOwnerAsync());
+        var asked = board.Commands.Count;
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Equal(DeviceStreamOwner.Unknown, await device.GetStreamOwnerAsync());
+
+        Assert.Equal(asked, board.Commands.Count);
+        Assert.InRange(clock.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(2));
+    }
+
+    /// <summary>
     /// Firmware 3.0.0b1 throws away a line that is longer than its buffer of 64 bytes, and does not know the
     /// last two questions. A user must be able to connect to such a board, to update it.
     /// </summary>
