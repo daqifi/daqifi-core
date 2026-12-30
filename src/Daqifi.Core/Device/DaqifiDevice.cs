@@ -42,7 +42,7 @@ namespace Daqifi.Core.Device;
 /// it restarts it on a fresh thread afterwards.
 /// </para>
 /// </remarks>
-public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ICapabilityDocumentHost, IInitializationWaitHost, ISerialPortNamed, IErrorQueueReader
+public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ICapabilityDocumentHost, IInitializationWaitHost, IDeviceIdentityReaderHost, ISerialPortNamed, IErrorQueueReader
 {
     /// <summary>
     /// Gets the name of the device.
@@ -1194,6 +1194,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         _reconnect = new ReconnectSupervisor(this);
         _capabilityReader = new CapabilityDocumentReader(this);
         _initializationWaits = new InitializationWaits(this);
+        _identityReader = new DeviceIdentityReader(this);
         _stateChanges = new StateChangeQueue(this, () => StateChanged, ReportStateSubscriberError);
     }
 
@@ -3580,6 +3581,48 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     #endregion
 
     /// <summary>
+    /// Asks a board which unit it is before anything on it is changed. Extracted so this class
+    /// delegates rather than hosts it (issue #480).
+    /// </summary>
+    private readonly DeviceIdentityReader _identityReader;
+
+    #region IDeviceIdentityReaderHost — the identity check, and what it sees of this device
+
+    /// <inheritdoc />
+    TimeProvider IDeviceIdentityReaderHost.TimeProvider => _timeProvider;
+
+    /// <inheritdoc />
+    string IDeviceIdentityReaderHost.Name => Name;
+
+    /// <inheritdoc />
+    void IDeviceIdentityReaderHost.RequestStatus() => Send(ScpiMessageProducer.GetDeviceInfo);
+
+    /// <inheritdoc />
+    Task<IReadOnlyList<string>> IDeviceIdentityReaderHost.AskIdentificationAsync(
+        TimeSpan responseTimeout,
+        CancellationToken cancellationToken) =>
+        ExecuteTextCommandAsync(
+            () => Send(ScpiMessageProducer.GetDeviceIdentity),
+            responseTimeout: responseTimeout,
+            cancellationToken: cancellationToken);
+
+    /// <inheritdoc />
+    IDisposable IDeviceIdentityReaderHost.EndExchangesOn(FinalReply finalReply) => EndExchangesOn(finalReply);
+
+    /// <inheritdoc />
+    void IDeviceIdentityReaderHost.StartProbe(ProtobufProtocolHandler probe) =>
+        WriteWhileInitializing(() => _protocolHandler = probe);
+
+    /// <inheritdoc />
+    void IDeviceIdentityReaderHost.EndProbe(ProtobufProtocolHandler probe) =>
+        Interlocked.CompareExchange(ref _protocolHandler, null, probe);
+
+    /// <inheritdoc />
+    void IDeviceIdentityReaderHost.ThrowIfInitializationOvertaken() => ThrowIfInitializationOvertaken();
+
+    #endregion
+
+    /// <summary>
     /// Raises the <see cref="MessageReceived"/> event when a message is received from the device.
     /// </summary>
     /// <remarks>
@@ -3927,147 +3970,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <inheritdoc />
     Task<DeviceIdentity> IReconnectHost.ReadIdentityAsync(
         DeviceIdentity identityAtDrop, CancellationToken cancellationToken) =>
-        ReadIdentityAsync(identityAtDrop, DefaultChannelPopulationTimeout, cancellationToken);
-
-    private async Task<DeviceIdentity> ReadIdentityAsync(
-        DeviceIdentity expected, TimeSpan timeout, CancellationToken cancellationToken, long? initializationTicket = null)
-    {
-        // Issues #1110 and #1196. The board has to identify itself before setup because
-        // initialization stops a running stream, sets the power state and the stream format, and
-        // rewrites the metadata and channels — none of which belongs on a board that turns out to
-        // be a different one. SYSInfoPB? and *IDN? only read, in any power state.
-        //
-        // The handler sees status frames only and touches nothing but this wait.
-        // InitializeAsync builds its own handler. Cleared only if still ours, so a handler
-        // installed by anything that overtook this probe is never taken away.
-        var reported = new TaskCompletionSource<DeviceIdentity>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var probe = new ProtobufProtocolHandler(
-            statusMessageHandler: message => reported.TrySetResult(DeviceIdentity.FromStatus(message)));
-
-        lock (_lifecycleTransitionLock)
-        {
-            if (initializationTicket is { } ticket && ticket != _lifecycleVersion)
-            {
-                throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
-            }
-
-            _protocolHandler = probe;
-        }
-
-        void ThrowIfOvertaken()
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (initializationTicket is { } ticket && !OwnsInitialization(ticket))
-            {
-                throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
-            }
-        }
-
-        try
-        {
-            var clock = _timeProvider;
-            var startedAt = clock.GetTimestamp();
-            var asks = true;
-
-            while (true)
-            {
-                ThrowIfOvertaken();
-
-                var remaining = timeout - clock.GetElapsedTime(startedAt);
-                if (remaining <= TimeSpan.Zero)
-                {
-                    break;
-                }
-
-                // Re-sent each round: a serial port that has just come back can miss the first.
-                if (asks)
-                {
-                    Send(ScpiMessageProducer.GetDeviceInfo);
-                }
-
-                (var pause, asks) = InitializationWaits.NextPoll(remaining);
-                await Task.WhenAny(reported.Task, Task.Delay(pause, clock, cancellationToken)).ConfigureAwait(false);
-                if (reported.Task.IsCompleted)
-                {
-                    return await reported.Task.ConfigureAwait(false);
-                }
-
-                ThrowIfOvertaken();
-
-                // Firmware 3.10.0 refuses SYSInfoPB? while the board streams or records, and on the
-                // connection that carries the stream it does so in silence. It answers *IDN? in
-                // every state (issue #1233). Asked only now, so an idle board, which has answered
-                // by here, is sent nothing more than before, and only with time left for the reply.
-                remaining = timeout - clock.GetElapsedTime(startedAt);
-                if (remaining >= IdentificationResponseTimeout
-                    && await ReadIdentificationAsync(remaining, cancellationToken).ConfigureAwait(false) is { } identity)
-                {
-                    return identity;
-                }
-            }
-
-            if (reported.Task.IsCompleted)
-            {
-                return await reported.Task.ConfigureAwait(false);
-            }
-
-            throw new DeviceIdentityTimeoutException(Name, expected, timeout);
-        }
-        finally
-        {
-            Interlocked.CompareExchange(ref _protocolHandler, null, probe);
-        }
-    }
-
-    /// <summary>
-    /// The longest <see cref="ReadIdentificationAsync"/> waits for a first line. The reply takes
-    /// milliseconds. A board that streams on this connection keeps lines coming, and one exchange
-    /// then ends after five times this, or when the identity check runs out of time.
-    /// </summary>
-    private static readonly TimeSpan IdentificationResponseTimeout = TimeSpan.FromMilliseconds(500);
-
-    /// <summary>
-    /// Asks the board <c>*IDN?</c> once. The identity has a serial number and no MAC address.
-    /// </summary>
-    /// <param name="remaining">
-    /// What is left of the time for the identity check. A reply after it does not count: the caller
-    /// takes control of the board on a match, and must not do that once the check has timed out.
-    /// </param>
-    /// <param name="cancellationToken">A cancellation token to observe.</param>
-    /// <returns>The identity, or <c>null</c> when no readable reply came in time.</returns>
-    private async Task<DeviceIdentity?> ReadIdentificationAsync(TimeSpan remaining, CancellationToken cancellationToken)
-    {
-        IReadOnlyList<string> lines;
-        using var deadline = new CancellationTokenSource(remaining, _timeProvider);
-        using var either = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-
-        // Ends on the reply. Without this, a board that streams on this connection would hold the
-        // exchange open to its limit, because its frames read as lines that never stop.
-        using (EndExchangesOn(FinalReply.Identification))
-        {
-            try
-            {
-                lines = await ExecuteTextCommandAsync(
-                    () => Send(ScpiMessageProducer.GetDeviceIdentity),
-                    responseTimeout: IdentificationResponseTimeout,
-                    cancellationToken: either.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-            {
-                return null;
-            }
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        if (deadline.IsCancellationRequested)
-        {
-            return null;
-        }
-
-        return lines.Select(IdentificationReply.TryRead).FirstOrDefault(reply => reply != null) is { } identity
-            ? DeviceIdentity.FromStatus(identity)
-            : null;
-    }
+        _identityReader.ReadAsync(identityAtDrop, DefaultChannelPopulationTimeout, cancellationToken);
 
     /// <inheritdoc />
     bool? IReconnectHost.IsEndpointPresent() =>
@@ -4497,14 +4400,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 // Both values are firmware uint64s in decimal. Never reinterpret an all-digit
                 // serial as hexadecimal, or fall back to matching a different discriminator.
                 var expected = serial.ToString(CultureInfo.InvariantCulture);
-                var reported = await ReadIdentityAsync(
-                    DeviceIdentity.Create(expected), effectiveChannelPopulationTimeout, cancellationToken, ticket)
+                var reported = await _identityReader.ReadAsync(
+                    DeviceIdentity.Create(expected), effectiveChannelPopulationTimeout, cancellationToken)
                     .ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!OwnsInitialization(ticket))
-                {
-                    throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
-                }
+                ThrowIfInitializationOvertaken();
 
                 if (reported.SerialNumber != expected)
                 {
