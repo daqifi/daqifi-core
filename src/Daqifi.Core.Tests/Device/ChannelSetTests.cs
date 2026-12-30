@@ -189,11 +189,15 @@ public class ChannelSetTests
     public async Task AWaitThatEndsWhileAHandlerRuns_IsStillToldAboutItsChannels()
     {
         using var device = new DaqifiDeviceInitializeTests.TestableDaqifiDevice("TestDevice");
-        var field = typeof(DaqifiDevice).GetField("_channelPopulationWait", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var waits = typeof(DaqifiDevice)
+            .GetField("_initializationWaits", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(device);
+        var field = typeof(InitializationWaits)
+            .GetField("_channelPopulationWait", BindingFlags.Instance | BindingFlags.NonPublic)!;
         device.ChannelsPopulated += (_, _) =>
         {
-            Assert.NotNull(field.GetValue(device));
-            field.SetValue(device, null);
+            Assert.NotNull(field.GetValue(waits));
+            field.SetValue(waits, null);
         };
         device.Connect();
 
