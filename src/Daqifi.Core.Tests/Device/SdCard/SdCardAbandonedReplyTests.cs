@@ -30,13 +30,13 @@ public class SdCardAbandonedReplyTests
         using var cancel = new CancellationTokenSource();
         var download = device.DownloadSdCardFileAsync(FileName, new MemoryStream(), null, cancel.Token);
         await board.Received("SYSTem:STORage:SD:GET");
-        board.SendFileBytes(1000);
+        var file = new SteadyFile(board);
+        file.Send(1000);
 
         cancel.Cancel();
 
         // The caller does not wait for the rest.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download.WaitAsync(SdBoardDouble.Bound));
-        var file = new SteadyFile(board);
         for (var chunk = 0; chunk < 10; chunk++)
         {
             await Task.Delay(50);
