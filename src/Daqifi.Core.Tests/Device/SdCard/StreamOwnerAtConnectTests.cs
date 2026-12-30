@@ -130,6 +130,26 @@ public class StreamOwnerAtConnectTests
     }
 
     /// <summary>
+    /// A Nyquist 1 left the first question and the <c>*IDN?</c> behind it without an answer, 2 times in 8 connects
+    /// over WiFi. Another connect worked. A board that says nothing once more must not make the connect fail.
+    /// </summary>
+    [Theory]
+    [InlineData(1)] // the question
+    [InlineData(2)] // and the *IDN? behind it
+    [InlineData(4)] // and the next two
+    public async Task ABoardThatLosesTheFirstQuestions_IsAskedAgain(int lost)
+    {
+        var board = BoardOf(overUsb: false, isStreaming: true, StreamInterface.Usb);
+        board.Answers = _ => Interlocked.Decrement(ref lost) >= 0 ? "" : null;
+        await using var device = board.ConnectDevice();
+
+        await AssertOwnerAsync(DeviceStreamOwner.OtherClient, board, device);
+
+        Assert.All(board.Commands, command => Assert.EndsWith("?", command));
+        Assert.True(board.IsStreaming);
+    }
+
+    /// <summary>
     /// Firmware 3.0.0b1 throws away a line that is longer than its buffer of 64 bytes, and does not know the
     /// last two questions. A user must be able to connect to such a board, to update it.
     /// </summary>

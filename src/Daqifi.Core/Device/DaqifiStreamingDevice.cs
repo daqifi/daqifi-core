@@ -1436,13 +1436,13 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// How long one question of <see cref="GetStreamOwnerAsync"/> can take, on top of
     /// <see cref="RemainingStopTime"/>.
     /// </summary>
-    private static readonly TimeSpan StreamOwnerQuestionLimit = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan StreamOwnerQuestionLimit = TimeSpan.FromSeconds(6);
 
     /// <summary>How long the device has for the first line of its answer to one.</summary>
     private static readonly TimeSpan StreamOwnerResponseTimeout = TimeSpan.FromSeconds(1);
 
     /// <summary>For how long a new connection starts the question again when it got no complete answer.</summary>
-    private static readonly TimeSpan StreamOwnerAskAgainLimit = TimeSpan.FromSeconds(2.5);
+    private static readonly TimeSpan StreamOwnerAskAgainLimit = TimeSpan.FromSeconds(4);
 
     /// <summary>
     /// How much longer the last stop of this object can keep the device from answering; zero when none
@@ -1568,7 +1568,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// <summary>
     /// The question on a connection that is not initialized. The frames of a stream that was left on can
     /// come to it, so all of the answer is one line that no frame can look like. Whole frames inside it
-    /// are taken out. When that line is not complete, or none came, this asks again. An answer to an earlier question does not count.
+    /// are taken out. When that line is not complete, or none came, this asks again, until the time is over. An answer to
+    /// an earlier question does not count.
     /// </summary>
     private async Task<DeviceStreamOwner> AskStreamOwnerOnNewConnectionAsync(CancellationToken cancellationToken)
     {
@@ -1577,7 +1578,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         {
             if (!await WaitForEarlierStreamStateAsync(StreamOwnerResponseTimeout, cancellationToken).ConfigureAwait(false))
             {
-                break;
+                // A board can lose a question and the *IDN? behind it, and answer the next one.
+                continue;
             }
 
             // The device repeats the question until a connect has switched that off, so the time for
