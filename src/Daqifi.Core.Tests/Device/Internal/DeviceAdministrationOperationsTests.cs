@@ -62,32 +62,103 @@ public class DeviceAdministrationOperationsTests
     #region Friendly name
 
     [Fact]
-    public async Task SetFriendlyNameAsync_SendsSetThenSaveAndThenWritesMetadata()
+    public async Task SetFriendlyNameAsync_WhenTheDeviceAccepts_ConfirmsTheNameThenTheSaveThenWritesMetadata()
     {
-        var host = new FakeHost { IsConnected = true };
+        var host = new FakeHost { IsConnected = true, ExchangeResponse = new[] { NoError } };
 
         await new DeviceAdministrationOperations(host).SetFriendlyNameAsync("Bench01");
 
-        Assert.Equal(2, host.Calls.Count);
-        Assert.StartsWith("send:SYSTem:DEVice:NAME ", host.Calls[0], StringComparison.Ordinal);
-        Assert.Equal("send:SYSTem:DEVice:NAME:SAVE", host.Calls[1]);
+        Assert.Equal(
+            new[]
+            {
+                "exclusive:enter", "drain:16",
+                "exchange", "send:SYSTem:DEVice:NAME \"Bench01\"", "send:SYSTem:ERRor?",
+                "exchange", "send:SYSTem:DEVice:NAME:SAVE", "send:SYSTem:ERRor?",
+                "exclusive:exit",
+            },
+            host.Calls);
         Assert.Equal("Bench01", host.Metadata.FriendlyName);
     }
 
     /// <summary>
-    /// The metadata write is optimistic because the firmware never echoes the name back — but only
-    /// once both commands have actually gone out. A send that throws means the device was never
-    /// told, so the local name must not claim otherwise.
+    /// Firmware 3.10.0 refuses a new name while the device streams. The metadata said the new name
+    /// anyway, until the next status message of the device brought the old one back.
     /// </summary>
     [Fact]
-    public async Task SetFriendlyNameAsync_WhenTheSaveSendFails_LeavesMetadataUnchanged()
+    public async Task SetFriendlyNameAsync_WhenTheNameIsRefused_ThrowsSavesNothingAndLeavesMetadataUnchanged()
     {
-        var host = new FakeHost { IsConnected = true, FailSendAt = 2 };
+        var host = new FakeHost { IsConnected = true, ExchangeResponse = new[] { ExecutionError } };
         host.UpdateMetadata(metadata => metadata with { FriendlyName = "Original" });
+
+        var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => new DeviceAdministrationOperations(host).SetFriendlyNameAsync("Bench01"));
+
+        Assert.Equal(-200, ex.ErrorCode);
+        Assert.StartsWith("SYSTem:DEVice:NAME ", ex.Command, StringComparison.Ordinal);
+        Assert.DoesNotContain("send:SYSTem:DEVice:NAME:SAVE", host.Calls);
+        Assert.Equal("Original", host.Metadata.FriendlyName);
+    }
+
+    [Fact]
+    public async Task SetFriendlyNameAsync_WhenTheSaveIsRefused_ThrowsAndLeavesMetadataUnchanged()
+    {
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            ExchangeResponses = { new[] { NoError }, new[] { ExecutionError } },
+        };
+        host.UpdateMetadata(metadata => metadata with { FriendlyName = "Original" });
+
+        var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => new DeviceAdministrationOperations(host).SetFriendlyNameAsync("Bench01"));
+
+        Assert.Equal("SYSTem:DEVice:NAME:SAVE", ex.Command);
+        Assert.Equal("Original", host.Metadata.FriendlyName);
+    }
+
+    /// <summary>The exchanges would lose samples of the stream.</summary>
+    [Fact]
+    public async Task SetFriendlyNameAsync_WhileStreaming_ThrowsBeforeAnyExchange()
+    {
+        var host = new FakeHost { IsConnected = true, IsStreaming = true, ExchangeResponse = new[] { NoError } };
 
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => new DeviceAdministrationOperations(host).SetFriendlyNameAsync("Bench01"));
 
+        Assert.Equal(new[] { "exclusive:enter", "exclusive:exit" }, host.Calls);
+        Assert.True(host.IsStreaming);
+    }
+
+    /// <summary>The error of an earlier command would be taken for the answer to the name.</summary>
+    [Fact]
+    public async Task SetFriendlyNameAsync_WhenOlderErrorsCannotBeRead_SendsNothing()
+    {
+        var host = new FakeHost
+        {
+            IsConnected = true,
+            DrainReachesEmpty = false,
+            ExchangeResponse = new[] { ExecutionError },
+        };
+        host.UpdateMetadata(metadata => metadata with { FriendlyName = "Original" });
+
+        var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => new DeviceAdministrationOperations(host).SetFriendlyNameAsync("Bench01"));
+
+        Assert.Null(ex.ErrorCode);
+        Assert.DoesNotContain(host.Calls, call => call.StartsWith("send:", StringComparison.Ordinal));
+        Assert.Equal("Original", host.Metadata.FriendlyName);
+    }
+
+    [Fact]
+    public async Task SetFriendlyNameAsync_WhenTheDeviceDoesNotAnswer_ThrowsAndLeavesMetadataUnchanged()
+    {
+        var host = new FakeHost { IsConnected = true };
+        host.UpdateMetadata(metadata => metadata with { FriendlyName = "Original" });
+
+        var ex = await Assert.ThrowsAsync<DeviceCommandFailedException>(
+            () => new DeviceAdministrationOperations(host).SetFriendlyNameAsync("Bench01"));
+
+        Assert.Null(ex.ErrorCode);
         Assert.Equal("Original", host.Metadata.FriendlyName);
     }
 

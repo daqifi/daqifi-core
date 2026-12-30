@@ -41,9 +41,14 @@ public class DaqifiStreamingDeviceFriendlyNameTests
         await device.SetFriendlyNameAsync("Lab Nq1");
 
         Assert.Equal(
-            new[] { "SYSTem:DEVice:NAME \"Lab Nq1\"", "SYSTem:DEVice:NAME:SAVE" },
+            new[]
+            {
+                "SYSTem:ERRor?",
+                "SYSTem:DEVice:NAME \"Lab Nq1\"", "SYSTem:ERRor?",
+                "SYSTem:DEVice:NAME:SAVE", "SYSTem:ERRor?",
+            },
             device.Sent);
-        Assert.Equal("Lab Nq1", device.Metadata.FriendlyName); // optimistic local update
+        Assert.Equal("Lab Nq1", device.Metadata.FriendlyName);
     }
 
     [Fact]
@@ -69,7 +74,6 @@ public class DaqifiStreamingDeviceFriendlyNameTests
         await device.SetFriendlyNameAsync(name);
 
         Assert.Equal(name, device.Metadata.FriendlyName);
-        Assert.Equal(2, device.Sent.Count);
     }
 
     private sealed class CapturingStreamingDevice : DaqifiStreamingDevice
@@ -84,6 +88,25 @@ public class DaqifiStreamingDeviceFriendlyNameTests
             {
                 Sent.Add(stringMessage.Data);
             }
+        }
+
+        public override Task<IReadOnlyList<string>> DrainErrorQueueAsync(
+            int maxIterations = 256,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+
+        /// <summary>Every command is accepted.</summary>
+        protected override Task<IReadOnlyList<string>> ExecuteTextCommandAsync(
+            Action setupAction,
+            TimeSpan? responseTimeout = null,
+            TimeSpan? completionTimeout = null,
+            Func<CancellationToken, Task>? prepareAsync = null,
+            Func<Task>? finalizeAsync = null,
+            bool keepBlankLines = false,
+            CancellationToken cancellationToken = default)
+        {
+            setupAction();
+            return Task.FromResult<IReadOnlyList<string>>(new[] { "0,\"No error\"" });
         }
     }
 }
