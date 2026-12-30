@@ -1102,7 +1102,9 @@ public class FirmwareUpdateServiceTests
         Assert.Contains(hidTransport.Writes, w => w.Length > 0 && w[0] == 0x55);
 
         Assert.NotNull(exception.RecoveryGuidance);
-        Assert.Contains("Bootloader was found but HID connection failed", exception.RecoveryGuidance);
+        // A bootloader that stopped answering stays silent until the board is reset, so "retry" alone fails.
+        Assert.Contains("The firmware on the device has not changed.", exception.RecoveryGuidance);
+        Assert.Contains("Unplug the device's USB cable", exception.RecoveryGuidance);
     }
 
     [Fact]
