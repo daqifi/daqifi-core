@@ -540,7 +540,7 @@ public class WifiDeviceFinder : DeviceFinderBase
 
                 lock (discoveredDevices)
                 {
-                    if (discoveredDevices.Any(d => IsDuplicateDevice(d, deviceInfo)))
+                    if (discoveredDevices.Any(d => WifiReplyIdentity.SameBoard(d, deviceInfo)))
                     {
                         continue;
                     }
@@ -610,20 +610,6 @@ public class WifiDeviceFinder : DeviceFinderBase
             // Invalid protobuf message, return null
             return null;
         }
-    }
-
-    /// <summary>
-    /// Checks if two device info objects represent the same device.
-    /// </summary>
-    private static bool IsDuplicateDevice(IDeviceInfo existing, IDeviceInfo newDevice)
-    {
-        // Compare by MAC address if available, otherwise by serial number
-        if (!string.IsNullOrEmpty(existing.MacAddress) && !string.IsNullOrEmpty(newDevice.MacAddress))
-        {
-            return existing.MacAddress.Equals(newDevice.MacAddress, StringComparison.OrdinalIgnoreCase);
-        }
-
-        return existing.SerialNumber.Equals(newDevice.SerialNumber, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
