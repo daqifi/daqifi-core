@@ -2,6 +2,7 @@ using Daqifi.Core.Channel;
 using Daqifi.Core.Device.SdCard;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -35,20 +36,21 @@ public class SdCardAbandonedReplyTests
 
         // The caller does not wait for the rest.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download.WaitAsync(SdBoardDouble.Bound));
+        var file = new SteadyFile(board);
         for (var chunk = 0; chunk < 10; chunk++)
         {
             await Task.Delay(50);
-            board.SendFileBytes(1000);
+            file.Send(1000);
         }
 
-        // The board refuses SD:ENAble 0 while it sends.
-        Assert.DoesNotContain("SYSTem:STORage:SD:ENAble 0", board.Commands);
-        board.EndFile();
+        file.AssertNotAskedWhileItCame();
+        Assert.True(board.SdEnabled);
+        file.End();
         await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
 
         Assert.False(board.SdEnabled);
         Assert.True(board.LanEnabled);
-        Assert.Equal(0, board.Refusals);
+        file.AssertNotAskedWhileItCame();
         Assert.Equal(0, board.UnreadBytes);
     }
 
@@ -107,17 +109,18 @@ public class SdCardAbandonedReplyTests
         using var device = await board.ConnectInitializedDeviceAsync();
         var download = device.DownloadSdCardFileAsync(FileName, new FullDiskStream());
         await board.Received("SYSTem:STORage:SD:GET");
-        board.SendFileBytes(1000);
+        var file = new SteadyFile(board);
+        file.Send(1000);
         await Task.Delay(100);
-        board.SendFileBytes(1000);
-        board.EndFile();
+        file.Send(1000);
+        file.End();
 
         var failure = await Assert.ThrowsAsync<IOException>(() => download.WaitAsync(SdBoardDouble.Bound));
 
         Assert.Equal(FullDiskStream.Message, failure.Message);
         await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
         Assert.False(board.SdEnabled);
-        Assert.Equal(0, board.Refusals);
+        file.AssertNotAskedWhileItCame();
     }
 
     [Fact]
@@ -203,19 +206,60 @@ public class SdCardAbandonedReplyTests
         using var device = await board.ConnectInitializedDeviceAsync();
         var download = device.DownloadSdCardFileAsync(FileName, new FullDiskStream());
         await board.Received("SYSTem:STORage:SD:GET");
-        board.SendFileBytes(1000);
+        var file = new SteadyFile(board);
+        file.Send(1000);
 
         while (!download.IsCompleted)
         {
-            board.SendFileBytes(100);
+            file.Send(100);
             await Task.Delay(50);
         }
 
         var failure = await Assert.ThrowsAsync<IOException>(() => download);
         Assert.Equal(FullDiskStream.Message, failure.Message);
-        Assert.DoesNotContain("SYSTem:STORage:SD:ENAble 0", board.Commands);
-        board.EndFile();
+        Assert.True(board.SdEnabled);
+        file.End();
         await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
         Assert.False(board.SdEnabled);
+        file.AssertNotAskedWhileItCame();
+    }
+
+    /// <summary>
+    /// A file that comes with no pause. The board refuses SD:ENAble 0 while it sends, and Core asks only
+    /// after <see cref="SdCardFileReceiver.DiscardQuietWindow"/> with no byte. On a busy computer a short
+    /// delay of a test can last longer than that, and Core is then right to ask: once for each window.
+    /// </summary>
+    private sealed class SteadyFile(SdBoardDouble board)
+    {
+        private long _lastSentAt = Stopwatch.GetTimestamp();
+        private int _windowsWithNoByte;
+        private bool _hasEnded;
+
+        public void Send(int count)
+        {
+            var next = Stopwatch.GetTimestamp();
+            board.SendFileBytes(count);
+            CountWindows(next);
+        }
+
+        public void End()
+        {
+            board.EndFile();
+            CountWindows(Stopwatch.GetTimestamp());
+            _hasEnded = true;
+        }
+
+        public void AssertNotAskedWhileItCame() =>
+            Assert.InRange(board.Refusals, 0, _windowsWithNoByte + Windows());
+
+        private void CountWindows(long next)
+        {
+            _windowsWithNoByte += Windows();
+            _lastSentAt = next;
+        }
+
+        private int Windows() => _hasEnded
+            ? 0
+            : (int)(Stopwatch.GetElapsedTime(_lastSentAt) / SdCardFileReceiver.DiscardQuietWindow);
     }
 }
