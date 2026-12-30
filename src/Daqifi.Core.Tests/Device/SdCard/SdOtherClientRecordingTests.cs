@@ -515,11 +515,12 @@ public class SdCardOperationTimingTests : SdOtherClientRecordingTestBase
     {
         var board = BoardOf(overUsb);
         using var device = await board.ConnectInitializedDeviceAsync();
-        board.DelayAnswers("SYSTem:StreamData?", 500);
+        board.HoldAnswer("SYSTem:StreamData?");
 
         var listing = device.GetSdCardFilesAsync();
         await board.Received("SYSTem:StreamData?");
         device.StartStreaming();
+        board.ReleaseAnswer();
         Assert.Single(await listing.WaitAsync(SdBoardDouble.Bound));
         await board.Received("SYSTem:StartStreamData", times: 2);
 
