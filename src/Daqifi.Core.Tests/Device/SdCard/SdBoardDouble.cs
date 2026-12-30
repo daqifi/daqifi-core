@@ -41,6 +41,8 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     private readonly List<string> _commandsInsideAFile = [];
     private readonly Queue<(long DueAt, byte[] Bytes)> _held = new();
     private readonly Dictionary<string, Queue<int>> _answerDelays = [];
+    private string? _heldQuestion;
+    private bool _isHolding;
     private bool _sendingFile;
 
     /// <summary>
@@ -330,6 +332,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     {
         lock (_gate)
         {
+            if (_isHolding)
+            {
+                _held.Enqueue((0, bytes));
+                return;
+            }
+
             if (delayMs == 0 && _held.Count == 0)
             {
                 Deliver(bytes);
@@ -391,8 +399,42 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         }
     }
 
+    /// <summary>
+    /// Holds the next answer to <paramref name="question"/> back, and all that comes behind it, until
+    /// <see cref="ReleaseAnswer"/>. For a test that does something during the question: with a fixed delay, a
+    /// slow computer uses up the rest of the time that the device has for its answer. Not together with
+    /// <see cref="DelayAnswers"/>.
+    /// </summary>
+    public void HoldAnswer(string question)
+    {
+        lock (_gate)
+        {
+            _heldQuestion = question;
+        }
+    }
+
+    /// <summary>Sends what <see cref="HoldAnswer"/> held back.</summary>
+    public void ReleaseAnswer()
+    {
+        lock (_gate)
+        {
+            Assert.True(_isHolding, "No answer is held back.");
+            _isHolding = false;
+            while (_held.TryDequeue(out var next))
+            {
+                Deliver(next.Bytes);
+            }
+        }
+    }
+
     private void Answer(string question, string answer)
     {
+        if (question == _heldQuestion)
+        {
+            _heldQuestion = null;
+            _isHolding = true;
+        }
+
         var old = FramesThatWait;
         FramesThatWait = 0;
         SendSamples(value: 10, old);
