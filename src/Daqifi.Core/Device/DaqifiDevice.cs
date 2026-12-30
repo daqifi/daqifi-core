@@ -42,7 +42,7 @@ namespace Daqifi.Core.Device;
 /// it restarts it on a fresh thread afterwards.
 /// </para>
 /// </remarks>
-public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ICapabilityDocumentHost, IInitializationWaitHost, IDeviceIdentityReaderHost, ISerialPortNamed, IErrorQueueReader
+public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ICapabilityDocumentHost, IInitializationWaitHost, IDeviceIdentityReaderHost, IDeviceInitializerHost, ISerialPortNamed, IErrorQueueReader
 {
     /// <summary>
     /// Gets the name of the device.
@@ -562,45 +562,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// is enough.
     /// </remarks>
     private Action<DaqifiOutMessage>? _statusRefreshWaiter;
-
-    /// <summary>
-    /// Delay in milliseconds between the stream-state commands of the <see cref="InitializeAsync"/>
-    /// SCPI setup sequence, giving the firmware time to act on each one before the next arrives.
-    /// </summary>
-    private const int InitScpiSettleDelayMs = 100;
-
-    /// <summary>
-    /// Inactivity window in milliseconds the <see cref="InitializeAsync"/> SCPI setup exchange
-    /// allows after a line arrives, before it treats the device as having finished.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// Stated explicitly rather than defaulted because this is the knob the whole saving in
-    /// issue #667 item 2 comes out of. The exchange ends one inactivity window after the last
-    /// line, so once the terminator query has been answered this is pure waiting: the shorter
-    /// it is, the sooner initialization finishes.
-    /// </para>
-    /// <para>
-    /// The other two users of the same <c>SYSTem:ERRor?</c> terminator — the SD directory
-    /// listing and the confirming-administration exchange — both raise their window to 1000ms,
-    /// and this deliberately does not follow them. What they are protecting against is a
-    /// verdict that trails an echo by more than the window: there, losing it means reporting an
-    /// incomplete listing or failing a command the device actually accepted. Here it means
-    /// only that the queue is not consulted, which is exactly where initialization stood before
-    /// the terminator was added at all — the volunteered <c>**ERROR:</c> form is still read from
-    /// the same response either way. The downside is therefore a lost improvement rather than a
-    /// new failure, which buys a shorter window than they can take.
-    /// </para>
-    /// <para>
-    /// 500ms rather than the 250ms default for headroom: on a device that echoes, the echo of
-    /// the terminator command itself resets this clock immediately before the reply lands, and
-    /// the bench Nyquist answers about 6ms after the write — so the realistic gap is tens of
-    /// milliseconds and this leaves an order of magnitude over it, on a link slower than the
-    /// USB CDC the figure was measured on. Bench-measured cost of the extra headroom over
-    /// 250ms is about 250ms of the saving; see the PR for the A/B.
-    /// </para>
-    /// </remarks>
-    private static readonly TimeSpan InitScpiCompletionTimeout = TimeSpan.FromMilliseconds(500);
 
     /// <summary>
     /// Owns THE device operation lock and the backlog of sends parked behind it. Every text
@@ -1195,6 +1156,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         _capabilityReader = new CapabilityDocumentReader(this);
         _initializationWaits = new InitializationWaits(this);
         _identityReader = new DeviceIdentityReader(this);
+        _initializer = new DeviceInitializer(this, _identityReader, _initializationWaits);
         _stateChanges = new StateChangeQueue(this, () => StateChanged, ReportStateSubscriberError);
     }
 
@@ -3623,6 +3585,87 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     #endregion
 
     /// <summary>
+    /// The commands and questions of <see cref="InitializeAsync"/>, which keeps the state, the ticket
+    /// and the flow they run on. Extracted so this class delegates rather than hosts them (issue #480).
+    /// </summary>
+    private readonly DeviceInitializer _initializer;
+
+    #region IDeviceInitializerHost — the initialization sequence, and what it sees of this device
+
+    /// <inheritdoc />
+    ILogger IDeviceInitializerHost.Logger => _logger;
+
+    /// <inheritdoc />
+    TimeProvider IDeviceInitializerHost.TimeProvider => _timeProvider;
+
+    /// <inheritdoc />
+    string IDeviceInitializerHost.Name => Name;
+
+    /// <inheritdoc />
+    void IDeviceInitializerHost.Send(IOutboundMessage<string> message) => Send(message);
+
+    /// <inheritdoc />
+    Task<IReadOnlyList<string>> IDeviceInitializerHost.ExecuteTextCommandAsync(
+        Func<CancellationToken, Task> setupActionAsync,
+        TimeSpan responseTimeout,
+        TimeSpan completionTimeout,
+        CancellationToken cancellationToken) =>
+        ExecuteTextCommandAsync(
+            setupActionAsync,
+            responseTimeout: responseTimeout,
+            completionTimeout: completionTimeout,
+            cancellationToken: cancellationToken);
+
+    /// <inheritdoc />
+    IDisposable IDeviceInitializerHost.EndExchangesOn(FinalReply finalReply) => EndExchangesOn(finalReply);
+
+    /// <inheritdoc />
+    Task IDeviceInitializerHost.DrainErrorQueueAsync(CancellationToken cancellationToken) =>
+        DrainErrorQueueAsync(cancellationToken: cancellationToken);
+
+    /// <inheritdoc />
+    void IDeviceInitializerHost.DropInboundMessages() => WriteWhileInitializing(() => _protocolHandler = null);
+
+    /// <inheritdoc />
+    void IDeviceInitializerHost.HandleInboundMessages()
+    {
+        var protocolHandler = new ProtobufProtocolHandler(
+            statusMessageHandler: CreateStatusMessageHandler(),
+            streamMessageHandler: OnStreamMessageReceived
+        );
+        WriteWhileInitializing(() => _protocolHandler = protocolHandler);
+    }
+
+    /// <inheritdoc />
+    void IDeviceInitializerHost.ThrowIfInitializationOvertaken() => ThrowIfInitializationOvertaken();
+
+    /// <inheritdoc />
+    Task IDeviceInitializerHost.ReadCapabilityDocumentAsync(CancellationToken cancellationToken) =>
+        ReadCapabilityDocumentAsync(cancellationToken);
+
+    /// <inheritdoc />
+    Task IDeviceInitializerHost.OnInitializationStreamStoppedAsync(CancellationToken cancellationToken) =>
+        OnInitializationStreamStoppedAsync(cancellationToken);
+
+    /// <inheritdoc />
+    void IDeviceInitializerHost.OnSendingInitializationCommands() => OnSendingInitializationCommands();
+
+    /// <inheritdoc />
+    Task<bool> IDeviceInitializerHost.LacksOptionalInitializationCommandAsync(CancellationToken cancellationToken) =>
+        LacksOptionalInitializationCommandAsync(cancellationToken);
+
+    /// <inheritdoc />
+    Task IDeviceInitializerHost.OnDeviceDescribedAsync(CancellationToken cancellationToken) =>
+        OnDeviceDescribedAsync(cancellationToken);
+
+    /// <inheritdoc />
+    Task IDeviceInitializerHost.OnDeviceInitializingAsync(
+        bool preserveActiveStream,
+        CancellationToken cancellationToken) => OnDeviceInitializingAsync(preserveActiveStream, cancellationToken);
+
+    #endregion
+
+    /// <summary>
     /// Raises the <see cref="MessageReceived"/> event when a message is received from the device.
     /// </summary>
     /// <remarks>
@@ -4393,237 +4436,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // than in a field.
             var preserveActiveStream = PreserveActiveStream;
 
-            // A discovered address may have changed hands since the last reply (#1196).
-            // Even stopping an orphaned stream must wait for this check on this connection.
-            if (ExpectedSerialNumber is { } serial)
-            {
-                // Both values are firmware uint64s in decimal. Never reinterpret an all-digit
-                // serial as hexadecimal, or fall back to matching a different discriminator.
-                var expected = serial.ToString(CultureInfo.InvariantCulture);
-                var reported = await _identityReader.ReadAsync(
-                    DeviceIdentity.Create(expected), effectiveChannelPopulationTimeout, cancellationToken)
-                    .ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                ThrowIfInitializationOvertaken();
-
-                if (reported.SerialNumber != expected)
-                {
-                    throw new DeviceIdentityMismatchException(Name, expected, reported);
-                }
-            }
-
-            // Stop a stream the board may still be running from an earlier session, and wait for
-            // its frames to end, before anything below reads a reply (issue #1096). Without a
-            // handler, so those frames are dropped rather than taken for this session's data.
-            // An observing session leaves the stream alone (#385).
-            if (!preserveActiveStream)
-            {
-                WriteWhileInitializing(() => _protocolHandler = null);
-                await _initializationWaits.WaitForStreamToStopAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            // Set up protocol handler for status messages
-            var protocolHandler = new ProtobufProtocolHandler(
-                statusMessageHandler: CreateStatusMessageHandler(),
-                streamMessageHandler: OnStreamMessageReceived
-            );
-            WriteWhileInitializing(() => _protocolHandler = protocolHandler);
-
-            // The reader has routed inbound messages here since CompleteConnect, so creating
-            // the handler is all it takes for frames to reach it from this point on.
-
-            // Empty the device's error queue before the setup block runs.
-            //
-            // The device keeps SCPI errors in a queue that survives a disconnect, and the
-            // block below ends with one SYSTem:ERRor? whose answer it treats as the verdict on
-            // the commands it just sent. One query pops one entry, so a device carrying old
-            // entries answered that query with somebody else's error and failed the connect —
-            // two stale entries were enough, and a dead stream (#899) leaves one behind on its
-            // own (#898). Popping them all first is what makes the verdict mean what it says.
-            //
-            // An observing session skips the drain for the same reason it skips the terminator:
-            // the entries belong to the session actually driving the device.
-            if (!preserveActiveStream)
-            {
-                await OnInitializationStreamStoppedAsync(cancellationToken).ConfigureAwait(false);
-
-                // Each exchange here asks one question, so its reply is all there is to wait for.
-                using (EndExchangesOn(FinalReply.ErrorQueueEntry))
-                {
-                    await DrainErrorQueueAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-                }
-            }
-
-            // Send the text-mode SCPI setup commands via ExecuteTextCommandAsync so that
-            // any -200 execution error response is captured rather than silently discarded
-            // by the protobuf framing. The reader frames text for the duration of this call
-            // and protobuf again afterward, ready to receive the SYSInfoPB? response.
-            IReadOnlyList<string> initLines;
-
-            // Scoped to this one exchange, not to InitializeAsync as a whole: the
-            // capability-document read and everything after it stay on their completion windows
-            // (issue #667 item 4).
-            using (EndExchangesOn(FinalReply.ErrorQueueEntry))
-            {
-                // The async setup overload, so the settle delays between commands are awaited
-                // rather than blocking the thread-pool thread in Thread.Sleep for 300ms
-                // (issue #667, #485 success criterion 3). Awaiting also makes them
-                // cancellable, so a cancelled InitializeAsync no longer has to wait out a
-                // sleep already in progress before it can observe the token.
-                initLines = await ExecuteTextCommandAsync(async token =>
-                {
-                    // The token is observed immediately before every write, not just by the
-                    // delays. An awaited Task.Delay only sees cancellation while it is still
-                    // pending, so cancellation landing in the window between a delay
-                    // completing and the next Send would otherwise still put a state-changing
-                    // command on the wire after the caller had asked to stop.
-                    token.ThrowIfCancellationRequested();
-
-                    // Echo is a per-device text-mode setting, not stream state: this session
-                    // needs it off to parse its own replies, and the value is the same one any
-                    // other Core session already set. Safe to send either way.
-                    Send(ScpiMessageProducer.DisableDeviceEcho);
-
-                    // Everything below writes global stream state. A secondary "observe"
-                    // session must not touch it — the power-state and stream-format commands
-                    // reconfigure the same single acquisition another session is running, and
-                    // the derived hook re-routes where that acquisition is sent. (StopStreamData,
-                    // which would end it outright (#385), went out before the error-queue drain,
-                    // and only for a session that takes control: see InitializationWaits.)
-                    //
-                    // The terminator below is skipped with them, deliberately. Reading the
-                    // error queue pops the entry it returns, so an observe session that asked
-                    // for it could consume an error belonging to the session actually driving
-                    // the device. That path keeps the old behaviour and still waits out the
-                    // full response timeout; it is the rarer one, and not paying 600ms there
-                    // is not worth taking an entry that is not ours.
-                    if (preserveActiveStream)
-                    {
-                        return;
-                    }
-
-                    await Task.Delay(TimeSpan.FromMilliseconds(InitScpiSettleDelayMs), _timeProvider, token).ConfigureAwait(false);
-                    token.ThrowIfCancellationRequested();
-
-                    Send(ScpiMessageProducer.TurnDeviceOn);
-                    await Task.Delay(TimeSpan.FromMilliseconds(InitScpiSettleDelayMs), _timeProvider, token).ConfigureAwait(false);
-                    token.ThrowIfCancellationRequested();
-
-                    Send(ScpiMessageProducer.SetProtobufStreamFormat);
-                    await Task.Delay(TimeSpan.FromMilliseconds(InitScpiSettleDelayMs), _timeProvider, token).ConfigureAwait(false);
-                    token.ThrowIfCancellationRequested();
-
-                    // Whatever else a derived class needs set before the device is asked to
-                    // describe itself. The streaming device routes the stream to USB here, and
-                    // that has to happen before the status request rather than after it: the
-                    // firmware keeps the stream interface a previous WiFi session left behind,
-                    // so a USB connect that asks for status first never receives the reply
-                    // (#897).
-                    OnSendingInitializationCommands();
-
-                    // None of the commands above answers unless something goes wrong, so
-                    // the exchange had nothing to complete on and sat out its whole 1000ms
-                    // response timeout on every connect (issue #667 item 2). Asking the error
-                    // queue gives it a reply to finish on: the wait loop flips to its 250ms
-                    // completion window as soon as this lands, which is the same terminator
-                    // trick the SD directory listing already uses for the same reason (#396).
-                    //
-                    // The settle delay before it is not optional. It is what makes the reply
-                    // mean something: the firmware has to have acted on the last command sent
-                    // and queued any complaint about it before we ask, or a command that failed
-                    // would be reported as "0, No error" and the check below would never see it.
-                    await Task.Delay(TimeSpan.FromMilliseconds(InitScpiSettleDelayMs), _timeProvider, token).ConfigureAwait(false);
-                    token.ThrowIfCancellationRequested();
-
-                    Send(ScpiMessageProducer.GetSystemError);
-                },
-                responseTimeout: TimeSpan.FromSeconds(1),
-                completionTimeout: InitScpiCompletionTimeout,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
-            }
-
-            ThrowIfInitializationOvertaken();
-
-            // The device's verdict on the setup commands comes from its error queue: the reply
-            // to the SYSTem:ERRor? terminator above, read by its shape wherever it sits. The
-            // **ERROR line the firmware volunteers today is only a fallback for when no reply
-            // arrived, because the firmware is dropping it (#991, #1146,
-            // daqifi-nyquist-firmware#1274). ErrorQueueVerdict is the same reading every other
-            // confirming operation uses.
-            //
-            // The queue was emptied before the block started, so the reply can only be about
-            // the commands the block itself sent. Surface a refusal so callers know the device
-            // is not in the expected state, via a typed exception so it can be classified
-            // without matching on the message. No verdict at all is not treated as a refusal:
-            // a slow device produces that, as before.
-            //
-            // The observe path sent no terminator and did not drain, so any queue-shaped reply
-            // in its lines is not about its own commands and must not overrule a refusal it
-            // volunteered: there, the volunteered line alone decides, as it always has.
-            var verdict = ErrorQueueVerdict.Read(initLines);
-            var refusalLine = preserveActiveStream
-                ? initLines.FirstOrDefault(ScpiResponseClassifier.IsScpiErrorLine)
-                : verdict.ErrorLine;
-            if (refusalLine != null && !preserveActiveStream && verdict.ErrorCode == UndefinedHeaderErrorCode
-                && await LacksOptionalInitializationCommandAsync(cancellationToken).ConfigureAwait(false))
-            {
-                ThrowIfInitializationOvertaken();
-                refusalLine = null;
-            }
-
-            if (refusalLine != null)
-            {
-                var trimmedErrorLine = refusalLine.Trim();
-                var message = $"Device returned a SCPI error during initialization: {trimmedErrorLine}";
-
-                // Firmware 3.10.0 refuses SYSTem:ECHO and SYSInfoPB? alike while a session is live
-                // (issue #1233). Nothing it does answer then says which channels the board has, so
-                // there is no point in going on: the wait for the channels would only time out.
-                if (preserveActiveStream && trimmedErrorLine.Contains("-221", StringComparison.Ordinal))
-                {
-                    message += ". The device is streaming or recording, and its firmware does not describe the "
-                        + "device to another connection until that ends, so it cannot be observed.";
-                }
-
-                throw new ScpiInitializationErrorException(
-                    message,
-                    initLines,
-                    trimmedErrorLine);
-            }
-
-            // Query device info and block until the device reports its channel
-            // configuration. This replaces the previous fixed delay, which returned an
-            // unpopulated device on serial/CDC connections whose first status message
-            // had not yet arrived.
-            await _initializationWaits.WaitForChannelsPopulatedAsync(
-                effectiveChannelPopulationTimeout,
-                cancellationToken).ConfigureAwait(false);
-
-            // The next connection's status ends that wait too.
-            ThrowIfInitializationOvertaken();
-
-            // Ask the device to describe itself, now that it has reported its board and
-            // firmware version — Supports(CapabilityDocument) fails closed on an unknown
-            // firmware version, so an earlier read would skip on every device. This is its own
-            // SCPI round-trip rather than something folded into status processing: the
-            // document does not ride along in the protobuf status message, and a text exchange
-            // stops decoding protobuf frames, which is only safe at a quiescent point like this
-            // one. It runs before OnDeviceInitializingAsync so derived-class initialization
-            // already sees the device's own capabilities.
-            await TryReadCapabilityDocumentAsync(cancellationToken).ConfigureAwait(false);
-            ThrowIfInitializationOvertaken();
-
-            if (!preserveActiveStream)
-            {
-                await OnDeviceDescribedAsync(cancellationToken).ConfigureAwait(false);
-                ThrowIfInitializationOvertaken();
-            }
-
-            // Run any derived-class initialization (e.g. routing the stream to USB) as part of
-            // this try/catch so a failure there leaves the device in a consistent terminal state
-            // rather than a falsely-ready device. Ready is only reached after it succeeds,
-            // so a failed init can be safely retried.
-            await OnDeviceInitializingAsync(preserveActiveStream, cancellationToken).ConfigureAwait(false);
+            await _initializer.RunAsync(
+                ExpectedSerialNumber, preserveActiveStream, effectiveChannelPopulationTimeout, cancellationToken)
+                .ConfigureAwait(false);
 
             // A cancelled initialization must never report Ready. Nothing above is guaranteed
             // to observe the token: the capability read returns early on firmware that does not
@@ -4731,7 +4546,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     }
 
     /// <summary>The SCPI error of a command that the firmware does not know.</summary>
-    private protected const int UndefinedHeaderErrorCode = -113;
+    internal const int UndefinedHeaderErrorCode = -113;
 
     /// <summary>
     /// Whether the firmware is too old for a command of <see cref="OnSendingInitializationCommands"/> that
@@ -4763,33 +4578,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </remarks>
     private protected virtual Task OnDeviceDescribedAsync(CancellationToken cancellationToken) =>
         Task.CompletedTask;
-
-    /// <summary>
-    /// Runs the capability-document read during initialization, absorbing any failure.
-    /// </summary>
-    /// <remarks>
-    /// The document is an enrichment, never a requirement: a device that cannot supply one is
-    /// fully usable on its board-derived capabilities, so letting a failed read fail the whole
-    /// initialization would newly refuse devices that work today. Cancellation still
-    /// propagates — that is the caller's own request, not a device fault.
-    /// </remarks>
-    private async Task TryReadCapabilityDocumentAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            await ReadCapabilityDocumentAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            SafeLog(() => _logger.LogDebug(
-                ex,
-                "[InitializeAsync] Reading the capability document failed; keeping board-derived capabilities."));
-        }
-    }
 
     /// <summary>
     /// Asks the device for a fresh status message and waits for it to arrive, updating
