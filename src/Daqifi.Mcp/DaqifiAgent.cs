@@ -2278,6 +2278,17 @@ public sealed class DaqifiAgent
             cancellationToken);
     }
 
+    /// <summary>Checks a kept capture against limits and writes a report. See <see cref="CaptureTests"/>.</summary>
+    public Task<CaptureTestResult> TestCaptureAsync(
+        string captureId, string name, CaptureLimit[] limits, string? conditions, bool withDeviceId = false,
+        CancellationToken cancellationToken = default)
+    {
+        var capture = RequireCapture(captureId);
+        var stored = Find(captureId);
+        return Task.Run(
+            () => CaptureTests.Run(stored, capture, name, limits, conditions, withDeviceId, cancellationToken), cancellationToken);
+    }
+
     /// <summary>
     /// Writes a capture's rows to a file. One that could not be finished is deleted. Internal for testing.
     /// </summary>
@@ -2335,13 +2346,14 @@ public sealed class DaqifiAgent
         int pulseWidthMs,
         int durationMs,
         int maxRows,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool exportCsv = false)
     {
         RequireControl();
         var device = Require(deviceId);
         var ch = RequireDigitalChannel(device, channel);
 
-        var rowBudget = Math.Clamp(maxRows, 1, MaxCaptureRows);
+        var rowBudget = exportCsv ? int.MaxValue : Math.Clamp(maxRows, 1, MaxCaptureRows);
         var window = ClampLiveWindow(durationMs, MinCaptureDurationMs, MaxCaptureDurationMs);
         var (delay, pulseWidth) = ClampStimulus(delayMs, pulseWidthMs, window);
 
@@ -2356,6 +2368,12 @@ public sealed class DaqifiAgent
                 deviceId, device, ch, channels, high, delay, pulseWidth, StimulusWait))
             .ConfigureAwait(false);
 
+        var capture = ToCaptureResult(deviceId, run, run.Sink.Complete());
+        if (exportCsv)
+        {
+            capture = await MoveRowsToCsvAsync(capture, cancellationToken).ConfigureAwait(false);
+        }
+
         return new DriveAndCaptureResult(
             deviceId,
             ch.ChannelNumber,
@@ -2365,7 +2383,7 @@ public sealed class DaqifiAgent
             stimulus!.EdgeIssuedAtMs,
             stimulus.ReleaseIssuedAtMs,
             stimulus.IsAsserted ? high : !high,
-            ToCaptureResult(deviceId, run, run.Sink.Complete()));
+            capture);
     }
 
     /// <summary>

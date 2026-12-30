@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text.Json.Serialization;
 using Daqifi.Core.Channel;
 using Daqifi.Core.Device;
@@ -704,6 +705,61 @@ public sealed record CaptureEvents(
 /// <param name="CutOff">Whether the event touches an end of the window, so it can be longer than this.</param>
 public sealed record CaptureEvent(
     double StartMs, double EndMs, double DurationMs, double Extreme, double ExtremeAtMs, bool CutOff);
+
+/// <summary>
+/// What one channel of a capture has to do to pass: stay at or above <paramref name="Low"/> and at or
+/// below <paramref name="High"/>. At least one of the two is needed.
+/// </summary>
+public sealed record CaptureLimit(
+    [property: Description("The column, e.g. 'AI0' or 'DIO3'.")] string Column,
+    [property: Description("Lowest value allowed, in the column's unit.")] double? Low = null,
+    [property: Description("Highest value allowed, in the column's unit.")] double? High = null,
+    [property: Description("The unit of the limit, e.g. 'V'. Refused when the capture has another one.")] string? Unit = null,
+    [property: Description("What the limit is about. By default each sample on its own.")] WireTestFigure Figure = WireTestFigure.EverySample,
+    [property: Description("Check from this time on, in milliseconds from the first row, e.g. after a signal has settled.")] double? StartMs = null,
+    [property: Description("Check up to this time. When the capture is shorter, the result is incomplete.")] double? EndMs = null);
+
+/// <summary>What a capture has to say about one <see cref="CaptureLimit"/>, which is repeated here.</summary>
+/// <param name="Problem">Why it could not be checked in full, or null.</param>
+/// <param name="Measured">The figure that was compared, or null for a limit on every sample.</param>
+/// <param name="FirstPastAtMs">The first sample past the limit. Null when there is none, and for a limit on another figure.</param>
+/// <param name="PastCount">How many times the signal was past the limit.</param>
+/// <param name="PastDurationMs">For how long in all, between the first and the last sample of each time.</param>
+/// <param name="LargestGapMs">See <see cref="CaptureMeasurement"/>. Of this channel's samples.</param>
+/// <param name="Statistics">The figures of the time that the limit covers.</param>
+public sealed record CaptureLimitResult(
+    string Column,
+    string? Name,
+    string? Unit,
+    WireTestFigure Figure,
+    double? Low,
+    double? High,
+    double StartMs,
+    double EndMs,
+    WireTestVerdict Verdict,
+    string? Problem,
+    double? Measured,
+    double? FirstPastAtMs,
+    long PastCount,
+    double PastDurationMs,
+    double LargestGapMs,
+    ChannelStatistics Statistics);
+
+/// <summary>Whether a kept capture passes a test, and the report that says so.</summary>
+/// <param name="Sha256">The hash of the file that was checked.</param>
+/// <param name="Verdict">Fail when one limit failed. Pass only when each limit passed and the capture has data to its end.</param>
+/// <param name="Warnings">What to tell the user beside the verdict, such as a capture that was stopped early.</param>
+/// <param name="ReportPath">The report, an HTML file, or null when it could not be written.</param>
+/// <param name="ReportError">Why it could not be written, or null. The verdict stands.</param>
+public sealed record CaptureTestResult(
+    string Name,
+    string CaptureId,
+    string Sha256,
+    WireTestVerdict Verdict,
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<CaptureLimitResult> Limits,
+    string? ReportPath,
+    string? ReportError);
 
 /// <summary>
 /// A capture with a digital edge driven part-way through it: when the edge went out, and the rows

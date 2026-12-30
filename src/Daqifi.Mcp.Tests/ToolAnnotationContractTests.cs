@@ -74,6 +74,8 @@ public class ToolAnnotationContractTests
         ("get_capture", true, false, false),
         ("measure_capture", true, false, false),
         ("find_capture_events", true, false, false),
+        // Reads a capture, but writes its report to a host file.
+        ("test_capture", false, false, false),
         // A capture, but one that moves a pin: confirmed like set_digital_output, not like its sibling.
         ("drive_and_capture", false, true, false),
     };
