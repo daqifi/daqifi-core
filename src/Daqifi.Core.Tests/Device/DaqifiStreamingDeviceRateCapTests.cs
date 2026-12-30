@@ -277,9 +277,9 @@ public class DaqifiStreamingDeviceRateCapTests
     }
 
     [Fact]
-    public async Task StartStreamingAsync_InputsOnlyDisabled_DoesNotPayForASecondCapabilityRead()
+    public async Task StartStreamingAsync_InputsOnlyDisabledAndTheRateFits_DoesNotPayForASecondCapabilityRead()
     {
-        // The known cap is at worst lower than it has to be, which is not worth a second.
+        // The known cap is at worst lower than it has to be, and it lowers nothing here.
         var device = CreateTransportDevice(currentMaximumRateHz: null);
         device.CapabilityDocumentOnRead = BenchDocument(TwoChannelCapHz);
         device.SendFrameOnStart = true;
@@ -291,6 +291,58 @@ public class DaqifiStreamingDeviceRateCapTests
         await device.StartStreamingAsync();
 
         Assert.Equal(1, device.CapabilityDocumentReads);
+    }
+
+    /// <summary>The stream ran at the rate for the inputs that had been on before.</summary>
+    [Fact]
+    public async Task StartStreamingAsync_InputsOnlyDisabledAndAHigherRateAskedFor_RunsAtThatRate()
+    {
+        var device = CreateTransportDevice(currentMaximumRateHz: null);
+        device.CapabilityDocumentOnRead = BenchDocument(3518);
+        device.SendFrameOnStart = true;
+        EnableAnalog(device, 0, 1, 2);
+        device.SampleRateHz = 3000;
+
+        await device.StartStreamingAsync();
+        await device.StopStreamingAsync();
+        DisableAnalog(device, 1, 2);
+        device.SampleRateHz = 5000;
+        device.CapabilityDocumentOnRead = BenchDocument(7746);
+        await device.StartStreamingAsync();
+
+        Assert.Equal(5000, device.SampleRateHz);
+        Assert.Equal(2, device.CapabilityDocumentReads);
+
+        // The figure is for exactly these inputs now, so a rate above it teaches nothing new.
+        await device.StopStreamingAsync();
+        device.SampleRateHz = 10000;
+        await device.StartStreamingAsync();
+
+        Assert.Equal(7746, device.SampleRateHz);
+        Assert.Equal(2, device.CapabilityDocumentReads);
+    }
+
+    [Fact]
+    public async Task StartStreamingAsync_AllAnalogInputsDisabled_KeepsTheRateAskedFor()
+    {
+        var device = CreateTransportDevice(currentMaximumRateHz: null);
+        device.CapabilityDocumentOnRead = BenchDocument(TwoChannelCapHz);
+        device.SendFrameOnStart = true;
+        EnableAnalog(device, 0, 1);
+
+        await device.StartStreamingAsync();
+        await device.StopStreamingAsync();
+        DisableAnalog(device, 0, 1);
+        device.SampleRateHz = 10000;
+
+        // The device's answer when no analog input is on: no cap at all.
+        device.CapabilityDocumentOnRead = BenchDocument(0);
+        await device.StartStreamingAsync();
+        await device.StopStreamingAsync();
+        await device.StartStreamingAsync();
+
+        Assert.Equal(10000, device.SampleRateHz);
+        Assert.Equal(2, device.CapabilityDocumentReads);
     }
 
     [Fact]
