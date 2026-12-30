@@ -42,7 +42,7 @@ public class DeviceConnectionOptions
     /// <c>*IDN?</c> when that is not answered, until it can confirm the serial. A missing or
     /// different serial in the answer raises
     /// <see cref="DeviceIdentityMismatchException"/>. No answer within the channel population
-    /// timeout raises <see cref="TimeoutException"/>. The normal wait for channels has a
+    /// timeout raises <see cref="DeviceIdentityTimeoutException"/>. The normal wait for channels has a
     /// separate budget of the same duration. The check also runs on later initializations.
     /// With <see cref="InitializeDevice"/> set to <c>false</c>, the connection is unverified
     /// until the caller awaits <see cref="DaqifiDevice.InitializeAsync"/>. Do not issue
@@ -54,16 +54,21 @@ public class DeviceConnectionOptions
         get => _expectedSerialNumber;
         set
         {
-            if (value == 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(value), "An expected serial number must be nonzero.");
-            }
-
+            ThrowIfNotASerialNumber(value);
             _expectedSerialNumber = value;
         }
     }
 
     private ulong? _expectedSerialNumber;
+
+    /// <summary>Refuses the 0 that firmware sends when it has no serial number.</summary>
+    internal static void ThrowIfNotASerialNumber(ulong? value)
+    {
+        if (value == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(value), "An expected serial number must be nonzero.");
+        }
+    }
 
     /// <summary>
     /// Gets or sets the maximum time device initialization waits for the device to report its

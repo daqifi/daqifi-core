@@ -4,7 +4,7 @@ namespace Daqifi.Core.Device;
 /// Reports that the connected device did not confirm the required identity.
 /// </summary>
 /// <remarks>
-/// Thrown by initialization when <see cref="DeviceConnectionOptions.ExpectedSerialNumber"/>
+/// Thrown by initialization when <see cref="DaqifiDevice.ExpectedSerialNumber"/>
 /// is set and the reported serial is missing or different. During a background reconnect,
 /// including a failed <see cref="ReconnectOptions.RequireSameIdentity"/> check, it arrives as
 /// <see cref="ReconnectAttemptEventArgs.PreviousError"/> on the next attempt, and as

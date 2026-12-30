@@ -458,7 +458,7 @@ public class ReconnectSupervisorReplugTests
 
         public DeviceIdentity CurrentIdentity => Volatile.Read(ref _current);
 
-        public Task<DeviceIdentity> ReadIdentityAsync(CancellationToken cancellationToken)
+        public Task<DeviceIdentity> ReadIdentityAsync(DeviceIdentity identityAtDrop, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _identityReads);
             var board = BoardOnConnect(ConnectCount);

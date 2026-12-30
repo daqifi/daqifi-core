@@ -117,6 +117,15 @@ public class ReconnectIdentityEndToEndTests
     }
 
     [Fact]
+    public void AnExpectedSerialOfZero_IsRefusedByTheDevice()
+    {
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial));
+
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => new DaqifiStreamingDevice("DAQiFi", transport) { ExpectedSerialNumber = 0 });
+    }
+
+    [Fact]
     public async Task InitialConnection_ToASilentBoardAsksBothQueriesAndThenTimesOut()
     {
         var clock = new SteppedClock();
@@ -401,6 +410,26 @@ public class ReconnectIdentityEndToEndTests
         AssertOnlyIdentityQueries(transport.CommandsSinceDrop);
     }
 
+    [Fact]
+    public async Task ASilentBoardOnThePort_EndsTheReconnectWithTheIdentityItHadToConfirm()
+    {
+        var clock = new SteppedClock();
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial));
+        using var device = new BoardDevice(transport) { ReconnectOptions = Policy(maxAttempts: 1) };
+        await device.ConnectAsync();
+        await device.InitializeAsync();
+        device.SetTimeProviderForTesting(clock);
+
+        var failed = WaitFor<ReconnectFailedEventArgs>(h => device.ReconnectFailed += h);
+        transport.BoardOnPort = new Board(LostBoardSerial) { RawStatus = [] };
+        transport.SimulateDrop();
+        await FakeClockPump.UntilAsync(clock, failed, TimeSpan.FromMilliseconds(50));
+
+        var timeout = Assert.IsType<DeviceIdentityTimeoutException>((await failed).LastError);
+        Assert.Equal(LostBoardSerial.ToString(), timeout.ExpectedIdentity.SerialNumber);
+        AssertOnlyIdentityQueries(transport.CommandsSinceDrop);
+    }
+
     // A stream on this connection keeps the text exchange open, so the exchange needs the deadline of
     // the identity check: a board confirmed after it must not be taken over any more.
     [Theory]
@@ -460,7 +489,8 @@ public class ReconnectIdentityEndToEndTests
     {
         // Not WaitAsync: its own timeout would pass for the one expected here.
         Assert.Same(initialization, await Task.WhenAny(initialization, Task.Delay(EventTimeout)));
-        await Assert.ThrowsAsync<TimeoutException>(() => initialization);
+        var timeout = await Assert.ThrowsAsync<DeviceIdentityTimeoutException>(() => initialization);
+        Assert.Equal(LostBoardSerial.ToString(), timeout.ExpectedIdentity.SerialNumber);
     }
 
     /// <summary>A clock that moves only when the test says so, and only once a wait has begun.</summary>

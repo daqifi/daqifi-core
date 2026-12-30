@@ -1,5 +1,11 @@
 #nullable enable
+Daqifi.Core.Device.DaqifiDevice.ExpectedSerialNumber.get -> ulong?
+Daqifi.Core.Device.DaqifiDevice.ExpectedSerialNumber.init -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.WakeAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.DeviceWakeResult>!
+Daqifi.Core.Device.DeviceIdentityTimeoutException
+Daqifi.Core.Device.DeviceIdentityTimeoutException.DeviceIdentityTimeoutException(string! deviceName, Daqifi.Core.Device.DeviceIdentity! expectedIdentity, System.TimeSpan timeout) -> void
+Daqifi.Core.Device.DeviceIdentityTimeoutException.DeviceName.get -> string!
+Daqifi.Core.Device.DeviceIdentityTimeoutException.ExpectedIdentity.get -> Daqifi.Core.Device.DeviceIdentity!
 Daqifi.Core.Device.DeviceWakeResult
 Daqifi.Core.Device.DeviceWakeResult.AlreadyOn = 1 -> Daqifi.Core.Device.DeviceWakeResult
 Daqifi.Core.Device.DeviceWakeResult.StillInStandby = 3 -> Daqifi.Core.Device.DeviceWakeResult

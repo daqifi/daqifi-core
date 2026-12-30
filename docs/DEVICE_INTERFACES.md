@@ -217,17 +217,25 @@ await using var device = await DaqifiDeviceFactory.ConnectFromDeviceInfoAsync(in
 ```
 
 Initialization first reads `SYSTem:SYSInfoPB?` on the very same transport. If no status
-comes, it asks `*IDN?`, because firmware 3.10.0 refuses the status request while the
+comes, it asks `*IDN?`, because some firmware builds refuse the status request while the
 board streams or records. A missing or different serial in the answer raises
 `DeviceIdentityMismatchException`. No answer to either query
-within the channel population timeout raises `TimeoutException`. The normal wait for
-channels has its own timeout after the check. Until a match, initialization leaves any
+within the channel population timeout raises `DeviceIdentityTimeoutException`, a
+`TimeoutException`: the unit that is there may be another one, so search again before you
+switch it off. The normal wait for channels has its own timeout after the check. Until a match, initialization leaves any
 running stream, power state and stream format alone. A match still allows normal takeover.
 Leaving the option unset preserves existing behavior.
 
 With `InitializeDevice = false` the factory opens an **unverified** connection. Await
 `device.InitializeAsync()` before sending commands and dispose the device on failure.
 The serial requirement follows the device through subsequent initializations.
+
+A device on a transport of your own takes the same number as a property, and makes the
+same check in `InitializeAsync()`:
+
+```csharp
+var device = new DaqifiStreamingDevice("Bench", transport) { ExpectedSerialNumber = 9090539562006014104UL };
+```
 
 ## Usage Examples
 
@@ -889,8 +897,8 @@ catch (DaqifiDeviceException ex)
 
 Connection failures keep the framework type they always had, and need their own `catch`:
 `DeviceNotConnectedException` (`InvalidOperationException`), `ChannelPopulationTimeoutException`
-(`TimeoutException`, with a `RawDeviceResponse` of its own) and `SerialPortConnectException`
-(`IOException`). `FirmwareUpdateException` is separate too. `GetAnalogOutputAsync` and
+(`TimeoutException`, with a `RawDeviceResponse` of its own), `DeviceIdentityTimeoutException`
+(`TimeoutException`) and `SerialPortConnectException` (`IOException`). `FirmwareUpdateException` is separate too. `GetAnalogOutputAsync` and
 `GetIdentifyAsync` still report a rejected query as a plain `InvalidOperationException`.
 
 ### Connection State Monitoring

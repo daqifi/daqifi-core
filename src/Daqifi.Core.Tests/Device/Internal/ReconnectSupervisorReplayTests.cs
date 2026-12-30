@@ -143,7 +143,7 @@ public class ReconnectSupervisorReplayTests
 
         public DeviceIdentity CurrentIdentity => DeviceIdentity.Empty;
 
-        public Task<DeviceIdentity> ReadIdentityAsync(CancellationToken cancellationToken) =>
+        public Task<DeviceIdentity> ReadIdentityAsync(DeviceIdentity identityAtDrop, CancellationToken cancellationToken) =>
             Task.FromResult(DeviceIdentity.Empty);
 
         public bool? IsEndpointPresent() => null;
