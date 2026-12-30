@@ -387,8 +387,8 @@ internal sealed class InitializationWaits
                 _host.ThrowIfInitializationOvertaken();
 
                 // Re-request device info: serial/CDC devices can miss the first request
-                // while the port is still settling.
-                if (asksAgain)
+                // while the port is still settling. Not when this resumed only after the deadline.
+                if (asksAgain && clock.GetElapsedTime(startedAt) < timeout)
                 {
                     _host.Send(ScpiMessageProducer.GetDeviceInfo);
                 }

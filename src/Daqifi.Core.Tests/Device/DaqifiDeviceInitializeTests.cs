@@ -503,6 +503,22 @@ public class DaqifiDeviceInitializeTests
         Assert.InRange(device.DeviceInfoRequestCount, 1, 2);
     }
 
+    [Fact]
+    public async Task InitializeAsync_WhenTheWaitResumesAfterTheDeadline_AsksNoMore()
+    {
+        var clock = new FakeTimeProvider();
+        var device = new TestableDaqifiDevice("TestDevice", populateChannelsOnDeviceInfo: false);
+        device.SetTimeProviderForTesting(clock);
+        device.Connect();
+
+        // One step takes the clock past the second that the wait takes and past the deadline.
+        var initialization = device.InitializeAsync(TimeSpan.FromMilliseconds(1200));
+        await FakeClockPump.UntilAsync(clock, initialization, TimeSpan.FromSeconds(2));
+
+        await Assert.ThrowsAnyAsync<TimeoutException>(() => initialization);
+        Assert.Equal(1, device.DeviceInfoRequestCount);
+    }
+
     [Theory]
     [InlineData(8000, 1000, true)]
     [InlineData(1000.5, 1000, true)]
