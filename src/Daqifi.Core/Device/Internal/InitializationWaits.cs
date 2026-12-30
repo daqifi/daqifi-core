@@ -53,6 +53,22 @@ internal sealed class InitializationWaits
     internal static readonly TimeSpan ChannelPopulationPollInterval = TimeSpan.FromSeconds(1);
 
     /// <summary>
+    /// How long to wait for an answer to <c>GetDeviceInfo</c>, and whether to ask again after it.
+    /// </summary>
+    /// <remarks>
+    /// Rounded up to whole milliseconds, because <see cref="Task.Delay(TimeSpan)"/> drops the rest.
+    /// With less than a millisecond left the wait took no time at all, and the loop sent hundreds of
+    /// requests before its time was up. A streaming board queues an error for each, and the next
+    /// connect failed on one of them. Nor is there a request once the time is up: nobody would
+    /// read the reply.
+    /// </remarks>
+    /// <param name="remaining">The time that is left, more than zero.</param>
+    internal static (TimeSpan Pause, bool AsksAgain) NextPoll(TimeSpan remaining) =>
+        remaining > ChannelPopulationPollInterval
+            ? (ChannelPopulationPollInterval, true)
+            : (TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds)), false);
+
+    /// <summary>
     /// How long the input has to stay free of protobuf frames after <see cref="DaqifiDevice.InitializeAsync"/>
     /// stops the stream before it reads the error queue (issue #1096).
     /// </summary>
@@ -348,9 +364,7 @@ internal sealed class InitializationWaits
                     break;
                 }
 
-                var pollDelay = remaining < ChannelPopulationPollInterval
-                    ? remaining
-                    : ChannelPopulationPollInterval;
+                var (pollDelay, asksAgain) = NextPoll(remaining);
 
                 var completed = await Task.WhenAny(
                     populatedTcs.Task,
@@ -374,7 +388,10 @@ internal sealed class InitializationWaits
 
                 // Re-request device info: serial/CDC devices can miss the first request
                 // while the port is still settling.
-                _host.Send(ScpiMessageProducer.GetDeviceInfo);
+                if (asksAgain)
+                {
+                    _host.Send(ScpiMessageProducer.GetDeviceInfo);
+                }
             }
 
             // The channels may have been populated right at the timeout boundary.
