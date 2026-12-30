@@ -256,6 +256,33 @@ public class ArgumentBindingErrorTests
         Assert.Contains("sampleRateHz must be an integer.", TextOf(wrongType), StringComparison.Ordinal);
     }
 
+    /// <summary>The limits of <c>test_capture</c> are the one argument that is a list of objects.</summary>
+    [Theory]
+    [InlineData("""[{ "column": "AI0", "low": 4, "figure": "peak_to_peak" }]""", "No capture 'cap-none'")]
+    [InlineData("""[{ "column": "AI0", "low": "four" }]""", "limits[0].low must be a number.")]
+    [InlineData("""[{ "column": "AI0", "low": 4 }, { "low": 4 }]""", "limits[1].column is required.")]
+    [InlineData("""[{ "column": "AI0", "low": 4, "max": 6 }]""", "limits[0] has 'max', which is not one of column, low, high,")]
+    [InlineData("""[{ "column": "AI0", "low": 4, "figure": "mean, peak_to_peak" }]""", "limits[0].figure must be one of 'every_sample',")]
+    [InlineData("""["AI0"]""", "limits[0] must be an object.")]
+    public async Task AListOfLimits_BindsOrSaysWhatIsWrong(string limits, string expected)
+    {
+        using var timeout = new CancellationTokenSource(ServerBudget);
+        await using var client = await ConnectAsync(timeout.Token);
+
+        var result = await client.CallToolAsync(
+            "test_capture",
+            new Dictionary<string, object?>
+            {
+                ["captureId"] = "cap-none",
+                ["name"] = "Supply",
+                ["limits"] = System.Text.Json.JsonDocument.Parse(limits).RootElement,
+            },
+            cancellationToken: timeout.Token);
+
+        Assert.True(result.IsError);
+        Assert.Contains(expected, TextOf(result), StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// The <c>outputSchema</c> a client on a pre-SEP-2106 protocol version is served, read off
     /// the wire rather than from <c>McpServerTool.ProtocolTool</c>.

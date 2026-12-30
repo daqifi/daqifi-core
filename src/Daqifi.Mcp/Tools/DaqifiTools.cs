@@ -333,6 +333,18 @@ public static class DaqifiTools
         => GuardAsync(() => agent.FindCaptureEventsAsync(
             captureId, column, side, threshold, minDurationMs, mergeGapMs, startMs, endMs, skip, maxEvents, cancellationToken));
 
+    [McpServerTool(Name = "test_capture", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Check a stored capture against limits and write a report with plots (HTML, prints to PDF). verdict is pass, fail, or incomplete when not all of it could be checked, which is no pass. One sample past a limit fails, unless the limit is about another figure. Use the limits the user gave, set before you saw the data. Give the user the verdict, the warnings and reportPath.")]
+    public static Task<CaptureTestResult> TestCapture(
+        DaqifiAgent agent,
+        [Description("The captureId from start_capture, or from capture_samples or drive_and_capture with exportCsv.")] string captureId,
+        [Description("The name of the test, which is the title of the report.")] string name,
+        [Description("The limits, 1 to 50. A channel can have several, e.g. one for its level and one for its noise.")] CaptureLimit[] limits,
+        [Description("What the report says about how the test was done: what was tested, the wiring, what was driven.")] string? conditions = null,
+        [Description("Name the device in the report (default false). Its deviceId has the serial number, and a report is often sent to others.")] bool withDeviceId = false,
+        CancellationToken cancellationToken = default)
+        => GuardAsync(() => agent.TestCaptureAsync(captureId, name, limits, conditions, withDeviceId, cancellationToken));
+
     [McpServerTool(Name = "drive_and_capture", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
     [Description("capture_samples with a digital edge inside it, to record what an output does to an input. Sets the pin to the opposite level, starts capturing, drives it to `high` after delayMs, and with pulseWidthMs returns it. Needs an analog channel enabled. Also enable the driven channel: its DIO column is where the edge is; edgeIssuedAtMs is only when this host issued the command. Refused while PWM runs on the pin.")]
     public static Task<DriveAndCaptureResult> DriveAndCapture(
@@ -344,8 +356,9 @@ public static class DaqifiTools
         [Description("Return the pin to its baseline this many milliseconds after the edge (clamped to what is left of the capture). 0, the default, leaves it at the new level.")] int pulseWidthMs = 0,
         [Description("How long to capture, in milliseconds (default 1000; clamped to 250..60000). Stream start-up, about 100 ms, comes out of it.")] int durationMs = 1000,
         [Description("Most rows to return (default 500; clamped to 1..10000). Budget for delayMs at your sample rate, or the capture ends before the edge.")] int maxRows = 500,
+        [Description("Write the rows to a CSV on this machine and return csvPath and a captureId instead of them (default false). maxRows is then ignored.")] bool exportCsv = false,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.DriveAndCaptureAsync(deviceId, channel, high, delayMs, pulseWidthMs, durationMs, maxRows, cancellationToken));
+        => GuardAsync(() => agent.DriveAndCaptureAsync(deviceId, channel, high, delayMs, pulseWidthMs, durationMs, maxRows, cancellationToken, exportCsv));
 
     // Surface real exception messages (validation + Core errors) to the agent rather than a
     // generic "An error occurred". Cancellation is allowed to propagate untouched.

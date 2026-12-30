@@ -151,13 +151,13 @@ internal static class CaptureQueries
             ToMs(gap), total, ToMs(totalTicks), events);
     }
 
-    private static double ToMs(long ticks) => ticks / (double)TimeSpan.TicksPerMillisecond;
+    internal static double ToMs(long ticks) => ticks / (double)TimeSpan.TicksPerMillisecond;
 
     /// <summary>To the nearest tick. Negative counts as none, and more than any capture lasts as that much.</summary>
-    private static long ToTicks(double ms) =>
+    internal static long ToTicks(double ms) =>
         (long)Math.Round(Math.Clamp(ms, 0, TimeSpan.FromDays(3650).TotalMilliseconds) * TimeSpan.TicksPerMillisecond);
 
-    private static int ColumnIndex(CaptureResult capture, string column)
+    internal static int ColumnIndex(CaptureResult capture, string column)
     {
         for (var i = 0; i < capture.Columns.Count; i++)
         {
@@ -170,6 +170,10 @@ internal static class CaptureQueries
         throw new InvalidOperationException(
             $"Capture '{capture.CaptureId}' has no column '{column}'. It has: {string.Join(", ", capture.Columns)}.");
     }
+
+    /// <summary>Reads every row in order, with its time in ticks from the first one.</summary>
+    internal static void ReadAll(CaptureResult capture, CancellationToken cancellationToken, Action<long, double?[]> onRow) =>
+        ReadRows(capture, new Window(0, long.MaxValue), cancellationToken, onRow);
 
     /// <summary>
     /// Reads the rows of <paramref name="window"/> in order, and the rest of the file for its hash.
