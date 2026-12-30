@@ -127,6 +127,8 @@ directly (no cast required). It implements:
 - `IStreamingDevice` — streaming start/stop, channel enable/disable, digital I/O, PWM, analog output
   (see [Channel Management](#channel-management) below)
 - `IDeviceIdentification` — the stored friendly name, and flashing the LEDs to find a board
+- `IPulseMeasurement` — pulse counters, and frequency, period, pulse width and duty cycle on the digital
+  terminals (firmware v3.8.0+, see the [recipe](../README.md#pulse-counting-and-frequency) in the root README)
 - `INetworkConfigurable` — applies, loads and resets the WiFi/LAN configuration (see the
   [Network configuration](../README.md#network-configuration) recipe in the root README)
 - `IWifiLinkStatusProvider` — live WiFi link state and the mode the radio is actually running
@@ -626,6 +628,12 @@ send it to this connection, where the values are taken for those of other channe
 throws `DeviceCommandFailedException`, and you can try again. `StartStreaming()` cannot ask. Use it only
 where no other program can use the device.
 
+**A board in standby refuses a start.** Its button puts it in standby, and over USB it stays connected.
+`WakeAsync()` asks the board, switches it on when it has to, and waits until it is on, which takes about
+1 s. Call it before a start. Ask `GetStreamOwnerAsync()` again after `Woken`: another program can have
+started a stream in the meantime. Right after standby a board can refuse a log to its SD card, and then a
+second start works.
+
 `StopStreaming()` sends the stop at once when a frame has come in since the start. Before that it asks,
 and sends no stop when the device streams or records for another client; a device that gives no answer is
 stopped. It does not notice a program that takes a running stream away: its stop then ends the stream of
@@ -636,6 +644,14 @@ that program. A program that starts with `StartStreamingAsync()` does not take a
 device says that its stream goes to another client, nothing is sent, and `IsLoggingToSdCard` becomes
 `false`. In each other case the stop is sent, also with no answer. The device does not say which log it
 writes, so a log that another program started after this one is ended.
+
+A board that loses its card during a log ends the log by itself and streams to USB instead. Read
+`LastSdCardLogEndedEarly` after the stop: `true` means that the file is shorter than the time between the
+start and the stop. `false` is no proof that it is complete.
+
+After a write error the board goes on with the log in a new file, with a gap. Its state looks healthy
+then. Only `SdDroppedBytes` of `GetStreamStatsAsync()` shows it, during the log and after the stop, until
+the next start. A log with no loss has 0.
 
 The observing session is fully usable for status, metadata, and channel inspection, and reaches
 `DeviceState.Ready` exactly as a normal connection does. What it is **not** is configured to stream:
@@ -862,7 +878,7 @@ catch (DaqifiDeviceException ex)
 
 | Derives from `DaqifiDeviceException` | Reports |
 | --- | --- |
-| `DeviceCommandFailedException` | A confirmed command the device refused, or never answered |
+| `DeviceCommandFailedException` | A confirmed command or a pulse measurement the device refused, or never answered |
 | `ScpiInitializationErrorException` | A SCPI error during `InitializeAsync` |
 | `FeatureNotSupportedException` | A feature this firmware or board does not have |
 | `SdCardOperationException` and its subclasses | An SD card operation that failed or was refused |

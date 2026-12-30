@@ -15,7 +15,7 @@ namespace Daqifi.Core.Tests.Device.SdCard;
 /// The board has one stream, and it obeys a stop from any connection. An operation on the card must
 /// not end the stream or the recording of another client.
 /// </summary>
-public class SdOtherClientRecordingTests
+public class SdOtherClientRecordingTests : SdOtherClientRecordingTestBase
 {
     public static TheoryData<string, StreamInterface, bool> OperationsWhileAnotherClientHasTheBoard()
     {
@@ -140,7 +140,11 @@ public class SdOtherClientRecordingTests
         Assert.All(board.Commands.Skip(sent), command => Assert.EndsWith("?", command));
         Assert.IsType<SdCardInUseByOtherClientException>(error);
     }
+}
 
+/// <summary>An operation on the card while no other client has the board.</summary>
+public class SdCardOperationWithoutOtherClientTests : SdOtherClientRecordingTestBase
+{
     /// <summary>The board says that the stream comes to this connection, so it is paused and goes on after.</summary>
     [Fact]
     public async Task AnOperationOnTheCard_WhileTheBoardSaysThatItStreamsToThisObject_WorksAndTheStreamGoesOn()
@@ -222,7 +226,11 @@ public class SdOtherClientRecordingTests
         Assert.Contains("SYSTem:StopStreamData", board.Commands);
         Assert.False(board.IsStreaming);
     }
+}
 
+/// <summary>An operation on the card while the board does not say who has it.</summary>
+public class SdCardOperationWithoutAnAnswerTests : SdOtherClientRecordingTestBase
+{
     /// <summary>
     /// The frames of a stream can hide each answer. They are no proof, also not while this object says
     /// that it streams. The way out is the stop of the caller.
@@ -297,7 +305,11 @@ public class SdOtherClientRecordingTests
         board.IsStreaming = false;
         Assert.Single(await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
     }
+}
 
+/// <summary>The question who has the stream of the board.</summary>
+public class StreamOwnerQuestionTests : SdOtherClientRecordingTestBase
+{
     [Theory]
     [InlineData(false, StreamInterface.SdCard, true, DeviceStreamOwner.None)]
     [InlineData(true, StreamInterface.Usb, true, DeviceStreamOwner.ThisConnection)]
@@ -343,7 +355,11 @@ public class SdOtherClientRecordingTests
             DeviceStreamOwner.ThisConnection,
             await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
     }
+}
 
+/// <summary>A late answer must not be read as the answer to another question.</summary>
+public class SdCardOperationLateAnswerTests : SdOtherClientRecordingTestBase
+{
     /// <summary>
     /// A board that streams answers a WiFi connection late. A late answer to one question must not
     /// be read as the answer to another: the 1 for "it streams" is also the number of WiFi.
@@ -406,7 +422,11 @@ public class SdOtherClientRecordingTests
         board.IsStreaming = false;
         Assert.Single(await device.GetSdCardFilesAsync().WaitAsync(SdBoardDouble.Bound));
     }
+}
 
+/// <summary>The question who has the stream, when answers get lost.</summary>
+public class StreamOwnerLostAnswerTests : SdOtherClientRecordingTestBase
+{
     /// <summary>
     /// Nothing says whether an answer that did not come is late or lost. One more question than the
     /// board still owes answers to settles it, and a board that stays silent is not asked without end.
@@ -440,9 +460,13 @@ public class SdOtherClientRecordingTests
         Assert.Equal(DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
         sent = board.Commands.Count;
         Assert.Equal(DeviceStreamOwner.ThisConnection, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
-        Assert.Equal(["*IDN?", "SYSTem:StreamData?", "SYSTem:STReam:INTerface?"], board.Commands.Skip(sent));
+        Assert.Equal(["*IDN?", "SYSTem:StreamData?", "*IDN?", "SYSTem:STReam:INTerface?", "*IDN?"], board.Commands.Skip(sent));
     }
+}
 
+/// <summary>An operation on the card at the moment when a log ends or a stream begins.</summary>
+public class SdCardOperationTimingTests : SdOtherClientRecordingTestBase
+{
     /// <summary>
     /// The firmware answers nothing until it has closed a log, and gives itself 5 seconds for that.
     /// </summary>
@@ -491,11 +515,12 @@ public class SdOtherClientRecordingTests
     {
         var board = BoardOf(overUsb);
         using var device = await board.ConnectInitializedDeviceAsync();
-        board.DelayAnswers("SYSTem:StreamData?", 500);
+        board.HoldAnswer("SYSTem:StreamData?");
 
         var listing = device.GetSdCardFilesAsync();
         await board.Received("SYSTem:StreamData?");
         device.StartStreaming();
+        board.ReleaseAnswer();
         Assert.Single(await listing.WaitAsync(SdBoardDouble.Bound));
         await board.Received("SYSTem:StartStreamData", times: 2);
 
@@ -508,20 +533,28 @@ public class SdOtherClientRecordingTests
         Assert.True(board.IsStreaming);
         Assert.True(device.IsStreaming);
     }
+}
 
-    private static void StreamToAnotherClientOverUsb(SdBoardDouble board)
+/// <summary>
+/// What the tests of a board that another client can use have in common. They wait for a board that
+/// answers late or not at all, and xUnit runs the tests of one class one after the other. So they
+/// are in several classes, which run at the same time.
+/// </summary>
+public abstract class SdOtherClientRecordingTestBase
+{
+    private protected static void StreamToAnotherClientOverUsb(SdBoardDouble board)
     {
         board.IsStreaming = true;
         board.Interface = StreamInterface.Usb;
     }
 
-    private static void AssertOnlyAsked(SdBoardDouble board)
+    private protected static void AssertOnlyAsked(SdBoardDouble board)
     {
         Assert.True(board.IsStreaming);
         Assert.All(board.Commands, command => Assert.EndsWith("?", command));
     }
 
-    private static SdBoardDouble BoardOf(bool overUsb) => new()
+    private protected static SdBoardDouble BoardOf(bool overUsb) => new()
     {
         IsUsbConnection = overUsb,
         Firmware = "3.10.1",
@@ -529,7 +562,7 @@ public class SdOtherClientRecordingTests
     };
 
     /// <summary>Starts a stream, and waits until a frame of it has come in.</summary>
-    private static async Task StreamToThisObjectAsync(SdBoardDouble board, SdBoardDevice device)
+    private protected static async Task StreamToThisObjectAsync(SdBoardDouble board, SdBoardDevice device)
     {
         device.StartStreaming();
         await board.Received("SYSTem:StartStreamData");
@@ -537,7 +570,7 @@ public class SdOtherClientRecordingTests
         Assert.True(device.IsStreaming);
     }
 
-    private static void SendFrameThatComesIn(SdBoardDouble board, SdBoardDevice device)
+    private protected static void SendFrameThatComesIn(SdBoardDouble board, SdBoardDevice device)
     {
         var framesBefore = ((IConsoleKeepAliveHost)device).InboundFrameCount;
         board.SendSamples(value: 10, count: 1);
@@ -547,7 +580,7 @@ public class SdOtherClientRecordingTests
     }
 
     /// <summary>Sends frames until the stream or the test ends.</summary>
-    private static Task SendFramesAsync(SdBoardDouble board, CancellationToken ended) => Task.Run(
+    private protected static Task SendFramesAsync(SdBoardDouble board, CancellationToken ended) => Task.Run(
         async () =>
         {
             while (board.IsStreaming && !ended.IsCancellationRequested)
@@ -559,7 +592,7 @@ public class SdOtherClientRecordingTests
         },
         CancellationToken.None);
 
-    private static Task RunAsync(SdBoardDevice device, string operation) => operation switch
+    private protected static Task RunAsync(SdBoardDevice device, string operation) => operation switch
     {
         "list" => device.GetSdCardFilesAsync(),
         "storage" => device.GetSdCardStorageAsync(),

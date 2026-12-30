@@ -3,6 +3,19 @@ using System;
 
 namespace Daqifi.Core.Device.SdCard;
 
+/// <summary>What the device says, ahead of a stop, about the log that this object started.</summary>
+internal enum SdCardLogFate
+{
+    /// <summary>It still writes a log, or it gave no clear answer.</summary>
+    Unknown,
+
+    /// <summary>It does not write to the card any more, and no other client has the device.</summary>
+    Ended,
+
+    /// <summary>Another client has the device.</summary>
+    TakenOver,
+}
+
 /// <summary>
 /// The extra slice of a streaming device that <see cref="SdCardOperations"/> needs on top of
 /// <see cref="IDeviceOperationHost"/>: whether the link is USB, the two SD transfer budgets,
@@ -80,12 +93,18 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken);
 
     /// <summary>
-    /// Asks the device, one time and for a short time, whether another client has it since the log of
-    /// this object. <c>false</c> without a clear answer, and when there is no log or no way to ask.
+    /// Asks the device, one time and for a short time, what became of the log of this object.
+    /// <see cref="SdCardLogFate.Unknown"/> when there is no log or no way to ask, too.
     /// </summary>
     /// <param name="cancellationToken">A cancellation token to observe.</param>
     /// <exception cref="OperationCanceledException">The caller cancelled.</exception>
-    Task<bool> AnotherClientTookTheLogOverAsync(CancellationToken cancellationToken);
+    Task<SdCardLogFate> AskWhatBecameOfTheLogAsync(CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Whether samples came over this connection during the log of this object. The device sends none
+    /// while it writes to the card, so it has stopped doing that.
+    /// </summary>
+    bool SamplesCameDuringTheLog { get; }
 
     /// <summary>Records that the log of this object has ended, and sends nothing.</summary>
     void EndSdCardLogWithoutStop();

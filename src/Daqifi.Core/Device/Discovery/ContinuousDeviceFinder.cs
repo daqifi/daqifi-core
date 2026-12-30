@@ -763,8 +763,8 @@ public sealed class ContinuousDeviceFinder : IAsyncDisposable, IDisposable
         string discriminator = device.ConnectionType switch
         {
             ConnectionType.Wifi =>
-                !string.IsNullOrWhiteSpace(device.MacAddress) ? "mac:" + device.MacAddress!.ToLowerInvariant()
-                : !string.IsNullOrWhiteSpace(device.SerialNumber) ? "sn:" + device.SerialNumber
+                WifiReplyIdentity.Mac(device) is { } mac ? "mac:" + mac.ToLowerInvariant()
+                : WifiReplyIdentity.Serial(device) is { } serial ? "sn:" + serial
                 : device.IpAddress != null ? "ip:" + device.IpAddress
                 : "name:" + (device.Name ?? string.Empty),
 

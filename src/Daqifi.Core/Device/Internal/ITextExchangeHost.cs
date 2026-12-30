@@ -224,6 +224,14 @@ internal interface ITextExchangeHost
     bool IsExchangeTerminatorReply(string line);
 
     /// <summary>
+    /// Whether a line can only answer an earlier question. Then the exchange still waits for its first line
+    /// as long as before. The line is among those it returns.
+    /// </summary>
+    /// <remarks>Asked with no gate held, and maybe more than once for a line, so it must not count anything.</remarks>
+    /// <param name="line">A line collected after this exchange's commands began going out.</param>
+    bool IsLateReply(string line) => false;
+
+    /// <summary>
     /// Whether the reply that ends the exchange now running can be taken from a line that came in before
     /// the exchange knew that its commands were out. That is so when no reply to an earlier question can
     /// still come in and look the same.

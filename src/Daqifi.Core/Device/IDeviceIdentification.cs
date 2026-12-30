@@ -17,30 +17,36 @@ namespace Daqifi.Core.Device;
 public interface IDeviceIdentification
 {
     /// <summary>
-    /// Sets and persists the device's user-defined friendly name to NVM, then optimistically
-    /// updates <see cref="IStreamingDevice.Metadata"/>'s <see cref="DeviceMetadata.FriendlyName"/>.
+    /// Sets and persists the device's user-defined friendly name to NVM, confirms that the device
+    /// accepted it, then updates <see cref="IStreamingDevice.Metadata"/>'s
+    /// <see cref="DeviceMetadata.FriendlyName"/>.
     /// </summary>
     /// <remarks>
-    /// Composes the firmware sequence <c>SYSTem:DEVice:NAME "name"</c> then
-    /// <c>SYSTem:DEVice:NAME:SAVE</c> (producer commands added in #302). The device does not echo
-    /// the new name back synchronously — and may not stream another status frame for a while — so
-    /// the local metadata is updated optimistically once both commands are sent.
-    ///
-    /// <para>Completion semantics: the returned task completes once the commands are enqueued to
-    /// the outbound producer — it does <b>not</b> await on-device application or NVM persistence,
-    /// which the firmware does not acknowledge. This matches the other fire-and-forget device
-    /// commands (e.g. <see cref="Network.INetworkConfigurable.LoadNetworkConfigurationAsync"/>, <see cref="Network.INetworkConfigurable.FactoryResetNetworkAsync"/>);
-    /// the async signature exists for cancellation and device-surface consistency.</para>
+    /// <para>
+    /// Sends <c>SYSTem:DEVice:NAME "name"</c> and then <c>SYSTem:DEVice:NAME:SAVE</c>, and reads the
+    /// device's SCPI error queue after each one. A refused name is not saved. The metadata keeps the
+    /// old name unless the device accepted both commands.
+    /// </para>
+    /// <para>
+    /// The error queue is drained first, so entries of earlier commands are discarded. Read them with
+    /// <see cref="DaqifiDevice.DrainErrorQueueAsync"/> before this call if they matter. The exchanges
+    /// hold the device's operation lock. Stop a stream or a log to the SD card of this object first.
+    /// </para>
     /// </remarks>
     /// <param name="name">
     /// 1-<see cref="ScpiMessageProducer.MaximumFriendlyNameLength"/> printable ASCII characters
     /// (0x20-0x7E), excluding <c>"</c> and <c>\</c> — see <see cref="ScpiMessageProducer.IsFriendlyNameValid"/>.
     /// </param>
-    /// <param name="cancellationToken">A cancellation token observed before the commands are sent.</param>
-    /// <returns>A task that completes once both commands have been sent.</returns>
+    /// <param name="cancellationToken">A cancellation token to observe while the exchanges run.</param>
+    /// <returns>A task that completes once the device has confirmed both commands.</returns>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="name"/> is null.</exception>
     /// <exception cref="ArgumentException">Thrown when <paramref name="name"/> fails validation.</exception>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
+    /// <exception cref="InvalidOperationException">Thrown when this object streams or logs to the SD card. Nothing was sent.</exception>
+    /// <exception cref="DeviceCommandFailedException">
+    /// Thrown when the device refused a command, or did not confirm it. Also when it did not answer
+    /// before the first one; the new name was not sent then.
+    /// </exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is cancelled.</exception>
     Task SetFriendlyNameAsync(string name, CancellationToken cancellationToken = default);
 
@@ -57,8 +63,7 @@ public interface IDeviceIdentification
     /// owns turning it off. Disconnecting does not stop it.
     /// </para>
     /// <para>
-    /// A single write with no reply, like <see cref="SetFriendlyNameAsync"/>: the task completes
-    /// once the command is sent, not when the device has acted on it. Firmware 3.10.0 and newer
+    /// A single write with no reply: the task completes once the command is sent, not when the device has acted on it. Firmware 3.10.0 and newer
     /// refuses the command during a stream, with no report here: the LEDs stay as they are. Call
     /// it before the stream starts or after it stops. Use <see cref="GetIdentifyAsync"/> to read
     /// the state back.

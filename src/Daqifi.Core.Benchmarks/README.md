@@ -48,10 +48,11 @@ care about and one run reports both runtimes side by side.
 | `StreamConsumerBenchmarks` | The consumer's read/append/drain loop over a scripted stream that never hands out a whole frame. It uses the plain protobuf parser and the `MessageReceived` event, which a connected device does not. | #490 |
 | `ReceivePathBenchmarks` | The whole way from received bytes to samples, through the parser, consumer and decoder a device uses, once for each way to subscribe: nobody, `SampleReceived`, `StreamFrameDecoded`, `StreamSamplesAsync`. | #1265 |
 | `SdCardParseBenchmarks` | All three log parsers, each measured twice: full drain (throughput) and time to first sample (latency). | #489 (parsers materialized the whole file before yielding anything) |
+| `CsvExportBenchmarks` | A recording of 16 channels to CSV, with nothing behind the writer. | Long recordings: 200 million samples in an hour |
 | `ChannelScalingBenchmarks` | The two per-sample conversions — device calibration and the user's transducer transform. | #534 |
 
-The decode, framing, consumer and receive-path families report **per frame** and the scaling family
-**per sample** (`OperationsPerInvoke`), so the figures can be read straight against a sample rate rather
+The decode, framing, consumer and receive-path families report **per frame** and the scaling and CSV
+families **per sample** (`OperationsPerInvoke`), so the figures can be read straight against a sample rate rather
 than divided first. The SD family reports per file.
 
 `StreamConsumerBenchmarks` prints a `MinIterationTime` advisory. That is expected: its iterations

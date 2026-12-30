@@ -80,6 +80,7 @@ public class ScpiMessageProducerTests
         // Streaming
         { () => ScpiMessageProducer.StopStreaming, "SYSTem:StopStreamData" },
         { () => ScpiMessageProducer.GetStreamingState, "SYSTem:StreamData?" },
+        { () => ScpiMessageProducer.GetPowerState, "SYSTem:POWer:STATe?" },
         { () => ScpiMessageProducer.SetProtobufStreamFormat, "SYSTem:STReam:FORmat 0" },
         { () => ScpiMessageProducer.SetJsonStreamFormat, "SYSTem:STReam:FORmat 1" },
         { () => ScpiMessageProducer.SetCsvStreamFormat, "SYSTem:STReam:FORmat 2" },
@@ -144,6 +145,17 @@ public class ScpiMessageProducerTests
         // -224), so the bool must map to exactly those, not ON/OFF or True/False.
         { () => ScpiMessageProducer.SetIdentify(true), "SYSTem:IDENtify 1" },
         { () => ScpiMessageProducer.SetIdentify(false), "SYSTem:IDENtify 0" },
+        { () => ScpiMessageProducer.SetPulseCounterEnabled(3, true), "DIO:COUNter:ENAble 3,1" },
+        { () => ScpiMessageProducer.SetPulseCounterEnabled(0, false), "DIO:COUNter:ENAble 0,0" },
+        { () => ScpiMessageProducer.GetPulseCounterEnabled(3), "DIO:COUNter:ENAble? 3" },
+        { () => ScpiMessageProducer.GetPulseCount(12), "DIO:COUNter? 12" },
+        { () => ScpiMessageProducer.ClearPulseCount(11), "DIO:COUNter:CLEar 11" },
+        { () => ScpiMessageProducer.MeasureFrequency(4, null), "DIO:MEASure:FREQuency? 4" },
+        { () => ScpiMessageProducer.MeasureFrequency(4, 7000), "DIO:MEASure:FREQuency? 4,7000" },
+        { () => ScpiMessageProducer.MeasurePeriod(4), "DIO:MEASure:PERiod? 4" },
+        { () => ScpiMessageProducer.MeasurePulseWidth(4, true), "DIO:MEASure:PWIDth? 4,1" },
+        { () => ScpiMessageProducer.MeasurePulseWidth(4, false), "DIO:MEASure:PWIDth? 4,0" },
+        { () => ScpiMessageProducer.MeasureDutyCycle(4), "DIO:MEASure:DUTY? 4" },
         { () => ScpiMessageProducer.SetUsbTransparencyMode(true), "SYSTem:USB:SetTransparentMode 1" },
         { () => ScpiMessageProducer.SetUsbTransparencyMode(false), "SYSTem:USB:SetTransparentMode 0" },
 

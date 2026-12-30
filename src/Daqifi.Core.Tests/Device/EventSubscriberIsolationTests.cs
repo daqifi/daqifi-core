@@ -302,9 +302,9 @@ public class EventSubscriberIsolationTests
 
     private static object? _sink;
 
-    private static object? ChannelWaitOf(DaqifiDevice device) => typeof(DaqifiDevice)
-        .GetField("_channelPopulationWait", BindingFlags.Instance | BindingFlags.NonPublic)!
-        .GetValue(device);
+    private static object? ChannelWaitOf(DaqifiDevice device) => ((InitializationWaits)typeof(DaqifiDevice)
+        .GetField("_initializationWaits", BindingFlags.Instance | BindingFlags.NonPublic)!
+        .GetValue(device)!).PendingChannelWait;
 
     private static ProbeDevice StreamingProbe()
     {

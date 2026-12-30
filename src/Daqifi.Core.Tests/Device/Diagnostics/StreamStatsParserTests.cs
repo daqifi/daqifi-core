@@ -143,12 +143,12 @@ public class StreamStatsParserTests
         "WifiListenHardResets=0",
         "WifiIdleClosed=0",
         "UsbBytesSent=2048",
-        "SdDroppedBytes=0",
+        "SdDroppedBytes=16776",
         "SdDroppedBytesSteady=0",
         "SdWriteCalls=0",
         "SdWriteSectors=0",
         "SdBytesWritten=0",
-        "SdWriteErrors=0",
+        "SdWriteErrors=15",
         "SdWriteMaxLatencyMs=0",
         "SdWriteAlignedCopies=0",
         "EncoderFailures=0",
@@ -189,6 +189,8 @@ public class StreamStatsParserTests
         Assert.Equal(1214UL, stats.ReadLoopMeanNs);
         Assert.Equal(0UL, stats.WifiTcpOverBytesExtra);
         Assert.Equal(5312UL, stats.WifiTcpInflightOverflow);
+        Assert.Equal(16776UL, stats.SdDroppedBytes);
+        Assert.Equal(15UL, stats.SdWriteErrors);
 
         // The firmware's own invariant, which the loss figure depends on: the split adds up to the
         // aggregate, and every timer tick is either streamed or dropped.
@@ -309,6 +311,8 @@ public class StreamStatsParserTests
         Assert.Null(stats.ReadLoopMeanNs);
         Assert.Null(stats.WifiTcpOverBytesExtra);
         Assert.Null(stats.WifiTcpInflightOverflow);
+        Assert.Null(stats.SdDroppedBytes);
+        Assert.Null(stats.SdWriteErrors);
         Assert.Equal(0UL, stats.PoolExhaustedSamples);
         Assert.Equal(0.0, stats.PreciseSampleLossPercent);
     }

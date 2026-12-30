@@ -42,7 +42,7 @@ namespace Daqifi.Core.Device;
 /// it restarts it on a fresh thread afterwards.
 /// </para>
 /// </remarks>
-public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ICapabilityDocumentHost, ISerialPortNamed, IErrorQueueReader
+public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchangeHost, IOperationSerializationHost, IReconnectHost, ICapabilityDocumentHost, IInitializationWaitHost, ISerialPortNamed, IErrorQueueReader
 {
     /// <summary>
     /// Gets the name of the device.
@@ -274,73 +274,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// Thrown when <paramref name="feature"/> has no entry in the requirement table.
     /// </exception>
     public bool Supports(DeviceFeature feature) =>
-        EvaluateSupport(feature) == SupportFailure.None;
-
-    /// <summary>
-    /// Which requirement axis a device failed for a feature. Determines what the typed
-    /// exception is allowed to claim: only a <see cref="FirmwareVersion"/> failure may report a
-    /// required firmware version, since attributing a board or hardware shortfall to the
-    /// firmware would tell the caller to perform an upgrade that cannot fix it.
-    /// </summary>
-    private enum SupportFailure
-    {
-        /// <summary>Every requirement is met.</summary>
-        None,
-
-        /// <summary>The reported firmware is absent, unparseable, or older than the minimum.</summary>
-        FirmwareVersion,
-
-        /// <summary>The board variant is not on the feature's allow-list.</summary>
-        Board,
-
-        /// <summary>The device lacks hardware the feature drives.</summary>
-        Hardware
-    }
-
-    /// <summary>
-    /// Evaluates every requirement for <paramref name="feature"/> against the current
-    /// <see cref="Metadata"/> and reports the first axis that failed. The single evaluation
-    /// path behind both <see cref="Supports"/> and <see cref="EnsureSupported"/>, so the two
-    /// can never disagree about whether — or why — a feature is unavailable.
-    /// </summary>
-    private SupportFailure EvaluateSupport(DeviceFeature feature)
-    {
-        var requirement = DeviceFeatureRequirements.For(feature);
-
-        // Read once, so the board and its capabilities come from the same status message.
-        var metadata = Metadata;
-
-        if (requirement.MinVersion.HasValue
-            && (!FirmwareVersion.TryParse(metadata.FirmwareVersion, out var firmware)
-                || firmware < requirement.MinVersion.Value))
-        {
-            return SupportFailure.FirmwareVersion;
-        }
-
-        var board = metadata.DeviceType;
-        if (board == DeviceType.Unknown)
-        {
-            return SupportFailure.None;
-        }
-
-        if (requirement.Boards.HasValue && !requirement.Boards.Value.Contains(board))
-        {
-            return SupportFailure.Board;
-        }
-
-        var capabilities = metadata.Capabilities;
-        if (requirement.Hardware.HasFlag(HardwareRequirement.SdCard) && !capabilities.HasSdCard)
-        {
-            return SupportFailure.Hardware;
-        }
-
-        if (requirement.Hardware.HasFlag(HardwareRequirement.Wifi) && !capabilities.HasWifi)
-        {
-            return SupportFailure.Hardware;
-        }
-
-        return SupportFailure.None;
-    }
+        FeatureSupport.Evaluate(Metadata, feature) == SupportFailure.None;
 
     /// <summary>
     /// Throws a typed <see cref="FeatureNotSupportedException"/> unless this device supports
@@ -355,24 +289,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown when <paramref name="feature"/> has no entry in the requirement table.
     /// </exception>
-    public void EnsureSupported(DeviceFeature feature)
-    {
-        var failure = EvaluateSupport(feature);
-        if (failure == SupportFailure.None)
-        {
-            return;
-        }
-
-        // Report a required firmware version only when the version is what failed. A board or
-        // hardware shortfall on a device whose firmware already meets the minimum would
-        // otherwise produce a self-contradictory "Requires firmware >= 3.7.0; the device
-        // reports '3.7.0'" — pointing the caller at an upgrade that cannot help.
-        throw BuildFeatureNotSupportedException(
-            feature,
-            failure == SupportFailure.FirmwareVersion
-                ? DeviceFeatureRequirements.For(feature).MinVersion
-                : null);
-    }
+    public void EnsureSupported(DeviceFeature feature) => FeatureSupport.Ensure(Metadata, feature);
 
     /// <summary>
     /// Builds the typed <see cref="FeatureNotSupportedException"/> for a feature the firmware
@@ -394,29 +311,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private protected FeatureNotSupportedException CreateFeatureNotSupportedException(
         DeviceFeature feature,
         IReadOnlyList<string> rawDeviceResponse) =>
-        BuildFeatureNotSupportedException(
-            feature,
-            DeviceFeatureRequirements.For(feature).MinVersion,
-            rawDeviceResponse);
-
-    /// <summary>
-    /// Assembles a <see cref="FeatureNotSupportedException"/> from the current
-    /// <see cref="Metadata"/>, with the required version supplied by the caller so each entry
-    /// point controls whether a firmware version is claimed as the cause.
-    /// </summary>
-    private FeatureNotSupportedException BuildFeatureNotSupportedException(
-        DeviceFeature feature,
-        FirmwareVersion? requiredVersion,
-        IReadOnlyList<string>? rawDeviceResponse = null)
-    {
-        var metadata = Metadata;
-        return new FeatureNotSupportedException(
-            feature,
-            requiredVersion,
-            metadata.FirmwareVersion,
-            metadata.DeviceType == DeviceType.Unknown ? null : metadata.DeviceType,
-            rawDeviceResponse);
-    }
+        FeatureSupport.RefusedByFirmware(Metadata, feature, rawDeviceResponse);
 
     /// <summary>
     /// Gets the collection of channels populated from device status messages.
@@ -624,42 +519,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     private static readonly TimeSpan DefaultChannelPopulationTimeout = TimeSpan.FromSeconds(8);
 
     /// <summary>
-    /// Set while <see cref="WaitForChannelsPopulatedAsync"/> is in flight, so that wait sees each
-    /// status message and the channels it populated without subscribing to a public event, where
-    /// its outcome would depend on the application's handlers (issue #1247).
-    /// </summary>
-    /// <remarks>
-    /// Only one such wait runs at a time on a connection -- a second concurrent
-    /// <see cref="InitializeAsync"/> on the same instance waits for the first and takes its
-    /// result, see <see cref="TryBeginInitialization"/> -- so a single field is enough. A wait
-    /// left over from a connection that has since been replaced clears the field only if it
-    /// still holds its own callbacks.
-    /// </remarks>
-    private ChannelPopulationWait? _channelPopulationWait;
-
-    /// <summary>
-    /// The callbacks of one <see cref="WaitForChannelsPopulatedAsync"/>. One object, so they are
-    /// installed and removed together.
-    /// </summary>
-    /// <param name="OnStatus">
-    /// Receives a status message before it is applied, on the consumer thread that applies it.
-    /// </param>
-    /// <param name="OnPopulated">
-    /// Receives the analog and digital channel counts of that status, later in the same call.
-    /// </param>
-    private sealed record ChannelPopulationWait(
-        Action<DaqifiOutMessage> OnStatus,
-        Action<int, int> OnPopulated);
-
-    /// <summary>
-    /// Interval at which <see cref="InitializeAsync"/> re-sends <c>GetDeviceInfo</c> while
-    /// waiting for the first status message. Serial/CDC devices can miss the initial
-    /// request while the port is still settling, so the request is repeated until
-    /// channels populate or the timeout elapses.
-    /// </summary>
-    private static readonly TimeSpan ChannelPopulationPollInterval = TimeSpan.FromSeconds(1);
-
-    /// <summary>
     /// Default wait for <see cref="RefreshDeviceStatusAsync"/>. A device that is answering at
     /// all replies in milliseconds; this is a hang detector, not a prediction.
     /// </summary>
@@ -690,49 +549,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// SCPI setup sequence, giving the firmware time to act on each one before the next arrives.
     /// </summary>
     private const int InitScpiSettleDelayMs = 100;
-
-    /// <summary>
-    /// How long the input has to stay free of protobuf frames after <see cref="InitializeAsync"/>
-    /// stops the stream before it reads the error queue (issue #1096).
-    /// </summary>
-    /// <remarks>
-    /// A board that kept streaming after its last session ended sends frames until the stop takes
-    /// effect and the frames already in flight have arrived. A text exchange that opens before then
-    /// sees the frames as one long reply: they keep restarting its inactivity window, so it runs
-    /// to its 5 s ceiling, and the error-queue reply it asked for is lost among them. On the bench
-    /// Nq1 that was 5.1 s of a 6.6 s connect, every time. At 100 Hz a frame arrives every 10 ms,
-    /// so 100 ms without one means the stream has stopped. On an idle board this is the whole
-    /// cost, and it replaces the settle delay the stop had inside the setup block, so an idle
-    /// connect takes no longer than before.
-    /// </remarks>
-    private static readonly TimeSpan StreamStopQuietWindow = TimeSpan.FromMilliseconds(InitScpiSettleDelayMs);
-
-    /// <summary>
-    /// Upper bound on the wait for <see cref="StreamStopQuietWindow"/>. A device that keeps
-    /// sending frames after the stop costs the connect this much and no more, and the connect
-    /// then carries on as it did before issue #1096.
-    /// </summary>
-    private static readonly TimeSpan StreamStopQuietMaximumWait = TimeSpan.FromSeconds(2);
-
-    /// <summary>
-    /// How often <see cref="WaitForStreamToStopAsync"/> looks again, once
-    /// <see cref="StreamStopQuietWindow"/> has passed, for the reader to come back from a read
-    /// with nothing (issue #1141). The serial and TCP transports time a read out after 50 ms, so
-    /// on an idle line that takes up to about 100 ms.
-    /// </summary>
-    private static readonly TimeSpan StreamStopReaderPollInterval = TimeSpan.FromMilliseconds(5);
-
-    /// <summary>
-    /// Timestamp on <see cref="_timeProvider"/> of the last protobuf frame that arrived while no
-    /// protocol handler was installed. <see cref="WaitForStreamToStopAsync"/> reads it to tell
-    /// whether the board is still sending.
-    /// </summary>
-    /// <remarks>
-    /// Written only while there is no handler, which is the window between a connect and its
-    /// <see cref="InitializeAsync"/>. A stream this session runs has a handler, so its frames
-    /// never pay for the timestamp.
-    /// </remarks>
-    private long _lastUnhandledFrameTimestamp;
 
     /// <summary>
     /// Inactivity window in milliseconds the <see cref="InitializeAsync"/> SCPI setup exchange
@@ -1358,6 +1174,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         _operations = new OperationSerializer(this);
         _reconnect = new ReconnectSupervisor(this);
         _capabilityReader = new CapabilityDocumentReader(this);
+        _initializationWaits = new InitializationWaits(this);
         _stateChanges = new StateChangeQueue(this, () => StateChanged, ReportStateSubscriberError);
     }
 
@@ -2564,7 +2381,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <summary>
     /// What the current connection has been asked and has not answered. Replaced with the producer: an
     /// initialization finds the line quiet before its first question (see
-    /// <see cref="WaitForStreamToStopAsync"/>), so nothing the previous connection owed is still coming.
+    /// <see cref="InitializationWaits.WaitForStreamToStopAsync"/>), so nothing the previous connection owed is still coming.
     /// </summary>
     private volatile ReplyLedger _replyLedger = new();
 
@@ -3176,16 +2993,22 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         }
 
         // A late reply to an earlier *IDN? says the same thing, so any one ends the exchange.
-        _replyLedger.SettleIdentificationReply();
-        return finalReply == FinalReply.Identification;
+        var isLast = _replyLedger.SettleIdentificationReply();
+        return finalReply == FinalReply.Identification
+            || (isLast && finalReply == FinalReply.IdentificationBehindAnswer);
     }
+
+    /// <inheritdoc />
+    bool ITextExchangeHost.IsLateReply(string line) =>
+        _finalReply.Value == FinalReply.NoneButIdentificationIsLate && IdentificationReply.IsIn(line);
 
     /// <inheritdoc />
     /// <remarks>
     /// The question about the stream goes out only when no earlier answer to it can still come in; see
-    /// <see cref="WaitForEarlierStreamStateAsync"/>.
+    /// <see cref="WaitForEarlierStreamStateAsync"/>. The same holds for a <c>*IDN?</c> behind a question.
     /// </remarks>
-    bool ITextExchangeHost.TerminatorCanComeEarly => _finalReply.Value == FinalReply.StreamState;
+    bool ITextExchangeHost.TerminatorCanComeEarly =>
+        _finalReply.Value is FinalReply.StreamState or FinalReply.IdentificationBehindAnswer;
 
     /// <summary>
     /// The most <c>*IDN?</c> questions one <see cref="WaitForEarlierRepliesAsync"/> sends.
@@ -3209,7 +3032,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// The device answers in order, and no number looks like a reply to <c>*IDN?</c>. So this asks that
     /// once more than the connection still owes replies to it: when as many have come in, at least one
     /// is new, and everything asked before is answered or lost. The caller has to hold the device, and
-    /// calls <see cref="NoteEarlierRepliesAreIn"/> once the device has answered its own question.
+    /// calls <see cref="NoteEarlierRepliesAreIn"/> once the device has answered its own question and any
+    /// <c>*IDN?</c> it sent behind that.
     /// </remarks>
     /// <param name="firstReplyTimeout">How long the device has for the first reply.</param>
     /// <param name="nextReplyTimeout">How long it has for each one after that.</param>
@@ -3248,14 +3072,29 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             responseTimeout: firstReplyTimeout,
             completionTimeout: nextReplyTimeout,
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        return lines.Count(IdentificationReply.IsIn) >= questions;
+        if (lines.Count(IdentificationReply.IsIn) < questions)
+        {
+            return false;
+        }
+
+        if (questions == 1)
+        {
+            // On a busy computer the reply can be in before the exchange knows that the question is out.
+            // Then the exchange returns it, but the ledger has not counted it.
+            NoteEarlierRepliesAreIn();
+        }
+
+        return true;
     }
 
     /// <summary>
-    /// The device has answered a question that went out behind <see cref="WaitForEarlierRepliesAsync"/>.
-    /// It answers in order, so no reply to what was asked before can still come in.
+    /// The device has answered the last question that went out. It answers in order, so no reply to what was
+    /// asked before can still come in.
     /// </summary>
     private protected void NoteEarlierRepliesAreIn() => _replyLedger.ForgetIdentificationReplies();
+
+    /// <summary>Whether a reply to an earlier <c>*IDN?</c> can still come in.</summary>
+    private protected bool OwesIdentification => _replyLedger.IdentificationRepliesOwed > 0;
 
     /// <summary>
     /// Waits, when an earlier answer to <see cref="ScpiMessageProducer.GetStreamState"/> can still come in,
@@ -3684,6 +3523,44 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     #endregion
 
     /// <summary>
+    /// What <see cref="InitializeAsync"/> waits for: the end of a stream that still runs, and the
+    /// channels. Extracted so this class delegates rather than hosts it (issue #480).
+    /// </summary>
+    private readonly InitializationWaits _initializationWaits;
+
+    #region IInitializationWaitHost — the initialization's waits, and what they see of this device
+
+    /// <inheritdoc />
+    ILogger IInitializationWaitHost.Logger => _logger;
+
+    /// <inheritdoc />
+    TimeProvider IInitializationWaitHost.TimeProvider => _timeProvider;
+
+    /// <inheritdoc />
+    string IInitializationWaitHost.Name => Name;
+
+    /// <inheritdoc />
+    StreamMessageConsumer<WireMessage>? IInitializationWaitHost.RunningReader =>
+        _messageConsumer is StreamMessageConsumer<WireMessage> { IsRunning: true } running ? running : null;
+
+    /// <inheritdoc />
+    void IInitializationWaitHost.Send<T>(IOutboundMessage<T> message) => Send(message);
+
+    /// <inheritdoc />
+    Task<IReadOnlyList<string>> IInitializationWaitHost.AskAsync(
+        IOutboundMessage<string> query,
+        CancellationToken cancellationToken) =>
+        ExecuteTextCommandAsync(() => Send(query), cancellationToken: cancellationToken);
+
+    /// <inheritdoc />
+    void IInitializationWaitHost.ThrowIfInitializationOvertaken() => ThrowIfInitializationOvertaken();
+
+    /// <inheritdoc />
+    void IInitializationWaitHost.WriteWhileInitializing(Action write) => WriteWhileInitializing(write);
+
+    #endregion
+
+    /// <summary>
     /// Raises the <see cref="MessageReceived"/> event when a message is received from the device.
     /// </summary>
     /// <remarks>
@@ -4084,7 +3961,9 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 // Re-sent each round: a serial port that has just come back can miss the first.
                 Send(ScpiMessageProducer.GetDeviceInfo);
 
-                var pause = remaining < ChannelPopulationPollInterval ? remaining : ChannelPopulationPollInterval;
+                var pause = remaining < InitializationWaits.ChannelPopulationPollInterval
+                    ? remaining
+                    : InitializationWaits.ChannelPopulationPollInterval;
                 await Task.WhenAny(reported.Task, Task.Delay(pause, clock, cancellationToken)).ConfigureAwait(false);
                 if (reported.Task.IsCompleted)
                 {
@@ -4481,7 +4360,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// that both reports channels and identifies the device — a part number and a firmware
     /// version — so callers receive a device that is right about itself. A status that reports
     /// channels and no identity is discarded and the request is re-sent; if the wait expires on
-    /// nothing better, the connect fails. See <see cref="WaitForChannelsPopulatedAsync"/>.
+    /// nothing better, the connect fails. See <see cref="InitializationWaits.WaitForChannelsPopulatedAsync"/>.
     /// Serial/CDC devices can take noticeably longer than the previous fixed wait to send
     /// their first status message, so <c>GetDeviceInfo</c> is re-sent periodically until
     /// channels populate or <paramref name="channelPopulationTimeout"/> elapses (which
@@ -4619,7 +4498,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             if (!preserveActiveStream)
             {
                 WriteWhileInitializing(() => _protocolHandler = null);
-                await WaitForStreamToStopAsync(cancellationToken).ConfigureAwait(false);
+                await _initializationWaits.WaitForStreamToStopAsync(cancellationToken).ConfigureAwait(false);
             }
 
             // Set up protocol handler for status messages
@@ -4689,7 +4568,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                     // reconfigure the same single acquisition another session is running, and
                     // the derived hook re-routes where that acquisition is sent. (StopStreamData,
                     // which would end it outright (#385), went out before the error-queue drain,
-                    // and only for a session that takes control: see WaitForStreamToStopAsync.)
+                    // and only for a session that takes control: see InitializationWaits.)
                     //
                     // The terminator below is skipped with them, deliberately. Reading the
                     // error queue pops the entry it returns, so an observe session that asked
@@ -4795,7 +4674,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // configuration. This replaces the previous fixed delay, which returned an
             // unpopulated device on serial/CDC connections whose first status message
             // had not yet arrived.
-            await WaitForChannelsPopulatedAsync(
+            await _initializationWaits.WaitForChannelsPopulatedAsync(
                 effectiveChannelPopulationTimeout,
                 cancellationToken).ConfigureAwait(false);
 
@@ -5080,7 +4959,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
             // Subscribed before the send, so a device that answers immediately cannot slip the
             // reply through the gap between Send() and the subscription -- the same ordering
-            // WaitForChannelsPopulatedAsync relies on.
+            // InitializationWaits.WaitForChannelsPopulatedAsync relies on.
             //
             // Metadata is updated by OnStatusMessageReceived BEFORE this event is raised, so by
             // the time the wait completes the caller can read Metadata.Health and see the reply.
@@ -5122,292 +5001,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             _statusRefreshGate.Release();
         }
     }
-
-    /// <summary>
-    /// Sends <c>StopStreamData</c> and waits until no protobuf frame has arrived for
-    /// <see cref="StreamStopQuietWindow"/> and the reader has since found the line empty, or for
-    /// <see cref="StreamStopQuietMaximumWait"/> at most.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A board keeps streaming when its session ends without a stop: the app crashed or was
-    /// killed, or the USB host let go of a board that kept its power. The next connect used to
-    /// read the error queue while the frames were still arriving, and that exchange ran to its
-    /// 5 s ceiling (issue #1096). Stopping first and letting the frames end puts every exchange
-    /// after it on a quiet line, as on an idle board.
-    /// </para>
-    /// <para>
-    /// The stop goes out before the error-queue drain rather than inside the setup block, so it is
-    /// outside the block's <c>SYSTem:ERRor?</c> verdict: a complaint about it is popped by the
-    /// drain instead. That costs nothing that was ever seen. The stop is valid whether the board
-    /// streams or not, and the verdict has answered "no error" for it on every connect so far.
-    /// </para>
-    /// <para>
-    /// Must run while <see cref="_protocolHandler"/> is <c>null</c>: only frames that arrive with
-    /// no handler are timed.
-    /// </para>
-    /// </remarks>
-    private async Task WaitForStreamToStopAsync(CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var clock = _timeProvider;
-        var reader = _messageConsumer is StreamMessageConsumer<WireMessage> { IsRunning: true } running ? running : null;
-        var stopSentAt = clock.GetTimestamp();
-        Send(ScpiMessageProducer.StopStreaming);
-
-        // Where the reader's count of reads stood when the window last ran out, and the frame it
-        // ran out after. Null while the window is still running.
-        long? readsWhenQuiet = null;
-        var quietSince = 0L;
-
-        while (true)
-        {
-            // Nothing is worth waiting for on a connection that has ended.
-            ThrowIfInitializationOvertaken();
-
-            // Asked before the frame time is read: the reader hands a read's frames on before it
-            // reads again, so an empty read seen here comes after every frame time it left.
-            var readerSawQuiet = readsWhenQuiet is { } reads && reader!.HasFinishedEmptyReadStartedAfter(reads);
-
-            // A frame from before the stop is not news: the window starts at the stop at the
-            // earliest.
-            var lastFrameAt = Math.Max(stopSentAt, Volatile.Read(ref _lastUnhandledFrameTimestamp));
-            var quietFor = clock.GetElapsedTime(lastFrameAt);
-            var windowRanOut = quietFor >= StreamStopQuietWindow;
-
-            // No frame for the window is only quiet if the reader was looking. A reader the host
-            // stalled for longer than the window — a GC pause, a descheduled thread, a laptop
-            // waking up — hands on no frames either, while the board's last ones wait unread
-            // (issue #1141). So once the window runs out, a read has to begin and come back
-            // empty with no newer frame. A read that began after this point and found nothing
-            // means every byte sent before it was read and handed on. A consumer that is not
-            // the device's own reader cannot be asked, and is trusted on the window alone, as
-            // before.
-            if (windowRanOut && (reader is null || (readerSawQuiet && lastFrameAt == quietSince)))
-            {
-                if (lastFrameAt > stopSentAt)
-                {
-                    SafeLog(() => _logger.LogDebug(
-                        "[InitializeAsync] The device was still streaming; its frames stopped {ElapsedMs:F0}ms after the stop.",
-                        clock.GetElapsedTime(stopSentAt, lastFrameAt).TotalMilliseconds));
-                }
-
-                return;
-            }
-
-            if (!windowRanOut)
-            {
-                readsWhenQuiet = null;
-            }
-            else if (readsWhenQuiet is null || lastFrameAt != quietSince)
-            {
-                readsWhenQuiet = reader!.ReadsStarted;
-                quietSince = lastFrameAt;
-            }
-
-            if (clock.GetElapsedTime(stopSentAt) >= StreamStopQuietMaximumWait)
-            {
-                if (windowRanOut)
-                {
-                    SafeLog(() => _logger.LogWarning(
-                        "[InitializeAsync] No frame for {WindowMs:F0}ms, but the reader had not found the line empty {WaitMs:F0}ms after the stop; continuing.",
-                        StreamStopQuietWindow.TotalMilliseconds,
-                        StreamStopQuietMaximumWait.TotalMilliseconds));
-                }
-                else
-                {
-                    SafeLog(() => _logger.LogWarning(
-                        "[InitializeAsync] The device was still sending frames {WaitMs:F0}ms after the stop; continuing.",
-                        StreamStopQuietMaximumWait.TotalMilliseconds));
-                }
-
-                return;
-            }
-
-            var delay = windowRanOut ? StreamStopReaderPollInterval : StreamStopQuietWindow - quietFor;
-            await Task.Delay(delay, clock, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>
-    /// Sends <c>GetDeviceInfo</c> and waits for the device to report a channel configuration
-    /// Core can use — channels, and an identity to read them by — re-sending the request
-    /// periodically until one arrives or the timeout elapses.
-    /// </summary>
-    /// <param name="timeout">Maximum time to wait before failing.</param>
-    /// <param name="cancellationToken">A cancellation token to observe.</param>
-    /// <returns>A task that completes once channels are populated.</returns>
-    /// <exception cref="ChannelPopulationTimeoutException">
-    /// Thrown when no channels are populated within <paramref name="timeout"/>, and when the
-    /// only statuses that arrived could not identify the device. It derives from
-    /// <see cref="TimeoutException"/> and carries what the device said when asked why.
-    /// </exception>
-    /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
-    private async Task WaitForChannelsPopulatedAsync(TimeSpan timeout, CancellationToken cancellationToken)
-    {
-        var populatedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        // What was rejected, for the failure message. Locals rather than fields: they belong to
-        // this one wait, and both of the callbacks below run on the consumer
-        // thread, in that order, within the same call that delivers a status message. They are
-        // read once more, at the deadline, from the waiting thread and without a barrier of
-        // their own: a stale read there can only cost the more precise failure message, which
-        // is why they are counters and not the decision itself.
-        var identifiesDevice = false;
-        var rejectedCount = 0;
-        var rejectedAnalogCount = 0;
-        var rejectedDigitalCount = 0;
-        var rejectedMissing = string.Empty;
-
-        void OnStatusMessage(DaqifiOutMessage message)
-        {
-            identifiesDevice = StatusIdentifiesDevice(message);
-            if (!identifiesDevice)
-            {
-                rejectedMissing = DescribeMissingIdentity(message);
-            }
-        }
-
-        void OnPopulated(int analogCount, int digitalCount)
-        {
-            // Only complete on a status that actually reported channels. A status with zero
-            // channels would otherwise satisfy the wait with an empty device — the exact
-            // outcome this method exists to prevent.
-            if (analogCount + digitalCount == 0)
-            {
-                return;
-            }
-
-            // The same reasoning, one step further out: a channel count is not a device
-            // description. A status that cannot say which device sent it leaves the connect
-            // with nothing to work from — the part number is what picks the board's channel
-            // resolution and rate ceiling, and Supports() fails closed on an absent firmware
-            // version, which skips the capability-document read that would have corrected
-            // them. Taking such a status reports a device that is wrong about itself and says
-            // nothing about being wrong (issue #922). Discard the frame and keep waiting: the
-            // loop below re-asks, and a device that identifies itself on a later status is
-            // still a good connect.
-            if (!identifiesDevice)
-            {
-                rejectedCount++;
-                rejectedAnalogCount = analogCount;
-                rejectedDigitalCount = digitalCount;
-                SafeLog(() => _logger.LogWarning(
-                    "[InitializeAsync] Ignoring a status message with {AnalogCount} analog and {DigitalCount} digital channel(s) that does not identify the device ({Missing}).",
-                    analogCount,
-                    digitalCount,
-                    rejectedMissing));
-                return;
-            }
-
-            populatedTcs.TrySetResult(true);
-        }
-
-        // Installed before sending so a fast response cannot slip through the window between
-        // Send() and the wait.
-        var wait = new ChannelPopulationWait(OnStatusMessage, OnPopulated);
-        WriteWhileInitializing(() => _channelPopulationWait = wait);
-        try
-        {
-            // On the device's clock (issue #637). This wait is bounded by the caller's
-            // timeout, which is counted in seconds, so a fake clock is what lets a test reach
-            // the give-up branch without spending them.
-            var clock = _timeProvider;
-            var startedAt = clock.GetTimestamp();
-
-            // Query device info – expects a protobuf response, so use plain Send()
-            // now that the setup exchange has put the reader back on protobuf.
-            Send(ScpiMessageProducer.GetDeviceInfo);
-
-            // If the response arrived synchronously (e.g. the consumer thread populated the
-            // channels before we reached the wait loop), short-circuit. We gate on the
-            // completion source rather than Channels.Count so we only react to a status
-            // received after this init began — a prior session may have left stale
-            // channels behind (Disconnect does not clear them), and a fresh SYSInfoPB?
-            // response always repopulates them regardless.
-            if (populatedTcs.Task.IsCompleted)
-            {
-                return;
-            }
-
-            while (true)
-            {
-                var remaining = timeout - clock.GetElapsedTime(startedAt);
-                if (remaining <= TimeSpan.Zero)
-                {
-                    ThrowIfInitializationOvertaken();
-
-                    // Out of time. A device that answered with a status Core could not use is a
-                    // different failure from one that answered nothing, and the caller can only
-                    // act on it if it is told which happened — so say so here rather than fall
-                    // through to the generic message below.
-                    if (rejectedCount > 0 && !populatedTcs.Task.IsCompleted)
-                    {
-                        throw await DiagnoseChannelPopulation().UnidentifiedStatusAsync(
-                            timeout,
-                            rejectedAnalogCount,
-                            rejectedDigitalCount,
-                            rejectedMissing,
-                            cancellationToken).ConfigureAwait(false);
-                    }
-
-                    break;
-                }
-
-                var pollDelay = remaining < ChannelPopulationPollInterval
-                    ? remaining
-                    : ChannelPopulationPollInterval;
-
-                var completed = await Task.WhenAny(
-                    populatedTcs.Task,
-                    Task.Delay(pollDelay, clock, cancellationToken)).ConfigureAwait(false);
-
-                if (completed == populatedTcs.Task)
-                {
-                    return;
-                }
-
-                // The delay elapsed (or was canceled). Honor a result that arrived in the same
-                // window as cancellation rather than discarding it, then surface cancellation
-                // before re-requesting.
-                if (populatedTcs.Task.IsCompleted)
-                {
-                    return;
-                }
-
-                cancellationToken.ThrowIfCancellationRequested();
-                ThrowIfInitializationOvertaken();
-
-                // Re-request device info: serial/CDC devices can miss the first request
-                // while the port is still settling.
-                Send(ScpiMessageProducer.GetDeviceInfo);
-            }
-
-            // The channels may have been populated right at the timeout boundary.
-            if (populatedTcs.Task.IsCompleted)
-            {
-                return;
-            }
-
-            throw await DiagnoseChannelPopulation().NoStatusAsync(timeout, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            // Only our own: a wait that outlived its connection must not take away the callbacks
-            // of the initialization running on the next one (issue #943).
-            Interlocked.CompareExchange(ref _channelPopulationWait, null, wait);
-        }
-    }
-
-    /// <summary>
-    /// Asks why the channel-population wait came up empty, for the exception it is about to throw.
-    /// </summary>
-    private ChannelPopulationDiagnosis DiagnoseChannelPopulation() => new(
-        Name,
-        _logger,
-        (query, token) => ExecuteTextCommandAsync(() => Send(query), cancellationToken: token),
-        ThrowIfInitializationOvertaken);
 
     /// <summary>
     /// Called when a status message reports a serial number, before the metadata is updated.
@@ -5471,7 +5064,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // firmware version -- are not on the ChannelsPopulated event, and Metadata cannot
         // answer for them: a status update keeps what an earlier status already set, so a
         // status carrying no identity at all would inherit the identity of the one before it.
-        _channelPopulationWait?.OnStatus(message);
+        _initializationWaits.PendingChannelWait?.OnStatus(message);
 
         if (message.DeviceSn != 0)
         {
@@ -5539,45 +5132,6 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     }
 
     /// <summary>
-    /// Returns <c>true</c> when a status message says which device sent it.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// A part number and a firmware version are the two fields the rest of a connect is built
-    /// on. The part number selects the board, and with it the channel resolution, the digital
-    /// channel count and the sample-rate ceiling. The firmware version decides every
-    /// <see cref="Supports"/> check, including the capability-document read that would replace
-    /// those assumed values with the device's own.
-    /// </para>
-    /// <para>
-    /// The serial number is deliberately not required. It only names the unit, nothing reads it
-    /// to decide behaviour, and demanding it would fail a connect over a field that costs the
-    /// caller a column heading.
-    /// </para>
-    /// </remarks>
-    /// <param name="message">The status message to judge.</param>
-    private static bool StatusIdentifiesDevice(DaqifiOutMessage message)
-        => !string.IsNullOrWhiteSpace(message.DevicePn)
-           && !string.IsNullOrWhiteSpace(message.DeviceFwRev);
-
-    /// <summary>
-    /// Names the identity fields a status message did not carry, for the failure message.
-    /// </summary>
-    /// <param name="message">The status message that was rejected.</param>
-    private static string DescribeMissingIdentity(DaqifiOutMessage message)
-    {
-        var noPartNumber = string.IsNullOrWhiteSpace(message.DevicePn);
-        var noFirmwareVersion = string.IsNullOrWhiteSpace(message.DeviceFwRev);
-
-        if (noPartNumber && noFirmwareVersion)
-        {
-            return "no part number and no firmware version";
-        }
-
-        return noPartNumber ? "no part number" : "no firmware version";
-    }
-
-    /// <summary>
     /// Populates the device channels from a protobuf status message.
     /// </summary>
     /// <param name="message">The protobuf status message containing channel configuration.</param>
@@ -5621,7 +5175,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         // The initialization waiting for these channels is told last, so whatever the handlers do
         // with them is done by the time InitializeAsync returns. Read first, because a handler may
         // start another initialization, whose wait this status does not answer.
-        var wait = _channelPopulationWait;
+        var wait = _initializationWaits.PendingChannelWait;
         RaiseChannelsPopulated(channelsSnapshot, analogCount, digitalCount);
         wait?.OnPopulated(analogCount, digitalCount);
     }
@@ -5751,7 +5305,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 // Dropped, as before, but noted: a board that is still streaming from an earlier
                 // session is what InitializeAsync has to wait out before it reads the error queue
                 // (issue #1096).
-                Volatile.Write(ref _lastUnhandledFrameTimestamp, _timeProvider.GetTimestamp());
+                _initializationWaits.NoteUnhandledFrame();
                 return;
             }
 

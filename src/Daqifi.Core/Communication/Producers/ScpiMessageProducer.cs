@@ -192,6 +192,15 @@ public static class ScpiMessageProducer
     public static IOutboundMessage<string> TurnDeviceOn { get; } = new ScpiMessage("SYSTem:POWer:STATe 1");
 
     /// <summary>
+    /// Creates a query for the power of the device. It answers <c>0</c> in standby, <c>1</c> when it is on,
+    /// and <c>2</c> when it is on with the supply for sensors off.
+    /// </summary>
+    /// <remarks>
+    /// Command: SYSTem:POWer:STATe?
+    /// </remarks>
+    internal static IOutboundMessage<string> GetPowerState { get; } = new ScpiMessage("SYSTem:POWer:STATe?");
+
+    /// <summary>
     /// Creates a command message to disable echo functionality.
     /// </summary>
     /// <remarks>
@@ -799,6 +808,121 @@ public static class ScpiMessageProducer
         }
 
         return new ScpiMessage($"PWM:CHannel:DUTY {channel},{dutyCyclePercent}");
+    }
+
+    /// <summary>
+    /// Creates a command message to start or stop the pulse counter of a digital channel.
+    /// </summary>
+    /// <param name="channel">The digital channel number.</param>
+    /// <param name="enabled">True to count; false to stop.</param>
+    /// <remarks>
+    /// Command: DIO:COUNter:ENAble channel,(0|1)
+    /// </remarks>
+    public static IOutboundMessage<string> SetPulseCounterEnabled(int channel, bool enabled)
+    {
+        ValidateChannel(channel);
+
+        return new ScpiMessage($"DIO:COUNter:ENAble {channel},{(enabled ? 1 : 0)}");
+    }
+
+    /// <summary>
+    /// Creates a query message for whether a pulse counter runs on a digital channel.
+    /// </summary>
+    /// <param name="channel">The digital channel number.</param>
+    /// <remarks>
+    /// Command: DIO:COUNter:ENAble? channel
+    /// </remarks>
+    public static IOutboundMessage<string> GetPulseCounterEnabled(int channel)
+    {
+        ValidateChannel(channel);
+
+        return new ScpiMessage($"DIO:COUNter:ENAble? {channel}");
+    }
+
+    /// <summary>
+    /// Creates a query message for the pulse count of a digital channel. The device also answers 0 when no counter runs.
+    /// </summary>
+    /// <param name="channel">The digital channel number.</param>
+    /// <remarks>
+    /// Command: DIO:COUNter? channel
+    /// </remarks>
+    public static IOutboundMessage<string> GetPulseCount(int channel)
+    {
+        ValidateChannel(channel);
+
+        return new ScpiMessage($"DIO:COUNter? {channel}");
+    }
+
+    /// <summary>
+    /// Creates a command message to set the pulse count of a digital channel back to 0.
+    /// </summary>
+    /// <param name="channel">The digital channel number.</param>
+    /// <remarks>
+    /// Command: DIO:COUNter:CLEar channel
+    /// </remarks>
+    public static IOutboundMessage<string> ClearPulseCount(int channel)
+    {
+        ValidateChannel(channel);
+
+        return new ScpiMessage($"DIO:COUNter:CLEar {channel}");
+    }
+
+    /// <summary>
+    /// Creates a query message that measures the frequency on a digital channel, in hertz.
+    /// </summary>
+    /// <param name="channel">The digital channel number.</param>
+    /// <param name="gateMilliseconds">How long the device collects periods; null for its default.</param>
+    /// <remarks>
+    /// Command: DIO:MEASure:FREQuency? channel[,gate]
+    /// </remarks>
+    public static IOutboundMessage<string> MeasureFrequency(int channel, int? gateMilliseconds = null)
+    {
+        ValidateChannel(channel);
+
+        return new ScpiMessage(gateMilliseconds is { } gate ? $"DIO:MEASure:FREQuency? {channel},{gate}" : $"DIO:MEASure:FREQuency? {channel}");
+    }
+
+    /// <summary>
+    /// Creates a query message that measures the period on a digital channel, in microseconds.
+    /// </summary>
+    /// <param name="channel">The digital channel number.</param>
+    /// <remarks>
+    /// Command: DIO:MEASure:PERiod? channel
+    /// </remarks>
+    public static IOutboundMessage<string> MeasurePeriod(int channel)
+    {
+        ValidateChannel(channel);
+
+        return new ScpiMessage($"DIO:MEASure:PERiod? {channel}");
+    }
+
+    /// <summary>
+    /// Creates a query message that measures the pulse width on a digital channel, in microseconds.
+    /// </summary>
+    /// <param name="channel">The digital channel number.</param>
+    /// <param name="high">True for the high part of the signal; false for the low part.</param>
+    /// <remarks>
+    /// Command: DIO:MEASure:PWIDth? channel,(1|0)
+    /// </remarks>
+    public static IOutboundMessage<string> MeasurePulseWidth(int channel, bool high)
+    {
+        ValidateChannel(channel);
+
+        return new ScpiMessage($"DIO:MEASure:PWIDth? {channel},{(high ? 1 : 0)}");
+    }
+
+    /// <summary>
+    /// Creates a query message that measures the duty cycle on a digital channel, in percent high.
+    /// </summary>
+    /// <param name="channel">The digital channel number.</param>
+    /// <remarks>
+    /// Command: DIO:MEASure:DUTY? channel
+    /// </remarks>
+    public static IOutboundMessage<string> MeasureDutyCycle(int channel)
+    {
+        ValidateChannel(channel);
+
+        return new ScpiMessage($"DIO:MEASure:DUTY? {channel}");
     }
 
     /// <summary>

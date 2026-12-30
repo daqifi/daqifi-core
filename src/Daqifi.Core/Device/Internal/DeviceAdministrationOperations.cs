@@ -18,14 +18,14 @@ namespace Daqifi.Core.Device.Internal;
 /// <para>
 /// They are grouped here because none of them touches the channel collection, the streaming
 /// session, or any device state — the two exceptions being <see cref="Reboot"/>'s local teardown
-/// and <see cref="SetFriendlyNameAsync"/>'s optimistic metadata write, both of which go back
+/// and <see cref="SetFriendlyNameAsync"/>'s metadata write, both of which go back
 /// through the host rather than being done here. <see cref="GetIdentifyAsync"/> is the one query:
 /// it reads a single <c>1</c>/<c>0</c> back in a text exchange, and the device's verdict on it from
 /// the error queue.
 /// </para>
 /// <para>
-/// The calibration and voltage-precision commands are confirming: each sends its primitive and then
-/// reads the device's SCPI error queue so a refusal cannot pass for a success (see
+/// The calibration, voltage-precision and friendly-name commands are confirming: each sends its
+/// primitive and then reads the device's SCPI error queue so a refusal cannot pass for a success (see
 /// <see cref="SendConfirmedAsync"/>). The others are fire-and-forget.
 /// </para>
 /// <para>
@@ -43,7 +43,7 @@ internal sealed class DeviceAdministrationOperations
     }
 
     /// <inheritdoc cref="DaqifiStreamingDevice.SetFriendlyNameAsync(string, CancellationToken)" />
-    internal Task SetFriendlyNameAsync(string name, CancellationToken cancellationToken = default)
+    internal async Task SetFriendlyNameAsync(string name, CancellationToken cancellationToken = default)
     {
         if (name is null)
         {
@@ -58,12 +58,34 @@ internal sealed class DeviceAdministrationOperations
         }
 
         _host.EnsureConnected(cancellationToken);
+        var setName = ScpiMessageProducer.SetDeviceName(name);
+        await _host.RunExclusiveAsync(
+            async ct =>
+            {
+                // In here, no start of another caller can come before the exchanges. They would lose
+                // samples of a stream, and the firmware refuses the name then anyway.
+                if (_host.IsAcquiringOnDevice)
+                {
+                    throw new InvalidOperationException(
+                        "The device cannot be renamed while it streams or logs to the SD card. Stop first, then rename it.");
+                }
 
-        _host.Send(ScpiMessageProducer.SetDeviceName(name));
-        _host.Send(ScpiMessageProducer.SaveDeviceName);
+                // An older entry in the queue would be taken for the verdict on the name.
+                if (!await _host.DrainErrorQueueToEmptyAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false))
+                {
+                    throw DeviceCommandFailedException.NotSent(
+                        setName.Data,
+                        new InvalidOperationException(
+                            "The device did not answer when it was asked for older errors, so its answer could not have been told from an older one."));
+                }
+
+                // Each command has its own verdict, so a refused name is not followed by a save.
+                await SendEachConfirmedAsync([setName, ScpiMessageProducer.SaveDeviceName], ct).ConfigureAwait(false);
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        // The device does not send the new name until its next status message.
         _host.UpdateMetadata(metadata => metadata with { FriendlyName = name });
-
-        return Task.CompletedTask;
     }
 
     /// <inheritdoc cref="DaqifiStreamingDevice.SetIdentifyAsync(bool, CancellationToken)" />
@@ -341,20 +363,34 @@ internal sealed class DeviceAdministrationOperations
             async ct =>
             {
                 await _host.DrainErrorQueueAsync(ErrorQueueDrainCap, ct).ConfigureAwait(false);
-
-                var lines = await _host.ExecuteTextCommandAsync(
-                    () =>
-                    {
-                        _host.Send(command);
-                        _host.Send(ScpiMessageProducer.GetSystemError);
-                    },
-                    responseTimeout: ConfirmationResponseTimeout,
-                    completionTimeout: ConfirmationCompletionTimeout,
-                    cancellationToken: ct).ConfigureAwait(false);
-
-                ThrowIfNotAccepted(command.Data, lines);
+                await SendEachConfirmedAsync([command], ct).ConfigureAwait(false);
             },
             cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Sends each command only after the device accepted the one before it. The caller holds the device
+    /// and drained the queue. One drain is enough: an accepted command leaves the queue as empty as it
+    /// found it.
+    /// </summary>
+    private async Task SendEachConfirmedAsync(
+        IReadOnlyList<IOutboundMessage<string>> commands,
+        CancellationToken cancellationToken)
+    {
+        foreach (var command in commands)
+        {
+            var lines = await _host.ExecuteTextCommandAsync(
+                () =>
+                {
+                    _host.Send(command);
+                    _host.Send(ScpiMessageProducer.GetSystemError);
+                },
+                responseTimeout: ConfirmationResponseTimeout,
+                completionTimeout: ConfirmationCompletionTimeout,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            ThrowIfNotAccepted(command.Data, lines);
+        }
     }
 
     /// <summary>

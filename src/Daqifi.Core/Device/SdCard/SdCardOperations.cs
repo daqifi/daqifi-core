@@ -104,6 +104,24 @@ internal sealed class SdCardOperations
     private static readonly TimeSpan SdLogStartErrorReplyTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>
+    /// How long the query of the free space waits for its first reply.
+    /// </summary>
+    /// <remarks>
+    /// The firmware can have to read the whole allocation table of the card first, and it answers nothing until
+    /// then. A 32 GB card, as sold, took 5.6 s (firmware 3.10.0). The query ends as soon as the answer is in.
+    /// </remarks>
+    private static readonly TimeSpan SdSpaceResponseTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// A <c>-200</c> to the query of the free space that took at least this long can come from a board that began to count.
+    /// </summary>
+    /// <remarks>
+    /// The firmware planned as 3.11.0 answers -200 after 10 s, goes on counting in the background, and refuses at
+    /// once until it is done. Asked again 30 s later, it had the figures for a 64 GB card.
+    /// </remarks>
+    private static readonly TimeSpan SdSpaceCountingRefusalTime = TimeSpan.FromSeconds(5);
+
+    /// <summary>
     /// How many times an SD log start reads the error queue to empty it before the start, when a
     /// read gets no reply or stops before "No error".
     /// </summary>
@@ -116,6 +134,11 @@ internal sealed class SdCardOperations
     /// "no card": it stays a generic failure (issue #1145).
     /// </summary>
     internal const int ScpiErrorCodeHardwareMissing = -241;
+
+    /// <summary>
+    /// libscpi's <c>SCPI_ERROR_EXECUTION_ERROR</c>: a command that the device knows, but could not do.
+    /// </summary>
+    private const int ScpiErrorCodeExecutionError = -200;
 
     /// <summary>
     /// Inactivity window that ends the SD listing text exchange, in milliseconds.
@@ -375,6 +398,7 @@ internal sealed class SdCardOperations
     internal void OnConnectionEnded()
     {
         LastLogWasTakenOver = false;
+        LastLogEndedEarly = false;
 
         // The signal is swapped before the counter moves, so a binding that reads the counter and
         // then the signal never takes an older connection's signal for a newer connection (#1151).
@@ -1149,7 +1173,8 @@ internal sealed class SdCardOperations
     private async Task<SdExchange> ExecuteSdExchangeAfterDrainAsync(
         SdOperationConnection connection,
         Action send,
-        TimeSpan? completionTimeout)
+        TimeSpan? completionTimeout,
+        TimeSpan? responseTimeout = null)
     {
         IReadOnlyList<string> lines = Array.Empty<string>();
         var queueWasEmpty = false;
@@ -1162,7 +1187,7 @@ internal sealed class SdCardOperations
 
                 lines = await _host.ExecuteTextCommandAsync(
                     send,
-                    responseTimeout: TimeSpan.FromSeconds(3),
+                    responseTimeout: responseTimeout ?? TimeSpan.FromSeconds(3),
                     completionTimeout: completionTimeout,
                     cancellationToken: ct,
                     prepareAsync: prepareCt => PrepareSdInterfaceAndSettleAsync(connection, prepareCt),
@@ -1398,6 +1423,7 @@ internal sealed class SdCardOperations
             SdExchange exchange;
             var transientRetries = 0;
             var noCardRechecks = 0;
+            var canStillBeCounting = false;
             TimeSpan? delayBeforeNextAttempt = null;
 
             while (true)
@@ -1409,6 +1435,8 @@ internal sealed class SdCardOperations
                     await Task.Delay(delay, Clock, connection.Token).ConfigureAwait(false);
                 }
 
+                var askedAt = Clock.GetTimestamp();
+
                 // SYSTem:ERRor? after the query carries the device's verdict: strict-SCPI firmware
                 // (daqifi-nyquist-firmware#1274) answers a refused query with nothing at all and
                 // queues the error, so without it a missing card read as an unparseable reply
@@ -1418,10 +1446,12 @@ internal sealed class SdCardOperations
                     connection,
                     () =>
                     {
+                        askedAt = Clock.GetTimestamp();
                         connection.Send(ScpiMessageProducer.GetSdSpace);
                         connection.Send(ScpiMessageProducer.GetSystemError);
                     },
-                    completionTimeout: null).ConfigureAwait(false);
+                    completionTimeout: null,
+                    responseTimeout: SdSpaceResponseTimeout).ConfigureAwait(false);
                 lines = exchange.Lines;
 
                 // "No SD Card Detected" is not trusted on first sight. The firmware answers it from
@@ -1445,6 +1475,11 @@ internal sealed class SdCardOperations
                 // back. Figures that parse are the device's answer whatever the queue says.
                 var refused = ScpiResponseClassifier.ContainsScpiError(lines)
                     || (AttributedQueueVerdict(exchange).IsRefusal && !SdCardSpaceParser.TryParseLines(lines, out _));
+
+                // The retry goes out all the same: other firmware can refuse late for another reason, and answer then.
+                canStillBeCounting |= refused
+                    && AttributedQueueVerdict(exchange).ErrorCode == ScpiErrorCodeExecutionError
+                    && Clock.GetElapsedTime(askedAt) >= SdSpaceCountingRefusalTime;
                 if (!refused
                     || transientRetries++ >= SD_LIST_MAX_RETRIES)
                 {
@@ -1486,7 +1521,9 @@ internal sealed class SdCardOperations
             }
 
             throw new SdCardOperationException(
-                lastScpiError != null
+                canStillBeCounting && queueVerdict.ErrorCode == ScpiErrorCodeExecutionError
+                    ? "The device can still be counting the free space of the SD card. Ask again in 30 s. It answered: " + lastScpiError
+                    : lastScpiError != null
                     ? "The SD card storage query failed: " + lastScpiError
                     : "The SD card storage query returned an unparseable response.",
                 lines,
@@ -2087,6 +2124,7 @@ internal sealed class SdCardOperations
             // on it and the cleanup below is this start's own — so this cannot miss.
             MoveBusMode(SdBusMode.LogStarting, SdBusMode.Logging);
             LastLogWasTakenOver = false;
+            LastLogEndedEarly = false;
         }
         catch
         {
@@ -2266,7 +2304,7 @@ internal sealed class SdCardOperations
         ClaimBusForLogStop();
         try
         {
-            EndClaimedLog(await _host.AnotherClientTookTheLogOverAsync(cancellationToken).ConfigureAwait(false));
+            EndClaimedLog(await _host.AskWhatBecameOfTheLogAsync(cancellationToken).ConfigureAwait(false));
         }
         finally
         {
@@ -2293,7 +2331,7 @@ internal sealed class SdCardOperations
                 return false;
             }
 
-            EndClaimedLog(Task.Run(() => _host.AnotherClientTookTheLogOverAsync(CancellationToken.None))
+            EndClaimedLog(Task.Run(() => _host.AskWhatBecameOfTheLogAsync(CancellationToken.None))
                 .GetAwaiter().GetResult());
             return true;
         }
@@ -2308,18 +2346,23 @@ internal sealed class SdCardOperations
     /// </summary>
     internal bool LastLogWasTakenOver { get; private set; }
 
+    /// <inheritdoc cref="DaqifiStreamingDevice.LastSdCardLogEndedEarly"/>
+    internal bool LastLogEndedEarly { get; private set; }
+
     /// <summary>Ends the log this stop has claimed the bus for.</summary>
-    /// <param name="takenOver">Whether the device said that another client has it.</param>
-    private void EndClaimedLog(bool takenOver)
+    /// <param name="fate">What the device said about the log.</param>
+    private void EndClaimedLog(SdCardLogFate fate)
     {
-        if (!takenOver)
+        if (fate != SdCardLogFate.TakenOver)
         {
             SendLogStopSequence();
+            LastLogEndedEarly |= fate == SdCardLogFate.Ended;
             return;
         }
 
         // The stop would end their stream, and the commands after it would change its format and route.
         LastLogWasTakenOver = true;
+        LastLogEndedEarly = true;
         _host.EndSdCardLogWithoutStop();
     }
 
@@ -2419,8 +2462,12 @@ internal sealed class SdCardOperations
 
     private void SendLogStopSequence()
     {
+        // Read ahead of the stop, which ends the session.
+        var endedEarly = _host.SamplesCameDuringTheLog;
+
         // Defensive: always send stop command even if IsStreaming is stale (see issue #118)
         _host.SendStreamStop();
+        LastLogEndedEarly |= endedEarly;
 
         // Put the stream encoding back to protobuf, the format the library runs live streaming in
         // (DaqifiDevice.InitializeAsync sets it at connect time, and the frame decoder reads

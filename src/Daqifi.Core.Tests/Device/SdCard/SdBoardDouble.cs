@@ -41,6 +41,8 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     private readonly List<string> _commandsInsideAFile = [];
     private readonly Queue<(long DueAt, byte[] Bytes)> _held = new();
     private readonly Dictionary<string, Queue<int>> _answerDelays = [];
+    private string? _heldQuestion;
+    private bool _isHolding;
     private bool _sendingFile;
 
     /// <summary>
@@ -82,8 +84,17 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     /// <summary>How often the board still answers when it is asked whether it is streaming.</summary>
     public int StreamingStateAnswers { get; set; } = int.MaxValue;
 
+    /// <summary>The answers to <c>SYSTem:POWer:STATe?</c>, where null is none. Empty: the board does not know the question.</summary>
+    public Queue<string?> PowerStates { get; } = new();
+
+    /// <summary>How often the board was switched on.</summary>
+    public int PowerOns { get; private set; }
+
     /// <summary>Whether the board answers when it is asked which board it is.</summary>
     public bool AnswersIdentification { get; set; } = true;
+
+    /// <summary>Whether the reply is lost when that question comes right behind <c>SYSTem:StreamData?</c>.</summary>
+    public bool LosesIdentificationBehindStreamData { get; set; }
 
     /// <summary>What the board says it is. Before firmware 3.5.0 it had a 0 for the serial number.</summary>
     public string Identification { get; init; } = "DAQiFi,Nq1,00000000000004D2,01-02";
@@ -327,6 +338,12 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     {
         lock (_gate)
         {
+            if (_isHolding)
+            {
+                _held.Enqueue((0, bytes));
+                return;
+            }
+
             if (delayMs == 0 && _held.Count == 0)
             {
                 Deliver(bytes);
@@ -388,8 +405,42 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         }
     }
 
+    /// <summary>
+    /// Holds the next answer to <paramref name="question"/> back, and all that comes behind it, until
+    /// <see cref="ReleaseAnswer"/>. For a test that does something during the question: with a fixed delay, a
+    /// slow computer uses up the rest of the time that the device has for its answer. Not together with
+    /// <see cref="DelayAnswers"/>.
+    /// </summary>
+    public void HoldAnswer(string question)
+    {
+        lock (_gate)
+        {
+            _heldQuestion = question;
+        }
+    }
+
+    /// <summary>Sends what <see cref="HoldAnswer"/> held back.</summary>
+    public void ReleaseAnswer()
+    {
+        lock (_gate)
+        {
+            Assert.True(_isHolding, "No answer is held back.");
+            _isHolding = false;
+            while (_held.TryDequeue(out var next))
+            {
+                Deliver(next.Bytes);
+            }
+        }
+    }
+
     private void Answer(string question, string answer)
     {
+        if (question == _heldQuestion)
+        {
+            _heldQuestion = null;
+            _isHolding = true;
+        }
+
         var old = FramesThatWait;
         FramesThatWait = 0;
         SendSamples(value: 10, old);
@@ -574,6 +625,18 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         {
             Send(SdEnabled ? "1\r\n" : "0\r\n");
         }
+        else if (command == "SYSTem:POWer:STATe 1")
+        {
+            PowerOns++;
+        }
+        else if (command == "SYSTem:POWer:STATe?" && PowerStates.Count > 0)
+        {
+            // The last answer stays.
+            if ((PowerStates.Count > 1 ? PowerStates.Dequeue() : PowerStates.Peek()) is { } power)
+            {
+                Answer(command, power);
+            }
+        }
         else if (command == "SYSTem:StreamData?" && StreamingStateAnswers-- > 0)
         {
             Answer(command, IsStreaming ? "1" : "0");
@@ -628,7 +691,10 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         }
         else if (command == "*IDN?" && AnswersIdentification)
         {
-            Answer(command, Identification);
+            if (!LosesIdentificationBehindStreamData || _commands.LastOrDefault() != "SYSTem:StreamData?")
+            {
+                Answer(command, Identification);
+            }
         }
         else if (command == "SYSTem:SYSInfoPB?")
         {

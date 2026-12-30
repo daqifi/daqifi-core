@@ -2,6 +2,8 @@ using Daqifi.Core.Channel;
 using Daqifi.Core.Communication;
 using Daqifi.Core.Device;
 using Daqifi.Core.Tests.Device.SdCard;
+using Daqifi.Core.Tests.TestSupport;
+using Microsoft.Extensions.Time.Testing;
 using System;
 using System.Collections.Concurrent;
 using System.Linq;
@@ -16,27 +18,8 @@ namespace Daqifi.Core.Tests.Device;
 /// that stream again with the channels of the other client, and can send it to this connection. So a
 /// confirming start asks first.
 /// </summary>
-public class StartAsksWhoStreamsTests
+public class StartAsksWhoStreamsTests : StartAsksWhoStreamsTestBase
 {
-    private static async Task<SdBoardDevice> ConnectWithAnalog0Async(SdBoardDouble board)
-    {
-        var device = await board.ConnectInitializedDeviceAsync();
-        device.EnableChannel(device.Channels.First(channel => channel.Type == ChannelType.Analog));
-        await board.Received("ENAble:VOLTage:DC 1");
-        return device;
-    }
-
-    private static void StreamForAnotherClient(SdBoardDouble board, StreamInterface to)
-    {
-        board.AnalogMask = 0b10;
-        board.Interface = to;
-        board.SdEnabled = to is StreamInterface.SdCard or StreamInterface.All;
-        board.StreamRateHz = OtherClientsRateHz;
-        board.IsStreaming = true;
-    }
-
-    private const int OtherClientsRateHz = 1000;
-
     [Theory]
     [InlineData(false, StreamInterface.Usb, "3.5.0")]
     [InlineData(false, StreamInterface.Usb, "3.10.0")]
@@ -148,7 +131,11 @@ public class StartAsksWhoStreamsTests
         Assert.Equal(0b01u, board.AnalogMask);
         Assert.All(raw, value => Assert.Equal(88, value));
     }
+}
 
+/// <summary>A start whose first frame comes during a question.</summary>
+public class StartAsksWhoStreamsFirstFrameTests : StartAsksWhoStreamsTestBase
+{
     /// <summary>
     /// A slow computer or link can deliver the first frame while the device is asked why none came. The
     /// frames then hide the answers, but they are the proof that the stream runs.
@@ -194,7 +181,11 @@ public class StartAsksWhoStreamsTests
 
         await frames.WaitAsync(SdBoardDouble.Bound);
     }
+}
 
+/// <summary>A start and the stop after it, with and without another client.</summary>
+public class StopAfterAStartThatAskedTests : StartAsksWhoStreamsTestBase
+{
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -215,8 +206,68 @@ public class StartAsksWhoStreamsTests
         var questions = board.Commands.Skip(sent)
             .TakeWhile(command => !command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal))
             .Where(command => command is "*IDN?" or "SYSTem:StreamData?" or "SYSTem:STReam:INTerface?");
-        Assert.Equal(["*IDN?", "SYSTem:StreamData?"], questions);
+        Assert.Equal(["*IDN?", "SYSTem:StreamData?", "*IDN?"], questions);
         Assert.DoesNotContain("SYSTem:StopStreamData", board.Commands.Skip(sent));
+    }
+
+    /// <summary>The quiet window behind a bare number made each start 0.25 s longer.</summary>
+    [Fact]
+    public async Task GetStreamOwnerAsync_WhenTheBoardHasAnswered_WaitsForNothingMore()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.0" };
+        using var device = await ConnectWithAnalog0Async(board);
+        var clock = new FakeTimeProvider();
+        device.SetTimeProviderForTesting(clock);
+        var sent = board.Commands.Count;
+
+        var owner = device.GetStreamOwnerAsync();
+        await FakeClockPump.UntilAsync(clock, AskedAsync(), TimeSpan.FromMilliseconds(5), "The question never went out.");
+
+        // From here on the clock stands still, so any wait would last for good.
+        Assert.Equal(DeviceStreamOwner.None, await owner.WaitAsync(SdBoardDouble.Bound));
+
+        async Task AskedAsync()
+        {
+            while (!board.Commands.Skip(sent).Contains("SYSTem:StreamData?"))
+            {
+                await Task.Delay(1);
+            }
+        }
+    }
+
+    /// <summary>On a busy computer the replies are in before the exchange knows that its questions are out.</summary>
+    [Fact]
+    public async Task GetStreamOwnerAsync_WhenTheRepliesComeBeforeTheSendReturns_AsksTheShortWay()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.0" };
+        using var device = await ConnectWithAnalog0Async(board);
+        board.IsStreaming = true;
+        device.BeforeSendReturns = () => Thread.Sleep(50);
+        var sent = board.Commands.Count;
+
+        for (var i = 0; i < 2; i++)
+        {
+            Assert.NotEqual(DeviceStreamOwner.None, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        }
+
+        string[] questions = ["*IDN?", "SYSTem:StreamData?", "*IDN?", "SYSTem:STReam:INTerface?", "*IDN?"];
+        Assert.Equal([.. questions, .. questions], board.Commands.Skip(sent));
+    }
+
+    /// <summary>The reply that ends the question can be late. It must not pass for the one of the next question.</summary>
+    [Fact]
+    public async Task GetStreamOwnerAsync_WhenTheReplyBehindTheAnswerIsLate_WaitsForItNextTime()
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.0" };
+        using var device = await ConnectWithAnalog0Async(board);
+        board.DelayAnswers("*IDN?", 0, 1000);
+        Assert.Equal(DeviceStreamOwner.None, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+
+        board.IsStreaming = true;
+        var sent = board.Commands.Count;
+
+        Assert.NotEqual(DeviceStreamOwner.None, await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound));
+        Assert.Equal(["*IDN?", "*IDN?", "SYSTem:StreamData?"], board.Commands.Skip(sent).Take(3));
     }
 
     [Fact]
@@ -299,7 +350,11 @@ public class StartAsksWhoStreamsTests
         Assert.Equal(0b01u, board.AnalogMask);
         Assert.True(board.IsStreaming);
     }
+}
 
+/// <summary>A stop around the first frame, and the way out of a stream without an owner.</summary>
+public class StopBeforeTheFirstFrameTests : StartAsksWhoStreamsTestBase
+{
     /// <summary>
     /// Only a clear answer that the board works for another client, or records, holds the stop back.
     /// With each other answer the stream can be the one of this object, and that is always stopped.
@@ -340,8 +395,6 @@ public class StartAsksWhoStreamsTests
         Assert.Equal(!sendsStop, board.IsStreaming);
         Assert.False(device.IsStreaming);
     }
-
-    private const string OldIdentification = "DAQiFi,Nq1,0,01-02";
 
     [Theory]
     [InlineData(true)]
@@ -453,4 +506,29 @@ public class StartAsksWhoStreamsTests
             Assert.Equal(0, board.TakenOverStreams);
         }
     }
+}
+
+/// <summary>What the tests of a start that asks first have in common.</summary>
+public abstract class StartAsksWhoStreamsTestBase
+{
+    private protected const string OldIdentification = "DAQiFi,Nq1,0,01-02";
+
+    private protected static async Task<SdBoardDevice> ConnectWithAnalog0Async(SdBoardDouble board)
+    {
+        var device = await board.ConnectInitializedDeviceAsync();
+        device.EnableChannel(device.Channels.First(channel => channel.Type == ChannelType.Analog));
+        await board.Received("ENAble:VOLTage:DC 1");
+        return device;
+    }
+
+    private protected static void StreamForAnotherClient(SdBoardDouble board, StreamInterface to)
+    {
+        board.AnalogMask = 0b10;
+        board.Interface = to;
+        board.SdEnabled = to is StreamInterface.SdCard or StreamInterface.All;
+        board.StreamRateHz = OtherClientsRateHz;
+        board.IsStreaming = true;
+    }
+
+    private protected const int OtherClientsRateHz = 1000;
 }
