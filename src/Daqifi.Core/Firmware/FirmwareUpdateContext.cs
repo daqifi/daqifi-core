@@ -513,7 +513,9 @@ internal sealed class FirmwareUpdateContext
             FirmwareUpdateState.WaitingForBootloader =>
                 "The device did not enter bootloader mode. Try unplugging/replugging USB, then retry.",
             FirmwareUpdateState.Connecting =>
-                "Bootloader was found but HID connection failed. Check USB cable stability and retry.",
+                "The update could not start: the device's update mode did not answer. The firmware on the " +
+                "device has not changed. Unplug the device's USB cable for about 10 seconds, plug it back in, " +
+                "and start the update again.",
             FirmwareUpdateState.ErasingFlash =>
                 "Flash erase failed. Retry update; if this persists, power-cycle the device and re-enter bootloader mode.",
             FirmwareUpdateState.Programming =>
