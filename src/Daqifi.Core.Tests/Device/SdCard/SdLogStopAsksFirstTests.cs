@@ -342,13 +342,14 @@ public class SdLogStopDuringOtherWorkTests : SdLogStopTestBase
     {
         var board = new SdBoardDouble { Firmware = "3.10.1" };
         using var device = await LogAsync(board, overUsb: true);
-        board.DelayAnswers("SYSTem:StreamData?", 500);
+        board.HoldAnswer("SYSTem:StreamData?");
 
         var first = device.StopSdCardLoggingAsync();
         await board.Received("SYSTem:StreamData?", times: 2);
         await Assert.ThrowsAsync<SdCardBusyException>(() => device.StopSdCardLoggingAsync());
         Assert.Throws<SdCardBusyException>(device.StopStreaming);
         await Assert.ThrowsAsync<SdCardBusyException>(() => device.GetSdCardFilesAsync());
+        board.ReleaseAnswer();
         await first.WaitAsync(SdBoardDouble.Bound);
         await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
 
@@ -361,7 +362,7 @@ public class SdLogStopDuringOtherWorkTests : SdLogStopTestBase
     {
         var board = new SdBoardDouble { Firmware = "3.10.1" };
         using var device = await LogAsync(board, overUsb: true);
-        board.DelayAnswers("SYSTem:StreamData?", 500);
+        board.HoldAnswer("SYSTem:StreamData?");
         using var cancelled = new CancellationTokenSource();
 
         var stop = device.StopSdCardLoggingAsync(cancelled.Token);
@@ -369,6 +370,7 @@ public class SdLogStopDuringOtherWorkTests : SdLogStopTestBase
         cancelled.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stop.WaitAsync(SdBoardDouble.Bound));
 
+        board.ReleaseAnswer();
         Assert.True(device.IsLoggingToSdCard);
         Assert.True(board.IsStreaming);
 
