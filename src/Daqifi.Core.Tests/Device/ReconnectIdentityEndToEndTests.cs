@@ -52,6 +52,24 @@ public class ReconnectIdentityEndToEndTests
     }
 
     [Fact]
+    public async Task InitialConnection_ToASilentBoardAsksOnceASecond()
+    {
+        // The half millisecond made the end of the wait turn without a pause, with a request each time.
+        var clock = new SteppedClock();
+        using var transport = new SwappableBoardTransport(new Board(LostBoardSerial) { RawStatus = [] });
+        using var device = new BoardDevice(transport) { ExpectedSerialNumber = LostBoardSerial };
+        device.SetTimeProviderForTesting(clock);
+        await device.ConnectAsync();
+
+        var initialization = device.InitializeAsync(TimeSpan.FromMilliseconds(1200.5));
+        await FakeClockPump.UntilAsync(clock, initialization, TimeSpan.FromMilliseconds(100));
+        await AssertTimesOutAsync(initialization);
+
+        // One, if the clock was stepped past the second before the wait looked again.
+        Assert.InRange(transport.Commands.Count(command => command == "SYSTem:SYSInfoPB?"), 1, 2);
+    }
+
+    [Fact]
     public async Task InitialProbe_RecognizesStatusAfterAnEchoedQueryBeforeEchoIsDisabled()
     {
         // A Nyquist console with echo enabled prepends the request to the binary

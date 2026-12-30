@@ -2,6 +2,9 @@ using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
+using Daqifi.Core.Device.Internal;
+using Daqifi.Core.Tests.TestSupport;
+using Microsoft.Extensions.Time.Testing;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -475,22 +478,43 @@ public class DaqifiDeviceInitializeTests
     }
 
     [Fact]
-    public async Task InitializeAsync_WhenChannelsNeverPopulate_ThrowsTimeoutExceptionAndResends()
+    public async Task InitializeAsync_WhenChannelsNeverPopulate_ThrowsTimeoutExceptionAndAsksOnceASecond()
     {
         // Arrange — device never reports channel configuration
+        var clock = new FakeTimeProvider();
         var device = new TestableDaqifiDevice("TestDevice", populateChannelsOnDeviceInfo: false);
+        device.SetTimeProviderForTesting(clock);
         device.Connect();
 
         // Act & Assert — a clear timeout, not a silently-unpopulated device. ThrowsAny, because
         // the thrown type is now the ChannelPopulationTimeoutException that carries what the
         // device said when asked why (#911); it still derives from TimeoutException.
         await Assert.ThrowsAnyAsync<TimeoutException>(
-            () => device.InitializeAsync(TimeSpan.FromMilliseconds(150)));
+            async () =>
+            {
+                var initialization = device.InitializeAsync(TimeSpan.FromMilliseconds(1200));
+                await FakeClockPump.UntilAsync(clock, initialization, TimeSpan.FromMilliseconds(100));
+                await initialization;
+            });
 
         Assert.Equal(DeviceState.InitializationFailed, device.State);
         Assert.Empty(device.Channels);
-        // GetDeviceInfo is re-sent while waiting (initial request + at least one retry).
-        Assert.True(device.DeviceInfoRequestCount >= 2);
+        // The first request and one a second later, but none when the time is up.
+        Assert.InRange(device.DeviceInfoRequestCount, 1, 2);
+    }
+
+    [Theory]
+    [InlineData(8000, 1000, true)]
+    [InlineData(1000.5, 1000, true)]
+    [InlineData(1000, 1000, false)]
+    [InlineData(200.5, 201, false)]
+    // Task.Delay would turn this into no wait at all.
+    [InlineData(0.0001, 1, false)]
+    public void TheWaitForTheStatus_NeverPausesForLessThanAMillisecond(double leftMs, double pauseMs, bool asksAgain)
+    {
+        Assert.Equal(
+            (TimeSpan.FromMilliseconds(pauseMs), asksAgain),
+            InitializationWaits.NextPoll(TimeSpan.FromMilliseconds(leftMs)));
     }
 
     [Fact]

@@ -3967,6 +3967,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         {
             var clock = _timeProvider;
             var startedAt = clock.GetTimestamp();
+            var asks = true;
 
             while (true)
             {
@@ -3979,11 +3980,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 }
 
                 // Re-sent each round: a serial port that has just come back can miss the first.
-                Send(ScpiMessageProducer.GetDeviceInfo);
+                if (asks)
+                {
+                    Send(ScpiMessageProducer.GetDeviceInfo);
+                }
 
-                var pause = remaining < InitializationWaits.ChannelPopulationPollInterval
-                    ? remaining
-                    : InitializationWaits.ChannelPopulationPollInterval;
+                (var pause, asks) = InitializationWaits.NextPoll(remaining);
                 await Task.WhenAny(reported.Task, Task.Delay(pause, clock, cancellationToken)).ConfigureAwait(false);
                 if (reported.Task.IsCompleted)
                 {
