@@ -111,7 +111,7 @@ public class DeviceFeatureSupportTests
     public void Supports_SdListingEndMarker_OnMarkerCapableFirmwareWithAnUnknownBoard_IsSupported()
     {
         // This gate carries HardwareRequirement.SdCard like its SD siblings, and that is only
-        // safe because EvaluateSupport short-circuits DeviceType.Unknown to "supported" — ADR
+        // safe because FeatureSupport.Evaluate short-circuits DeviceType.Unknown to "supported", ADR
         // 0001's reading that Unknown means "not yet known", not "a different board". The
         // combination is reachable: DeviceMetadata.WithStatus rebuilds Capabilities only
         // when the status message carried a part number, so a device reporting firmware 3.8.0
