@@ -121,8 +121,11 @@ jobs:
     # --no-build because the step above already built it. Coverage is collected
     # in-process at load time, so --no-build does not affect it. This step fails
     # only on a test failure.
+    # The Intel Mac runs one test per core and one project at a time. It is the slowest
+    # runner, and with the four per core of xunit.runner.json (#1408) the fake boards
+    # answered too late there: two merge-queue runs in a row failed, each in another test.
     - name: Test
-      run: dotnet test -c Release --no-build --no-restore Daqifi.Core.sln
+      run: dotnet test -c Release --no-build --no-restore Daqifi.Core.sln ${{ runner.os == 'macOS' && runner.arch == 'X64' && '-m:1 -- xUnit.MaxParallelThreads=1x' || '' }}
 
     # Deliberately a failure, not a warning: an out-of-date baseline silently narrows
     # the ApiCompat check below (CONTRIBUTING.md), so this goes red after a release
@@ -240,7 +243,8 @@ jobs:
     name: test (macos-26-intel)
     needs: test-macos
     if: ${{ always() && needs.test-macos.result == 'abandoned' }}
-    timeout-minutes: 20
+    # More than the other legs have, because it runs fewer tests at once.
+    timeout-minutes: 30
     runs-on: macos-26-intel
     steps: *test-steps
 

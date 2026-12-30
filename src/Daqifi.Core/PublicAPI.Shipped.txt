@@ -795,6 +795,7 @@ Daqifi.Core.Device.DaqifiStreamingDevice.GetAnalogOutputAsync(Daqifi.Core.Channe
 Daqifi.Core.Device.DaqifiStreamingDevice.GetCommandHistoryAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetIdentifyAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetMemoryDiagnosticsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.Diagnostics.MemoryDiagnostics!>!
+Daqifi.Core.Device.DaqifiStreamingDevice.GetPulseCountAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<long?>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetSdCardCrcProtectionAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetSdCardFilesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.SdCard.SdCardFileInfo!>!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetSdCardStorageAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardStorageInfo!>!
@@ -805,18 +806,24 @@ Daqifi.Core.Device.DaqifiStreamingDevice.GetWifiChipInfoAsync(System.Threading.C
 Daqifi.Core.Device.DaqifiStreamingDevice.GetWifiLinkStateAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.Network.WifiLinkState>!
 Daqifi.Core.Device.DaqifiStreamingDevice.IsLoggingToSdCard.get -> bool
 Daqifi.Core.Device.DaqifiStreamingDevice.IsStreaming.get -> bool
+Daqifi.Core.Device.DaqifiStreamingDevice.LastSdCardLogEndedEarly.get -> bool
 Daqifi.Core.Device.DaqifiStreamingDevice.LatchAnalogOutputs() -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.LoadAdcCalibrationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.LoadFactoryAdcCalibrationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.LoadNetworkConfigurationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.LoadVoltagePrecisionAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.LowSdSpaceWarning -> System.EventHandler<Daqifi.Core.Device.SdCard.LowSdSpaceWarningEventArgs!>?
+Daqifi.Core.Device.DaqifiStreamingDevice.MeasureDutyCyclePercentAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
+Daqifi.Core.Device.DaqifiStreamingDevice.MeasureFrequencyHzAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.TimeSpan? gate = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
+Daqifi.Core.Device.DaqifiStreamingDevice.MeasurePeriodMicrosecondsAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
+Daqifi.Core.Device.DaqifiStreamingDevice.MeasurePulseWidthMicrosecondsAsync(Daqifi.Core.Channel.IDigitalChannel! channel, bool high = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
 Daqifi.Core.Device.DaqifiStreamingDevice.PrepareSdInterface() -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.PrepareWifiInterface() -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.PwmFrequencyFloorHz.get -> int
 Daqifi.Core.Device.DaqifiStreamingDevice.PwmFrequencyHz.get -> int
 Daqifi.Core.Device.DaqifiStreamingDevice.Reboot() -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.RebootAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Daqifi.Core.Device.DaqifiStreamingDevice.ResetPulseCountAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.SampleRateHz.get -> int
 Daqifi.Core.Device.DaqifiStreamingDevice.SampleRateHz.set -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.SaveAdcCalibrationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
@@ -837,9 +844,11 @@ Daqifi.Core.Device.DaqifiStreamingDevice.SetPwmFrequency(int frequencyHz) -> voi
 Daqifi.Core.Device.DaqifiStreamingDevice.SetSdCardCrcProtectionAsync(bool enabled, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardCrcProtectionResult>!
 Daqifi.Core.Device.DaqifiStreamingDevice.SetSdCardMinimumFreeSpaceAsync(long bytes, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.StageAnalogOutput(Daqifi.Core.Channel.IAnalogOutputChannel! channel, double voltage) -> void
+Daqifi.Core.Device.DaqifiStreamingDevice.StartPulseCounterAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.StartSdCardLoggingAsync(string? fileName = null, Daqifi.Core.Device.SdCard.SdCardLogFormat format = Daqifi.Core.Device.SdCard.SdCardLogFormat.Protobuf, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardRecording!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.StartStreaming() -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.StartStreamingAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Daqifi.Core.Device.DaqifiStreamingDevice.StopPulseCounterAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.StopSdCardLoggingAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.StopStreaming() -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.StopStreamingAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
@@ -913,6 +922,7 @@ Daqifi.Core.Device.DeviceFeature
 Daqifi.Core.Device.DeviceFeature.AnalogOutput = 1 -> Daqifi.Core.Device.DeviceFeature
 Daqifi.Core.Device.DeviceFeature.CapabilityDocument = 3 -> Daqifi.Core.Device.DeviceFeature
 Daqifi.Core.Device.DeviceFeature.Identify = 7 -> Daqifi.Core.Device.DeviceFeature
+Daqifi.Core.Device.DeviceFeature.PulseMeasurement = 13 -> Daqifi.Core.Device.DeviceFeature
 Daqifi.Core.Device.DeviceFeature.PwmFrequencyFloor = 6 -> Daqifi.Core.Device.DeviceFeature
 Daqifi.Core.Device.DeviceFeature.SdCardCrcProtection = 11 -> Daqifi.Core.Device.DeviceFeature
 Daqifi.Core.Device.DeviceFeature.SdFileTransferOverWifi = 4 -> Daqifi.Core.Device.DeviceFeature
@@ -1119,6 +1129,8 @@ Daqifi.Core.Device.Diagnostics.StreamStats.QueueOverflowSamples.get -> ulong?
 Daqifi.Core.Device.Diagnostics.StreamStats.ReadLoopMaxNs.get -> ulong?
 Daqifi.Core.Device.Diagnostics.StreamStats.ReadLoopMeanNs.get -> ulong?
 Daqifi.Core.Device.Diagnostics.StreamStats.ScanStaleDroppedSteady.get -> ulong?
+Daqifi.Core.Device.Diagnostics.StreamStats.SdDroppedBytes.get -> ulong?
+Daqifi.Core.Device.Diagnostics.StreamStats.SdWriteErrors.get -> ulong?
 Daqifi.Core.Device.Diagnostics.StreamStats.StreamStats() -> void
 Daqifi.Core.Device.Diagnostics.StreamStats.TimerIsrCalls.get -> ulong?
 Daqifi.Core.Device.Diagnostics.StreamStats.TotalBytesStreamed.get -> ulong?
@@ -1363,6 +1375,15 @@ Daqifi.Core.Device.ILiveSampleSource.DroppedLiveSampleCount.get -> long
 Daqifi.Core.Device.ILiveSampleSource.StreamSamplesAsync(int? bufferCapacity = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Daqifi.Core.Channel.LiveSample!>!
 Daqifi.Core.Device.INetworkAddressedDevice
 Daqifi.Core.Device.INetworkAddressedDevice.IpAddress.get -> System.Net.IPAddress?
+Daqifi.Core.Device.IPulseMeasurement
+Daqifi.Core.Device.IPulseMeasurement.GetPulseCountAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<long?>!
+Daqifi.Core.Device.IPulseMeasurement.MeasureDutyCyclePercentAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
+Daqifi.Core.Device.IPulseMeasurement.MeasureFrequencyHzAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.TimeSpan? gate = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
+Daqifi.Core.Device.IPulseMeasurement.MeasurePeriodMicrosecondsAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
+Daqifi.Core.Device.IPulseMeasurement.MeasurePulseWidthMicrosecondsAsync(Daqifi.Core.Channel.IDigitalChannel! channel, bool high = true, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
+Daqifi.Core.Device.IPulseMeasurement.ResetPulseCountAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Daqifi.Core.Device.IPulseMeasurement.StartPulseCounterAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Daqifi.Core.Device.IPulseMeasurement.StopPulseCounterAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.IStreamingDevice
 Daqifi.Core.Device.IStreamingDevice.Channels.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.IChannel!>!
 Daqifi.Core.Device.IStreamingDevice.ChannelsPopulated -> System.EventHandler<Daqifi.Core.Device.ChannelsPopulatedEventArgs!>?
@@ -2510,6 +2531,7 @@ static Daqifi.Core.Channel.LiveSample.operator !=(Daqifi.Core.Channel.LiveSample
 static Daqifi.Core.Channel.LiveSample.operator ==(Daqifi.Core.Channel.LiveSample? left, Daqifi.Core.Channel.LiveSample? right) -> bool
 static Daqifi.Core.Communication.Messages.ProtobufProtocolHandler.DetectMessageType(Daqifi.Core.Communication.Messages.DaqifiOutMessage! message) -> Daqifi.Core.Communication.Messages.ProtobufMessageType
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.ApplyNetworkLan.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.ClearPulseCount(int channel) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.ClearSystemLog.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.DeleteSdFile(string! fileName) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.DisableDeviceEcho.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
@@ -2544,6 +2566,8 @@ static Daqifi.Core.Communication.Producers.ScpiMessageProducer.GetLanConnected.g
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.GetLanGateway.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.GetLanMask.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.GetMemoryDiagnostics.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.GetPulseCount(int channel) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.GetPulseCounterEnabled(int channel) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.GetSdBenchmarkResults.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.GetSdCrcProtection.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.GetSdFile(string! fileName) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
@@ -2565,6 +2589,10 @@ static Daqifi.Core.Communication.Producers.ScpiMessageProducer.LoadAdcCalibratio
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.LoadFactoryAdcCalibration.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.LoadNetworkLan.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.LoadVoltagePrecision.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.MeasureDutyCycle(int channel) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.MeasureFrequency(int channel, int? gateMilliseconds = null) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.MeasurePeriod(int channel) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.MeasurePulseWidth(int channel, bool high) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.RebootDevice.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.RunSdBenchmark(long size) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.SaveAdcCalibration.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
@@ -2591,6 +2619,7 @@ static Daqifi.Core.Communication.Producers.ScpiMessageProducer.SetNetworkWifiPas
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.SetNetworkWifiSecurity(Daqifi.Core.Device.Network.WifiSecurityType securityType) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.SetNetworkWifiSsid(string! ssid) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.SetProtobufStreamFormat.get -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
+static Daqifi.Core.Communication.Producers.ScpiMessageProducer.SetPulseCounterEnabled(int channel, bool enabled) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.SetPwmChannelDutyCycle(int channel, int dutyCyclePercent) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.SetPwmChannelEnabled(int channel, bool enabled) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.SetPwmChannelFrequency(int channel, int frequencyHz) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
