@@ -43,13 +43,14 @@ internal static class ArgumentBindingErrors
     /// Adds the <c>tools/call</c> filter that explains a binding failure. An exception it cannot
     /// attribute to an argument is left alone, so a failure from anywhere else keeps whatever the
     /// SDK does with it today. A value outside a parameter's advertised <c>enum</c> is refused
-    /// before binding; see <see cref="EnumMismatch"/>.
+    /// before binding; see <see cref="EnumMismatch"/> and <see cref="ObjectMismatch"/>.
     /// </summary>
     internal static IMcpServerBuilder ExplainArgumentBindingFailures(this IMcpServerBuilder builder) =>
         builder.WithRequestFilters(filters => filters.AddCallToolFilter(next => async (context, cancellationToken) =>
         {
             var inputSchema = SchemaOf(context);
-            if (EnumMismatch(inputSchema, context.Params?.Arguments) is { } refusal)
+            if ((EnumMismatch(inputSchema, context.Params?.Arguments)
+                ?? ObjectMismatch(inputSchema, context.Params?.Arguments)) is { } refusal)
             {
                 throw new McpException(refusal);
             }
@@ -149,6 +150,73 @@ internal static class ArgumentBindingErrors
                 .Where(a => a.ValueKind == JsonValueKind.String)
                 .Select(a => $"'{a.GetString()}'");
             return $"{property.Name} must be one of {string.Join(", ", names)}.";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The sentence to send back when an object in a list, such as a limit of <c>test_capture</c>,
+    /// does not fit its schema, or <see langword="null"/> when every one does.
+    /// </summary>
+    /// <remarks>
+    /// Checked up front, because the marshaller ignores a name it does not know: a limit written with
+    /// <c>max</c> instead of <c>high</c> would be tested without it, and could pass.
+    /// </remarks>
+    internal static string? ObjectMismatch(JsonElement inputSchema, IDictionary<string, JsonElement>? arguments)
+    {
+        if (arguments is null || !TryGetProperties(inputSchema, out var parameters))
+        {
+            return null;
+        }
+
+        foreach (var parameter in parameters.EnumerateObject())
+        {
+            if (parameter.Value.ValueKind != JsonValueKind.Object
+                || !parameter.Value.TryGetProperty("items", out var schema)
+                || !TryGetProperties(schema, out var properties)
+                || !arguments.TryGetValue(parameter.Name, out var list)
+                || list.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            var index = 0;
+            foreach (var item in list.EnumerateArray())
+            {
+                var place = $"{parameter.Name}[{index++}]";
+                if (item.ValueKind != JsonValueKind.Object)
+                {
+                    return $"{place} must be an object.";
+                }
+
+                var names = properties.EnumerateObject().Select(p => p.Name).ToList();
+                if (item.EnumerateObject().Select(p => p.Name).FirstOrDefault(n => !names.Contains(n)) is { } unknown)
+                {
+                    return $"{place} has '{unknown}', which is not one of {string.Join(", ", names)}.";
+                }
+
+                var values = item.EnumerateObject().DistinctBy(p => p.Name).ToDictionary(p => p.Name, p => p.Value);
+                if (schema.TryGetProperty("required", out var required)
+                    && required.EnumerateArray().Select(r => r.GetString()!)
+                        .FirstOrDefault(r => !values.TryGetValue(r, out var v) || v.ValueKind == JsonValueKind.Null) is { } missing)
+                {
+                    return $"{place}.{missing} is required.";
+                }
+
+                if (EnumMismatch(schema, values) is { } outside)
+                {
+                    return $"{place}.{outside}";
+                }
+
+                foreach (var (name, value) in values)
+                {
+                    if (Mismatch(properties.GetProperty(name), value) is { } expected)
+                    {
+                        return $"{place}.{name} must be {expected}.";
+                    }
+                }
+            }
         }
 
         return null;

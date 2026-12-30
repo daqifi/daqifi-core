@@ -82,6 +82,7 @@ public class ResourceAndPromptSurfaceTests
                 "check_for_noise",
                 "drive_and_measure",
                 "read_voltage_now",
+                "run_bench_test",
                 "start_sd_log",
                 "summarize_sd_log",
             },
@@ -157,7 +158,7 @@ public class ResourceAndPromptSurfaceTests
         var writable = AdvertisedMcpPrompts.All.Select(p => p.ProtocolPrompt.Name).ToList();
         var readOnly = AdvertisedMcpPrompts.ReadOnly.Select(p => p.ProtocolPrompt.Name).ToList();
 
-        Assert.Equal(5, writable.Count);
+        Assert.Equal(6, writable.Count);
         Assert.Equal(new[] { "summarize_sd_log" }, readOnly);
         // A read-only server lists a subset, never a prompt of its own that the writable one
         // lacks: two divergent sets would be two things to keep correct.
