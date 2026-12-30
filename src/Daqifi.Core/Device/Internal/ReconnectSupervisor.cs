@@ -367,7 +367,8 @@ internal sealed class ReconnectSupervisor
                 // Do not request a second full status reply from the board in that case.
                 if (options.RequireSameIdentity && !_host.InitializationVerifiesIdentity(identityAtDrop))
                 {
-                    var reported = await _host.ReadIdentityAsync(cancellationToken).ConfigureAwait(false);
+                    var reported = await _host.ReadIdentityAsync(identityAtDrop, cancellationToken)
+                        .ConfigureAwait(false);
                     if (!identityAtDrop.Matches(reported))
                     {
                         throw new DeviceIdentityMismatchException(_host.Name, identityAtDrop, reported);

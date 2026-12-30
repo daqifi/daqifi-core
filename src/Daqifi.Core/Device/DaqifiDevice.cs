@@ -397,9 +397,28 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </remarks>
     public bool PreserveActiveStream { get; set; }
 
-    // Snapshot the factory option for the lifetime of this device, including deferred
-    // initialization and any later sessions opened on it.
-    internal ulong? ExpectedSerialNumber { get; init; }
+    /// <summary>
+    /// Gets the nonzero numeric firmware serial that the device must report before initialization
+    /// may change its state. The default, <c>null</c>, skips the check.
+    /// </summary>
+    /// <remarks>
+    /// Set it when the device is created on a transport of the caller's own.
+    /// <see cref="DaqifiDeviceFactory"/> sets it from
+    /// <see cref="DeviceConnectionOptions.ExpectedSerialNumber"/>, which describes the check. It
+    /// holds for every initialization of this object, the ones after a reconnect included.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">Zero means no serial was reported.</exception>
+    public ulong? ExpectedSerialNumber
+    {
+        get => _expectedSerialNumber;
+        init
+        {
+            DeviceConnectionOptions.ThrowIfNotASerialNumber(value);
+            _expectedSerialNumber = value;
+        }
+    }
+
+    private readonly ulong? _expectedSerialNumber;
 
     /// <summary>
     /// Where this device is in its life. Written only by <see cref="TryCommitTransition"/>,
@@ -3906,11 +3925,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         && identityAtDrop.SerialNumber == serial.ToString(CultureInfo.InvariantCulture);
 
     /// <inheritdoc />
-    Task<DeviceIdentity> IReconnectHost.ReadIdentityAsync(CancellationToken cancellationToken) =>
-        ReadIdentityAsync(DefaultChannelPopulationTimeout, cancellationToken);
+    Task<DeviceIdentity> IReconnectHost.ReadIdentityAsync(
+        DeviceIdentity identityAtDrop, CancellationToken cancellationToken) =>
+        ReadIdentityAsync(identityAtDrop, DefaultChannelPopulationTimeout, cancellationToken);
 
     private async Task<DeviceIdentity> ReadIdentityAsync(
-        TimeSpan timeout, CancellationToken cancellationToken, long? initializationTicket = null)
+        DeviceIdentity expected, TimeSpan timeout, CancellationToken cancellationToken, long? initializationTicket = null)
     {
         // Issues #1110 and #1196. The board has to identify itself before setup because
         // initialization stops a running stream, sets the power state and the stream format, and
@@ -3989,9 +4009,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 return await reported.Task.ConfigureAwait(false);
             }
 
-            throw new TimeoutException(
-                $"Device '{Name}' did not say which board it is within {timeout.TotalSeconds:0.###} s, "
-                + "so it could not be identified.");
+            throw new DeviceIdentityTimeoutException(Name, expected, timeout);
         }
         finally
         {
@@ -4474,17 +4492,18 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             // Even stopping an orphaned stream must wait for this check on this connection.
             if (ExpectedSerialNumber is { } serial)
             {
+                // Both values are firmware uint64s in decimal. Never reinterpret an all-digit
+                // serial as hexadecimal, or fall back to matching a different discriminator.
+                var expected = serial.ToString(CultureInfo.InvariantCulture);
                 var reported = await ReadIdentityAsync(
-                    effectiveChannelPopulationTimeout, cancellationToken, ticket).ConfigureAwait(false);
+                    DeviceIdentity.Create(expected), effectiveChannelPopulationTimeout, cancellationToken, ticket)
+                    .ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!OwnsInitialization(ticket))
                 {
                     throw new DeviceNotConnectedException(ConnectionChangedDuringInitialization);
                 }
 
-                // Both values are firmware uint64s in decimal. Never reinterpret an all-digit
-                // serial as hexadecimal, or fall back to matching a different discriminator.
-                var expected = serial.ToString(CultureInfo.InvariantCulture);
                 if (reported.SerialNumber != expected)
                 {
                     throw new DeviceIdentityMismatchException(Name, expected, reported);

@@ -82,9 +82,9 @@ internal interface IReconnectHost
     /// read from its own fields, so nothing is inherited from an earlier connection.
     /// <see cref="DeviceIdentity.Empty"/> when the board answered but reported no identity.
     /// </summary>
-    /// <exception cref="TimeoutException">The board answered neither query in time.</exception>
+    /// <exception cref="DeviceIdentityTimeoutException">The board answered neither query in time.</exception>
     /// <exception cref="OperationCanceledException">The loop was cancelled.</exception>
-    Task<DeviceIdentity> ReadIdentityAsync(CancellationToken cancellationToken);
+    Task<DeviceIdentity> ReadIdentityAsync(DeviceIdentity identityAtDrop, CancellationToken cancellationToken);
 
     /// <summary>
     /// Whether the transport's endpoint is present on the system right now: <c>true</c> or
