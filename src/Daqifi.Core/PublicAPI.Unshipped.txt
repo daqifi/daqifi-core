@@ -64,3 +64,23 @@ static Daqifi.Core.Device.AdcCalibrationRestoreResult.operator !=(Daqifi.Core.De
 static Daqifi.Core.Device.AdcCalibrationRestoreResult.operator ==(Daqifi.Core.Device.AdcCalibrationRestoreResult? left, Daqifi.Core.Device.AdcCalibrationRestoreResult? right) -> bool
 static Daqifi.Core.Device.AdcChannelCalibration.operator !=(Daqifi.Core.Device.AdcChannelCalibration? left, Daqifi.Core.Device.AdcChannelCalibration? right) -> bool
 static Daqifi.Core.Device.AdcChannelCalibration.operator ==(Daqifi.Core.Device.AdcChannelCalibration? left, Daqifi.Core.Device.AdcChannelCalibration? right) -> bool
+Daqifi.Core.Automation.LimitSide
+Daqifi.Core.Automation.LimitSide.Above = 0 -> Daqifi.Core.Automation.LimitSide
+Daqifi.Core.Automation.LimitSide.Below = 1 -> Daqifi.Core.Automation.LimitSide
+Daqifi.Core.Automation.OutputRule
+Daqifi.Core.Automation.OutputRule.Hysteresis.get -> double
+Daqifi.Core.Automation.OutputRule.Level.get -> double
+Daqifi.Core.Automation.OutputRule.LevelWhenBlind.get -> bool?
+Daqifi.Core.Automation.OutputRule.OutputLevel.get -> bool
+Daqifi.Core.Automation.OutputRule.OutputRule(Daqifi.Core.Automation.LimitSide side, double level, double hysteresis, bool outputLevel, bool switchesBack, bool? levelWhenBlind) -> void
+Daqifi.Core.Automation.OutputRule.Side.get -> Daqifi.Core.Automation.LimitSide
+Daqifi.Core.Automation.OutputRule.SwitchesBack.get -> bool
+Daqifi.Core.Automation.OutputRuleSet
+Daqifi.Core.Automation.OutputRuleSet.AddValue(int ruleIndex, double value) -> void
+Daqifi.Core.Automation.OutputRuleSet.End() -> void
+Daqifi.Core.Automation.OutputRuleSet.OutputRuleSet(System.Collections.Generic.IEnumerable<Daqifi.Core.Automation.OutputRule!>! rules, System.TimeSpan silence, System.TimeProvider? timeProvider = null) -> void
+Daqifi.Core.Automation.OutputRuleSet.TakeLevel() -> bool?
+static readonly Daqifi.Core.Automation.OutputRuleSet.MinimumSwitchInterval -> System.TimeSpan
+Daqifi.Core.Device.SdCard.SdCardListIncompleteException.IsReplyComplete.get -> bool
+Daqifi.Core.Device.SdCard.SdCardListIncompleteException.ListedFiles.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.SdCard.SdCardFileInfo!>!
+Daqifi.Core.Firmware.FirmwareUpdateException.FirmwareInstalled.get -> bool

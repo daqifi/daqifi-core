@@ -218,6 +218,13 @@ internal sealed class SdCardOperations
     private SdCardListing _sdCardListing = new(0, Array.Empty<SdCardFileInfo>());
 
     /// <summary>
+    /// What the device listed since then on a card it could only read in part, or <c>null</c>.
+    /// Never given out as the card's contents: it only resolves names and checks sizes, so a
+    /// download from a damaged card is refused when it is too short, like any other (issue #1435).
+    /// </summary>
+    private SdCardListing? _partialListing;
+
+    /// <summary>
     /// A listing and the connection generation it was read on. <paramref name="Files"/> is every
     /// file on the card, which is what a name is resolved and a size is looked up in, so a caller
     /// can still name a manifest.
@@ -236,6 +243,7 @@ internal sealed class SdCardOperations
     private SdCardListing CacheListing(int generation, IReadOnlyList<SdCardFileInfo> files)
     {
         var next = new SdCardListing(generation, files);
+        Volatile.Write(ref _partialListing, null);
         var current = Volatile.Read(ref _sdCardListing);
         while (current.Generation <= generation)
         {
@@ -249,6 +257,20 @@ internal sealed class SdCardOperations
         }
 
         return next;
+    }
+
+    /// <summary>
+    /// The error to throw for a listing that is not usable, after keeping the files that the device
+    /// did list on a damaged card for the next downloads.
+    /// </summary>
+    private Exception RejectListing(in SdListVerdict verdict, int generation)
+    {
+        if (verdict.Error is SdCardListIncompleteException { IsReplyComplete: true } incomplete)
+        {
+            Volatile.Write(ref _partialListing, new SdCardListing(generation, incomplete.AllListedFiles));
+        }
+
+        return verdict.Error!;
     }
 
     /// <summary>
@@ -272,34 +294,45 @@ internal sealed class SdCardOperations
 
         bool IsRewritten(SdCardFileInfo file) => file.SizeInBytes != null && ofRecording.IsMatch(file.RelativePath);
 
-        var current = Volatile.Read(ref _sdCardListing);
-        while (current.Files.Any(IsRewritten))
-        {
-            var next = new SdCardListing(
-                current.Generation,
-                current.Files
-                    .Select(f => IsRewritten(f)
-                        ? new SdCardFileInfo(f.FileName, f.CreatedDate) { RelativePath = f.RelativePath, ListedPath = f.ListedPath }
-                        : f)
-                    .ToArray());
-            var seen = Interlocked.CompareExchange(ref _sdCardListing, next, current);
-            if (ReferenceEquals(seen, current))
-            {
-                break;
-            }
+        Forget(ref _sdCardListing!);
+        Forget(ref _partialListing);
 
-            current = seen;
+        void Forget(ref SdCardListing? cached)
+        {
+            var current = Volatile.Read(ref cached);
+            while (current?.Files.Any(IsRewritten) == true)
+            {
+                var next = new SdCardListing(
+                    current.Generation,
+                    current.Files
+                        .Select(f => IsRewritten(f)
+                            ? new SdCardFileInfo(f.FileName, f.CreatedDate) { RelativePath = f.RelativePath, ListedPath = f.ListedPath }
+                            : f)
+                        .ToArray());
+                var seen = Interlocked.CompareExchange(ref cached, next, current);
+                if (ReferenceEquals(seen, current))
+                {
+                    break;
+                }
+
+                current = seen;
+            }
         }
     }
 
     /// <summary>
     /// The cached listing if it was read on <paramref name="generation"/>; otherwise empty, so a
-    /// name is sent as the caller gave it and a size is unknown.
+    /// name is sent as the caller gave it and a size is unknown. What the device listed in part on
+    /// that connection since then goes first.
     /// </summary>
     private IReadOnlyList<SdCardFileInfo> ListingFor(int generation)
     {
         var listing = Volatile.Read(ref _sdCardListing);
-        return listing.Generation == generation ? listing.Files : Array.Empty<SdCardFileInfo>();
+        var files = listing.Generation == generation ? listing.Files : Array.Empty<SdCardFileInfo>();
+
+        return Volatile.Read(ref _partialListing) is { } partial && partial.Generation == generation
+            ? partial.Files.UnionBy(files, file => file.RelativePath, StringComparer.OrdinalIgnoreCase).ToArray()
+            : files;
     }
 
     /// <summary>
@@ -1095,7 +1128,7 @@ internal sealed class SdCardOperations
 
             if (!verdict.IsUsable)
             {
-                throw verdict.Error!;
+                throw RejectListing(verdict, connection.Generation);
             }
 
             var files = SdCardFileListParser.ParseFileList(verdict.Listing);
@@ -2866,7 +2899,7 @@ internal sealed class SdCardOperations
         // untouched rather than replaced with a list we know is short.
         if (!verdict.IsUsable)
         {
-            throw verdict.Error!;
+            throw RejectListing(verdict, connection.Generation);
         }
 
         // The relist is the card on this call's connection; a replacement's cache is not its

@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Messages;
+using Daqifi.Core.Communication.Transport;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Capabilities;
 using Daqifi.Core.Device.Discovery;
@@ -216,7 +217,8 @@ public sealed class DaqifiAgent
     /// </remarks>
     public Task<DiscoveryResult> DiscoverAsync(
         int timeoutMs, bool wifi, bool serial, CancellationToken cancellationToken) =>
-        DiscoverAsync(CreateTransportFinders(wifi, serial), ClampDiscoveryTimeout(timeoutMs), cancellationToken);
+        DiscoverAsync(
+            CreateTransportFinders(wifi, serial, _options), ClampDiscoveryTimeout(timeoutMs), cancellationToken);
 
     /// <summary>One discovery pass over the given finders, which it disposes. Internal for testing.</summary>
     internal async Task<DiscoveryResult> DiscoverAsync(
@@ -251,23 +253,47 @@ public sealed class DaqifiAgent
     /// <summary>
     /// The transport finders a discovery pass runs over, in the order their results are reported.
     /// WiFi comes first so that a device reachable both ways keeps the ordering callers have always
-    /// seen. Internal for testing.
+    /// seen. When the operator named ports or addresses, nothing else is looked at
+    /// (<see cref="ServerOptions.RestrictsDiscovery"/>). Internal for testing.
     /// </summary>
-    internal static IReadOnlyList<IDeviceFinder> CreateTransportFinders(bool wifi, bool serial)
+    internal static IReadOnlyList<IDeviceFinder> CreateTransportFinders(bool wifi, bool serial, ServerOptions options)
     {
         var finders = new List<IDeviceFinder>(2);
-        if (wifi)
+        if (wifi && options.WifiHosts.Count > 0)
+        {
+            // No interface to broadcast on, so only the named addresses are asked.
+            finders.Add(new WifiDeviceFinder { InterfaceProvider = () => [], UnicastTargets = options.WifiHosts });
+        }
+        else if (wifi && !options.RestrictsDiscovery)
         {
             finders.Add(new WifiDeviceFinder());
         }
 
-        if (serial)
+        if (serial && options.SerialPorts.Count > 0)
+        {
+            finders.Add(new SerialDeviceFinder(
+                SerialDeviceFinder.DefaultBaudRate,
+                usbPortDescriptorProvider: null,
+                portNameProvider: () => SelectPorts(
+                    SerialStreamTransport.GetAvailablePortNames(), options.SerialPorts)));
+        }
+        else if (serial && !options.RestrictsDiscovery)
         {
             finders.Add(new SerialDeviceFinder());
         }
 
         return finders;
     }
+
+    /// <summary>
+    /// The attached ports that <paramref name="wanted"/> names. Windows does not tell <c>com5</c>
+    /// from <c>COM5</c>; elsewhere a port is a path. Internal for testing.
+    /// </summary>
+    internal static string[] SelectPorts(IEnumerable<string> attached, IReadOnlyList<string> wanted) =>
+        attached
+            .Where(port => wanted.Contains(
+                port, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal))
+            .ToArray();
 
     /// <summary>
     /// Runs the supplied transport finders concurrently and returns one deduplicated device set.

@@ -70,6 +70,24 @@ public class FirmwareUpdateExceptionFactoryTests
             ex.Message);
     }
 
+    [Theory]
+    [InlineData(FirmwareUpdateState.JumpingToApplication, Pic32FlashCondition.ProgrammedNotConfirmed, true)]
+    [InlineData(FirmwareUpdateState.ReconnectingAfterFlash, Pic32FlashCondition.NotChanged, true)]
+    // A failed soft reset of the bootloader, which writes nothing.
+    [InlineData(FirmwareUpdateState.JumpingToApplication, Pic32FlashCondition.NotChanged, false)]
+    // A WiFi flash that the tool did not confirm.
+    [InlineData(FirmwareUpdateState.Programming, Pic32FlashCondition.NotChanged, false)]
+    [InlineData(FirmwareUpdateState.Verifying, Pic32FlashCondition.PossiblyHalfFlashed, false)]
+    [InlineData(FirmwareUpdateState.Verifying, Pic32FlashCondition.CleanBootloader, false)]
+    public void FirmwareInstalled_IsTrueOnlyWhenTheImageWasVerified(
+        FirmwareUpdateState failedState, Pic32FlashCondition flashCondition, bool installed)
+    {
+        var ex = CreateContext().CreateFirmwareUpdateException(
+            failedState, "operation", new TimeoutException(), flashCondition);
+
+        Assert.Equal(installed, ex.FirmwareInstalled);
+    }
+
     [Fact]
     public void CreateFirmwareUpdateException_WhenTheCauseIsAlreadyContextualized_ReturnsItUntouched()
     {

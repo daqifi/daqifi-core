@@ -46,6 +46,8 @@ The three results of a stop without a confirmed end (withheld, not taken, unconf
 | A file operation waits for the board | Another thread starts a log | The file operation does not end the log. |
 | A log runs | The program stops it | Log Ended, when the board has closed the file. |
 | The board lost its card and ended the log by itself | The program stops the log | Core sends the stop, because the board can still stream over USB. Log Ended. When the board or its samples show it, Core says that the log ended before the stop. |
+| The board reports write errors or lost bytes during a log | The program stops the log | Log Ended. The program can read from the board how much did not reach the card, and the MCP server says it. |
+| The board says that its list of files is incomplete | The program lists the card | Core reports the list as incomplete, and never as the whole card. |
 | Core sent the start, and the answer is lost | The program waits for the result | Log Start Unconfirmed. Core sends a stop, so that no log runs that nobody knows about. The file can have a part of a log. |
 | The board says that another client has it | The program releases its log | Log Stop Withheld. Core sends no stop. |
 | The board does not say who has it | The program releases its log | Core sends the stop. This can end the stream or log of another client. |
