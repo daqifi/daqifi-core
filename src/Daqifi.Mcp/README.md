@@ -198,6 +198,10 @@ it. The prompt `run_bench_test` tells the agent to show a plan and wait for your
 instruction to the agent and not a lock. To make sure that no output moves, use `--read-only`, or
 disconnect what is wired to the pins.
 
+**An output stays on when you disconnect.** `disconnect_device` and closing the server send no command that
+switches an output off, so a pin can stay high and a PWM signal can go on. `disconnect_device` names the
+outputs in its `note`. Ask the assistant to set them low, and to stop PWM, before you disconnect.
+
 **Find the edge in the `DIO` column, not from the timestamps.** Enable the driven channel with
 `configure_digital_channels`: the firmware reads the pin back, so its `DIO` column shows the real
 transition, on the device's clock, in the same rows as the analog response. `edgeIssuedAtMs` and

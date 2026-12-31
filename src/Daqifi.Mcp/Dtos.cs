@@ -60,7 +60,7 @@ public sealed record ConnectedDevices(IReadOnlyList<ConnectedDeviceInfo> Devices
 /// <summary>
 /// Result of disconnecting a device. <see cref="WasConnected"/> is <c>false</c> when there was no
 /// such connection to close, which is reported rather than thrown: either way it is not connected now.
-/// <see cref="Note"/> says what happens to an SD log that was running, or is null.
+/// <see cref="Note"/> says what the board goes on doing, an SD log or an output, or is null.
 /// </summary>
 public sealed record DisconnectResult(string DeviceId, bool WasConnected, string? Note);
 
