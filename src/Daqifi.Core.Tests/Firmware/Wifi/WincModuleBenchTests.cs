@@ -26,7 +26,7 @@ public sealed class WincModuleBenchTests(ITestOutputHelper output)
         var port = Variable("DAQIFI_WINC_INSPECT_PORT");
         var image = WincModuleImage.Load(Variable("DAQIFI_WINC_PACKAGE"), null);
 
-        await OpenBridgeAsync(port);
+        var board = await OpenBridgeAsync(port);
         try
         {
             var inspector = new WifiModuleInspector();
@@ -39,7 +39,7 @@ public sealed class WincModuleBenchTests(ITestOutputHelper output)
             var second = await inspector.ReadFlashAsync(port, 0, WincModuleImage.Size);
             Assert.True(first.AsSpan().SequenceEqual(second), "Two readings differ. Do not write to this module.");
 
-            var path = new WincModuleBackupStore(Variable("DAQIFI_WINC_FOLDER")).Save("inspected", first);
+            var path = new WincModuleBackupStore(Variable("DAQIFI_WINC_FOLDER")).Save(board, first);
             Log($"Copy: {path}");
 
             var table = first[0x3000..0x3400];
@@ -103,25 +103,22 @@ public sealed class WincModuleBenchTests(ITestOutputHelper output)
     public async Task Restore_PutsTheContentsOfABackupBack()
     {
         var port = Variable("DAQIFI_WINC_RESTORE_PORT");
-        var backup = File.ReadAllBytes(Variable("DAQIFI_WINC_BACKUP"));
+        var path = Variable("DAQIFI_WINC_BACKUP");
 
+        // Which board this is comes from the board. A backup of another one is refused before the bridge opens.
+        var board = await SerialNumberAsync(port);
+        var backup = WincModuleBackupStore.Load(path, board);
         await OpenBridgeAsync(port);
         try
         {
-
-            // The backup goes in under a name of its own, so that its calibration is found when the module
-            // has none any more.
-            var store = new WincModuleBackupStore(Path.Combine(Variable("DAQIFI_WINC_FOLDER"), "restore"));
-            store.Save("this board", backup);
             var writer = new WincModuleWriter(
                 new WincBridgeConnector((name, baud) => new SystemWincSerialPort(name, baud), NullLogger.Instance),
-                store,
+                new WincModuleBackupStore(Variable("DAQIFI_WINC_FOLDER")),
                 NullLogger.Instance,
                 attempts: 2,
                 retryDelay: TimeSpan.FromSeconds(5));
 
-            var result = await writer.WriteAsync(
-                port, new WincModuleImage("backup", backup), "this board", null, CancellationToken.None);
+            var result = await writer.RestoreAsync(port, path, board, null, CancellationToken.None);
             Log($"Sectors written: {result.SectorsWritten}");
 
             var now = await new WifiModuleInspector().ReadFlashAsync(port, 0, WincModuleImage.Size);
@@ -135,10 +132,12 @@ public sealed class WincModuleBenchTests(ITestOutputHelper output)
 
     // The WiFi module has no power while the board is in standby, so the board is switched on first. A module
     // whose firmware does not start holds the bridge up for as long as the board waits for it.
-    private static async Task OpenBridgeAsync(string port)
+    private static async Task<string> OpenBridgeAsync(string port)
     {
+        string board;
         using (var device = await DaqifiDeviceFactory.ConnectSerialAsync(port))
         {
+            board = RequireSerialNumber(device);
             device.Send(ScpiMessageProducer.TurnDeviceOn);
             await Task.Delay(TimeSpan.FromSeconds(3));
             device.Disconnect();
@@ -147,7 +146,19 @@ public sealed class WincModuleBenchTests(ITestOutputHelper output)
         await Task.Delay(TimeSpan.FromSeconds(2));
         await WifiBridgeActivator.ActivateAsync(port);
         await Task.Delay(TimeSpan.FromSeconds(40));
+        return board;
     }
+
+    private static async Task<string> SerialNumberAsync(string port)
+    {
+        using var device = await DaqifiDeviceFactory.ConnectSerialAsync(port);
+        return RequireSerialNumber(device);
+    }
+
+    private static string RequireSerialNumber(DaqifiStreamingDevice device) =>
+        string.IsNullOrWhiteSpace(device.Metadata.SerialNumber)
+            ? throw new InvalidOperationException("The board reports no serial number.")
+            : device.Metadata.SerialNumber;
 
     private static string Variable(string name) =>
         Environment.GetEnvironmentVariable(name) is { Length: > 0 } value

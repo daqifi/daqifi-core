@@ -78,9 +78,27 @@ internal sealed class WincModuleBackupStore
             .OrderByDescending(path => path, StringComparer.Ordinal)
             .Select(File.ReadAllBytes)
             .Where(flash => flash.Length == WincModuleImage.Size)
-            .Select(flash => flash[WincCrystalTable.FlashOffset..(WincCrystalTable.FlashOffset + WincCrystalTable.Length)])
+            .Select(TableOf)
             .FirstOrDefault(table => WincCrystalTable.IsValid(table));
     }
+
+    /// <summary>Reads one backup, after checking that it is of this board and complete.</summary>
+    /// <exception cref="InvalidDataException">It is of another board, or no whole backup.</exception>
+    internal static byte[] Load(string path, string board)
+    {
+        if (!Path.GetFileName(path).StartsWith(Prefix(board), StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("This backup is of the WiFi module of another board.");
+        }
+
+        var flash = File.ReadAllBytes(path);
+        return flash.Length == WincModuleImage.Size && WincCrystalTable.IsValid(TableOf(flash))
+            ? flash
+            : throw new InvalidDataException("This file is no complete backup of a WiFi module.");
+    }
+
+    internal static byte[] TableOf(byte[] flash) =>
+        flash[WincCrystalTable.FlashOffset..(WincCrystalTable.FlashOffset + WincCrystalTable.Length)];
 
     // A digest and not the serial number, because the path goes to the log.
     private static string Prefix(string board)

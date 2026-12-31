@@ -270,20 +270,61 @@ public sealed class WincModuleWriterTests : IDisposable
         AssertHoldsNewFirmware();
     }
 
+    [Fact]
+    public async Task Restore_OfALostCalibration_UsesTheGivenBackupAndNotAnotherOne()
+    {
+        // Two boards share the folder, and the other one's backup is newer.
+        var store = new WincModuleBackupStore(_backups);
+        var before = (byte[])_module.Flash.Clone();
+        var mine = store.Save(Board, before);
+        store.Save("another board", TestImage(seed: 1).ForModule(WincCrystalTable.Build(0x0456)));
+        _module.Flash.AsSpan(0x3000, Sector).Fill(0xFF);
+
+        await NewWriter(_backups).RestoreAsync("a port", mine, Board, null, CancellationToken.None);
+
+        Assert.Equal(before, _module.Flash);
+        Assert.Empty(_module.Violations);
+    }
+
+    [Fact]
+    public async Task Restore_OfABackupOfAnotherBoard_IsRefusedBeforeThePortOpens()
+    {
+        var other = new WincModuleBackupStore(_backups).Save("another board", _module.Flash);
+
+        await Assert.ThrowsAsync<InvalidDataException>(
+            () => NewWriter(_backups).RestoreAsync("a port", other, Board, null, CancellationToken.None));
+
+        Assert.Equal(0, _module.PortsOpened);
+    }
+
+    [Fact]
+    public async Task Restore_ToAnotherModuleInTheSameBoard_IsRefusedBeforeAnyChange()
+    {
+        var old = new WincModuleBackupStore(_backups).Save(
+            Board, TestImage(seed: 1).ForModule(WincCrystalTable.Build(0x0456)));
+
+        var error = await Assert.ThrowsAsync<WincModuleWriteException>(
+            () => NewWriter(_backups).RestoreAsync("a port", old, Board, null, CancellationToken.None));
+
+        Assert.Equal(WincModuleCondition.NotChanged, error.Condition);
+        Assert.Contains("another WiFi module", error.Message, StringComparison.Ordinal);
+        Assert.Empty(_module.Erased);
+    }
+
+    private WincModuleWriter NewWriter(string backups) => new(
+        new WincBridgeConnector((_, _) => _module.OpenPort(), NullLogger.Instance, baudSettleDelay: TimeSpan.Zero),
+        new WincModuleBackupStore(backups),
+        NullLogger.Instance,
+        attempts: 2,
+        retryDelay: TimeSpan.Zero);
+
     private async Task<WincModuleWriteResult> WriteAsync(
         string? board = Board,
         string? backups = null,
         Action<double, string>? progress = null,
         CancellationToken cancellationToken = default)
     {
-        var connector = new WincBridgeConnector(
-            (_, _) => _module.OpenPort(), NullLogger.Instance, baudSettleDelay: TimeSpan.Zero);
-        var writer = new WincModuleWriter(
-            connector,
-            new WincModuleBackupStore(backups ?? _backups),
-            NullLogger.Instance,
-            attempts: 2,
-            retryDelay: TimeSpan.Zero);
+        var writer = NewWriter(backups ?? _backups);
         try
         {
             return await writer.WriteAsync("a port", _image, board, progress, cancellationToken);

@@ -108,6 +108,7 @@ internal sealed class WincFlashProgrammer
             SendFlashCommand(
                 FlashCommandPageProgram, address + offset, WincFlashReader.HostShareMemoryBase, PageSize);
             WaitWhileBusy($"program the page at 0x{address + offset:X6}");
+            Finish();
         }
     }
 

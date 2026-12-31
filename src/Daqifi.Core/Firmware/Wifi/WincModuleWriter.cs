@@ -40,6 +40,7 @@ internal sealed class WincModuleWriter
 
     // What this writer knows about the module from one try to the next.
     private byte[]? _crystalTable;
+    private byte[]? _restoredTable;
     private string? _backupPath;
     private bool _changed;
     private int _sectorsWritten;
@@ -104,6 +105,23 @@ internal sealed class WincModuleWriter
                 throw Failure($"The link to the WiFi module failed: {ex.Message}", ex);
             }
         }
+    }
+
+    /// <summary>
+    /// Puts the contents of one backup back. The backup has to be of this board, which is checked before the
+    /// port is opened, and of the module that is in it now, which is checked before the first change.
+    /// </summary>
+    /// <exception cref="InvalidDataException">The backup is of another board or not complete.</exception>
+    internal Task<WincModuleWriteResult> RestoreAsync(
+        string portName,
+        string backupPath,
+        string board,
+        Action<double, string>? progress,
+        CancellationToken cancellationToken)
+    {
+        var flash = WincModuleBackupStore.Load(backupPath, board);
+        _restoredTable = WincModuleBackupStore.TableOf(flash);
+        return WriteAsync(portName, new WincModuleImage("from a backup", flash), board, progress, cancellationToken);
     }
 
     // A wrong image, a missing table and a failed check come as WincModuleWriteException: another try over
@@ -215,24 +233,31 @@ internal sealed class WincModuleWriter
             return _crystalTable;
         }
 
-        var table = present[WincCrystalTable.FlashOffset..(WincCrystalTable.FlashOffset + WincCrystalTable.Length)];
+        var table = WincModuleBackupStore.TableOf(present);
         try
         {
             if (WincCrystalTable.IsValid(table))
             {
+                if (_restoredTable != null && !table.AsSpan().SequenceEqual(_restoredTable))
+                {
+                    throw Failure("The backup is of another WiFi module: its radio calibration is different.");
+                }
+
                 _backupPath = _backups.Save(board, present);
                 _logger.LogInformation("The contents of the WiFi module are saved in {Path}.", _backupPath);
                 return _crystalTable = table;
             }
 
-            if (_backups.FindCrystalTable(board) is { } saved)
+            // A restore uses the table of the backup that it was given, and never looks for another.
+            if ((_restoredTable ?? _backups.FindCrystalTable(board)) is { } saved)
             {
                 _logger.LogWarning(
                     "The WiFi module has no crystal table. Using the one that was saved from this board before.");
                 return _crystalTable = saved;
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not WincModuleWriteException
+            && ex is IOException or UnauthorizedAccessException)
         {
             throw Failure($"The backup of the WiFi module cannot be written or read: {ex.Message}", ex);
         }
