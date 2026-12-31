@@ -1106,7 +1106,8 @@ what it should be after an outage of unknown length:
 
 - DIO directions and output levels, PWM enable/duty/frequency, analog outputs, and calibration
   written only to device RAM (each connect does ask the device which pins have PWM running, so
-  `IsPwmEnabled` says what it does);
+  `IsPwmEnabled` says what it does). A board keeps an output on when a connection ends, and its status
+  gives the direction of a terminal but not its level: ask with `GetHighDigitalChannelsAsync()`;
 - an SD card logging session — the device keeps logging or does not, entirely on its own;
 - **any operation that was in flight.** An SD card download interrupted by a drop fails, and is
   neither resumed nor retried; run it again once `Reconnected` says the device is back.

@@ -2249,6 +2249,22 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public void SetDioValue(IDigitalChannel channel, bool value) => _channelControl.SetDioValue(channel, value);
 
     /// <summary>
+    /// Asks the board for the level of its digital terminals now. For an output this is the level that the board
+    /// drives, also when an earlier connection or another program set it. The status that a connect reads gives the
+    /// direction of a terminal and not its level.
+    /// </summary>
+    /// <param name="cancellationToken">Ends the wait.</param>
+    /// <returns>
+    /// The numbers of the terminals (<see cref="IChannel.ChannelNumber"/>) that are high. A terminal that the board
+    /// uses for something else, such as SPI, is never in it.
+    /// </returns>
+    /// <exception cref="DeviceNotConnectedException">The device is not connected.</exception>
+    /// <exception cref="InvalidOperationException">The device streams or logs to its SD card.</exception>
+    /// <exception cref="DeviceCommandFailedException">The board gave no level.</exception>
+    public Task<IReadOnlySet<int>> GetHighDigitalChannelsAsync(CancellationToken cancellationToken = default)
+        => DigitalLevelReader.ReadAsync(this, cancellationToken);
+
+    /// <summary>
     /// The PWM frequency floor Core assumes when the device does not state a trustworthy one:
     /// firmware before v3.9.0, or a device whose capability document has not been read. Below
     /// this the firmware's 16-bit period register silently wraps and the output runs in the

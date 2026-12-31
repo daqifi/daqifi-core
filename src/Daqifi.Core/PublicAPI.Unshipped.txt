@@ -1,4 +1,5 @@
 #nullable enable
+Daqifi.Core.Device.DaqifiStreamingDevice.GetHighDigitalChannelsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlySet<int>!>!
 Daqifi.Core.Device.AdcCalibrationBackup
 Daqifi.Core.Device.AdcCalibrationBackup.<Clone>$() -> Daqifi.Core.Device.AdcCalibrationBackup!
 Daqifi.Core.Device.AdcCalibrationBackup.AdcCalibrationBackup() -> void

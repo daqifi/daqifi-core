@@ -718,6 +718,12 @@ public static class ScpiMessageProducer
     }
 
     /// <summary>
+    /// Asks for the level of every digital terminal: one number, whose bit <c>n</c> is terminal <c>n</c>.
+    /// Command: DIO:PORt:STATe?
+    /// </summary>
+    internal static IOutboundMessage<string> GetDioPortStates { get; } = new ScpiMessage("DIO:PORt:STATe?");
+
+    /// <summary>
     /// Creates a command message to enable all digital I/O ports.
     /// </summary>
     /// <remarks>
