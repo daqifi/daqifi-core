@@ -39,6 +39,9 @@ internal sealed class FakeStreamingDevice : DaqifiStreamingDevice, ISdCardOperat
     {
     }
 
+    /// <summary>Plugged in, as the SD card tools need it. Its transport is none, so it has to say so.</summary>
+    public override bool IsUsbConnection => true;
+
     /// <summary>Every SCPI command the tools caused, in the order they were issued.</summary>
     internal IReadOnlyList<string> Sent => _sent.ToList();
 
