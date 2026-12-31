@@ -18,3 +18,4 @@ Daqifi.Core.Automation.OutputRuleSet.TakeLevel() -> bool?
 static readonly Daqifi.Core.Automation.OutputRuleSet.MinimumSwitchInterval -> System.TimeSpan
 Daqifi.Core.Device.SdCard.SdCardListIncompleteException.IsReplyComplete.get -> bool
 Daqifi.Core.Device.SdCard.SdCardListIncompleteException.ListedFiles.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.SdCard.SdCardFileInfo!>!
+Daqifi.Core.Firmware.FirmwareUpdateException.FirmwareInstalled.get -> bool

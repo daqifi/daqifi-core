@@ -48,4 +48,19 @@ public class FirmwareUpdateException : Exception
     /// <see langword="null"/> on an exception constructed elsewhere without it.
     /// </summary>
     public Pic32FlashCondition? FlashCondition { get; init; }
+
+    /// <summary>
+    /// Gets whether the new firmware is on the board in spite of this failure: it was written and
+    /// verified, and only the board's return to normal operation is not confirmed. A power cycle
+    /// and a new connection usually finish such an update, and there is nothing to flash again.
+    /// </summary>
+    /// <remarks>
+    /// The answer for both images, the PIC32 application and the WiFi module, so a caller does not
+    /// have to know which <see cref="FailedState"/> of each update comes after the verification.
+    /// <see langword="false"/> does not mean that the board has no working firmware: see
+    /// <see cref="FlashCondition"/>.
+    /// </remarks>
+    public bool FirmwareInstalled =>
+        FlashCondition == Pic32FlashCondition.ProgrammedNotConfirmed
+        || FailedState == FirmwareUpdateState.ReconnectingAfterFlash;
 }
