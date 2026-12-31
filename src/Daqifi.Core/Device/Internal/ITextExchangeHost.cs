@@ -243,6 +243,23 @@ internal interface ITextExchangeHost
     /// </remarks>
     bool TerminatorCanComeEarly => false;
 
+    /// <summary>How many questions went out on this connection. The engine looks only for a change.</summary>
+    int QuestionsSent => 0;
+
+    /// <summary>
+    /// Notes that an exchange asked something and ended without an answer, so the answer can still come in.
+    /// </summary>
+    void RecordUnanswered() { }
+
+    /// <summary>
+    /// Waits, when the answer to an earlier exchange can still come in, until it has, so that the next exchange
+    /// cannot take it for its own. Does nothing, and costs nothing, when every exchange before was answered.
+    /// </summary>
+    /// <remarks>
+    /// It runs a text exchange of its own. So the caller holds the operation lock and is not inside an exchange.
+    /// </remarks>
+    Task WaitForLateAnswersAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
     /// <summary>
     /// The device's logger. The engine wraps every call to it, so a throwing logger cannot take
     /// down an exchange.

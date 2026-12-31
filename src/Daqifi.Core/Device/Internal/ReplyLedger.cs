@@ -31,6 +31,8 @@ internal sealed partial class ReplyLedger
     private int _sdStateReplies;
     private int _identificationReplies;
     private int _streamStateReplies;
+    private int _questionsSent;
+    private volatile bool _answerCanComeLate;
     private volatile bool _errorQueueRepliesAmbiguous;
     private volatile bool _sdStateRepliesAmbiguous;
 
@@ -45,6 +47,11 @@ internal sealed partial class ReplyLedger
     internal void RecordSent(string command)
     {
         command = command.Trim();
+        if (command.Contains('?', StringComparison.Ordinal))
+        {
+            Interlocked.Increment(ref _questionsSent);
+        }
+
         if (command == ScpiMessageProducer.GetStreamState.Data)
         {
             // A frame can cut the answer, and then a part of it can be a bare number.
@@ -115,6 +122,21 @@ internal sealed partial class ReplyLedger
     /// Never, once anything but the error queue was asked too: many questions are answered so.
     /// </summary>
     internal bool SettleSdStateReply() => Settle(ref _sdStateReplies) && !_sdStateRepliesAmbiguous;
+
+    /// <summary>How many questions of any kind went out on this connection. Only a change of it matters.</summary>
+    internal int QuestionsSent => Volatile.Read(ref _questionsSent);
+
+    /// <summary>
+    /// Whether an exchange ended without the answer to its question, so that the answer can still come in and
+    /// look like the answer to the next one.
+    /// </summary>
+    internal bool AnswerCanComeLate => _answerCanComeLate;
+
+    /// <summary>Records that an exchange asked something and ended without an answer.</summary>
+    internal void RecordUnanswered() => _answerCanComeLate = true;
+
+    /// <summary>Records that the device has answered or lost everything that exchanges asked before.</summary>
+    internal void ForgetUnanswered() => _answerCanComeLate = false;
 
     /// <summary>
     /// The most <c>*IDN?</c> replies that can still come in. A lost one counts until
