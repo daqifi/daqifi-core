@@ -185,6 +185,72 @@ public class SerialProbeBusyBoardTests
         port.ReleaseWriter();
     }
 
+    [Fact]
+    public async Task BoardThatStaysBusy_IsAskedForItsStatusOnlyOnceInAWhile()
+    {
+        // Issue #1209: each refused request costs the board two lines of its error log.
+        using var finder = new SerialDeviceFinder();
+        var clock = new SteppedClock();
+        var isBusy = true;
+
+        Assert.Equal(["SYSTem:SYSInfoPB?", "SYSTem:SYSInfoPB?", "*IDN?"], await PassAsync());
+
+        clock.Advance(SerialDeviceFinder.BusyBoardStatusInterval / 2);
+        Assert.Equal(["*IDN?"], await PassAsync());
+
+        clock.Advance(SerialDeviceFinder.BusyBoardStatusInterval / 2);
+        Assert.Equal(["SYSTem:SYSInfoPB?", "SYSTem:SYSInfoPB?", "*IDN?"], await PassAsync());
+
+        // Idle again: the whole status after the interval, and from then on in every pass.
+        isBusy = false;
+        clock.Advance(SerialDeviceFinder.BusyBoardStatusInterval);
+        Assert.Equal(["SYSTem:SYSInfoPB?"], await PassAsync());
+        Assert.Equal(["SYSTem:SYSInfoPB?"], await PassAsync());
+
+        async Task<string[]> PassAsync()
+        {
+            using var port = new ScriptedPort(command => command switch
+            {
+                "*IDN?" => Text(Identification),
+                _ => isBusy ? Text(Refusal) : Status()
+            });
+            Assert.NotNull(await new ProbeRun(port, finder, clock).ToEndAsync());
+            return port.Commands;
+        }
+    }
+
+    [Fact]
+    public async Task AnotherBoardOnThePortOfABusyOne_IsAskedForItsStatusInTheNextPass()
+    {
+        using var finder = new SerialDeviceFinder();
+        using var busy = new ScriptedPort(command => command == "*IDN?" ? Text(Identification) : Text(Refusal));
+        using var other = new ScriptedPort(command => command == "*IDN?" ? Text("DAQiFi,Nq1,0000000000000042,01-02\r\n") : Status());
+
+        var clock = new SteppedClock();
+        await new ProbeRun(busy, finder, clock).ToEndAsync();
+        await new ProbeRun(other, finder, clock).ToEndAsync();
+        Assert.Equal(["*IDN?"], other.Commands);
+
+        using var otherAgain = new ScriptedPort(_ => Status());
+        await new ProbeRun(otherAgain, finder, clock).ToEndAsync();
+        Assert.Equal(["SYSTem:SYSInfoPB?"], otherAgain.Commands);
+    }
+
+    [Fact]
+    public async Task IdentityFirst_WithNoAnswerToIt_StillAsksForTheStatus()
+    {
+        using var port = new ScriptedPort(command => command == "*IDN?" ? null : Status());
+
+        using var finder = new SerialDeviceFinder();
+        using var busy = new ScriptedPort(command => command == "*IDN?" ? Text(Identification) : Text(Refusal));
+        var clock = new SteppedClock();
+        await new ProbeRun(busy, finder, clock).ToEndAsync();
+
+        Assert.NotNull(await new ProbeRun(port, finder, clock).ToEndAsync());
+
+        Assert.Equal(["*IDN?", "SYSTem:SYSInfoPB?"], port.Commands);
+    }
+
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
 
     private static readonly TimeSpan RetryInterval = TimeSpan.FromMilliseconds(SerialDeviceFinder.RetryIntervalMs);
@@ -206,10 +272,20 @@ public class SerialProbeBusyBoardTests
         public ProbeRun(ScriptedPort port)
         {
             _port = port;
+            Clock = new SteppedClock();
             Probe = SerialDeviceFinder.RequestDeviceStatusAsync(port, CancellationToken.None, Clock);
         }
 
-        public SteppedClock Clock { get; } = new();
+        /// <summary>One more probe of COM7 by a finder that remembers the ones before.</summary>
+        public ProbeRun(ScriptedPort port, SerialDeviceFinder finder, SteppedClock clock)
+        {
+            _port = port;
+            Clock = clock;
+            Clock.Restart();
+            Probe = finder.IdentifyBoardAsync("COM7", port, CancellationToken.None, clock);
+        }
+
+        public SteppedClock Clock { get; }
 
         public Task<DaqifiOutMessage?> Probe { get; }
 
@@ -270,12 +346,22 @@ public class SerialProbeBusyBoardTests
     private sealed class SteppedClock : FakeTimeProvider
     {
         private readonly Lock _gate = new();
-        private readonly DateTimeOffset _startedAt;
+        private DateTimeOffset _startedAt;
         private TimeSpan? _wait;
 
         public SteppedClock() => _startedAt = GetUtcNow();
 
         public TimeSpan Elapsed => GetUtcNow() - _startedAt;
+
+        /// <summary>Forgets the waits of a probe that has ended, for the next one.</summary>
+        public void Restart()
+        {
+            lock (_gate)
+            {
+                _startedAt = GetUtcNow();
+                _wait = null;
+            }
+        }
 
         /// <summary>Whether a wait of at least <paramref name="length"/> has begun and not been let pass.</summary>
         public bool IsWaitedOn(TimeSpan length)
