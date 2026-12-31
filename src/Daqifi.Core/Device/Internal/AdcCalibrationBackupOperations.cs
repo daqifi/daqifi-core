@@ -93,7 +93,10 @@ internal sealed class AdcCalibrationBackupOperations
                 };
             },
             cancellationToken).ConfigureAwait(false);
-        return backup!;
+        return backup!.HasCalibration && string.IsNullOrWhiteSpace(backup.SerialNumber)
+            ? throw new InvalidOperationException(
+                "The device has not said its serial number, so its calibration could not be told from that of another device.")
+            : backup;
     }
 
     /// <inheritdoc cref="IAdcCalibrationBackup.RestoreAdcCalibrationAsync"/>
@@ -103,11 +106,7 @@ internal sealed class AdcCalibrationBackupOperations
         CheckBank(backup.Factory, nameof(backup));
         CheckBank(backup.User, nameof(backup));
         _host.EnsureConnected(cancellationToken);
-        if (!string.Equals(backup.SerialNumber, _host.Metadata.SerialNumber, StringComparison.Ordinal))
-        {
-            throw new ArgumentException("The backup is from another device, and a calibration is true for one device only.", nameof(backup));
-        }
-
+        CheckDevice(backup);
         if (!backup.HasCalibration)
         {
             return new AdcCalibrationRestoreResult
@@ -145,16 +144,20 @@ internal sealed class AdcCalibrationBackupOperations
             return new AdcCalibrationRestoreResult { Factory = factory, User = user };
         }
 
+        // All checks come before the first write, so that a backup is never restored in part.
+        CheckDevice(backup);
+        CheckChannels(factory, backup.Factory, stored.Channels, nameof(backup));
+        CheckChannels(user, backup.User, stored.Channels, nameof(backup));
         try
         {
             if (user == AdcCalibrationRestoreOutcome.Restored)
             {
-                await WriteBankAsync(AdcCalibrationBank.User, backup.User!, stored.Channels, cancellationToken).ConfigureAwait(false);
+                await WriteBankAsync(AdcCalibrationBank.User, backup.User!, cancellationToken).ConfigureAwait(false);
             }
 
             if (factory == AdcCalibrationRestoreOutcome.Restored)
             {
-                await WriteBankAsync(AdcCalibrationBank.Factory, backup.Factory!, stored.Channels, cancellationToken).ConfigureAwait(false);
+                await WriteBankAsync(AdcCalibrationBank.Factory, backup.Factory!, cancellationToken).ConfigureAwait(false);
             }
 
             if (selectUser)
@@ -208,15 +211,10 @@ internal sealed class AdcCalibrationBackupOperations
     private async Task WriteBankAsync(
         AdcCalibrationBank bank,
         IReadOnlyList<AdcChannelCalibration> values,
-        IReadOnlyList<int> channels,
         CancellationToken cancellationToken)
     {
-        // The save takes the live value of every channel, so one that the backup does not have must not
-        // keep what another bank left there.
-        var known = values.Select(value => value.ChannelNumber).ToHashSet();
-        await WriteLiveAsync(
-            [.. values, .. channels.Where(channel => !known.Contains(channel)).Select(Uncalibrated)],
-            cancellationToken).ConfigureAwait(false);
+        // The save takes the live value of every channel, and CheckChannels saw that the values are for all of them.
+        await WriteLiveAsync(values, cancellationToken).ConfigureAwait(false);
 
         var save = bank == AdcCalibrationBank.User
             ? ScpiMessageProducer.SaveAdcCalibration
@@ -546,6 +544,34 @@ internal sealed class AdcCalibrationBackupOperations
         }
     }
 
+    /// <summary>Two unknown serial numbers are not the same device.</summary>
+    private void CheckDevice(AdcCalibrationBackup backup)
+    {
+        if (string.IsNullOrWhiteSpace(backup.SerialNumber))
+        {
+            throw new ArgumentException("The backup does not say which device it is from.", nameof(backup));
+        }
+
+        if (!string.Equals(backup.SerialNumber, _host.Metadata.SerialNumber, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("The backup is from another device, and a calibration is true for one device only.", nameof(backup));
+        }
+    }
+
+    /// <summary>
+    /// A bank that will be written needs a value for each channel of the device, and for no other. A gap would
+    /// be stored as "not calibrated", and the device would then count as calibrated.
+    /// </summary>
+    private static void CheckChannels(
+        AdcCalibrationRestoreOutcome outcome, IReadOnlyList<AdcChannelCalibration>? values, IReadOnlyList<int> channels, string paramName)
+    {
+        if (outcome == AdcCalibrationRestoreOutcome.Restored
+            && !channels.ToHashSet().SetEquals(values!.Select(value => value.ChannelNumber)))
+        {
+            throw new ArgumentException("A calibration in the backup is not for the same channels as the device has.", paramName);
+        }
+    }
+
     private static void CheckBank(IReadOnlyList<AdcChannelCalibration>? bank, string paramName)
     {
         if (bank == null)
@@ -581,8 +607,6 @@ internal sealed class AdcCalibrationBackupOperations
     }
 
     private static bool AreEqual(double left, double right) => Math.Abs(left - right) <= 1e-12 * Math.Max(1, Math.Abs(left));
-
-    private static AdcChannelCalibration Uncalibrated(int channel) => new() { ChannelNumber = channel, Slope = 1, Offset = 0 };
 
     private static IOutboundMessage<string> LoadCommand(AdcCalibrationBank bank)
         => bank == AdcCalibrationBank.User ? ScpiMessageProducer.LoadAdcCalibration : ScpiMessageProducer.LoadFactoryAdcCalibration;

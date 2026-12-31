@@ -166,7 +166,8 @@ if (backup.HasCalibration)
 - A restore writes only into an empty place. A calibration that is still there is `AlreadyPresent`, or `KeptOther` when it
   is not the one of the backup, and is never written over.
 - What was written is read back and compared. A failed restore throws `DeviceCommandFailedException` and can be repeated.
-- A backup belongs to one serial number. The device refuses that of another board with `ArgumentException`.
+- A backup belongs to one serial number. Core refuses that of another board, or one with a
+  channel missing, with `ArgumentException`, before it writes.
 - A board that was never calibrated gives a backup with `HasCalibration` false.
 - Each call is many short exchanges and takes some seconds.
 

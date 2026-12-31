@@ -40,7 +40,10 @@ public interface IAdcCalibrationBackup
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>The stored calibration.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
-    /// <exception cref="InvalidOperationException">Thrown when this connection streams or logs to the SD card.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown when this connection streams or logs to the SD card, or when the device has a calibration but has
+    /// not said its serial number.
+    /// </exception>
     /// <exception cref="DeviceInUseByOtherClientException">
     /// Thrown when another program streams or records on the device. That goes on, and nothing was changed.
     /// </exception>
@@ -63,8 +66,8 @@ public interface IAdcCalibrationBackup
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>What was done with each calibration.</returns>
     /// <exception cref="ArgumentException">
-    /// Thrown when the backup is from another device, or has a calibration with no channels, a channel twice or
-    /// a value that is not a usable number. Nothing was written.
+    /// Thrown when the backup is from another device or does not say which, or when a calibration in it has other
+    /// channels than the device, a channel twice or a value that is not a usable number. Nothing was stored.
     /// </exception>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="InvalidOperationException">Thrown when this connection streams or logs to the SD card.</exception>
