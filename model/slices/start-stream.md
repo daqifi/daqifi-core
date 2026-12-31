@@ -74,6 +74,7 @@ When a subscriber is slow, old frames wait in a queue and look new. Three attemp
 | Another client streams or logs | The program connects, asks who uses the board, and cancels | The stream or log of the other client goes on. Nothing on the board changed. |
 | Another client streams or logs | The program connects, asks who uses the board, and takes over | The board stops, and the program has the board. |
 | The board does not say who uses it | The program connects and asks who uses the board | The connect fails and nothing on the board changed. The program can try again. |
+| The firmware is too old to say who uses the board | The program connects and asks who uses the board | Core says that the firmware cannot tell, which is not the same as no answer. The program can still take the board, for example to update it. |
 | The board writes a log, and no other program is connected | The program connects, asks who uses the board, and cancels | The log goes on. |
 | Another client streams live | A program that does not ask connects | The connect takes the board over, and the stream of the other client ends. |
 | The board writes a log | A program that does not ask connects | The connect is refused, and the log goes on. The result names the way to continue. |
@@ -87,4 +88,4 @@ When a subscriber is slow, old frames wait in a queue and look new. Three attemp
 
 ## Open Questions
 
-- [ ] Do stream frames on a new connection prove that no other client has the stream? The frames can hide the text answer of the board. But they can also be old ones that waited in the USB buffer of the board while another client took the stream over. Recommendation: count them only when they cannot be old: they still arrive at the end of the question, and their board time goes on for longer than the buffer can hold. Until a test on a board shows this, the owner is unknown.
+- [x] Do stream frames on a new connection prove that no other client has the stream? No, because they can be old ones that waited in the USB buffer of the board. They do not have to: Core asks in one line and finds the answer among the frames. On a board with firmware 3.10.0 all 300 questions during a stream were answered, over USB and WiFi ([daqifi-core#1391](https://github.com/daqifi/daqifi-core/pull/1391)). Without a clear answer the owner is still unknown.

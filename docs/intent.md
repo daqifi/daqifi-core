@@ -26,7 +26,8 @@ Core owns the names of facts about the board and the connection. The apps use th
 | Live stream | A stream whose data goes to a program. |
 | Log | A stream that the board writes to a file on its SD card. |
 | Recording | Data that an app stores. Core has none. The type `SdCardRecording` is a log. |
-| Stream owner | Nobody, this connection, another client, or unknown. The board says where its stream goes, not who started it. |
+| Stream owner | Nobody, this connection, another client, the SD card (a log that this connection did not start), or unknown. Old firmware cannot say it, and then Core says that. The board says where its stream goes, not who started it. |
+| Update mode | The state in which the board takes new firmware: its bootloader for the main firmware, or the bridge to its WiFi module. It does not measure then. |
 
 Do not use "session" alone in a rule. In the code it can mean a connection or a stream, and in the apps a recording.
 
@@ -51,6 +52,10 @@ Do not use "session" alone in a rule. In the code it can mean a connection or a 
 | Log Stop Withheld | Core sent no stop, because the board said that another client has it. |
 | Log Downloaded | All bytes of a file arrived. |
 | Log Download Failed | The download ended without all bytes. The file on the card is unchanged. |
+| Update Refused | Core sent nothing that starts an update, because of the file, the board or a missing version. |
+| Firmware Installed | The new firmware is on the board and its contents were checked. |
+| Update Failed Safe | The update failed, and the old firmware is still there, or the board waits in its bootloader for the next try. |
+| Update Failed Unsafe | The update failed, and Core cannot say that the board starts or can be updated again without a power cycle. |
 | Connection Lost | The connection ended and nobody asked for it. |
 | Connection Rebuilt | Automatic reconnect has the board and its settings back. |
 | Reconnect Ended | Automatic reconnect stopped without a connection. |
