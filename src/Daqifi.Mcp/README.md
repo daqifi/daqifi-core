@@ -36,6 +36,8 @@ Or run it without installing, with the .NET 10 SDK. A client that found the serv
 dnx Daqifi.Mcp --yes
 ```
 
+[Flags](#flags) go at the end: `dnx Daqifi.Mcp --yes --read-only`.
+
 ## Connect your assistant
 
 The assistant starts the server itself, over stdio. It needs only the command.
@@ -66,7 +68,18 @@ args = []
 To run it from source while you develop, use this instead:
 `{ "command": "dotnet", "args": ["run", "--project", "/abs/path/to/src/Daqifi.Mcp"] }`.
 
-Then plug in a Nyquist over USB, or join its WiFi, and ask.
+Then restart the assistant, plug in a Nyquist over USB, or join its WiFi, and ask.
+
+**If the assistant says that it can't find `daqifi-mcp`** (`ENOENT`, `command not found`), give it the whole path. .NET puts
+the command into a folder that a desktop app often doesn't search, and that a terminal finds only after you open a new
+one:
+
+| System | `command` |
+|---|---|
+| macOS, Linux | `/Users/you/.dotnet/tools/daqifi-mcp`, or `/home/you/.dotnet/tools/daqifi-mcp` |
+| Windows | `C:\\Users\\you\\.dotnet\\tools\\daqifi-mcp.exe` |
+
+Write your own user name for `you`. A `~` doesn't work in a configuration file.
 
 **Before an output moves**, most assistants ask you, because the server marks these tools as destructive. The server
 itself doesn't ask. To make sure that no output moves, start it with [`--read-only`](#flags).
