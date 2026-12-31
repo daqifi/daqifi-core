@@ -149,8 +149,14 @@ public class ReconnectOptions
     /// attempt that finds the port gone does not try to open it and fail: it waits for the port to
     /// be listed again, then runs its backoff delay and connects. Waiting does not use up attempts,
     /// and neither does an attempt that fails because the port vanished under it (the system can
-    /// report the drop before it removes the port), so <see cref="MaximumAttempts"/> counts only
-    /// attempts made on a port that is there.
+    /// report the drop before it removes the port).
+    /// </para>
+    /// <para>
+    /// Windows can keep the name of an unplugged port in its list while the cable is out, so an
+    /// open that fails on a listed port does not use up an attempt either while the wait lasts
+    /// (issue #1227). When the wait ends, those opens count: a policy whose
+    /// <see cref="MaximumAttempts"/> they have reached gives up then. An attempt that opened the
+    /// port and failed later always counts.
     /// </para>
     /// <para>
     /// The wait is one budget for the whole loop, counted from the drop. If the port is still gone
