@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Daqifi.Core.Communication;
 using Daqifi.Core.Device;
 using static Daqifi.Core.Tests.Device.CalibrationBackupAssist;
 
@@ -106,6 +107,39 @@ public class AdcCalibrationBackupTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => ReadAsync(device));
         Assert.DoesNotContain(board.Board.Commands, command => command.StartsWith("CONFigure:ADC:", StringComparison.Ordinal));
+    }
+
+    /// <summary>The stream of a second program, seen from the USB link, and a recording that it started.</summary>
+    [Theory]
+    [InlineData(StreamInterface.Wifi)]
+    [InlineData(StreamInterface.SdCard)]
+    public async Task WhileAnotherProgramHasTheBoard_TheCallsSaySoAndChangeNothing(StreamInterface destination)
+    {
+        var board = new CalibrationBoardDouble { Factory = CalibrationBoardDouble.Calibration(0.01) };
+        using var device = await board.ConnectAsync();
+        var backup = await ReadAsync(device);
+        board.Board.Interface = destination;
+        board.Board.IsStreaming = true;
+        var sent = board.Board.Commands.Count;
+
+        var refusal = await Assert.ThrowsAsync<DeviceInUseByOtherClientException>(() => ReadAsync(device));
+        await Assert.ThrowsAsync<DeviceInUseByOtherClientException>(() => RestoreAsync(device, backup));
+
+        Assert.Contains("calibration", refusal.Message, StringComparison.Ordinal);
+        Assert.True(board.Board.IsStreaming);
+        Assert.DoesNotContain(board.Board.Commands.Skip(sent), command => command.StartsWith("CONFigure:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task WhenTheBoardDoesNotSayWhetherItStreams_ThereIsNoBackup()
+    {
+        var board = new CalibrationBoardDouble { Factory = CalibrationBoardDouble.Calibration(0.01) };
+        using var device = await board.ConnectAsync();
+        board.Board.StreamingStateAnswers = 0;
+        var sent = board.Board.Commands.Count;
+
+        await Assert.ThrowsAsync<DeviceCommandFailedException>(() => ReadAsync(device));
+        Assert.DoesNotContain(board.Board.Commands.Skip(sent), command => command.StartsWith("CONFigure:", StringComparison.Ordinal));
     }
 
     [Fact]

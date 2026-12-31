@@ -158,8 +158,11 @@ if (backup.HasCalibration)
 }
 ```
 
-- Both calls refuse while the device streams or logs. Reading writes nothing to the flash memory. It loads each
-  stored calibration for a moment and then puts the values that were in use back.
+- Both calls refuse while the device streams or logs. For another program's stream or log they throw
+  `DeviceInUseByOtherClientException`, and that stream goes on.
+- Reading writes nothing to the flash memory, but it is not strictly read-only: it loads each stored calibration
+  into the board's working memory for a moment and then writes the values that were in use back. If the link drops
+  in between, the board can keep the loaded values until it restarts.
 - A restore writes only into an empty place. A calibration that is still there is `AlreadyPresent`, or `KeptOther` when it
   is not the one of the backup, and is never written over.
 - What was written is read back and compared. A failed restore throws `DeviceCommandFailedException` and can be repeated.

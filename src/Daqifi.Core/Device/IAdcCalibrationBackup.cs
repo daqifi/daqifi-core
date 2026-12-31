@@ -22,8 +22,8 @@ namespace Daqifi.Core.Device;
 /// </code>
 /// <para>
 /// <see cref="DaqifiStreamingDevice"/> implements it, so every device <see cref="DaqifiDeviceFactory"/>
-/// connects does. Each call takes some seconds, and refuses while this connection streams or logs to the
-/// SD card.
+/// connects does. Each call takes some seconds, and refuses while the device streams or records, for
+/// this connection or for another program.
 /// </para>
 /// </remarks>
 public interface IAdcCalibrationBackup
@@ -32,13 +32,18 @@ public interface IAdcCalibrationBackup
     /// Reads the factory and the user calibration that the device has stored.
     /// </summary>
     /// <remarks>
-    /// Writes nothing to the device's permanent memory. The device can show a stored calibration only by
-    /// using it, so its readings can change for these seconds. Afterwards it uses the same values as before.
+    /// Not strictly read-only: nothing is written to the device's permanent memory, but its working memory
+    /// changes. The device can show a stored calibration only by using it, so each one is loaded, and its
+    /// readings can change for these seconds. Then the values from before are written back. If the connection
+    /// is lost in between, the device can keep the loaded values until it restarts.
     /// </remarks>
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>The stored calibration.</returns>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="InvalidOperationException">Thrown when this connection streams or logs to the SD card.</exception>
+    /// <exception cref="DeviceInUseByOtherClientException">
+    /// Thrown when another program streams or records on the device. That goes on, and nothing was changed.
+    /// </exception>
     /// <exception cref="DeviceCommandFailedException">
     /// Thrown when the device did not answer clearly, or has a stored value that is not a usable number. There
     /// is then no backup: a caller must not take this for "not calibrated".
@@ -63,6 +68,9 @@ public interface IAdcCalibrationBackup
     /// </exception>
     /// <exception cref="DeviceNotConnectedException">Thrown when the device is not connected.</exception>
     /// <exception cref="InvalidOperationException">Thrown when this connection streams or logs to the SD card.</exception>
+    /// <exception cref="DeviceInUseByOtherClientException">
+    /// Thrown when another program streams or records on the device. That goes on, and nothing was changed.
+    /// </exception>
     /// <exception cref="DeviceCommandFailedException">
     /// Thrown when the device refused a command, did not answer clearly, or gave back other values than were written.
     /// </exception>

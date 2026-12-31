@@ -11,6 +11,13 @@ using System.Threading.Tasks;
 
 namespace Daqifi.Core.Device.Internal;
 
+/// <summary>What <see cref="AdcCalibrationBackupOperations"/> needs of the device.</summary>
+internal interface IAdcCalibrationBackupHost : IDeviceOperationHost
+{
+    /// <inheritdoc cref="DaqifiStreamingDevice.AskStreamOwnerAsync"/>
+    Task<DeviceStreamOwner> AskStreamOwnerAsync(CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// The implementation of <see cref="IAdcCalibrationBackup"/>.
 /// </summary>
@@ -53,7 +60,7 @@ internal sealed class AdcCalibrationBackupOperations
     /// <summary>The quiet time that ends the other attempts, as for the other confirmed commands.</summary>
     private static readonly TimeSpan CompletionTimeout = TimeSpan.FromSeconds(1);
 
-    private readonly IDeviceOperationHost _host;
+    private readonly IAdcCalibrationBackupHost _host;
 
     /// <summary>
     /// Whether the last exchange left the error queue empty, so that it need not be read first. Used only
@@ -61,7 +68,7 @@ internal sealed class AdcCalibrationBackupOperations
     /// </summary>
     private bool _errorQueueIsEmpty;
 
-    internal AdcCalibrationBackupOperations(IDeviceOperationHost host)
+    internal AdcCalibrationBackupOperations(IAdcCalibrationBackupHost host)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
     }
@@ -74,7 +81,7 @@ internal sealed class AdcCalibrationBackupOperations
         await _host.RunExclusiveAsync(
             async ct =>
             {
-                EnsureNotAcquiring();
+                await EnsureNoStreamAsync(ct).ConfigureAwait(false);
                 _errorQueueIsEmpty = false;
                 var stored = await ReadStoredAsync(ct).ConfigureAwait(false);
                 backup = new AdcCalibrationBackup
@@ -114,7 +121,7 @@ internal sealed class AdcCalibrationBackupOperations
         await _host.RunExclusiveAsync(
             async ct =>
             {
-                EnsureNotAcquiring();
+                await EnsureNoStreamAsync(ct).ConfigureAwait(false);
                 _errorQueueIsEmpty = false;
                 result = await RestoreMissingAsync(backup, ct).ConfigureAwait(false);
             },
@@ -512,12 +519,30 @@ internal sealed class AdcCalibrationBackupOperations
         }
     }
 
-    private void EnsureNotAcquiring()
+    /// <summary>
+    /// Refuses while the device streams or records, for this connection or another. The device would refuse
+    /// too, but only in the middle, and over a busy link its answers can be lost before it says why.
+    /// </summary>
+    private async Task EnsureNoStreamAsync(CancellationToken cancellationToken)
     {
         if (_host.IsAcquiringOnDevice)
         {
             throw new InvalidOperationException(
                 "The calibration cannot be read or restored while the device streams or logs to the SD card. Stop first.");
+        }
+
+        switch (await _host.AskStreamOwnerAsync(cancellationToken).ConfigureAwait(false))
+        {
+            case DeviceStreamOwner.None:
+                return;
+            case DeviceStreamOwner.ThisConnection:
+                throw new InvalidOperationException(
+                    "The device still sends a stream to this connection, so its calibration cannot be read or restored. "
+                    + "Stop the stream first.");
+            case DeviceStreamOwner.OtherClient or DeviceStreamOwner.SdCard:
+                throw DeviceInUseByOtherClientException.ForCalibration(ScpiMessageProducer.LoadAdcCalibration.Data);
+            default:
+                throw DeviceCommandFailedException.Unconfirmed(ScpiMessageProducer.GetStreamingState.Data, null);
         }
     }
 

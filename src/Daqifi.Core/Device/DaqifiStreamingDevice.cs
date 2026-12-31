@@ -30,7 +30,7 @@ namespace Daqifi.Core.Device;
 /// Represents a DAQiFi device that supports data streaming functionality.
 /// Extends the base DaqifiDevice with streaming-specific operations.
 /// </summary>
-public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, IPulseMeasurement, IAdcCalibrationBackup, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IWakeHost, IStreamingSessionHost, IConsoleKeepAliveHost, IStreamStallHost
+public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, IPulseMeasurement, IAdcCalibrationBackup, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IAdcCalibrationBackupHost, IWakeHost, IStreamingSessionHost, IConsoleKeepAliveHost, IStreamStallHost
 {
     /// <summary>
     /// Shortest time <see cref="StartStreamingAsync"/> gives the device to send its first stream
@@ -3213,6 +3213,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     Task<DeviceStreamOwner> ISdCardOperationHost.AskStreamOwnerAsync(CancellationToken cancellationToken)
+        => AskStreamOwnerAsync(cancellationToken);
+
+    Task<DeviceStreamOwner> IAdcCalibrationBackupHost.AskStreamOwnerAsync(CancellationToken cancellationToken)
         => AskStreamOwnerAsync(cancellationToken);
 
     async Task<SdCardLogFate> ISdCardOperationHost.AskWhatBecameOfTheLogAsync(CancellationToken cancellationToken)
