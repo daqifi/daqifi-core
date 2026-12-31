@@ -346,7 +346,7 @@ internal sealed class TextExchangeEngine
             // a board sometimes takes more than a second. Nothing in the answer says which question it
             // belongs to, so it has to be in before this exchange asks its own. Inside the lock, because the
             // exchange that gave up can be the one this flow waited for.
-            await _host.WaitForLateAnswersAsync(cancellationToken).ConfigureAwait(false);
+            var isAnswerOurs = await _host.WaitForLateAnswersAsync(cancellationToken).ConfigureAwait(false);
 
             // Only now: the wait above is an exchange too. Set in this frame, for the reason given at
             // EnterOperationLockOwnership.
@@ -466,7 +466,17 @@ internal sealed class TextExchangeEngine
                 Log(logger => logger.LogDebug("[ExecuteTextCommandAsync] Total elapsed: {ElapsedMs}ms", ElapsedMs()));
             }
 
-            var result = lines.Answer(keepBlankLines);
+            // While an older answer can still come in, a line that did can be that one. The commands had to go
+            // out all the same, because one of them can stop a stream or restore a setting. So this counts as
+            // no answer, which every caller has to handle anyway, and the next exchange waits again.
+            if (!isAnswerOurs)
+            {
+                Log(logger => logger.LogWarning(
+                    "[ExecuteTextCommandAsync] The answer to an earlier question can still come in, so what came in "
+                    + "now counts as no answer"));
+            }
+
+            IReadOnlyList<string> result = isAnswerOurs ? lines.Answer(keepBlankLines) : [];
             completedNormally = true;
             return result;
         }

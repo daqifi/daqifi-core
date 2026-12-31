@@ -3006,20 +3006,19 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
 
     /// <inheritdoc />
     /// <remarks>
-    /// When the replies do not come, the next exchange runs all the same, as it always did, and the one after
-    /// it waits again. A device that is silent for good is not asked without end: see
-    /// <see cref="WaitForEarlierRepliesAsync"/>.
+    /// When the replies do not come, the note stays, and the exchange after the next one waits again. A device
+    /// that is silent for good is not asked without end: see <see cref="WaitForEarlierRepliesAsync"/>.
     /// </remarks>
-    async Task ITextExchangeHost.WaitForLateAnswersAsync(CancellationToken cancellationToken)
+    async Task<bool> ITextExchangeHost.WaitForLateAnswersAsync(CancellationToken cancellationToken)
     {
         if (!_replyLedger.AnswerCanComeLate)
         {
-            return;
+            return true;
         }
 
         // Not the final reply of the exchange that waits for this: it could end on a late one.
         using var scope = EndExchangesOn(FinalReply.None);
-        await WaitForEarlierRepliesAsync(DefaultTextResponseTimeout, LateAnswerQuietWindow, cancellationToken)
+        return await WaitForEarlierRepliesAsync(DefaultTextResponseTimeout, LateAnswerQuietWindow, cancellationToken)
             .ConfigureAwait(false);
     }
 

@@ -258,7 +258,8 @@ internal interface ITextExchangeHost
     /// <remarks>
     /// It runs a text exchange of its own. So the caller holds the operation lock and is not inside an exchange.
     /// </remarks>
-    Task WaitForLateAnswersAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    /// <returns><c>false</c> when the answer can still come in, so that the next exchange cannot trust its own.</returns>
+    Task<bool> WaitForLateAnswersAsync(CancellationToken cancellationToken) => Task.FromResult(true);
 
     /// <summary>
     /// The device's logger. The engine wraps every call to it, so a throwing logger cannot take

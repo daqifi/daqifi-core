@@ -110,9 +110,33 @@ public class LateAnswerTests
         Assert.Equal([ErrorCount, Identification, Levels, Levels], board.Commands);
     }
 
-    /// <summary>Without that reply, nothing shows that the late answer is in. The question goes out all the same.</summary>
+    /// <summary>
+    /// The answer is so late that the wait for it is over too, and it comes in when the next question is out.
+    /// That question gets no answer rather than a wrong one, and the one after it is right again.
+    /// </summary>
     [Fact]
-    public async Task ABoardThatDoesNotSayWhoItIs_IsStillAsked()
+    public async Task AnAnswerLaterThanTheWaitForIt_IsNotTakenForTheLevelsOfTheTerminals()
+    {
+        var board = NewBoard();
+        using var device = await board.ConnectInitializedDeviceAsync();
+        board.HoldAnswer(ErrorCount);
+        await Assert.ThrowsAsync<DeviceDiagnosticsException>(() => device.GetSystemErrorCountAsync());
+
+        var levels = device.GetHighDigitalChannelsAsync();
+        await board.Received(Identification);
+        await board.Received(Levels);
+        board.ReleaseAnswer();
+        await Assert.ThrowsAsync<DeviceCommandFailedException>(() => levels);
+
+        Assert.Equal([3], await device.GetHighDigitalChannelsAsync());
+    }
+
+    /// <summary>
+    /// Without that reply, nothing shows that the late answer is in. The question goes out all the same, because
+    /// it could be a command, but what comes in does not count.
+    /// </summary>
+    [Fact]
+    public async Task ABoardThatDoesNotSayWhoItIs_IsStillAsked_ButNotTrusted()
     {
         var board = NewBoard();
         board.Answers = command => command == Levels ? "8" : null;
@@ -120,6 +144,10 @@ public class LateAnswerTests
         board.AnswersIdentification = false;
         await Assert.ThrowsAsync<DeviceDiagnosticsException>(() => device.GetSystemErrorCountAsync());
 
+        await Assert.ThrowsAsync<DeviceCommandFailedException>(() => device.GetHighDigitalChannelsAsync());
+        Assert.Contains(Levels, board.Commands);
+
+        board.AnswersIdentification = true;
         Assert.Equal([3], await device.GetHighDigitalChannelsAsync());
     }
 }
