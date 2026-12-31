@@ -264,6 +264,8 @@ dotnet run --project src/Daqifi.Mcp
 ```
 --read-only               Block configuration, outputs and logging; connect without changing the board.
 --max-sample-rate-hz <n>  Reject set_sample_rate requests above <n> Hz.
+--serial-port <name>      Look for devices only on this USB port (COM5, /dev/ttyACM0). Repeatable.
+--wifi-host <ip>          Look for devices only at this IP address. Repeatable.
 --no-version-check        Do not ask nuget.org at startup whether a newer release exists.
 -h, --help                Show help.
 ```
@@ -276,6 +278,12 @@ log for that line.
 The value of `--max-sample-rate-hz` is not checked in the same way. A value that is not a whole
 number of 1 or more, such as `fast`, `1.5` or `0`, is ignored: the server starts with no limit and
 prints no message. A missing value does stop the server.
+
+**Several devices on one bench.** `discover_devices` normally opens every USB port that can have a
+DAQiFi device and sends a broadcast on each network. That can disturb a device that another program is
+about to use. With `--serial-port` or `--wifi-host` the server looks only at the ports and addresses
+that you name: with a port alone it does not search the network, and with an address alone it opens no
+port. A port that is not attached is not an error; the device is found once it is plugged in.
 
 `--read-only` refuses the tools that change the device or the card: channel/rate configuration,
 DIO/PWM output (`drive_and_capture` included), analog output (`set_analog_output`, `latch_analog_outputs`), start/stop logging, and
