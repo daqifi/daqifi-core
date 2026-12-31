@@ -1379,6 +1379,38 @@ is as the method returns unless another caller's operation has the device (see
 If another operation has the device for 10 seconds, `Reboot()` sends nothing, throws `TimeoutException`
 and leaves the connection open.
 
+### Switching an output from a rule
+
+`OutputRuleSet` decides the level of one digital output from the values that its rules look at. It does no
+I/O: give it the values, call `TakeLevel()` regularly, and send what that returns.
+
+```csharp
+// High while AI0 is above 3 V, low below 2.8 V, and low when the values stop.
+var rule = new OutputRule(LimitSide.Above, level: 3, hysteresis: 0.2,
+    outputLevel: true, switchesBack: true, levelWhenBlind: false);
+var rules = new OutputRuleSet([rule], silence: TimeSpan.FromSeconds(5));
+
+// For each value of AI0:
+rules.AddValue(0, value);
+
+// Some times in a second, also when no value came:
+if (rules.TakeLevel() is { } level)
+{
+    device.SetDioValue(pin, level);
+}
+
+// Before the stream stops or the device disconnects:
+rules.End();
+if (rules.TakeLevel() is { } last)
+{
+    device.SetDioValue(pin, last);
+}
+```
+
+A level that stays the same is not sent again, and two levels are at least 500 ms apart. The set is not safe for
+use from several threads at the same time. When the link or the program fails, the board keeps the last level that
+it was given, so do not use a rule as a safety device.
+
 ### Feature support
 
 Some surfaces are board- or firmware-gated. Branch on `device.Supports(DeviceFeature)`, a member
