@@ -30,7 +30,7 @@ namespace Daqifi.Core.Device;
 /// Represents a DAQiFi device that supports data streaming functionality.
 /// Extends the base DaqifiDevice with streaming-specific operations.
 /// </summary>
-public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, IPulseMeasurement, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IWakeHost, IStreamingSessionHost, IConsoleKeepAliveHost, IStreamStallHost
+public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, IPulseMeasurement, IAdcCalibrationBackup, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IAdcCalibrationBackupHost, IWakeHost, IStreamingSessionHost, IConsoleKeepAliveHost, IStreamStallHost
 {
     /// <summary>
     /// Shortest time <see cref="StartStreamingAsync"/> gives the device to send its first stream
@@ -508,6 +508,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         _channelControl = new ChannelControlOperations(this);
         _administration = new DeviceAdministrationOperations(this);
         _pulseMeasurement = new PulseMeasurementOperations(this);
+        _calibrationBackup = new AdcCalibrationBackupOperations(this);
         _wake = new WakeOperations(this);
         _networkOperations = new NetworkConfigurationOperations(this);
         _wifiLinkStatusOperations = new WifiLinkStatusOperations(this);
@@ -2248,6 +2249,22 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public void SetDioValue(IDigitalChannel channel, bool value) => _channelControl.SetDioValue(channel, value);
 
     /// <summary>
+    /// Asks the board for the level of its digital terminals now. For an output this is the level that the board
+    /// drives, also when an earlier connection or another program set it. The status that a connect reads gives the
+    /// direction of a terminal and not its level.
+    /// </summary>
+    /// <param name="cancellationToken">Ends the wait.</param>
+    /// <returns>
+    /// The numbers of the terminals (<see cref="IChannel.ChannelNumber"/>) that are high. A terminal that the board
+    /// uses for something else, such as SPI, is never in it.
+    /// </returns>
+    /// <exception cref="DeviceNotConnectedException">The device is not connected.</exception>
+    /// <exception cref="InvalidOperationException">The device streams or logs to its SD card.</exception>
+    /// <exception cref="DeviceCommandFailedException">The board gave no level.</exception>
+    public Task<IReadOnlySet<int>> GetHighDigitalChannelsAsync(CancellationToken cancellationToken = default)
+        => DigitalLevelReader.ReadAsync(this, cancellationToken);
+
+    /// <summary>
     /// The PWM frequency floor Core assumes when the device does not state a trustworthy one:
     /// firmware before v3.9.0, or a device whose capability document has not been read. Below
     /// this the firmware's 16-bit period register silently wraps and the output runs in the
@@ -2560,6 +2577,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => _administration.UseAdcCalibrationAsync(bank, cancellationToken);
 
     /// <inheritdoc />
+    public Task<AdcCalibrationBackup> ReadAdcCalibrationAsync(CancellationToken cancellationToken = default)
+        => _calibrationBackup.ReadAsync(cancellationToken);
+
+    /// <inheritdoc />
+    public Task<AdcCalibrationRestoreResult> RestoreAdcCalibrationAsync(
+        AdcCalibrationBackup backup, CancellationToken cancellationToken = default)
+        => _calibrationBackup.RestoreAsync(backup, cancellationToken);
+
+    /// <inheritdoc />
     public Task SaveVoltagePrecisionAsync(CancellationToken cancellationToken = default)
         => _administration.SaveVoltagePrecisionAsync(cancellationToken);
 
@@ -2596,6 +2622,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <summary>Pulse counters and signal measurements (<see cref="IPulseMeasurement"/>).</summary>
     private PulseMeasurementOperations _pulseMeasurement = null!;
+
+    /// <summary>Reads and restores the stored calibration (<see cref="IAdcCalibrationBackup"/>).</summary>
+    private AdcCalibrationBackupOperations _calibrationBackup = null!;
     private WakeOperations _wake = null!;
 
     /// <summary>WiFi/LAN configuration (<see cref="INetworkConfigurable"/>).</summary>
@@ -3202,6 +3231,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     Task<DeviceStreamOwner> ISdCardOperationHost.AskStreamOwnerAsync(CancellationToken cancellationToken)
         => AskStreamOwnerAsync(cancellationToken);
 
+    Task<DeviceStreamOwner> IAdcCalibrationBackupHost.AskStreamOwnerAsync(CancellationToken cancellationToken)
+        => AskStreamOwnerAsync(cancellationToken);
+
     async Task<SdCardLogFate> ISdCardOperationHost.AskWhatBecameOfTheLogAsync(CancellationToken cancellationToken)
     {
         if (!IsLoggingToSdCard || Transport == null || !IsConnected || SendsAreHeldBack)
@@ -3215,6 +3247,24 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
             { Owner: DeviceStreamOwner.None } or { Destination: StreamInterface.Usb or StreamInterface.Wifi } => SdCardLogFate.Ended,
             _ => SdCardLogFate.Unknown,
         };
+    }
+
+    async Task<string?> ISdCardOperationHost.AskBoardSerialNumberAsync(CancellationToken cancellationToken)
+    {
+        IReadOnlyList<string> lines;
+        using (EndExchangesOn(FinalReply.Identification))
+        {
+            lines = await ExecuteTextCommandAsync(
+                () => Send(ScpiMessageProducer.GetDeviceIdentity),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+
+        var serialNumber = lines.Select(IdentificationReply.TryRead).FirstOrDefault(reply => reply != null)?.DeviceSn;
+
+        // In the form in which a status reports it: DeviceMetadata does the same.
+        return serialNumber is > 0
+            ? serialNumber.Value.ToString()
+            : lines.Any(IdentificationReply.SaysNoSerial) ? string.Empty : null;
     }
 
     // A log sends no samples to this machine. Those of a live stream before it are read or discarded

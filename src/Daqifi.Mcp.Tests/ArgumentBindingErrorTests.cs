@@ -42,12 +42,17 @@ public class ArgumentBindingErrorTests
         { "set_sample_rate", """{"deviceId":"serial:FAKE","sampleRateHz":"fast"}""", "sampleRateHz must be an integer." },
         { "set_sample_rate", """{"deviceId":"serial:FAKE","sampleRateHz":1.5}""", "sampleRateHz must be an integer." },
         { "set_sample_rate", """{"deviceId":"serial:FAKE","sampleRateHz":null}""", "sampleRateHz must be an integer." },
-        // Too large for the parameter fails the same way a fraction does, and one sentence covers
-        // both: what the caller has to do is send a sample rate that exists.
+        // Too large for the parameter, the first one also for 64 bits. "Must be an integer" would not
+        // help a caller that sent one.
         {
             "set_sample_rate",
             """{"deviceId":"serial:FAKE","sampleRateHz":99999999999999999999}""",
-            "sampleRateHz must be an integer."
+            "sampleRateHz must be an integer from -2147483648 to 2147483647."
+        },
+        {
+            "start_capture",
+            """{"deviceId":"serial:FAKE","durationMs":10000000000}""",
+            "durationMs must be an integer from -2147483648 to 2147483647."
         },
         { "get_device_status", """{"deviceId":5}""", "deviceId must be a string." },
         { "set_analog_output", """{"deviceId":"serial:FAKE","channel":0,"volts":"high"}""", "volts must be a number." },

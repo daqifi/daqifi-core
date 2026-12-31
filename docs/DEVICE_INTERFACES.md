@@ -135,8 +135,41 @@ directly (no cast required). It implements:
   (firmware v3.9.0+, gated by `DeviceFeature.WifiLinkStatus`)
 - `ISdCardOperations` — list/download/delete/format SD card contents, start/stop on-device logging, opt in to CRC-protected SD writes, and hand the shared SPI bus between the SD card and the LAN
 - `IWifiChipInfoProvider` — WiFi-module firmware/version info used during firmware updates
+- `IAdcCalibrationBackup` — reads the stored calibration, and restores what an update erased
+  (see [Calibration backup](#calibration-backup) below)
 - `IDeviceDiagnostics` — system log, runtime log levels, command history, and performance counters
   (see [Device Diagnostics](#device-diagnostics) below)
+
+#### Calibration backup
+
+A firmware update over an old bootloader (1.4, for example) erases everything the board has stored, its factory
+calibration too. Read the calibration before the update and restore it afterwards:
+
+```csharp
+var backup = await device.ReadAdcCalibrationAsync();
+await File.WriteAllTextAsync(path, JsonSerializer.Serialize(backup)); // so that a crash cannot lose it
+
+// ... update the firmware and connect again ...
+
+if (backup.HasCalibration)
+{
+    AdcCalibrationRestoreResult result = await device.RestoreAdcCalibrationAsync(backup);
+    Console.WriteLine($"factory: {result.Factory}, user: {result.User}");
+}
+```
+
+- Both calls refuse while the device streams or logs. For another program's stream or log they throw
+  `DeviceInUseByOtherClientException`, and that stream goes on.
+- Reading writes nothing to the flash memory, but it is not strictly read-only: it loads each stored calibration
+  into the board's working memory for a moment and then writes the values that were in use back. If the link drops
+  in between, the board can keep the loaded values until it restarts.
+- A restore writes only into an empty place. A calibration that is still there is `AlreadyPresent`, or `KeptOther` when it
+  is not the one of the backup, and is never written over.
+- What was written is read back and compared. A failed restore throws `DeviceCommandFailedException` and can be repeated.
+- A backup belongs to one serial number. Core refuses that of another board, or one with a
+  channel missing, with `ArgumentException`, before it writes.
+- A board that was never calibrated gives a backup with `HasCalibration` false.
+- Each call is many short exchanges and takes some seconds.
 
 ### BootloaderSessionDevice
 
@@ -1073,7 +1106,8 @@ what it should be after an outage of unknown length:
 
 - DIO directions and output levels, PWM enable/duty/frequency, analog outputs, and calibration
   written only to device RAM (each connect does ask the device which pins have PWM running, so
-  `IsPwmEnabled` says what it does);
+  `IsPwmEnabled` says what it does). A board keeps an output on when a connection ends, and its status
+  gives the direction of a terminal but not its level: ask with `GetHighDigitalChannelsAsync()`;
 - an SD card logging session — the device keeps logging or does not, entirely on its own;
 - **any operation that was in flight.** An SD card download interrupted by a drop fails, and is
   neither resumed nor retried; run it again once `Reconnected` says the device is back.

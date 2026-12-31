@@ -1,7 +1,8 @@
 namespace Daqifi.Core.Device;
 
 /// <summary>
-/// Thrown when a live start is refused because another client streams or records on the device.
+/// Thrown when a live start, or a read or restore of the calibration, is refused because another client
+/// streams or records on the device.
 /// </summary>
 /// <remarks>
 /// The device has one stream. A start during the stream of another client does not fail there: the
@@ -42,4 +43,19 @@ public class DeviceInUseByOtherClientException : DeviceCommandFailedException
             errorCode)
     {
     }
+
+    private DeviceInUseByOtherClientException(string command, string message)
+        : base(command, null, message, null)
+    {
+    }
+
+    /// <summary>The calibration was not read or restored. Nothing was sent that changes the device.</summary>
+    /// <param name="command">The first command that was not sent.</param>
+    internal static DeviceInUseByOtherClientException ForCalibration(string command)
+        => new(
+            command,
+            "Another program streams or records on this device, or it closed and left its stream running. Until that "
+            + "ends, the calibration cannot be read or restored. Nothing was changed. If no other program uses the "
+            + "device, disconnect and connect again: that stops the stream. If one does, stop it there first, then "
+            + "try again.");
 }

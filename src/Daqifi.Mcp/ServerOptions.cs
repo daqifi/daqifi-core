@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 
 namespace Daqifi.Mcp;
@@ -59,11 +60,9 @@ public sealed class ServerOptions
     /// </summary>
     /// <param name="args">Process arguments, excluding the executable name.</param>
     /// <exception cref="ArgumentException">
-    /// <paramref name="args"/> contains an unrecognized token, or <c>--max-sample-rate-hz</c>
-    /// is not followed by a value: it is the last argument, or the next token starts with
-    /// <c>-</c> and is not a number. Any other non-numeric or non-positive rate is ignored.
-    /// Also when <c>--serial-port</c> or <c>--wifi-host</c> has no value, or the latter's is not an
-    /// IP address.
+    /// <paramref name="args"/> contains an unrecognized token, an option that needs a value has none,
+    /// <c>--max-sample-rate-hz</c> has one that is not a whole number of 1 or more, or
+    /// <c>--wifi-host</c> has one that is not an IP address.
     /// </exception>
     public static ServerOptions Parse(string[] args)
     {
@@ -84,30 +83,14 @@ public sealed class ServerOptions
                     versionCheck = false;
                     break;
                 case "--max-sample-rate-hz":
-                    if (i + 1 >= args.Length)
-                    {
-                        throw new ArgumentException("Option '--max-sample-rate-hz' requires a value.");
-                    }
+                    var value = RequireValue(args, ref i);
 
-                    var value = args[++i];
-                    var isNumber = int.TryParse(value, out var rate);
-
-                    // A dash-led token that is not a number is an option, so the value is missing.
-                    // Consuming it as a malformed rate would drop it unparsed: "--read-only", or
-                    // the typo "-read-only", after this flag would start the server with writes
-                    // enabled. A negative number such as "-5" is a value, ignored below.
-                    if (!isNumber && value.StartsWith('-'))
-                    {
-                        throw new ArgumentException(
-                            $"Option '--max-sample-rate-hz' requires a value, but was followed by '{value}'.");
-                    }
-
-                    // Ignore non-positive values; a cap of <= 0 would otherwise reject every rate.
-                    if (isNumber && rate >= 1)
-                    {
-                        maxRate = rate;
-                    }
-
+                    // Digits only, whatever the computer's language. Starting without the limit that
+                    // was asked for would be worse than not starting.
+                    maxRate = int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var rate) && rate >= 1
+                        ? rate
+                        : throw new ArgumentException(
+                            $"Option '--max-sample-rate-hz' needs a whole number from 1 to {int.MaxValue}, not '{value}'.");
                     break;
                 case "--serial-port":
                     serialPorts.Add(RequireValue(args, ref i));
@@ -142,7 +125,8 @@ public sealed class ServerOptions
             throw new ArgumentException($"Option '{option}' requires a value.");
         }
 
-        // Neither a port nor an address starts with a dash, so this is the next option.
+        // No value starts with a dash, so this is the next option. Taken as a value, a "--read-only"
+        // here would be dropped, and the server would start with writes enabled.
         return args[index].StartsWith('-')
             ? throw new ArgumentException($"Option '{option}' requires a value, but was followed by '{args[index]}'.")
             : args[index];

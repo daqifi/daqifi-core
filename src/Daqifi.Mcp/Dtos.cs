@@ -60,7 +60,7 @@ public sealed record ConnectedDevices(IReadOnlyList<ConnectedDeviceInfo> Devices
 /// <summary>
 /// Result of disconnecting a device. <see cref="WasConnected"/> is <c>false</c> when there was no
 /// such connection to close, which is reported rather than thrown: either way it is not connected now.
-/// <see cref="Note"/> says what happens to an SD log that was running, or is null.
+/// <see cref="Note"/> says what the board goes on doing, an SD log or an output, or is null.
 /// </summary>
 public sealed record DisconnectResult(string DeviceId, bool WasConnected, string? Note);
 
@@ -724,7 +724,8 @@ public sealed record CaptureLimit(
 /// <param name="Measured">The figure that was compared, or null for a limit on every sample.</param>
 /// <param name="FirstPastAtMs">The first sample past the limit. Null when there is none, and for a limit on another figure.</param>
 /// <param name="PastCount">How many times the signal was past the limit.</param>
-/// <param name="PastDurationMs">For how long in all, between the first and the last sample of each time.</param>
+/// <param name="PastSampleCount">How many samples were past the limit.</param>
+/// <param name="PastDurationMs">For how long in all, between the first and the last sample of each time. A time of one sample adds 0.</param>
 /// <param name="LargestGapMs">See <see cref="CaptureMeasurement"/>. Of this channel's samples.</param>
 /// <param name="Statistics">The figures of the time that the limit covers.</param>
 public sealed record CaptureLimitResult(
@@ -741,6 +742,7 @@ public sealed record CaptureLimitResult(
     double? Measured,
     double? FirstPastAtMs,
     long PastCount,
+    long PastSampleCount,
     double PastDurationMs,
     double LargestGapMs,
     ChannelStatistics Statistics);

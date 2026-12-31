@@ -198,6 +198,10 @@ it. The prompt `run_bench_test` tells the agent to show a plan and wait for your
 instruction to the agent and not a lock. To make sure that no output moves, use `--read-only`, or
 disconnect what is wired to the pins.
 
+**An output stays on when you disconnect.** `disconnect_device` and closing the server send no command that
+switches an output off, so a pin can stay high and a PWM signal can go on. `disconnect_device` names the
+outputs in its `note`. Ask the assistant to set them low, and to stop PWM, before you disconnect.
+
 **Find the edge in the `DIO` column, not from the timestamps.** Enable the driven channel with
 `configure_digital_channels`: the firmware reads the pin back, so its `DIO` column shows the real
 transition, on the device's clock, in the same rows as the analog response. `edgeIssuedAtMs` and
@@ -311,9 +315,8 @@ with a one-line error on stderr naming the flag, and exit code 2, rather than st
 the setting you meant. If your MCP client reports that the server failed to start, check its server
 log for that line.
 
-The value of `--max-sample-rate-hz` is not checked in the same way. A value that is not a whole
-number of 1 or more, such as `fast`, `1.5` or `0`, is ignored: the server starts with no limit and
-prints no message. A missing value does stop the server.
+The same goes for a value that is missing or that the server can't use, such as `--max-sample-rate-hz 1kHz`:
+the limit is a whole number of 1 or more, without a unit or a separator.
 
 **Several devices on one bench.** `discover_devices` normally opens every USB port that can have a
 DAQiFi device and sends a broadcast on each network. That can disturb a device that another program is

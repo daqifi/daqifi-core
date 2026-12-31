@@ -483,23 +483,47 @@ public sealed class DaqifiAgent
         try
         {
             await StopCaptureOnAsync(deviceId).ConfigureAwait(false);
-            var isLogging = _registry.Devices.Any(
-                r => r.Key == deviceId && r.Device.IsConnected && ((ISdCardOperations)r.Device).IsLoggingToSdCard);
+            var device = _registry.Devices
+                .Where(r => r.Key == deviceId && r.Device.IsConnected)
+                .Select(r => r.Device)
+                .FirstOrDefault();
+            var notes = new List<string>();
+            if (device is ISdCardOperations { IsLoggingToSdCard: true })
+            {
+                notes.Add("An SD log was running, and the board goes on recording. The next connect, from this "
+                    + "server or from a DAQiFi app, ends the log.");
+            }
+
+            if (device is not null && OutputsInUse(device) is { Count: > 0 } outputs)
+            {
+                notes.Add($"No output was switched off, so the board can go on driving {string.Join(", ", outputs)}. "
+                    + "Tell the user. To change that, connect again.");
+            }
 
             // Remove owns the teardown: disconnect then dispose.
             return new DisconnectResult(
                 deviceId,
                 WasConnected: _registry.Remove(deviceId),
-                isLogging
-                    ? "An SD log was running, and the board goes on recording. The next connect, from this "
-                      + "server or from a DAQiFi app, ends the log."
-                    : null);
+                notes.Count > 0 ? string.Join(" ", notes) : null);
         }
         finally
         {
             _gate.Release();
         }
     }
+
+    /// <summary>
+    /// The outputs that the board drives as far as this server knows, by their column names. Read before
+    /// the disconnect: Core forgets the PWM state with the connection.
+    /// </summary>
+    private static List<string> OutputsInUse(DaqifiStreamingDevice device) =>
+    [
+        .. Snapshot(device).OfType<IDigitalChannel>()
+            .Where(c => c.Mode != DigitalPinMode.Input)
+            .OrderBy(c => c.ChannelNumber)
+            .Select(c => $"DIO{c.ChannelNumber}{(c.Mode == DigitalPinMode.Pwm ? " (PWM)" : "")}"),
+        .. AnalogOutputs(device).Where(c => c.OutputVoltage is not null).Select(c => $"analog output {c.ChannelNumber}"),
+    ];
 
     public ConnectedDevices ListConnected() =>
         new(_registry.Devices.Select(r => ConnectedDeviceInfo.From(r.Key, r.Device)).ToList());
@@ -1064,6 +1088,16 @@ public sealed class DaqifiAgent
         RequireControl();
         var device = Require(deviceId);
         ISdCardOperations sd = device;
+
+        // Before the card is listed for a free name. Over WiFi, old firmware refuses the listing, and
+        // the reason would then name a newer firmware, which cannot start a log over WiFi either.
+        if (!device.IsUsbConnection)
+        {
+            throw new SdCardRequiresUsbException(
+                "Recording to the SD card can only be started over USB, whatever the firmware. Connect "
+                + "the board with a USB cable, call discover_devices, and connect to its 'serial:' "
+                + "deviceId. Over WiFi, start_capture records to a file on this computer instead.");
+        }
 
         return await device.RunExclusiveAsync(async ct =>
         {
@@ -1943,6 +1977,13 @@ public sealed class DaqifiAgent
             $"{empty.Message} This is also what a live-streaming session does to the SD subsystem: " +
             "run SD retrieval before streaming in the same connection, or start and stop an SD " +
             "recording to re-arm it.", ex),
+
+        FeatureNotSupportedException { Feature: DeviceFeature.SdFileTransferOverWifi } feature =>
+            new InvalidOperationException(
+                "Over WiFi, the SD card can be used only with firmware newer than 3.10.0, and device "
+                + $"'{deviceId}' has {(string.IsNullOrEmpty(feature.ActualVersion) ? "an unknown version" : feature.ActualVersion)}. "
+                + "Over USB it works without an update: connect the board with a USB cable, call "
+                + "discover_devices, and connect to its 'serial:' deviceId.", ex),
 
         _ => null,
     };

@@ -101,6 +101,17 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     Task<SdCardLogFate> AskWhatBecameOfTheLogAsync(CancellationToken cancellationToken);
 
     /// <summary>
+    /// Asks the board on this connection for its serial number, with <c>*IDN?</c>, which only reads and
+    /// which every firmware answers in every state.
+    /// </summary>
+    /// <param name="cancellationToken">A cancellation token to observe.</param>
+    /// <returns>
+    /// The serial number in the form of <see cref="DeviceMetadata.SerialNumber"/>, empty when the board
+    /// said that it has none, or <see langword="null"/> when it did not answer or the answer is damaged.
+    /// </returns>
+    Task<string?> AskBoardSerialNumberAsync(CancellationToken cancellationToken);
+
+    /// <summary>
     /// Whether samples came over this connection during the log of this object. The device sends none
     /// while it writes to the card, so it has stopped doing that.
     /// </summary>
