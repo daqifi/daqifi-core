@@ -120,6 +120,31 @@ internal static class SdCardFileListParser
     }
 
     /// <summary>
+    /// Parses a listing that the device ended as <c>INCOMPLETE</c>, which it does over a damaged
+    /// folder entry (issue #1435). Stricter than <see cref="ParseFileList"/>, because the card is
+    /// known to be damaged: an entry without a size, or whose name has a byte that is no text, is
+    /// left out.
+    /// </summary>
+    /// <param name="lines">The raw text lines from the device response.</param>
+    /// <returns>The files that can be read.</returns>
+    internal static IReadOnlyList<SdCardFileInfo> ParsePartialFileList(IEnumerable<string> lines) =>
+        ParseFileList(lines)
+            // A FAT name cannot have a '?', which is what an ASCII decoder puts for such a byte.
+            .Where(file => file.SizeInBytes != null && file.RelativePath.IndexOfAny(['?', '\uFFFD']) < 0)
+            .ToArray();
+
+    /// <summary>
+    /// Whether the last line with content is the end marker with exactly the word
+    /// <c>INCOMPLETE</c>. <see cref="GetListingStatus"/> also calls a status word that this version
+    /// does not know incomplete, but such a reply says nothing about the entries before it.
+    /// </summary>
+    /// <param name="lines">The raw text lines from the device response.</param>
+    internal static bool EndsWithIncompleteMarker(IEnumerable<string> lines) =>
+        lines.LastOrDefault(line => !string.IsNullOrWhiteSpace(line)) is { } last
+        && IsListEndMarker(last, out var word)
+        && word.Equals("INCOMPLETE", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Parses the size token that follows a listing entry's path. Anything that is not a
     /// plain non-negative integer (extra columns, a malformed line) yields <c>null</c> —
     /// "size unknown" — rather than a guessed value.
