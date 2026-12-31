@@ -46,9 +46,11 @@ the board from another client.
 | The reconnect starts an attempt | The caller connects | The connection of the caller stays open. |
 | Every attempt fails | The last attempt ends | Reconnect Ended, once. The state is Failed. |
 | Another board is on the port now | The reconnect opens the port | Core asks that board who it is, and sends nothing else. |
+| The caller set a wait for the USB port, and the port is gone | The board is plugged in again before the wait ends | Connection Rebuilt. The wait used up no attempt. |
+| The caller set a wait for the USB port | The port does not come back in that time | Reconnect Ended, once. The state is Failed. |
 | The board does not say who uses it | The link comes back | Only this attempt fails. The next one asks again, up to the limit of the policy. |
 | Another client streams since the drop | The link comes back | Reconnect Ended at once, with "another client" as the reason. The stream of the other client goes on. |
 
 ## Open Questions
 
-- [ ] How does a reconnect get its own live stream back when the frames of that stream hide the answer of the board? With "unknown" as the safe answer, every attempt fails, although this works today. Recommendation: settle the question about frames in [start-stream.md](start-stream.md#open-questions) with a test on a board before a reconnect starts to ask.
+- [ ] How does a reconnect get its own live stream back when the frames of that stream hide the answer of the board? The means are there now: before the initialization Core finds the answer among the frames, and on a board with firmware 3.10.0 it recognized its own stream after a drop in 12 of 12 tries ([daqifi-core#1391](https://github.com/daqifi/daqifi-core/pull/1391)). A reconnect does not ask yet. Recommendation: let it ask that way, and test it on a board with a real drop.
