@@ -64,7 +64,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.ConnectAsync(deviceId, cancellationToken));
 
     [McpServerTool(Name = "disconnect_device", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Disconnect from a connected device and release it. This does not stop an SD log: the board goes on recording until the next connect. To end the log, call stop_sd_logging first.")]
+    [Description("Disconnect from a connected device and release it. This does not stop an SD log: the board goes on recording until the next connect. To end the log, call stop_sd_logging first. Nor does it switch an output or PWM off.")]
     public static Task<DisconnectResult> DisconnectDevice(
         DaqifiAgent agent,
         [Description("The deviceId to disconnect.")] string deviceId,

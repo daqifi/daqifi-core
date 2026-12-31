@@ -92,6 +92,27 @@ public class IntrospectionToolContractTests
         Assert.Contains("connect_device", ex.Message);
     }
 
+    // Nothing on the wire switches them off, and the user is about to walk away.
+    [Fact]
+    public async Task DisconnectDevice_NamesTheOutputsThatStayOn()
+    {
+        var (agent, _) = AgentHarness.WithConnectedDevice();
+        await agent.SetDigitalOutputAsync(AgentHarness.DeviceId, 1, high: true);
+        await agent.SetPwmOutputAsync(AgentHarness.DeviceId, 3, 50, 1000);
+
+        var result = await agent.DisconnectAsync(AgentHarness.DeviceId);
+
+        Assert.Contains("driving DIO1, DIO3 (PWM).", result.Note);
+    }
+
+    [Fact]
+    public async Task DisconnectDevice_WithInputsOnly_HasNothingToSay()
+    {
+        var (agent, _) = AgentHarness.WithConnectedDevice();
+
+        Assert.Null((await agent.DisconnectAsync(AgentHarness.DeviceId)).Note);
+    }
+
     [Fact]
     public void Tools_OnADeviceThatHasSinceDropped_SaySoAndReleaseIt()
     {
