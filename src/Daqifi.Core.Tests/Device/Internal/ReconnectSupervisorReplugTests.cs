@@ -373,6 +373,51 @@ public class ReconnectSupervisorReplugTests
     }
 
     [Fact]
+    public async Task ABackoffThatReachesPastTheDeadline_DoesNotGiveOneMoreOpen()
+    {
+        // The only open fails at 5 s and its pause ends at 6 s; the next would come at 11 s.
+        var clock = new FakeTimeProvider();
+        var startedAt = clock.GetUtcNow();
+        var host = new ReplugHost(LostBoard)
+        {
+            ConnectFailure = _ => new IOException("the port does not exist"),
+            Presence = _ => true,
+            Clock = clock,
+        };
+        var supervisor = NewSupervisor(host, requireSameIdentity: true, maxAttempts: 1, replugTimeout: TimeSpan.FromSeconds(8));
+        supervisor.Options.InitialDelay = TimeSpan.FromSeconds(5);
+
+        supervisor.BeginIfEnabled(supervisor.PrepareForDrop());
+        await AdvanceUntilAsync(clock, host.Failed.Task);
+
+        var failed = await host.Failed.Task.WaitAsync(EventTimeout);
+        Assert.Equal(1, failed.AttemptsMade);
+        Assert.Equal(1, host.ConnectCount);
+        Assert.IsType<IOException>(failed.LastError);
+        Assert.True(clock.GetUtcNow() - startedAt >= TimeSpan.FromSeconds(8));
+    }
+
+    [Fact]
+    public async Task APortThatVanishesDuringTheInitialization_IsStillWaitedFor()
+    {
+        // A loose cable: the port opened and then went away again, so the board was not refused.
+        var host = new ReplugHost(LostBoard)
+        {
+            BoardOnConnect = _ => LostBoard,
+            InitializeFailure = new IOException("the port is gone"),
+            InitializeFailures = 1,
+            Presence = probe => probe != 2,
+        };
+        var supervisor = NewSupervisor(host, requireSameIdentity: true, maxAttempts: 1, replugTimeout: TimeSpan.FromSeconds(30));
+
+        supervisor.BeginIfEnabled(supervisor.PrepareForDrop());
+
+        var reconnected = await host.Reconnected.Task.WaitAsync(EventTimeout);
+        Assert.Equal(1, reconnected.AttemptNumber);
+        Assert.Equal(2, host.InitializeCount);
+    }
+
+    [Fact]
     public async Task AListedPortThatNeverOpens_StillGetsEveryAttemptOfALongerPolicy()
     {
         // The wait (2 s) is shorter than the ten attempts take, so it must not cut them short.
@@ -498,8 +543,11 @@ public class ReconnectSupervisorReplugTests
         /// <summary>What each 1-based connect throws, if anything.</summary>
         public Func<int, Exception?>? ConnectFailure { get; init; }
 
-        /// <summary>What every initialization throws, if anything.</summary>
+        /// <summary>What an initialization throws, if anything.</summary>
         public Exception? InitializeFailure { get; init; }
+
+        /// <summary>How many initializations, from the first, throw it.</summary>
+        public int InitializeFailures { get; init; } = int.MaxValue;
 
         /// <summary>
         /// Whether the board a connect reached becomes what the device describes, as anything that
@@ -615,8 +663,8 @@ public class ReconnectSupervisorReplugTests
                 throw new InvalidOperationException("initialized before the board was identified");
             }
 
-            Interlocked.Increment(ref _initializeCount);
-            return InitializeFailure is null ? Task.CompletedTask : Task.FromException(InitializeFailure);
+            var count = Interlocked.Increment(ref _initializeCount);
+            return InitializeFailure is null || count > InitializeFailures ? Task.CompletedTask : Task.FromException(InitializeFailure);
         }
 
         public void CaptureSessionSnapshot()

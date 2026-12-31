@@ -281,8 +281,15 @@ internal sealed class ReconnectSupervisor
         Exception? lastError = null;
         var attempt = 0;
 
-        // Opens that failed on a listed port inside the replug budget. Free until the deadline.
+        // Opens that failed on a listed port inside the replug budget. Free until the deadline, and
+        // counted after it: a policy whose attempts they have used up ends there, and one with more
+        // attempts goes on as it would without a replug wait.
         var freeOpenFailures = 0;
+
+        int CountWithFreeOpens(int attemptsMade) =>
+            (int)Math.Min(options.MaximumAttempts, (long)attemptsMade + freeOpenFailures);
+
+        bool IsReplugWaitOver() => clock.GetElapsedTime(startedAt) >= options.ReplugTimeout;
 
         SafeLog(() => _host.Logger.LogInformation(
             "[Reconnect] Device '{DeviceName}' lost its connection; reconnecting (up to {MaxAttempts} attempt(s)).",
@@ -328,8 +335,21 @@ internal sealed class ReconnectSupervisor
                         + $"{options.ReplugTimeout.TotalSeconds:0.#} s of the drop.");
 
                     // This attempt only waited, so it is not counted as one made.
-                    ReportReconnectStopped(epoch, attempt - 1, lastError, wasCanceled: false);
+                    ReportReconnectStopped(
+                        epoch, CountWithFreeOpens(attempt - 1), lastError, wasCanceled: false);
                     return;
+                }
+
+                // The backoff must not carry a policy that the free opens have used up past the
+                // deadline, where they count. A delay loses its part of a millisecond, so one more
+                // is waited: the loop must wake after the deadline, not just before it.
+                if (freeOpenFailures > 0 && CountWithFreeOpens(attempt - 1) >= options.MaximumAttempts)
+                {
+                    var untilDeadline = options.ReplugTimeout - clock.GetElapsedTime(startedAt)
+                        + TimeSpan.FromMilliseconds(1);
+                    delay = untilDeadline <= TimeSpan.Zero ? TimeSpan.Zero
+                        : untilDeadline < delay ? untilDeadline
+                        : delay;
                 }
 
                 if (IsSessionStale(epoch))
@@ -350,6 +370,19 @@ internal sealed class ReconnectSupervisor
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
+
+                if (freeOpenFailures > 0 && IsReplugWaitOver())
+                {
+                    var made = CountWithFreeOpens(attempt - 1);
+                    freeOpenFailures = 0;
+                    if (made >= options.MaximumAttempts)
+                    {
+                        ReportReconnectStopped(epoch, made, lastError, wasCanceled: false);
+                        return;
+                    }
+
+                    attempt = made + 1;
+                }
 
                 _host.ConnectCore(epoch, () => !IsSessionStale(epoch));
                 opened = true;
@@ -419,7 +452,9 @@ internal sealed class ReconnectSupervisor
                 // system can report the drop before it removes the port. That attempt never
                 // reached a board, so with a replug wait set it does not count, and the next pass
                 // waits for the port within what is left of the budget instead of spending the
-                // last attempt on a port that is not there (issue #1110). Only inside the budget:
+                // last attempt on a port that is not there (issue #1110). That holds also when the
+                // open succeeded, because a port can still open while its board is already gone.
+                // Only inside the budget:
                 // past the deadline every failure counts, so a port that flickers cannot keep the
                 // loop alive.
                 //
@@ -455,12 +490,9 @@ internal sealed class ReconnectSupervisor
                         }
                     }
 
-                    // Past the deadline the free opens count after all: a policy whose attempts
-                    // they have used up ends here, and one with more attempts goes on as it would
-                    // without a replug wait.
-                    if (clock.GetElapsedTime(startedAt) >= options.ReplugTimeout)
+                    if (IsReplugWaitOver())
                     {
-                        attempt = (int)Math.Min(options.MaximumAttempts, (long)attempt + freeOpenFailures);
+                        attempt = CountWithFreeOpens(attempt);
                         freeOpenFailures = 0;
                     }
                 }

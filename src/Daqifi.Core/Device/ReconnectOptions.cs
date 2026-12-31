@@ -156,7 +156,7 @@ public class ReconnectOptions
     /// open that fails on a listed port does not use up an attempt either while the wait lasts
     /// (issue #1227). When the wait ends, those opens count: a policy whose
     /// <see cref="MaximumAttempts"/> they have reached gives up then. An attempt that opened the
-    /// port and failed later always counts.
+    /// port and failed later counts, unless the port has vanished by then.
     /// </para>
     /// <para>
     /// The wait is one budget for the whole loop, counted from the drop. If the port is still gone
