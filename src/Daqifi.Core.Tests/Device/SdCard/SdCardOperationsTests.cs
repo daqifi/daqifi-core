@@ -2331,6 +2331,7 @@ public partial class SdCardOperationsTests
     [Theory]
     [InlineData("DAQiFi,Nq1,00000000000007D2,01-02")]
     [InlineData("DAQiFi,Nq1,0,01-02")]
+    [InlineData("DAQiFi,Nq1,0000000000000000,01-02")]
     public async Task FormatSdCardAsync_ReconnectWithNoStatusYet_AnotherBoardAnswers_ItsCardIsFree(string identification)
     {
         // The second board has firmware that gives no serial number: nothing could ever end the
@@ -2359,13 +2360,19 @@ public partial class SdCardOperationsTests
         Assert.Equal(new[] { "*IDN?", "SYSTem:STORage:SD:FORmat?" }, sent);
     }
 
-    [Fact]
-    public async Task FormatSdCardAsync_ReconnectWithNoStatusYet_NoAnswer_KeepsTheCardUntilTheBoardSaysWhichOneItIs()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("DAQiFi,Nq1,0000000000003E9,01-02")] // board 1001 with one zero lost
+    [InlineData("DAQiFi,Nq1,000000000000000,01-02")] // 15 zeros: the lost digit can be any
+    [InlineData("DAQiFi,Nq1,0")]
+    public async Task FormatSdCardAsync_ReconnectWithNoStatusYet_NoClearAnswer_KeepsTheCardUntilTheBoardSaysWhichOneItIs(
+        string? identification)
     {
         TestableSdCardStreamingDevice? device = null;
         var sent = await StorageQueryAfterAnUnfinishedFormatAndAReconnect(
             (_, _) => { },
-            inspect: (failure, tested) =>
+            identification,
+            (failure, tested) =>
             {
                 Assert.IsType<SdCardBusyException>(failure);
                 device = tested;

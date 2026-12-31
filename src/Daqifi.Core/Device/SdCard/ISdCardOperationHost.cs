@@ -107,7 +107,7 @@ internal interface ISdCardOperationHost : IDeviceOperationHost
     /// <param name="cancellationToken">A cancellation token to observe.</param>
     /// <returns>
     /// The serial number in the form of <see cref="DeviceMetadata.SerialNumber"/>, empty when the board
-    /// answered without one, or <see langword="null"/> when it did not answer.
+    /// said that it has none, or <see langword="null"/> when it did not answer or the answer is damaged.
     /// </returns>
     Task<string?> AskBoardSerialNumberAsync(CancellationToken cancellationToken);
 

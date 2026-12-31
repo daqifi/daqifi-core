@@ -3232,7 +3232,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         // In the form in which a status reports it: DeviceMetadata does the same.
         return serialNumber is > 0
             ? serialNumber.Value.ToString()
-            : lines.Any(IdentificationReply.IsIn) ? string.Empty : null;
+            : lines.Any(IdentificationReply.SaysNoSerial) ? string.Empty : null;
     }
 
     // A log sends no samples to this machine. Those of a live stream before it are read or discarded
