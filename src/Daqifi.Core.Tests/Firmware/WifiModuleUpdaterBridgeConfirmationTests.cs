@@ -5,6 +5,7 @@ using Daqifi.Core.Device.Internal;
 using Daqifi.Core.Firmware;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Xunit.Abstractions;
 
 namespace Daqifi.Core.Tests.Firmware;
 
@@ -39,8 +40,11 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
 
     private readonly string _firmwareDirectory;
 
-    public WifiModuleUpdaterBridgeConfirmationTests()
+    private readonly ITestOutputHelper _output;
+
+    public WifiModuleUpdaterBridgeConfirmationTests(ITestOutputHelper output)
     {
+        _output = output;
         _firmwareDirectory = Path.Combine(Path.GetTempPath(), $"daqifi-core-tests-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_firmwareDirectory);
         File.WriteAllText(Path.Combine(_firmwareDirectory, "winc_flash_tool.cmd"), "@echo off");
@@ -470,7 +474,8 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         //
         // A machine that stalls for longer than the check waits ends the check together with the
         // deadline. The entry then knows that the console is silent and the update goes on, which
-        // says nothing about this case, so such a run gets more time.
+        // says nothing about this case, so such a run gets more time. Only such a run: the check's timeout
+        // is twice the deadline, so on a machine that keeps up no quiet read lasts that long.
         var budget = BudgetThatRunsOut;
         BridgeConsoleDevice device;
         ListLogger logger;
@@ -493,9 +498,14 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
 
             failure = await Record.ExceptionAsync(
                 () => RunUpdateAsync(CreateUpdater(options, runner, logger), device));
+            if (failure == null)
+            {
+                _output.WriteLine($"Budget {budget}: no failure; a quiet read ran its full time: {device.AQuietReadRanItsFullTime}.");
+            }
+
             budget *= 4;
         }
-        while (failure == null && budget < HangGuard);
+        while (failure == null && device.AQuietReadRanItsFullTime && budget < HangGuard);
 
         var ex = Assert.IsType<FirmwareUpdateException>(failure);
         Assert.Equal(FirmwareUpdateState.PreparingDevice, ex.FailedState);
@@ -676,6 +686,9 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         /// </summary>
         public bool QuietReadsWaitForTheirTimeout { get; set; }
 
+        /// <summary>Whether a read of a silent console ended by its own timeout, not by a cancellation.</summary>
+        public bool AQuietReadRanItsFullTime { get; private set; }
+
         /// <summary>Whether the device is still in the bridge.</summary>
         public bool IsBridged => _bridged;
 
@@ -708,6 +721,7 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
             if (code is null && QuietReadsWaitForTheirTimeout)
             {
                 await Task.Delay(responseTimeout, cancellationToken).ConfigureAwait(false);
+                AQuietReadRanItsFullTime = true;
             }
 
             return code;
