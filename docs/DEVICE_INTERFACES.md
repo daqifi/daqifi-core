@@ -128,15 +128,48 @@ directly (no cast required). It implements:
   (see [Channel Management](#channel-management) below)
 - `IDeviceIdentification` — the stored friendly name, and flashing the LEDs to find a board
 - `IPulseMeasurement` — pulse counters, and frequency, period, pulse width and duty cycle on the digital
-  terminals (firmware v3.8.0+, see the [recipe](../README.md#pulse-counting-and-frequency) in the root README)
+  terminals (firmware v3.8.0+, see the [recipe](RECIPES.md#pulse-counting-and-frequency) in the root README)
 - `INetworkConfigurable` — applies, loads and resets the WiFi/LAN configuration (see the
-  [Network configuration](../README.md#network-configuration) recipe in the root README)
+  [Network configuration](RECIPES.md#network-configuration) recipe in the root README)
 - `IWifiLinkStatusProvider` — live WiFi link state and the mode the radio is actually running
   (firmware v3.9.0+, gated by `DeviceFeature.WifiLinkStatus`)
 - `ISdCardOperations` — list/download/delete/format SD card contents, start/stop on-device logging, opt in to CRC-protected SD writes, and hand the shared SPI bus between the SD card and the LAN
 - `IWifiChipInfoProvider` — WiFi-module firmware/version info used during firmware updates
+- `IAdcCalibrationBackup` — reads the stored calibration, and restores what an update erased
+  (see [Calibration backup](#calibration-backup) below)
 - `IDeviceDiagnostics` — system log, runtime log levels, command history, and performance counters
   (see [Device Diagnostics](#device-diagnostics) below)
+
+#### Calibration backup
+
+A firmware update over an old bootloader (1.4, for example) erases everything the board has stored, its factory
+calibration too. Read the calibration before the update and restore it afterwards:
+
+```csharp
+var backup = await device.ReadAdcCalibrationAsync();
+await File.WriteAllTextAsync(path, JsonSerializer.Serialize(backup)); // so that a crash cannot lose it
+
+// ... update the firmware and connect again ...
+
+if (backup.HasCalibration)
+{
+    AdcCalibrationRestoreResult result = await device.RestoreAdcCalibrationAsync(backup);
+    Console.WriteLine($"factory: {result.Factory}, user: {result.User}");
+}
+```
+
+- Both calls refuse while the device streams or logs. For another program's stream or log they throw
+  `DeviceInUseByOtherClientException`, and that stream goes on.
+- Reading writes nothing to the flash memory, but it is not strictly read-only: it loads each stored calibration
+  into the board's working memory for a moment and then writes the values that were in use back. If the link drops
+  in between, the board can keep the loaded values until it restarts.
+- A restore writes only into an empty place. A calibration that is still there is `AlreadyPresent`, or `KeptOther` when it
+  is not the one of the backup, and is never written over.
+- What was written is read back and compared. A failed restore throws `DeviceCommandFailedException` and can be repeated.
+- A backup belongs to one serial number. Core refuses that of another board, or one with a
+  channel missing, with `ArgumentException`, before it writes.
+- A board that was never calibrated gives a backup with `HasCalibration` false.
+- Each call is many short exchanges and takes some seconds.
 
 ### BootloaderSessionDevice
 
@@ -242,7 +275,7 @@ var device = new DaqifiStreamingDevice("Bench", transport) { ExpectedSerialNumbe
 ### Device Discovery and Connection
 
 Find-and-connect recipes (WiFi broadcast, serial, mDNS, `AllTransportsDeviceFinder`) live
-in the root README under [Device discovery](../README.md#device-discovery). The sections
+in the root README under [Device discovery](RECIPES.md#device-discovery). The sections
 below are what that page does not cover: USB `LocationKey` correlation, continuous
 discovery, and the deeper network-finder notes.
 
@@ -291,7 +324,7 @@ reboot.
 
 ### Discover Across All Transports
 
-The README's [Device discovery](../README.md#device-discovery) recipe constructs
+The README's [Device discovery](RECIPES.md#device-discovery) recipe constructs
 `AllTransportsDeviceFinder` from the individual finders. Two helpers live only here:
 
 ```csharp
@@ -1364,7 +1397,7 @@ device.Reboot();
 ```
 
 Digital I/O and PWM recipes live in the root README
-([Digital output](../README.md#digital-output), [PWM output](../README.md#pwm-output)).
+([Digital output](RECIPES.md#digital-output), [PWM output](RECIPES.md#pwm-output)).
 The `SetDio*` / `SetPwm*` members are on `IStreamingDevice` the same way the enable/disable
 calls above are.
 
@@ -1380,6 +1413,38 @@ is as the method returns unless another caller's operation has the device (see
 `await device.RebootAsync(cancellationToken)` waits to see whether the device restarts or answers instead.
 If another operation has the device for 10 seconds, `Reboot()` sends nothing, throws `TimeoutException`
 and leaves the connection open.
+
+### Switching an output from a rule
+
+`OutputRuleSet` decides the level of one digital output from the values that its rules look at. It does no
+I/O: give it the values, call `TakeLevel()` regularly, and send what that returns.
+
+```csharp
+// High while AI0 is above 3 V, low below 2.8 V, and low when the values stop.
+var rule = new OutputRule(LimitSide.Above, level: 3, hysteresis: 0.2,
+    outputLevel: true, switchesBack: true, levelWhenBlind: false);
+var rules = new OutputRuleSet([rule], silence: TimeSpan.FromSeconds(5));
+
+// For each value of AI0:
+rules.AddValue(0, value);
+
+// Some times in a second, also when no value came:
+if (rules.TakeLevel() is { } level)
+{
+    device.SetDioValue(pin, level);
+}
+
+// Before the stream stops or the device disconnects:
+rules.End();
+if (rules.TakeLevel() is { } last)
+{
+    device.SetDioValue(pin, last);
+}
+```
+
+A level that stays the same is not sent again, and two levels are at least 500 ms apart. The set is not safe for
+use from several threads at the same time. When the link or the program fails, the board keeps the last level that
+it was given, so do not use a rule as a safety device.
 
 ### Feature support
 

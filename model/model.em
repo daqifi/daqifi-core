@@ -111,3 +111,21 @@ storyline "Record to the card" after "Stream live" {
     ui Download Report @Program
   }
 }
+
+storyline "Update the firmware" after "Keep the connection" {
+  slice "Update Firmware" {
+    ui Update Call @Program
+    command Update Firmware note "slices/update-firmware.md"
+    oneof {
+      event Update Refused @Board
+      event Firmware Installed @Board
+      event Update Failed Safe @Board
+      event Update Failed Unsafe @Board
+    }
+  }
+
+  slice "Show Update Result" {
+    view Update Result from "Update Refused", "Firmware Installed", "Update Failed Safe", "Update Failed Unsafe" note "slices/update-firmware.md"
+    ui Update Report @Program
+  }
+}

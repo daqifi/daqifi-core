@@ -135,7 +135,7 @@ public class DiscoveryFanOutTests
     [Fact]
     public void CreateTransportFinders_BothEnabled_IsWiFiThenSerial()
     {
-        var finders = DaqifiAgent.CreateTransportFinders(wifi: true, serial: true);
+        var finders = DaqifiAgent.CreateTransportFinders(wifi: true, serial: true, new ServerOptions());
 
         Assert.Collection(
             finders,
@@ -150,7 +150,7 @@ public class DiscoveryFanOutTests
     [InlineData(false, true, typeof(SerialDeviceFinder))]
     public void CreateTransportFinders_OneEnabled_BuildsOnlyThatTransport(bool wifi, bool serial, Type expected)
     {
-        var finders = DaqifiAgent.CreateTransportFinders(wifi, serial);
+        var finders = DaqifiAgent.CreateTransportFinders(wifi, serial, new ServerOptions());
 
         Assert.IsType(expected, Assert.Single(finders));
 
@@ -160,7 +160,49 @@ public class DiscoveryFanOutTests
     [Fact]
     public void CreateTransportFinders_NeitherEnabled_IsEmpty()
     {
-        Assert.Empty(DaqifiAgent.CreateTransportFinders(wifi: false, serial: false));
+        Assert.Empty(DaqifiAgent.CreateTransportFinders(wifi: false, serial: false, new ServerOptions()));
+    }
+
+    [Fact]
+    public void CreateTransportFinders_OnlyAPortNamed_DoesNotSearchTheNetwork()
+    {
+        var finders = DaqifiAgent.CreateTransportFinders(
+            wifi: true, serial: true, new ServerOptions { SerialPorts = ["COM5"] });
+
+        Assert.IsType<SerialDeviceFinder>(Assert.Single(finders));
+
+        DisposeAll(finders);
+    }
+
+    [Fact]
+    public void CreateTransportFinders_OnlyAnAddressNamed_AsksItAloneAndOpensNoPort()
+    {
+        var address = IPAddress.Parse("192.0.2.7");
+        var finders = DaqifiAgent.CreateTransportFinders(
+            wifi: true, serial: true, new ServerOptions { WifiHosts = [address] });
+
+        var finder = Assert.IsType<WifiDeviceFinder>(Assert.Single(finders));
+        Assert.Equal([address], finder.UnicastTargets);
+
+        // No interface means no broadcast.
+        Assert.Empty(finder.InterfaceProvider!());
+
+        DisposeAll(finders);
+    }
+
+    [Fact]
+    public void CreateTransportFinders_NamedButSwitchedOff_IsEmpty()
+    {
+        Assert.Empty(DaqifiAgent.CreateTransportFinders(
+            wifi: false, serial: false, new ServerOptions { SerialPorts = ["COM5"], WifiHosts = [IPAddress.Loopback] }));
+    }
+
+    [Fact]
+    public void SelectPorts_KeepsOnlyTheNamedPortsThatAreAttached()
+    {
+        Assert.Equal(["COM5"], DaqifiAgent.SelectPorts(["COM3", "COM5"], ["COM5", "COM9"]));
+        Assert.Empty(DaqifiAgent.SelectPorts(["COM3"], ["COM5"]));
+        Assert.Equal(OperatingSystem.IsWindows() ? 1 : 0, DaqifiAgent.SelectPorts(["COM5"], ["com5"]).Length);
     }
 
     [Fact]

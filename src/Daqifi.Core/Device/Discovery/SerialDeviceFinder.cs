@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Ports;
@@ -44,7 +45,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
 {
     #region Constants
 
-    private const int DefaultBaudRate = 9600;
+    internal const int DefaultBaudRate = 9600;
     private const int ProbeWriteTimeoutMs = 1000;
 
     /// <summary>
@@ -150,6 +151,27 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
         ScpiMessageProducer.GetDeviceIdentity
     ];
 
+    /// <summary>
+    /// What a probe asks a port whose board was streaming or recording a moment ago.
+    /// </summary>
+    private static readonly IOutboundMessage<string>[] BusyBoardProbeRequests =
+    [
+        ScpiMessageProducer.GetDeviceIdentity,
+        ScpiMessageProducer.GetDeviceInfo,
+        ScpiMessageProducer.GetDeviceInfo
+    ];
+
+    /// <summary>
+    /// How long a board that refused the status request is asked for its identity alone.
+    /// </summary>
+    /// <remarks>
+    /// Each refused request costs the board up to two lines of its 64-line error log. Asked twice in
+    /// every pass, once a second, a board that streams over WiFi with its USB cable in had its whole
+    /// log overwritten within a minute (issue #1209). It is also how much later than before a scan
+    /// can see the whole status of a board that has become idle.
+    /// </remarks>
+    internal static readonly TimeSpan BusyBoardStatusInterval = TimeSpan.FromSeconds(30);
+
     // Upper bound on concurrent SerialPort opens during a single discovery
     // pass. Most OS serial stacks tolerate 4-8 simultaneous opens cleanly;
     // beyond that, IO failures and slow opens stack up. Common case (with
@@ -182,6 +204,11 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     private readonly Func<string, CancellationToken, Task<IDeviceInfo?>>? _probeOverride;
     private readonly ISerialPortHolderProvider _portHolderProvider;
     private readonly Func<string, bool?> _portAccessProbe;
+
+    // The ports whose board last answered with its identity alone, and when it was last asked for
+    // its status. Kept across the passes of this finder.
+    private readonly ConcurrentDictionary<string, (ulong Serial, long AskedAt)> _busyBoards =
+        new(StringComparer.OrdinalIgnoreCase);
 
     // One fresh probe per wedged port per this window (monotonic ms). See SerialPortProbeClaims.
     private const int DefaultQuarantineRetryTtlMs = 30_000;
@@ -813,7 +840,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             // Wait for device to wake up (devices need time after DTR is enabled)
             await Task.Delay(DeviceWakeUpDelayMs, cancellationToken).ConfigureAwait(false);
 
-            var statusMessage = await RequestDeviceStatusAsync(port.BaseStream, cancellationToken)
+            var statusMessage = await IdentifyBoardAsync(portName, port.BaseStream, cancellationToken)
                 .ConfigureAwait(false);
 
             if (statusMessage == null)
@@ -922,6 +949,42 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     }
 
     /// <summary>
+    /// <see cref="RequestDeviceStatusAsync"/> for a port of this finder: a board that refused its
+    /// status request less than <see cref="BusyBoardStatusInterval"/> ago is asked for its identity
+    /// first, which it answers also while it streams, so the request it refuses is not sent.
+    /// </summary>
+    internal async Task<DaqifiOutMessage?> IdentifyBoardAsync(
+        string portName, Stream stream, CancellationToken cancellationToken, TimeProvider? timeProvider = null)
+    {
+        var clock = timeProvider ?? TimeProvider.System;
+        var isRemembered = _busyBoards.TryGetValue(portName, out var busy);
+        var askIdentityFirst = isRemembered && clock.GetElapsedTime(busy.AskedAt) < BusyBoardStatusInterval;
+        var askedAt = clock.GetTimestamp();
+
+        var message = await RequestDeviceStatusAsync(stream, cancellationToken, clock, askIdentityFirst)
+            .ConfigureAwait(false);
+
+        var isIdentityAlone = message is not null
+            && ProtobufProtocolHandler.DetectMessageType(message) != ProtobufMessageType.Status;
+        if (!isIdentityAlone)
+        {
+            // Idle again, or gone.
+            _busyBoards.TryRemove(portName, out _);
+        }
+        else if (!askIdentityFirst)
+        {
+            _busyBoards[portName] = (message!.DeviceSn, askedAt);
+        }
+        else if (busy.Serial != message!.DeviceSn)
+        {
+            // Another board, which has not been asked for its status yet.
+            _busyBoards.TryRemove(portName, out _);
+        }
+
+        return message;
+    }
+
+    /// <summary>
     /// Asks an already-open device stream to identify itself and returns its status message, or
     /// <c>null</c> if nothing answered within <see cref="ResponseTimeoutMs"/>. For a board that
     /// refuses the status request because it is streaming or recording, the message carries only the
@@ -934,15 +997,23 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
     /// </param>
     /// <param name="cancellationToken">Cancellation token.</param>
     /// <param name="timeProvider">What the time limits are measured by; the system clock when omitted.</param>
+    /// <param name="identityFirst">
+    /// Whether to ask for the identity ahead of the status, for a board that is likely to refuse the
+    /// status request. An idle board then answers with its identity alone too.
+    /// </param>
     /// <remarks>
     /// Split out of <see cref="TryGetDeviceInfoAsync"/> — which owns the port lifecycle — so the
     /// request/reply exchange and its teardown can be exercised against a scripted stream with no
     /// serial hardware attached (#486).
     /// </remarks>
     internal static async Task<DaqifiOutMessage?> RequestDeviceStatusAsync(
-        Stream stream, CancellationToken cancellationToken, TimeProvider? timeProvider = null)
+        Stream stream,
+        CancellationToken cancellationToken,
+        TimeProvider? timeProvider = null,
+        bool identityFirst = false)
     {
         var clock = timeProvider ?? TimeProvider.System;
+        var requests = identityFirst ? BusyBoardProbeRequests : ProbeRequests;
         MessageProducer<string>? producer = null;
         StreamMessageConsumer<DaqifiOutMessage>? consumer = null;
         // Noted before anything touches the stream so the shortened teardown timeout can be put back
@@ -1007,10 +1078,10 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             // skipped: against one deadline for all, a computer that stalled for a moment gave up
             // without having asked a busy board the question it answers (issue #1287).
             var waitedForWrites = 0;
-            for (var i = 0; i < ProbeRequests.Length && !Done(); i++)
+            for (var i = 0; i < requests.Length && !Done(); i++)
             {
                 // Send only queues it for the producer's own thread.
-                producer.Send(ProbeRequests[i]);
+                producer.Send(requests[i]);
                 while (!producer.IsIdle && waitedForWrites < WriteWaitLimitMs && !Done())
                 {
                     await WaitForStatusAsync(WritePollIntervalMs).ConfigureAwait(false);
@@ -1022,7 +1093,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
                     break; // The port does not take it, so there is nothing to wait for.
                 }
 
-                await WaitForStatusAsync(i < ProbeRequests.Length - 1
+                await WaitForStatusAsync(i < requests.Length - 1
                     ? RetryIntervalMs
                     : ResponseTimeoutMs - i * RetryIntervalMs).ConfigureAwait(false);
             }

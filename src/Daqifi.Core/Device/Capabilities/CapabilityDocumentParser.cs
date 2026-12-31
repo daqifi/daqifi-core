@@ -194,8 +194,39 @@ internal static class CapabilityDocumentParser
                 "user" => CapabilityCalibrationSource.User,
                 // "unknown", and any value added after this version: neither establishes anything.
                 _ => CapabilityCalibrationSource.Unknown
-            }
+            },
+            FactorySlot = ReadString(cal, "factory_slot") switch
+            {
+                null => null,
+                "blank" => CapabilityFactoryCalibrationSlot.Blank,
+                "valid" => CapabilityFactoryCalibrationSlot.Valid,
+                "invalid" => CapabilityFactoryCalibrationSlot.Invalid,
+                _ => CapabilityFactoryCalibrationSlot.Unknown
+            },
+            ChannelNumbers = ReadChannelNumbers(cal)
         };
+    }
+
+    // All or nothing: a list with a hole would look complete to a caller that saves the calibration.
+    private static IReadOnlyList<int>? ReadChannelNumbers(JsonElement cal)
+    {
+        if (!cal.TryGetProperty("cal_channel_ids", out var ids) || ids.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        var numbers = new List<int>(ids.GetArrayLength());
+        foreach (var id in ids.EnumerateArray())
+        {
+            if (id.ValueKind != JsonValueKind.Number || !id.TryGetInt32(out var number) || number < 0)
+            {
+                return null;
+            }
+
+            numbers.Add(number);
+        }
+
+        return numbers;
     }
 
     private static IReadOnlyList<CapabilityChannel> ReadChannels(JsonElement root)

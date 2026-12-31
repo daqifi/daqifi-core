@@ -30,7 +30,7 @@ namespace Daqifi.Core.Device;
 /// Represents a DAQiFi device that supports data streaming functionality.
 /// Extends the base DaqifiDevice with streaming-specific operations.
 /// </summary>
-public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, IPulseMeasurement, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IWakeHost, IStreamingSessionHost, IConsoleKeepAliveHost, IStreamStallHost
+public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIdentification, IPulseMeasurement, IAdcCalibrationBackup, ILiveSampleSource, INetworkConfigurable, IWifiLinkStatusProvider, ISdCardOperations, IWifiChipInfoProvider, IDeviceDiagnostics, IDeviceOperationHost, ISdCardOperationHost, IAdcCalibrationBackupHost, IWakeHost, IStreamingSessionHost, IConsoleKeepAliveHost, IStreamStallHost
 {
     /// <summary>
     /// Shortest time <see cref="StartStreamingAsync"/> gives the device to send its first stream
@@ -508,6 +508,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         _channelControl = new ChannelControlOperations(this);
         _administration = new DeviceAdministrationOperations(this);
         _pulseMeasurement = new PulseMeasurementOperations(this);
+        _calibrationBackup = new AdcCalibrationBackupOperations(this);
         _wake = new WakeOperations(this);
         _networkOperations = new NetworkConfigurationOperations(this);
         _wifiLinkStatusOperations = new WifiLinkStatusOperations(this);
@@ -2576,6 +2577,15 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         => _administration.UseAdcCalibrationAsync(bank, cancellationToken);
 
     /// <inheritdoc />
+    public Task<AdcCalibrationBackup> ReadAdcCalibrationAsync(CancellationToken cancellationToken = default)
+        => _calibrationBackup.ReadAsync(cancellationToken);
+
+    /// <inheritdoc />
+    public Task<AdcCalibrationRestoreResult> RestoreAdcCalibrationAsync(
+        AdcCalibrationBackup backup, CancellationToken cancellationToken = default)
+        => _calibrationBackup.RestoreAsync(backup, cancellationToken);
+
+    /// <inheritdoc />
     public Task SaveVoltagePrecisionAsync(CancellationToken cancellationToken = default)
         => _administration.SaveVoltagePrecisionAsync(cancellationToken);
 
@@ -2612,6 +2622,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     /// <summary>Pulse counters and signal measurements (<see cref="IPulseMeasurement"/>).</summary>
     private PulseMeasurementOperations _pulseMeasurement = null!;
+
+    /// <summary>Reads and restores the stored calibration (<see cref="IAdcCalibrationBackup"/>).</summary>
+    private AdcCalibrationBackupOperations _calibrationBackup = null!;
     private WakeOperations _wake = null!;
 
     /// <summary>WiFi/LAN configuration (<see cref="INetworkConfigurable"/>).</summary>
@@ -3216,6 +3229,9 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     Task<DeviceStreamOwner> ISdCardOperationHost.AskStreamOwnerAsync(CancellationToken cancellationToken)
+        => AskStreamOwnerAsync(cancellationToken);
+
+    Task<DeviceStreamOwner> IAdcCalibrationBackupHost.AskStreamOwnerAsync(CancellationToken cancellationToken)
         => AskStreamOwnerAsync(cancellationToken);
 
     async Task<SdCardLogFate> ISdCardOperationHost.AskWhatBecameOfTheLogAsync(CancellationToken cancellationToken)

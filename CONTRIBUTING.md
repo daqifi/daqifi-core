@@ -186,6 +186,13 @@ published, and leaves the files already on the GitHub Release alone.
 The tag alone decides the released version. `VersionPrefix` in `Directory.Build.props` only names
 the builds in between: a local or CI build is the next version with `-dev` on the end.
 
+To check a package that was downloaded from the GitHub Release (nuget.org signs its copy again, so that
+one has a different hash):
+
+```bash
+gh attestation verify Daqifi.Core.X.Y.Z.nupkg --repo daqifi/daqifi-core
+```
+
 #### After a release
 
 Once a stable version is on nuget.org, CI fails every PR until the API files catch up with it. On
