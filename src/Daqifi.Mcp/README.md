@@ -311,9 +311,8 @@ with a one-line error on stderr naming the flag, and exit code 2, rather than st
 the setting you meant. If your MCP client reports that the server failed to start, check its server
 log for that line.
 
-The value of `--max-sample-rate-hz` is not checked in the same way. A value that is not a whole
-number of 1 or more, such as `fast`, `1.5` or `0`, is ignored: the server starts with no limit and
-prints no message. A missing value does stop the server.
+The same goes for a value that is missing or that the server can't use, such as `--max-sample-rate-hz 1kHz`:
+the limit is a whole number of 1 or more, without a unit or a separator.
 
 **Several devices on one bench.** `discover_devices` normally opens every USB port that can have a
 DAQiFi device and sends a broadcast on each network. That can disturb a device that another program is
