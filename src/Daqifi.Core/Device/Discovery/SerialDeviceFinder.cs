@@ -45,7 +45,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
 {
     #region Constants
 
-    private const int DefaultBaudRate = 9600;
+    internal const int DefaultBaudRate = 9600;
     private const int ProbeWriteTimeoutMs = 1000;
 
     /// <summary>

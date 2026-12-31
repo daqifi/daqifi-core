@@ -1,3 +1,5 @@
+using System.Net;
+
 namespace Daqifi.Mcp;
 
 /// <summary>
@@ -33,6 +35,26 @@ public sealed class ServerOptions
     public bool VersionCheck { get; init; } = true;
 
     /// <summary>
+    /// The serial ports discovery may open (<c>--serial-port</c>, repeatable); empty means every port
+    /// a DAQiFi device could be on. See <see cref="RestrictsDiscovery"/>.
+    /// </summary>
+    public IReadOnlyList<string> SerialPorts { get; init; } = [];
+
+    /// <summary>
+    /// The addresses WiFi discovery asks (<c>--wifi-host</c>, repeatable); empty means a broadcast on
+    /// every network. See <see cref="RestrictsDiscovery"/>.
+    /// </summary>
+    public IReadOnlyList<IPAddress> WifiHosts { get; init; } = [];
+
+    /// <summary>
+    /// Whether discovery is limited to named ports or addresses. Then it looks at nothing else: with
+    /// only a port named there is no WiFi discovery, and with only an address no port is opened.
+    /// Opening a port asserts DTR and asks the device a question, which can disturb another
+    /// program's session on a bench with several units (issue #1231).
+    /// </summary>
+    public bool RestrictsDiscovery => SerialPorts.Count > 0 || WifiHosts.Count > 0;
+
+    /// <summary>
     /// Parses MCP server launch flags.
     /// </summary>
     /// <param name="args">Process arguments, excluding the executable name.</param>
@@ -40,12 +62,16 @@ public sealed class ServerOptions
     /// <paramref name="args"/> contains an unrecognized token, or <c>--max-sample-rate-hz</c>
     /// is not followed by a value: it is the last argument, or the next token starts with
     /// <c>-</c> and is not a number. Any other non-numeric or non-positive rate is ignored.
+    /// Also when <c>--serial-port</c> or <c>--wifi-host</c> has no value, or the latter's is not an
+    /// IP address.
     /// </exception>
     public static ServerOptions Parse(string[] args)
     {
         var readOnly = false;
         var versionCheck = true;
         int? maxRate = null;
+        var serialPorts = new List<string>();
+        var wifiHosts = new List<IPAddress>();
 
         for (var i = 0; i < args.Length; i++)
         {
@@ -83,12 +109,43 @@ public sealed class ServerOptions
                     }
 
                     break;
+                case "--serial-port":
+                    serialPorts.Add(RequireValue(args, ref i));
+                    break;
+                case "--wifi-host":
+                    var host = RequireValue(args, ref i);
+                    wifiHosts.Add(IPAddress.TryParse(host, out var address)
+                        ? address
+                        : throw new ArgumentException($"Option '--wifi-host' needs an IP address, not '{host}'."));
+                    break;
                 default:
                     throw new ArgumentException($"Unrecognized option '{args[i]}'.");
             }
         }
 
-        return new ServerOptions { ReadOnly = readOnly, MaxSampleRateHz = maxRate, VersionCheck = versionCheck };
+        return new ServerOptions
+        {
+            ReadOnly = readOnly,
+            MaxSampleRateHz = maxRate,
+            VersionCheck = versionCheck,
+            SerialPorts = serialPorts,
+            WifiHosts = wifiHosts,
+        };
+    }
+
+    /// <summary>The token after the option at <paramref name="index"/>, which it moves on to.</summary>
+    private static string RequireValue(string[] args, ref int index)
+    {
+        var option = args[index];
+        if (++index >= args.Length || string.IsNullOrWhiteSpace(args[index]))
+        {
+            throw new ArgumentException($"Option '{option}' requires a value.");
+        }
+
+        // Neither a port nor an address starts with a dash, so this is the next option.
+        return args[index].StartsWith('-')
+            ? throw new ArgumentException($"Option '{option}' requires a value, but was followed by '{args[index]}'.")
+            : args[index];
     }
 
     /// <summary>
@@ -125,6 +182,8 @@ public sealed class ServerOptions
         Options:
           --read-only               Block configuration, outputs and logging; connect without changing the board.
           --max-sample-rate-hz <n>  Reject set_sample_rate requests above <n> Hz.
+          --serial-port <name>      Look for devices only on this USB port (COM5, /dev/ttyACM0). Repeatable.
+          --wifi-host <ip>          Look for devices only at this IP address. Repeatable.
           --no-version-check        Do not ask nuget.org at startup whether a newer release exists.
           -h, --help                Show this help and exit.
         """;
