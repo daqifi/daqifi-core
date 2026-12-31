@@ -83,6 +83,9 @@ public interface ISdCardOperations
     /// <c>OK</c>; firmware #794), or — on firmware that emits that marker, v3.8.0 and above —
     /// the listing lacks the required marker. Even if an error line follows real entries,
     /// the walk may have stopped early (#1180). The last complete listing stays cached.
+    /// When the device itself said <c>INCOMPLETE</c>, which it says on every listing of a card with
+    /// a damaged folder entry, <see cref="SdCardListIncompleteException.ListedFiles"/> has the files
+    /// it did list, and they can be downloaded (#1435).
     /// More specific device errors, such as a missing card, still take precedence.
     /// <para>
     /// One case stays outside what Core can see: firmware that answers

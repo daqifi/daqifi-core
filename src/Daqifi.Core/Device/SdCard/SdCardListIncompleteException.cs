@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Daqifi.Core.Device.SdCard;
@@ -34,6 +35,12 @@ namespace Daqifi.Core.Device.SdCard;
 /// congestion severe enough to push the reply past the response window. Retrying once the link
 /// is known good is reasonable; rendering "0 files" is not.
 /// </para>
+/// <para>
+/// One case has something to show. A single damaged folder entry makes the device skip it and end
+/// every listing with <c>INCOMPLETE</c>, so trying again never helps, although all other files are
+/// in the reply. Then <see cref="IsReplyComplete"/> is <c>true</c> and
+/// <see cref="ListedFiles"/> has those files, which can be downloaded as usual (issue #1435).
+/// </para>
 /// </remarks>
 public class SdCardListIncompleteException : SdCardOperationException
 {
@@ -49,4 +56,41 @@ public class SdCardListIncompleteException : SdCardOperationException
             rawDeviceResponse)
     {
     }
+
+    /// <summary>
+    /// Initializes a new instance for a listing the device itself ended as <c>INCOMPLETE</c>.
+    /// </summary>
+    /// <param name="rawDeviceResponse">The raw response lines captured from the device.</param>
+    /// <param name="files">Every file the device listed, manifests included.</param>
+    internal SdCardListIncompleteException(
+        IReadOnlyList<string> rawDeviceResponse,
+        IReadOnlyList<SdCardFileInfo> files)
+        : base(
+            "The SD card directory listing is incomplete: the device read the card to the end but "
+            + "skipped entries it could not read, so files may be missing from the listing. The "
+            + "card may be damaged; copy its recordings before formatting it.",
+            rawDeviceResponse)
+    {
+        IsReplyComplete = true;
+        AllListedFiles = files;
+        ListedFiles = SdCardManifest.WithoutPairedManifests(files);
+    }
+
+    /// <summary>
+    /// Gets a value indicating whether the device's whole reply arrived, and the device itself said
+    /// that it skipped entries (<c>__END_OF_LIST__ INCOMPLETE</c>). When <c>false</c>, the reply was
+    /// cut off, the directory could not be opened, or the device gave a status Core does not know;
+    /// nothing in it can be relied on, and <see cref="ListedFiles"/> is empty.
+    /// </summary>
+    public bool IsReplyComplete { get; }
+
+    /// <summary>
+    /// Gets the files the device did list, when <see cref="IsReplyComplete"/> is <c>true</c>;
+    /// otherwise empty. The card can hold more files than these, so a name that is not here is not
+    /// proof that the file is gone. Entries with a damaged name are left out.
+    /// </summary>
+    public IReadOnlyList<SdCardFileInfo> ListedFiles { get; } = Array.Empty<SdCardFileInfo>();
+
+    /// <summary><see cref="ListedFiles"/> with the recordings' manifests.</summary>
+    internal IReadOnlyList<SdCardFileInfo> AllListedFiles { get; } = Array.Empty<SdCardFileInfo>();
 }

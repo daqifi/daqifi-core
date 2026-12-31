@@ -1,1 +1,3 @@
 #nullable enable
+Daqifi.Core.Device.SdCard.SdCardListIncompleteException.IsReplyComplete.get -> bool
+Daqifi.Core.Device.SdCard.SdCardListIncompleteException.ListedFiles.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.SdCard.SdCardFileInfo!>!

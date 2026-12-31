@@ -247,7 +247,9 @@ internal static class SdCardListReplyClassifier
                     : SdListVerdictKind.DeviceIncomplete,
                 listing,
                 hasScpiError,
-                new SdCardListIncompleteException(lines));
+                SdCardFileListParser.EndsWithIncompleteMarker(listing)
+                    ? new SdCardListIncompleteException(lines, SdCardFileListParser.ParsePartialFileList(listing))
+                    : new SdCardListIncompleteException(lines));
         }
 
         // Specific device errors have already returned above. A timeout can leave real
