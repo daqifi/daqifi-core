@@ -318,8 +318,8 @@ public interface ISdCardOperations
     /// </exception>
     /// <exception cref="SdCardOperationException">
     /// Thrown when the firmware is older than 3.10.0 and the card could not be listed. That firmware
-    /// replaces a file without a word, so for a <paramref name="fileName"/> of the caller Core looks
-    /// for the file itself, and does not start a log when it cannot tell.
+    /// replaces a file without a word, so Core looks for the name on the card itself, and does not
+    /// start a log when it cannot tell.
     /// </exception>
     /// <exception cref="DeviceCommandFailedException">
     /// Thrown when the start could not be confirmed: the error queue could not be read to "No

@@ -709,8 +709,8 @@ sent as it is.
 `StartSdCardLoggingAsync` never replaces a file on the card. With a name that is taken it throws
 `SdCardLogStartRefusedException`, and the file stays as it is. Firmware 3.10.0 and newer refuses the
 name itself. Older firmware would empty the file, so Core lists the card first; when it cannot, it
-starts no log. Without a name, Core makes one from the date and the time and does not list. To replace
-a file on purpose:
+starts no log. Without a name, Core makes one from the date and the time, and on older firmware takes a
+later second when that name is on the card. To replace a file on purpose:
 
 ```csharp
 await device.StartSdCardLoggingAsync("run.bin", SdCardLogFormat.Protobuf, overwrite: true, cancellationToken);

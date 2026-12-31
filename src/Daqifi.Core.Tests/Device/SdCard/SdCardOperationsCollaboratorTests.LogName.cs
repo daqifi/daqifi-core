@@ -64,29 +64,47 @@ public partial class SdCardOperationsCollaboratorTests
         Assert.True(host.IsLoggingToSdCard);
     }
 
-    [Fact]
-    public async Task StartSdCardLoggingAsync_CardCannotBeListed_SendsNoStart()
+    [Theory]
+    [InlineData("run.bin")]
+    [InlineData(null)]
+    public async Task StartSdCardLoggingAsync_CardCannotBeListed_SendsNoStart(string? name)
     {
         // Nobody knows then whether the name is free.
         var host = HostThatReplacesFiles("Daqifi/a.bin 10");
         host.EnqueueResponse("Daqifi/a.bin 10");
         var ops = new SdCardOperations(host);
 
-        await Assert.ThrowsAsync<SdCardListIncompleteException>(() => ops.StartSdCardLoggingAsync("run.bin"));
+        await Assert.ThrowsAsync<SdCardListIncompleteException>(() => ops.StartSdCardLoggingAsync(name));
 
         Assert.False(WasSent(host, "SYSTem:STORage:SD:FILE"));
         Assert.False(WasSent(host, "SYSTem:StartStreamData"));
         Assert.False(host.IsLoggingToSdCard);
     }
 
+    /// <summary>The clock of the computer went back, so the card has recordings of this second and the next one.</summary>
     [Fact]
-    public async Task StartSdCardLoggingAsync_GeneratedName_DoesNotListTheCard()
+    public async Task StartSdCardLoggingAsync_GeneratedNameIsTaken_TakesALaterSecond()
     {
-        // The name has the date and the second in it, and a card that cannot be listed can still record.
+        var host = HostThatReplacesFiles(
+            "Daqifi/log_20261223_101010.bin 123", "Daqifi/P001/log_20261223_101011-1.bin 5", NoErrorTerminator);
+        host.TimeProvider = new FixedDateTimeProvider();
+        var ops = new SdCardOperations(host);
+
+        var recording = await ops.StartSdCardLoggingAsync();
+
+        Assert.Equal("log_20261223_101012.bin", recording.FileName);
+        Assert.Contains("send:SYSTem:STORage:SD:FILE \"log_20261223_101012.bin\"", host.Calls);
+        Assert.DoesNotContain(host.Calls, call => call.Contains("log_20261223_101010") || call.Contains("log_20261223_101011"));
+        Assert.True(WasSent(host, StartAt100Hz));
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_GeneratedNameWithOverwrite_DoesNotListTheCard()
+    {
         var host = HostThatReplacesFiles();
         var ops = new SdCardOperations(host);
 
-        await ops.StartSdCardLoggingAsync();
+        await ops.StartSdCardLoggingAsync(overwrite: true);
 
         Assert.True(WasSent(host, StartAt100Hz));
         Assert.False(WasSent(host, "SYSTem:STORage:SD:LIST?"));

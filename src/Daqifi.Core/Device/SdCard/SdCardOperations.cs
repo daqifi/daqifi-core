@@ -2048,13 +2048,15 @@ internal sealed class SdCardOperations
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        var logFileName = !string.IsNullOrWhiteSpace(fileName)
+        var nameIsGenerated = string.IsNullOrWhiteSpace(fileName);
+        var localTime = Clock.GetLocalNow().DateTime;
+        var logFileName = !nameIsGenerated
             ? fileName!
             // Local wall clock, read through the device's clock (issue #637): the name a
             // user sees on the card should match the clock on the wall where the device is,
             // and reading it through the provider is what makes the generated name
             // deterministic in a test instead of whatever second the run landed on.
-            : GenerateLogFileName(Clock.GetLocalNow().DateTime, format);
+            : GenerateLogFileName(localTime, format);
 
         // Before the first send: a bad name must not leave LAN switched off behind it.
         ScpiMessageProducer.ValidateSdFileName(logFileName);
@@ -2065,12 +2067,22 @@ internal sealed class SdCardOperations
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
 
         // Firmware before 3.10.0 empties a file of that name when the log starts, and says nothing.
-        // Not for a generated name, which has the date and the second in it: a card that cannot be
-        // listed would then record nothing at all.
+        // A generated name can be taken too: the clock of the computer can go back. It then takes a
+        // later second. A card that cannot be listed gets no log: nobody knows which names are free.
         var deviceProtectsFiles = _host.Supports(DeviceFeature.SdLogOverwriteProtection);
-        if (!overwrite && !deviceProtectsFiles && !string.IsNullOrWhiteSpace(fileName))
+        if (!overwrite && !deviceProtectsFiles)
         {
-            await EnsureLogReplacesNoFileAsync(logFileName, cancellationToken).ConfigureAwait(false);
+            var files = (await ReadListingAsync(cancellationToken).ConfigureAwait(false)).Files;
+            while (SdCardLogNames.FindFileALogWouldReplace(files, logFileName) is { } file)
+            {
+                if (!nameIsGenerated)
+                {
+                    throw new SdCardLogStartRefusedException(logFileName, file.RelativePath);
+                }
+
+                localTime = localTime.AddSeconds(1);
+                logFileName = GenerateLogFileName(localTime, format);
+            }
         }
 
         // Before the first command: the start itself, and the cleanup of one that fails, would end
@@ -2200,20 +2212,6 @@ internal sealed class SdCardOperations
         }
 
         return recording;
-    }
-
-    /// <summary>
-    /// Lists the card and refuses a log that would replace one of its files (issue #1130).
-    /// </summary>
-    /// <exception cref="SdCardLogStartRefusedException">The card has such a file.</exception>
-    /// <exception cref="SdCardOperationException">The card could not be listed, so nobody knows.</exception>
-    private async Task EnsureLogReplacesNoFileAsync(string logFileName, CancellationToken cancellationToken)
-    {
-        var files = (await ReadListingAsync(cancellationToken).ConfigureAwait(false)).Files;
-        if (SdCardLogNames.FindFileALogWouldReplace(files, logFileName) is { } file)
-        {
-            throw new SdCardLogStartRefusedException(logFileName, file.RelativePath);
-        }
     }
 
     /// <summary>
