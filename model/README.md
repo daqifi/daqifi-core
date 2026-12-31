@@ -1,6 +1,6 @@
 # Event model of DAQiFi Core
 
-This page is the map: who acts, which workflows Core has, and which of them get written rules. Three are
+This page is the map: who acts, which workflows Core has, and which of them get written rules. Four are
 modelled. They are proposals (`draft`) until the maintainer approves them.
 
 ![Event model](model.svg)
@@ -24,7 +24,7 @@ failure. There a rule that nobody wrote down becomes a defect. The fixes of the 
 | Start and stop a stream, and who owns it | [start-stream.md](slices/start-stream.md) | Two programs ended or relabelled each other's data: [daqifi-core#1377](https://github.com/daqifi/daqifi-core/pull/1377), [daqifi-core#1379](https://github.com/daqifi/daqifi-core/pull/1379) |
 | Reconnect after a drop | [rebuild-connection.md](slices/rebuild-connection.md) | The loop and the caller overruled each other: [daqifi-core#1331](https://github.com/daqifi/daqifi-core/pull/1331) |
 | SD log and download | [start-log.md](slices/start-log.md) | Logs were ended or emptied, and nothing said so: [daqifi-core#1344](https://github.com/daqifi/daqifi-core/pull/1344), [daqifi-core#1380](https://github.com/daqifi/daqifi-core/pull/1380) |
-| Firmware update | Next | It has several steps, can stop half-way and can reach the wrong board: [daqifi-core#1359](https://github.com/daqifi/daqifi-core/pull/1359) |
+| Firmware update | [update-firmware.md](slices/update-firmware.md) | It has several steps, can stop half-way and can reach the wrong board: [daqifi-core#1359](https://github.com/daqifi/daqifi-core/pull/1359) |
 | Connect and take control | One rule, INV-STREAM-6 in [start-stream.md](slices/start-stream.md) | The rule that was missing is that the caller hears who uses the board before a connect changes it. |
 | Set an output | No | One command and one answer. A sentence in the API documentation and a test are enough: [daqifi-core#1375](https://github.com/daqifi/daqifi-core/pull/1375) |
 | Discover boards | No | It reads and changes nothing on the board. |
@@ -33,8 +33,9 @@ failure. There a rule that nobody wrote down becomes a defect. The fixes of the 
 
 The MCP server has no model of its own. It is a program that uses Core, so the same rules apply to it.
 
-Decided by the maintainer on 2026-12-24: Core keeps this method, only for workflows with several actors. After
-the firmware update workflow, we decide if the picture stays. The `model` check is not a required check during the pilot.
+Decided by the maintainer on 2026-12-24: Core keeps this method, only for workflows with several actors. The
+firmware update workflow is written since 2026-12-31, so the decision if the picture stays is due.
+The `model` check is not a required check during the pilot.
 
 ## Files
 
