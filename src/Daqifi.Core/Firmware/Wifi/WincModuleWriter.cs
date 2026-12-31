@@ -13,7 +13,7 @@ internal sealed record WincModuleWriteResult(int SectorsWritten, string? BackupP
 /// <remarks>
 /// <para>
 /// A mistake here can cost a customer the WiFi of a board, so the order is fixed. Core reads the whole flash
-/// and stops unless it finds the module's crystal table, there or in an earlier backup of the same board. It
+/// and stops unless it finds the module's crystal table, there or in the backup that belongs to a write that did not end. It
 /// saves the flash to a file. Only then does it change something, and only the sectors that differ.
 /// </para>
 /// <para>
@@ -123,6 +123,7 @@ internal sealed class WincModuleWriter
     {
         var flash = WincModuleBackupStore.Load(backupPath, board);
         _restoredTable = WincModuleBackupStore.TableOf(flash);
+        _backupPath = backupPath;
         return WriteAsync(portName, new WincModuleImage("from a backup", flash), board, progress, cancellationToken);
     }
 
@@ -151,18 +152,20 @@ internal sealed class WincModuleWriter
         RequireKnownFlash(session.Reader);
 
         var present = ReadAll(session.Reader, 0, 25, "Reading the WiFi module.", progress, token);
-        var target = image.ForModule(FindCrystalTable(present, board));
+        var target = image.ForModule(FindCrystalTable(present, image, board));
         var different = DifferentSectors(present, target);
         RequireSameModule(present, target, different);
         if (different.Count == 0)
         {
             _logger.LogInformation("The WiFi module already holds firmware {Version}.", image.Version);
+            MarkFinished(board);
             progress(100, "The WiFi module holds the new firmware.");
             return new WincModuleWriteResult(_sectorsWritten, _backupPath);
         }
 
         token.ThrowIfCancellationRequested();
 
+        MarkUnfinished(board);
         EraseStart(session.Reader, programmer, present);
         WriteAndCompare(session.Reader, programmer, present, target, different, progress);
 
@@ -178,12 +181,38 @@ internal sealed class WincModuleWriter
 
         _sectorsWritten++;
         _changed = false;
+        MarkFinished(board);
         _logger.LogInformation(
             "WiFi firmware {Version} written: {Sectors} sectors, all contents compared.",
             image.Version,
             _sectorsWritten);
         progress(100, "The WiFi module holds the new firmware.");
         return new WincModuleWriteResult(_sectorsWritten, _backupPath);
+    }
+
+    private void MarkUnfinished(string board)
+    {
+        try
+        {
+            _backups.MarkUnfinished(board, _backupPath!);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw Failure($"The backup of the WiFi module cannot be noted: {ex.Message}", ex);
+        }
+    }
+
+    // A note that stays does no harm: it is used only for a flash that fits its backup.
+    private void MarkFinished(string board)
+    {
+        try
+        {
+            _backups.MarkFinished(board);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "The note about the unfinished WiFi update could not be deleted.");
+        }
     }
 
     /// <summary>
@@ -266,7 +295,7 @@ internal sealed class WincModuleWriter
         }
     }
 
-    private byte[] FindCrystalTable(byte[] present, string board)
+    private byte[] FindCrystalTable(byte[] present, WincModuleImage image, string board)
     {
         var table = WincModuleBackupStore.TableOf(present);
         if (_crystalTable != null)
@@ -295,23 +324,46 @@ internal sealed class WincModuleWriter
             }
 
             // A restore uses the table of the backup that it was given, and never looks for another.
-            if ((_restoredTable ?? _backups.FindCrystalTable(board)) is { } saved)
+            if (_restoredTable != null)
+            {
+                return _crystalTable = _restoredTable;
+            }
+
+            if (_backups.FindUnfinished(board) is { } path
+                && WincModuleBackupStore.Load(path, board) is var saved
+                && IsLeftBy(present, saved, image))
             {
                 _logger.LogWarning(
-                    "The WiFi module has no crystal table. Using the one that was saved from this board before.");
-                return _crystalTable = saved;
+                    "The WiFi module has no crystal table, because its last write did not end. Using the one " +
+                    "that was saved before that write, from {Path}.",
+                    path);
+                _backupPath = path;
+                return _crystalTable = WincModuleBackupStore.TableOf(saved);
             }
         }
         catch (Exception ex) when (ex is not WincModuleWriteException
-            && ex is IOException or UnauthorizedAccessException)
+            && ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             throw Failure($"The backup of the WiFi module cannot be written or read: {ex.Message}", ex);
         }
 
         throw Failure(
-            "The radio calibration of this WiFi module cannot be read, and there is no backup of it on this " +
-            "computer. Core does not write the module then, because its radio would be off frequency. " +
+            "The radio calibration of this WiFi module cannot be read, and no unfinished update " +
+            "on this computer has it. Core does not write the module then, because its radio would be off frequency. " +
             "Microchip's tool on a Windows computer can read the calibration from the chip itself.");
+    }
+
+    /// <summary>
+    /// True when this flash can be what is left of a write over <paramref name="before"/>: the start is
+    /// erased, and each sector but that of the calibration is an old one or a new one.
+    /// </summary>
+    private static bool IsLeftBy(byte[] present, byte[] before, WincModuleImage image)
+    {
+        var target = image.ForModule(WincModuleBackupStore.TableOf(before));
+        return present.AsSpan(0, SectorSize).IndexOfAnyExcept((byte)0xFF) < 0
+            && DifferentSectors(present, target)
+                .Intersect(DifferentSectors(present, before))
+                .All(address => address is 0 or WincCrystalTable.FlashOffset);
     }
 
     private void WriteAndCompare(

@@ -128,6 +128,54 @@ public sealed class WincModuleWriterTests : IDisposable
     }
 
     // A different calibration, the same one, and none at all.
+    [Fact]
+    public async Task ModuleThatWasThereBefore_GetsItsOwnCalibrationBack_AndNotThatOfTheNewestBackup()
+    {
+        // Module A, then B, then A again, all in the same board. A's backup is the older file.
+        var a = (byte[])_module.Flash.Clone();
+        var store = new WincModuleBackupStore(_backups);
+        store.Save(Board, a);
+        store.Save(Board, TestImage(seed: 1).ForModule(WincCrystalTable.Build(0x0456)));
+        _module.CutAfterFlashChanges = 2;
+        await Assert.ThrowsAsync<WincModuleWriteException>(() => WriteAsync());
+        Assert.True(IsErased(0x3000));
+
+        _module.ComesBackAfterCut = true;
+        await WriteAsync();
+
+        AssertHoldsNewFirmware();
+        Assert.Null(store.FindUnfinished(Board));
+    }
+
+    [Fact]
+    public async Task UnfinishedUpdate_IsNotContinuedOnAnotherModuleWithoutACalibration()
+    {
+        _module.CutAfterFlashChanges = 2;
+        await Assert.ThrowsAsync<WincModuleWriteException>(() => WriteAsync());
+
+        // A new, empty module in the same board.
+        var empty = new SimulatedWincModule();
+        var error = await Assert.ThrowsAsync<WincModuleWriteException>(() => NewWriter(_backups, empty.OpenPort)
+            .WriteAsync("a port", _image, Board, null, CancellationToken.None));
+
+        Assert.Equal(WincModuleCondition.NotChanged, error.Condition);
+        Assert.Contains("calibration", error.Message, StringComparison.Ordinal);
+        Assert.Empty(empty.Erased);
+    }
+
+    [Fact]
+    public async Task MissingCrystalTable_AfterACompletedUpdate_IsNotGuessedFromItsBackup()
+    {
+        await WriteAsync();
+        _module.Erased.Clear();
+        _module.Flash.AsSpan(0x3000, Sector).Fill(0xFF);
+
+        var error = await Assert.ThrowsAsync<WincModuleWriteException>(() => WriteAsync());
+
+        Assert.Equal(WincModuleCondition.NotChanged, error.Condition);
+        Assert.Empty(_module.Erased);
+    }
+
     // Cut during the first erase, and later.
     [Theory]
     [InlineData(0x0456, 1)]

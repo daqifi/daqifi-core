@@ -52,7 +52,7 @@ Who keeps the settings and the calibration of a board through an update is not i
 | The WiFi tool ends without an error, and never says that it was successful | The program updates the WiFi module | The update failed. The end of a tool alone proves nothing. |
 | The board is in the update mode of its WiFi module | The tool fails, or the caller cancels | Core takes the board out of that mode, and restarts it when the request cannot be taken back otherwise. |
 | Core writes the WiFi module itself, and the package is damaged or of a release that Core does not know | The program updates the WiFi module | Update Refused. Core sent nothing to the board. |
-| Core writes the WiFi module itself, and the module has no valid calibration | The program updates the WiFi module | Core takes the calibration from its backup of the same board. Without one, it changes nothing and says so. |
+| Core writes the WiFi module itself, and the module has no valid calibration | The program updates the WiFi module | Core takes the calibration from the backup that it noted for an unfinished update of this board, when the rest of the module fits that update. Otherwise it changes nothing and says so. |
 | Core writes the WiFi module itself, and the board reports no serial number | The program updates the WiFi module | The update failed, and the module is unchanged: Core could not find its backup again. |
 | The flash of the WiFi module ignores the first erase | Core writes the WiFi module itself | Core reads that and stops. The module is unchanged. |
 | Core has begun to write the WiFi module | The USB link is lost | The update failed. Core says that the module has no working firmware, and that the same update on the same computer finishes it. |

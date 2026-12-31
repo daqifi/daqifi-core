@@ -65,22 +65,36 @@ internal sealed class WincModuleBackupStore
     }
 
     /// <summary>
-    /// The crystal table from the newest backup of this board that has a valid one, or null.
+    /// Notes, before the first change, which backup belongs to the module that is about to be written. The
+    /// newest file is no answer to that: a board can get another module and later its old one back.
     /// </summary>
-    internal byte[]? FindCrystalTable(string board)
+    internal void MarkUnfinished(string board, string backupPath)
     {
-        if (!Directory.Exists(_directory))
+        Directory.CreateDirectory(_directory);
+        var note = NotePath(board);
+        var temporary = note + ".new";
+        using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write))
         {
-            return null;
+            file.Write(Encoding.UTF8.GetBytes(Path.GetFullPath(backupPath)));
+            file.Flush(flushToDisk: true);
         }
 
-        return Directory.EnumerateFiles(_directory, Prefix(board) + "*.bin")
-            .OrderByDescending(path => path, StringComparer.Ordinal)
-            .Select(File.ReadAllBytes)
-            .Where(flash => flash.Length == WincModuleImage.Size)
-            .Select(TableOf)
-            .FirstOrDefault(table => WincCrystalTable.IsValid(table));
+        File.Move(temporary, note, overwrite: true);
     }
+
+    /// <summary>Takes the note away: the module holds complete firmware.</summary>
+    internal void MarkFinished(string board) => File.Delete(NotePath(board));
+
+    /// <summary>
+    /// The path of the backup that belongs to a write of this board that did not end, or null.
+    /// </summary>
+    internal string? FindUnfinished(string board)
+    {
+        var note = NotePath(board);
+        return File.Exists(note) ? File.ReadAllText(note) : null;
+    }
+
+    private string NotePath(string board) => Path.Combine(_directory, $"{Prefix(board)}unfinished.txt");
 
     /// <summary>Reads one backup, after checking that it is of this board and complete.</summary>
     /// <exception cref="InvalidDataException">It is of another board, or no whole backup.</exception>
