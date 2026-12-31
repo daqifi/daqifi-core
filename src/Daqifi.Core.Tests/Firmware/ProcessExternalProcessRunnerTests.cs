@@ -139,7 +139,8 @@ public class ProcessExternalProcessRunnerTests
         var runner = NewRunner(handle);
         handle.Out.WriteLine("flashing");
         handle.ExitLeavingThePipesOpen(0);
-        var run = runner.RunAsync(NewRequest(TimeSpan.FromSeconds(5)));
+        // Longer than a machine that stalls holds the worker up: this limit must not run out.
+        var run = runner.RunAsync(NewRequest(RealProcessBound));
         await Task.Delay(ShortDrainTimeout + ShortDrainTimeout);
         handle.Out.WriteLine("verify passed");
         handle.Out.CloseStream();

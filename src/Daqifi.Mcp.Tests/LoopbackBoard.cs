@@ -52,6 +52,9 @@ internal sealed class LoopbackBoard : IAsyncDisposable
 
     public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
 
+    /// <summary>The first one whose SD card Core reads over WiFi, unless a test needs another.</summary>
+    public string Firmware { get; init; } = "3.10.1";
+
     /// <summary>Whether a stream or recording runs, which firmware 3.10.0 refuses setters for.</summary>
     public bool SessionIsLive { get; init; }
 
@@ -184,7 +187,7 @@ internal sealed class LoopbackBoard : IAsyncDisposable
             {
                 DevicePn = "Nq1",
                 DeviceSn = 77,
-                DeviceFwRev = "3.10.1",
+                DeviceFwRev = Firmware,
                 AnalogInPortNum = 2,
                 DigitalPortNum = 2,
             }.WriteDelimitedTo(status);

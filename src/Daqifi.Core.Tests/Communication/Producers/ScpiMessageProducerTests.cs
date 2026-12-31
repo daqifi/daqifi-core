@@ -81,6 +81,7 @@ public class ScpiMessageProducerTests
         { () => ScpiMessageProducer.StopStreaming, "SYSTem:StopStreamData" },
         { () => ScpiMessageProducer.GetStreamingState, "SYSTem:StreamData?" },
         { () => ScpiMessageProducer.GetPowerState, "SYSTem:POWer:STATe?" },
+        { () => ScpiMessageProducer.GetDioPortStates, "DIO:PORt:STATe?" },
         { () => ScpiMessageProducer.SetProtobufStreamFormat, "SYSTem:STReam:FORmat 0" },
         { () => ScpiMessageProducer.SetJsonStreamFormat, "SYSTem:STReam:FORmat 1" },
         { () => ScpiMessageProducer.SetCsvStreamFormat, "SYSTem:STReam:FORmat 2" },

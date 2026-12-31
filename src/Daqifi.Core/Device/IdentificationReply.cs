@@ -55,6 +55,12 @@ internal static partial class IdentificationReply
     internal static bool IsIn(string text) => AnyReplyPattern().IsMatch(text);
 
     /// <summary>
+    /// Whether <paramref name="text"/> holds a reply that says that the board has no serial number: a
+    /// <c>0</c>, or 16 of them. A serial that is damaged says nothing, so it is not one.
+    /// </summary>
+    internal static bool SaysNoSerial(string text) => NoSerialPattern().IsMatch(text);
+
+    /// <summary>
     /// Whether <paramref name="text"/> holds the start of an answer to
     /// <see cref="ScpiMessageProducer.GetStreamState"/>. The rest can be missing: the firmware writes a
     /// reply in parts, and a line of a stream in CSV or JSON can come between two of them.
@@ -92,6 +98,9 @@ internal static partial class IdentificationReply
             + @"(;(?<interface>[0-3]);(?<sd>[01])\s*|(;(?<interface>[0-3]))?;?\*\*ERROR: -113.*)$",
         RegexOptions.CultureInvariant)]
     private static partial Regex StreamStatePattern();
+
+    [GeneratedRegex("DAQiFi,[A-Za-z0-9]{1,16},(0|0{16}),", RegexOptions.CultureInvariant)]
+    private static partial Regex NoSerialPattern();
 
     // The comma after the serial is what shows that the serial is complete.
     [GeneratedRegex("DAQiFi,(?<model>[A-Za-z0-9]{1,16}),(?<serial>[0-9A-Fa-f]{16}),", RegexOptions.CultureInvariant)]

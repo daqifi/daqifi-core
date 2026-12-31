@@ -1,4 +1,70 @@
 #nullable enable
+Daqifi.Core.Device.DaqifiStreamingDevice.GetHighDigitalChannelsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlySet<int>!>!
+Daqifi.Core.Device.AdcCalibrationBackup
+Daqifi.Core.Device.AdcCalibrationBackup.<Clone>$() -> Daqifi.Core.Device.AdcCalibrationBackup!
+Daqifi.Core.Device.AdcCalibrationBackup.AdcCalibrationBackup() -> void
+Daqifi.Core.Device.AdcCalibrationBackup.Equals(Daqifi.Core.Device.AdcCalibrationBackup? other) -> bool
+Daqifi.Core.Device.AdcCalibrationBackup.Factory.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.AdcChannelCalibration!>?
+Daqifi.Core.Device.AdcCalibrationBackup.Factory.init -> void
+Daqifi.Core.Device.AdcCalibrationBackup.HasCalibration.get -> bool
+Daqifi.Core.Device.AdcCalibrationBackup.SelectedBank.get -> Daqifi.Core.Device.AdcCalibrationBank
+Daqifi.Core.Device.AdcCalibrationBackup.SelectedBank.init -> void
+Daqifi.Core.Device.AdcCalibrationBackup.SerialNumber.get -> string!
+Daqifi.Core.Device.AdcCalibrationBackup.SerialNumber.init -> void
+Daqifi.Core.Device.AdcCalibrationBackup.User.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.AdcChannelCalibration!>?
+Daqifi.Core.Device.AdcCalibrationBackup.User.init -> void
+Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreOutcome.AlreadyPresent = 1 -> Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreOutcome.KeptOther = 3 -> Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreOutcome.NotInBackup = 0 -> Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreOutcome.Restored = 2 -> Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreResult
+Daqifi.Core.Device.AdcCalibrationRestoreResult.<Clone>$() -> Daqifi.Core.Device.AdcCalibrationRestoreResult!
+Daqifi.Core.Device.AdcCalibrationRestoreResult.AdcCalibrationRestoreResult() -> void
+Daqifi.Core.Device.AdcCalibrationRestoreResult.Equals(Daqifi.Core.Device.AdcCalibrationRestoreResult? other) -> bool
+Daqifi.Core.Device.AdcCalibrationRestoreResult.Factory.get -> Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreResult.Factory.init -> void
+Daqifi.Core.Device.AdcCalibrationRestoreResult.User.get -> Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreResult.User.init -> void
+Daqifi.Core.Device.AdcChannelCalibration
+Daqifi.Core.Device.AdcChannelCalibration.<Clone>$() -> Daqifi.Core.Device.AdcChannelCalibration!
+Daqifi.Core.Device.AdcChannelCalibration.AdcChannelCalibration() -> void
+Daqifi.Core.Device.AdcChannelCalibration.ChannelNumber.get -> int
+Daqifi.Core.Device.AdcChannelCalibration.ChannelNumber.init -> void
+Daqifi.Core.Device.AdcChannelCalibration.Equals(Daqifi.Core.Device.AdcChannelCalibration? other) -> bool
+Daqifi.Core.Device.AdcChannelCalibration.Offset.get -> double
+Daqifi.Core.Device.AdcChannelCalibration.Offset.init -> void
+Daqifi.Core.Device.AdcChannelCalibration.Slope.get -> double
+Daqifi.Core.Device.AdcChannelCalibration.Slope.init -> void
+Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.ChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.ChannelNumbers.init -> void
+Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.FactorySlot.get -> Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot?
+Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.FactorySlot.init -> void
+Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot
+Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot.Blank = 1 -> Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot
+Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot.Invalid = 3 -> Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot
+Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot.Unknown = 0 -> Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot
+Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot.Valid = 2 -> Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot
+Daqifi.Core.Device.DaqifiStreamingDevice.ReadAdcCalibrationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.AdcCalibrationBackup!>!
+Daqifi.Core.Device.DaqifiStreamingDevice.RestoreAdcCalibrationAsync(Daqifi.Core.Device.AdcCalibrationBackup! backup, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.AdcCalibrationRestoreResult!>!
+Daqifi.Core.Device.IAdcCalibrationBackup
+Daqifi.Core.Device.IAdcCalibrationBackup.ReadAdcCalibrationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.AdcCalibrationBackup!>!
+Daqifi.Core.Device.IAdcCalibrationBackup.RestoreAdcCalibrationAsync(Daqifi.Core.Device.AdcCalibrationBackup! backup, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.AdcCalibrationRestoreResult!>!
+override Daqifi.Core.Device.AdcCalibrationBackup.Equals(object? obj) -> bool
+override Daqifi.Core.Device.AdcCalibrationBackup.GetHashCode() -> int
+override Daqifi.Core.Device.AdcCalibrationBackup.ToString() -> string!
+override Daqifi.Core.Device.AdcCalibrationRestoreResult.Equals(object? obj) -> bool
+override Daqifi.Core.Device.AdcCalibrationRestoreResult.GetHashCode() -> int
+override Daqifi.Core.Device.AdcCalibrationRestoreResult.ToString() -> string!
+override Daqifi.Core.Device.AdcChannelCalibration.Equals(object? obj) -> bool
+override Daqifi.Core.Device.AdcChannelCalibration.GetHashCode() -> int
+override Daqifi.Core.Device.AdcChannelCalibration.ToString() -> string!
+static Daqifi.Core.Device.AdcCalibrationBackup.operator !=(Daqifi.Core.Device.AdcCalibrationBackup? left, Daqifi.Core.Device.AdcCalibrationBackup? right) -> bool
+static Daqifi.Core.Device.AdcCalibrationBackup.operator ==(Daqifi.Core.Device.AdcCalibrationBackup? left, Daqifi.Core.Device.AdcCalibrationBackup? right) -> bool
+static Daqifi.Core.Device.AdcCalibrationRestoreResult.operator !=(Daqifi.Core.Device.AdcCalibrationRestoreResult? left, Daqifi.Core.Device.AdcCalibrationRestoreResult? right) -> bool
+static Daqifi.Core.Device.AdcCalibrationRestoreResult.operator ==(Daqifi.Core.Device.AdcCalibrationRestoreResult? left, Daqifi.Core.Device.AdcCalibrationRestoreResult? right) -> bool
+static Daqifi.Core.Device.AdcChannelCalibration.operator !=(Daqifi.Core.Device.AdcChannelCalibration? left, Daqifi.Core.Device.AdcChannelCalibration? right) -> bool
+static Daqifi.Core.Device.AdcChannelCalibration.operator ==(Daqifi.Core.Device.AdcChannelCalibration? left, Daqifi.Core.Device.AdcChannelCalibration? right) -> bool
 Daqifi.Core.Automation.LimitSide
 Daqifi.Core.Automation.LimitSide.Above = 0 -> Daqifi.Core.Automation.LimitSide
 Daqifi.Core.Automation.LimitSide.Below = 1 -> Daqifi.Core.Automation.LimitSide

@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+
 namespace Daqifi.Core.Device.Capabilities;
 
 /// <summary>
@@ -22,4 +24,18 @@ public sealed class CapabilityCalibrationStatus
     /// Gets which calibration coefficients are in effect, or <c>null</c> when not stated.
     /// </summary>
     public CapabilityCalibrationSource? Source { get; init; }
+
+    /// <summary>
+    /// Gets what the factory calibration memory holds, or <c>null</c> when not stated (firmware before
+    /// v3.10.0). It tells a device that was never calibrated from one whose calibration is damaged,
+    /// which <see cref="FactoryPresent"/> does not.
+    /// </summary>
+    public CapabilityFactoryCalibrationSlot? FactorySlot { get; init; }
+
+    /// <summary>
+    /// Gets the number of each analog channel that has a calibration, or <c>null</c> when not stated
+    /// (firmware before v3.10.0). It includes the device's internal monitoring channels, which are not
+    /// in <see cref="CapabilityDocument.Channels"/>.
+    /// </summary>
+    public IReadOnlyList<int>? ChannelNumbers { get; init; }
 }

@@ -197,6 +197,33 @@ public class CapabilityDocumentFirmware390Tests
         Assert.Null(calibration.Source);
     }
 
+    /// <summary>Firmware v3.10.0 adds both fields.</summary>
+    [Theory]
+    [InlineData("\"blank\"", CapabilityFactoryCalibrationSlot.Blank)]
+    [InlineData("\"valid\"", CapabilityFactoryCalibrationSlot.Valid)]
+    [InlineData("\"invalid\"", CapabilityFactoryCalibrationSlot.Invalid)]
+    [InlineData("\"unknown\"", CapabilityFactoryCalibrationSlot.Unknown)]
+    [InlineData("\"something new\"", CapabilityFactoryCalibrationSlot.Unknown)]
+    [InlineData("3", null)]
+    public void TryParse_FactoryCalibrationSlot_MapsEachWireValue(string wireValue, CapabilityFactoryCalibrationSlot? expected)
+    {
+        var document = Parse("{\"schema_version\":2,\"identity\":{\"cal\":{\"factory_slot\":" + wireValue + "}}}");
+
+        Assert.Equal(expected, document.Identity!.Calibration!.FactorySlot);
+    }
+
+    [Theory]
+    [InlineData("[0,1,248]", new[] { 0, 1, 248 })]
+    [InlineData("[0,\"1\",248]", null)]
+    [InlineData("[0,-1]", null)]
+    [InlineData("7", null)]
+    public void TryParse_CalibrationChannels_AreAllOrNothing(string wireValue, int[]? expected)
+    {
+        var document = Parse("{\"schema_version\":2,\"identity\":{\"cal\":{\"cal_channel_ids\":" + wireValue + "}}}");
+
+        Assert.Equal(expected, document.Identity!.Calibration!.ChannelNumbers);
+    }
+
     [Fact]
     public void TryParse_NewBlocksWithUnexpectedShape_ReadAsUnstated()
     {

@@ -25,12 +25,6 @@ public class ServerOptionsTests
     }
 
     [Fact]
-    public void Parse_MaxSampleRate_NonNumeric_IsIgnored()
-    {
-        Assert.Null(ServerOptions.Parse(new[] { "--max-sample-rate-hz", "fast" }).MaxSampleRateHz);
-    }
-
-    [Fact]
     public void Parse_UnknownFlag_Throws()
     {
         var ex = Assert.Throws<ArgumentException>(() => ServerOptions.Parse(new[] { "--not-a-flag" }));
@@ -51,15 +45,16 @@ public class ServerOptionsTests
         Assert.Contains("--read-onyl", ex.Message);
     }
 
-    // An option in the rate's value slot is a missing value. Consumed as a malformed rate it would
-    // never reach its own case, so "--read-only" would be dropped and writes left enabled. A
-    // single-dash typo is an option too; only a dash-led number ("-5") counts as a value.
+    // An option in the rate's value slot is a missing value. Consumed as a rate it would never reach
+    // its own case, so "--read-only" would be dropped and writes left enabled. A single-dash typo is
+    // an option too.
     [Theory]
     [InlineData("--read-only")]
     [InlineData("--read-onyl")]
     [InlineData("--no-version-check")]
     [InlineData("-read-only")]
     [InlineData("-")]
+    [InlineData("-5")]
     public void Parse_MaxSampleRate_FollowedByAnOption_Throws(string next)
     {
         var ex = Assert.Throws<ArgumentException>(
@@ -94,12 +89,20 @@ public class ServerOptionsTests
         Assert.Contains(args[0], ex.Message);
     }
 
+    // Ignored, each of these would start the server without the limit that the operator asked for.
     [Theory]
+    [InlineData("fast")]
     [InlineData("0")]
-    [InlineData("-5")]
-    public void Parse_MaxSampleRate_NonPositive_IsIgnored(string value)
+    [InlineData("1.5")]
+    [InlineData("1,000")]
+    [InlineData("1kHz")]
+    [InlineData("99999999999")]
+    public void Parse_MaxSampleRate_NotAWholeNumberOfAtLeastOne_Throws(string value)
     {
-        Assert.Null(ServerOptions.Parse(new[] { "--max-sample-rate-hz", value }).MaxSampleRateHz);
+        var ex = Assert.Throws<ArgumentException>(
+            () => ServerOptions.Parse(new[] { "--max-sample-rate-hz", value }));
+        Assert.Contains("--max-sample-rate-hz", ex.Message);
+        Assert.Contains($"'{value}'", ex.Message);
     }
 }
 

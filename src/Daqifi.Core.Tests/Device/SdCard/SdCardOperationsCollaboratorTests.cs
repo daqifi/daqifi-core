@@ -4208,6 +4208,9 @@ public partial class SdCardOperationsCollaboratorTests
         public Task<SdCardLogFate> AskWhatBecameOfTheLogAsync(CancellationToken cancellationToken) =>
             Task.FromResult(SdCardLogFate.Unknown);
 
+        public Task<string?> AskBoardSerialNumberAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<string?>(null);
+
         public bool SamplesCameDuringTheLog => false;
 
         public void EndSdCardLogWithoutStop() => IsStreaming = false;
