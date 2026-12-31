@@ -2258,6 +2258,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// uses for something else, such as SPI, is never in it.
     /// </returns>
     /// <exception cref="DeviceNotConnectedException">The device is not connected.</exception>
+    /// <exception cref="InvalidOperationException">The device streams or logs to its SD card.</exception>
     /// <exception cref="DeviceCommandFailedException">The board gave no level.</exception>
     public Task<IReadOnlySet<int>> GetHighDigitalChannelsAsync(CancellationToken cancellationToken = default)
         => DigitalLevelReader.ReadAsync(this, cancellationToken);

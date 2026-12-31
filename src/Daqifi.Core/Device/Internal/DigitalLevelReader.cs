@@ -1,4 +1,5 @@
 using Daqifi.Core.Communication.Producers;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -19,6 +20,13 @@ internal static class DigitalLevelReader
             async ct =>
             {
                 host.EnsureConnected(ct);
+                if (host.IsAcquiringOnDevice)
+                {
+                    // A text question takes the link away from the samples that arrive.
+                    throw new InvalidOperationException(
+                        "The levels of the digital terminals cannot be read while the device streams or logs to the SD card. Stop first, then read them.");
+                }
+
                 lines = await host.ExecuteTextCommandAsync(() => host.Send(question), cancellationToken: ct).ConfigureAwait(false);
             },
             cancellationToken).ConfigureAwait(false);
