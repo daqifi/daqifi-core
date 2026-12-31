@@ -1324,6 +1324,51 @@ public partial class SdCardOperationsTests
     }
 
     [Fact]
+    public async Task GetSdCardFilesAsync_DeviceSaysIncomplete_GivesTheFilesItDidList()
+    {
+        // #1435: one damaged folder entry, skipped by the device on every listing.
+        var device = MarkerCapableDevice();
+        device.ResponseSequence.Enqueue(new List<string>
+        {
+            "DAQiFi/log_20261230_101500.bin 48128",
+            "DAQiFi/log_20261230_101500.bin.mfst 90",
+            "DAQiFi/P001/my log.csv 2048",
+            "DAQiFi/????????.??? 4294967295",
+            "DAQiFi/no size",
+            "__END_OF_LIST__ INCOMPLETE",
+        });
+        device.Connect();
+
+        var ex = await Assert.ThrowsAsync<SdCardListIncompleteException>(() => device.GetSdCardFilesAsync());
+
+        Assert.True(ex.IsReplyComplete);
+        Assert.Equal(["log_20261230_101500.bin", "P001/my log.csv"], ex.ListedFiles.Select(f => f.RelativePath));
+        Assert.Equal([48128L, 2048L], ex.ListedFiles.Select(f => f.SizeInBytes));
+
+        // A partial list is not the card's contents.
+        Assert.Empty(device.SdCardFiles);
+    }
+
+    [Theory]
+    [InlineData("__END_OF_LIST__ FAILED")]
+    [InlineData("__END_OF_LIST__ SOMETHING")]
+    [InlineData("")] // cut off before the marker
+    public async Task GetSdCardFilesAsync_NotFinishedOrNotUnderstood_GivesNoFiles(string end)
+    {
+        var device = MarkerCapableDevice();
+        for (var i = 0; i < 2; i++)
+        {
+            device.ResponseSequence.Enqueue(new List<string> { "DAQiFi/a.bin 100", end });
+        }
+        device.Connect();
+
+        var ex = await Assert.ThrowsAsync<SdCardListIncompleteException>(() => device.GetSdCardFilesAsync());
+
+        Assert.False(ex.IsReplyComplete);
+        Assert.Empty(ex.ListedFiles);
+    }
+
+    [Fact]
     public async Task GetSdCardFilesAsync_MarkerCapableFirmwarePartialWalkThenSuccess_CachesOnlyTheRetry()
     {
         var device = MarkerCapableDevice();
@@ -3231,6 +3276,30 @@ public partial class SdCardOperationsTests
         // bytes are already in the caller's stream and a second attempt would append to them.
         var getCommands = device.GetCommandCount;
         Assert.Equal(1, getCommands);
+    }
+
+    [Fact]
+    public async Task DownloadSdCardFileAsync_ShortTransferFromAPartialListing_IsRefusedToo()
+    {
+        // #1435: the size from a listing that ended INCOMPLETE still guards the download, and it is
+        // newer than the one of the complete listing before it.
+        var content = Encoding.ASCII.GetBytes("only a part of the log");
+        var device = new TestableRetryDownloadDevice(content, content);
+        device.ListingLines.Add("Daqifi/data.bin 10");
+        device.Connect();
+        await device.GetSdCardFilesAsync();
+
+        device.ListingLines.Clear();
+        device.ListingLines.Add("Daqifi/data.bin 6159");
+        device.ListingLines.Add("__END_OF_LIST__ INCOMPLETE");
+        await Assert.ThrowsAsync<SdCardListIncompleteException>(() => device.GetSdCardFilesAsync());
+
+        using var destinationStream = new MemoryStream();
+        var ex = await Assert.ThrowsAsync<SdCardTruncatedTransferException>(
+            () => WithoutTheFailureGraceAsync(device, () => device.DownloadSdCardFileAsync("data.bin", destinationStream)));
+
+        Assert.Equal(6159, ex.ListedSizeInBytes);
+        Assert.Equal(["data.bin"], device.SdCardFiles.Select(f => f.FileName));
     }
 
     [Fact]

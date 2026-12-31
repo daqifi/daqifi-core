@@ -1092,7 +1092,8 @@ plugged back in. `ReplugTimeout` lets the loop wait for the serial port to come 
 failing attempts against a port that is not there: an attempt that finds the port gone waits for
 it, and neither the wait nor an open that fails because the port vanished uses up an attempt,
 until the port is listed again or the timeout (counted from the drop) runs out, which ends the
-loop with a `TimeoutException`. `RequireSameIdentity` makes each attempt ask the board that
+loop with a `TimeoutException`. Windows can keep listing the port while the cable is out, so an open
+that fails on a listed port is free too until the timeout. `RequireSameIdentity` makes each attempt ask the board that
 answers which unit it is — a status request and nothing else — and check that it has the serial
 number (or MAC address) of the one that was lost, before initializing it. A different board on
 the port fails the attempt with a `DeviceIdentityMismatchException` and is left exactly as it was

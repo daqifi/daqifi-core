@@ -68,6 +68,32 @@ public class ServerOptionsTests
         Assert.Contains(next, ex.Message);
     }
 
+    [Fact]
+    public void Parse_PortsAndAddresses_AreCollected()
+    {
+        var options = ServerOptions.Parse(
+            ["--serial-port", "COM5", "--wifi-host", "192.0.2.7", "--serial-port", "/dev/ttyACM0"]);
+
+        Assert.Equal(["COM5", "/dev/ttyACM0"], options.SerialPorts);
+        Assert.Equal(["192.0.2.7"], options.WifiHosts.Select(h => h.ToString()));
+        Assert.True(options.RestrictsDiscovery);
+        Assert.False(ServerOptions.Parse([]).RestrictsDiscovery);
+    }
+
+    // Dropped silently, any of these would let the server open every port after all.
+    [Theory]
+    [InlineData("--serial-port")]
+    [InlineData("--serial-port", "")]
+    [InlineData("--serial-port", "--read-only")]
+    [InlineData("--wifi-host")]
+    [InlineData("--wifi-host", "--read-only")]
+    [InlineData("--wifi-host", "my-board")]
+    public void Parse_PortOrAddressWithoutAUsableValue_Throws(params string[] args)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => ServerOptions.Parse(args));
+        Assert.Contains(args[0], ex.Message);
+    }
+
     [Theory]
     [InlineData("0")]
     [InlineData("-5")]

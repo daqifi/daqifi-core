@@ -281,6 +281,16 @@ internal sealed class ReconnectSupervisor
         Exception? lastError = null;
         var attempt = 0;
 
+        // Opens that failed on a listed port inside the replug budget. Free until the deadline, and
+        // counted after it: a policy whose attempts they have used up ends there, and one with more
+        // attempts goes on as it would without a replug wait.
+        var freeOpenFailures = 0;
+
+        int CountWithFreeOpens(int attemptsMade) =>
+            (int)Math.Min(options.MaximumAttempts, (long)attemptsMade + freeOpenFailures);
+
+        bool IsReplugWaitOver() => clock.GetElapsedTime(startedAt) >= options.ReplugTimeout;
+
         SafeLog(() => _host.Logger.LogInformation(
             "[Reconnect] Device '{DeviceName}' lost its connection; reconnecting (up to {MaxAttempts} attempt(s)).",
             _host.Name,
@@ -289,6 +299,7 @@ internal sealed class ReconnectSupervisor
         while (attempt < options.MaximumAttempts)
         {
             attempt++;
+            var opened = false;
 
             if (IsSessionStale(epoch) || cancellationToken.IsCancellationRequested)
             {
@@ -324,8 +335,21 @@ internal sealed class ReconnectSupervisor
                         + $"{options.ReplugTimeout.TotalSeconds:0.#} s of the drop.");
 
                     // This attempt only waited, so it is not counted as one made.
-                    ReportReconnectStopped(epoch, attempt - 1, lastError, wasCanceled: false);
+                    ReportReconnectStopped(
+                        epoch, CountWithFreeOpens(attempt - 1), lastError, wasCanceled: false);
                     return;
+                }
+
+                // The backoff must not carry a policy that the free opens have used up past the
+                // deadline, where they count. A delay loses its part of a millisecond, so one more
+                // is waited: the loop must wake after the deadline, not just before it.
+                if (freeOpenFailures > 0 && CountWithFreeOpens(attempt - 1) >= options.MaximumAttempts)
+                {
+                    var untilDeadline = options.ReplugTimeout - clock.GetElapsedTime(startedAt)
+                        + TimeSpan.FromMilliseconds(1);
+                    delay = untilDeadline <= TimeSpan.Zero ? TimeSpan.Zero
+                        : untilDeadline < delay ? untilDeadline
+                        : delay;
                 }
 
                 if (IsSessionStale(epoch))
@@ -347,7 +371,21 @@ internal sealed class ReconnectSupervisor
 
                 cancellationToken.ThrowIfCancellationRequested();
 
+                if (freeOpenFailures > 0 && IsReplugWaitOver())
+                {
+                    var made = CountWithFreeOpens(attempt - 1);
+                    freeOpenFailures = 0;
+                    if (made >= options.MaximumAttempts)
+                    {
+                        ReportReconnectStopped(epoch, made, lastError, wasCanceled: false);
+                        return;
+                    }
+
+                    attempt = made + 1;
+                }
+
                 _host.ConnectCore(epoch, () => !IsSessionStale(epoch));
+                opened = true;
 
                 // Connect() blocks for as long as opening the port takes, so a caller can — and
                 // on a slow serial open, will — land squarely in the middle of it. There is now
@@ -414,14 +452,49 @@ internal sealed class ReconnectSupervisor
                 // system can report the drop before it removes the port. That attempt never
                 // reached a board, so with a replug wait set it does not count, and the next pass
                 // waits for the port within what is left of the budget instead of spending the
-                // last attempt on a port that is not there (issue #1110). Only inside the budget:
+                // last attempt on a port that is not there (issue #1110). That holds also when the
+                // open succeeded, because a port can still open while its board is already gone.
+                // Only inside the budget:
                 // past the deadline every failure counts, so a port that flickers cannot keep the
                 // loop alive.
-                if (options.ReplugTimeout > TimeSpan.Zero
-                    && clock.GetElapsedTime(startedAt) < options.ReplugTimeout
-                    && ObservedEndpointGone())
+                //
+                // Windows can keep the name of an unplugged port in its list for as long as the
+                // cable is out (issue #1227), so there a failed open on a listed port is what a
+                // missing board looks like. It is free too, with a pause before the next one,
+                // because opening such a port can fail at once.
+                if (options.ReplugTimeout > TimeSpan.Zero)
                 {
-                    attempt--;
+                    var presence = ObserveEndpoint();
+                    var remaining = options.ReplugTimeout - clock.GetElapsedTime(startedAt);
+
+                    if (remaining > TimeSpan.Zero && presence == false)
+                    {
+                        attempt--;
+                    }
+                    else if (remaining > TimeSpan.Zero && presence == true && !opened)
+                    {
+                        attempt--;
+                        freeOpenFailures++;
+
+                        try
+                        {
+                            await Task.Delay(
+                                remaining < OpenRetryPause ? remaining : OpenRetryPause,
+                                clock,
+                                cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            ReportReconnectStopped(epoch, attempt, lastError, wasCanceled: true);
+                            return;
+                        }
+                    }
+
+                    if (IsReplugWaitOver())
+                    {
+                        attempt = CountWithFreeOpens(attempt);
+                        freeOpenFailures = 0;
+                    }
                 }
             }
         }
@@ -483,17 +556,28 @@ internal sealed class ReconnectSupervisor
     /// Whether the transport's endpoint is definitely gone right now. A probe that cannot answer,
     /// or throws, is no evidence of that.
     /// </summary>
-    private bool ObservedEndpointGone()
+    private bool ObservedEndpointGone() => ObserveEndpoint() == false;
+
+    /// <summary>
+    /// Whether the transport's endpoint is listed right now, or null when that cannot be told.
+    /// </summary>
+    private bool? ObserveEndpoint()
     {
         try
         {
-            return _host.IsEndpointPresent() == false;
+            return _host.IsEndpointPresent();
         }
         catch (Exception)
         {
-            return false;
+            return null;
         }
     }
+
+    /// <summary>
+    /// The pause after an open that failed on a port the system still lists, before the backoff of
+    /// the next attempt. It keeps a policy with no backoff from opening such a port in a tight loop.
+    /// </summary>
+    internal static readonly TimeSpan OpenRetryPause = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// How often <see cref="WaitForEndpointAsync"/> looks for a port that has gone. Four times
