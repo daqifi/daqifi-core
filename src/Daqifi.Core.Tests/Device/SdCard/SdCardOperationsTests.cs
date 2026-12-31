@@ -2244,17 +2244,13 @@ public partial class SdCardOperationsTests
         Assert.False(device.IsStreaming);
     }
 
-    [Theory]
-    [InlineData(2002UL)]
-    [InlineData(0UL)]
-    public async Task FormatSdCardAsync_CancelledThenAnotherBoardConnected_ItsNextSdOperationSendsItNoFormatCleanup(ulong nextBoard)
+    [Fact]
+    public async Task FormatSdCardAsync_CancelledThenAnotherBoardConnected_ItsNextSdOperationSendsItNoFormatCleanup()
     {
         // Owner review on #1138: a format cancelled on board 1001 was left unfinished, and the
         // next SD operation after a reconnect to board 2002 asked 2002 for the format status and
         // sent it SD:ENAble 0 and LAN:ENAbled 1 -- which can interrupt a recording on a board
-        // that never owned the format. nextBoard 0: the new board has not reported a status yet,
-        // so the cached serial still reads 1001 (the follow-up review); that is not proof the
-        // board up is 1001, and it is sent nothing either.
+        // that never owned the format.
         using var cts = new CancellationTokenSource();
         var device = new TestableSdCardStreamingDevice("TestDevice");
         device.Connect();
@@ -2273,14 +2269,7 @@ public partial class SdCardOperationsTests
         device.AfterSend = null;
         device.Disconnect();
         device.Connect();
-        if (nextBoard != 0)
-        {
-            device.ReportSerialNumber(nextBoard);
-        }
-        else
-        {
-            Assert.Equal("1001", device.Metadata.SerialNumber);
-        }
+        device.ReportSerialNumber(2002);
 
         device.SentMessages.Clear();
         device.CannedTextResponse = new List<string> { "1048576000,2097152000" };
@@ -2310,7 +2299,10 @@ public partial class SdCardOperationsTests
     /// after the reconnect, with the status readers of the old and the new connection.
     /// </summary>
     private static async Task<List<string>> StorageQueryAfterAnUnfinishedFormatAndAReconnect(
-        Action<Action<ulong>, Action<ulong>> deliverStatus)
+        Action<Action<ulong>, Action<ulong>> deliverStatus,
+        string? identification = null,
+        Action<Exception?, TestableSdCardStreamingDevice>? inspect = null,
+        string reply = "1048576000,2097152000")
     {
         using var cts = new CancellationTokenSource();
         var device = new TestableSdCardStreamingDevice("TestDevice");
@@ -2334,9 +2326,12 @@ public partial class SdCardOperationsTests
         deliverStatus(oldConnection, device.StatusReaderForThisConnection());
 
         device.SentMessages.Clear();
-        device.CannedTextResponse = new List<string> { "1048576000,2097152000" };
-        await Record.ExceptionAsync(() => device.GetSdCardStorageAsync());
-        return Sent(device).ToList();
+        device.CannedTextResponse = new List<string> { reply };
+        device.IdentificationAnswer = identification;
+        var failure = await Record.ExceptionAsync(() => device.GetSdCardStorageAsync());
+        var sent = Sent(device).ToList();
+        inspect?.Invoke(failure, device);
+        return sent;
     }
 
     [Fact]
@@ -2347,12 +2342,14 @@ public partial class SdCardOperationsTests
         // then asked the new board, which had not identified itself yet, for the old format's
         // status and sent it SD:ENAble 0 and LAN:ENAbled 1.
         var sent = await StorageQueryAfterAnUnfinishedFormatAndAReconnect(
-            (oldConnection, _) => oldConnection(1001));
+            (oldConnection, _) => oldConnection(1001),
+            identification: "DAQiFi,Nq1,00000000000007D2,01-02");
 
         Assert.DoesNotContain("SYSTem:STORage:SD:FORmat?", sent);
         Assert.Equal(
             new[]
             {
+                "*IDN?",
                 "SYSTem:StopStreamData",
                 "SYSTem:ERRor?",
                 "SYSTem:COMMunicate:LAN:ENAbled 0",
@@ -2374,6 +2371,92 @@ public partial class SdCardOperationsTests
             (_, newConnection) => newConnection(1001));
 
         Assert.Equal("SYSTem:STORage:SD:FORmat?", sent[0]);
+    }
+
+    [Theory]
+    [InlineData("DAQiFi,Nq1,00000000000007D2,01-02")]
+    [InlineData("DAQiFi,Nq1,0,01-02")]
+    [InlineData("DAQiFi,Nq1,0000000000000000,01-02")]
+    public async Task FormatSdCardAsync_ReconnectWithNoStatusYet_AnotherBoardAnswers_ItsCardIsFree(string identification)
+    {
+        // The second board has firmware that gives no serial number: nothing could ever end the
+        // claim, so it is released as before.
+        var sent = await StorageQueryAfterAnUnfinishedFormatAndAReconnect(
+            (_, _) => { },
+            identification,
+            (failure, _) => Assert.Null(failure));
+
+        Assert.Equal("*IDN?", sent[0]);
+        Assert.DoesNotContain("SYSTem:STORage:SD:FORmat?", sent);
+        Assert.Contains("SYSTem:STORage:SD:SPACe?", sent);
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_ReconnectWithNoStatusYet_TheSameBoardAnswers_IsAskedWhetherTheFormatIsOver()
+    {
+        // #1155: the storage query ran its bus switch on a card that was still formatting, because a
+        // board that had not reported a status yet was taken for another one.
+        var sent = await StorageQueryAfterAnUnfinishedFormatAndAReconnect(
+            (_, _) => { },
+            "banner DAQiFi,Nq1,00000000000003E9,01-02",
+            (failure, _) => Assert.IsType<SdCardBusyException>(failure),
+            reply: "1,20");
+
+        Assert.Equal(new[] { "*IDN?", "SYSTem:STORage:SD:FORmat?" }, sent);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("DAQiFi,Nq1,0000000000003E9,01-02")] // board 1001 with one zero lost
+    [InlineData("DAQiFi,Nq1,000000000000000,01-02")] // 15 zeros: the lost digit can be any
+    [InlineData("DAQiFi,Nq1,0")]
+    public async Task FormatSdCardAsync_ReconnectWithNoStatusYet_NoClearAnswer_KeepsTheCardUntilTheBoardSaysWhichOneItIs(
+        string? identification)
+    {
+        TestableSdCardStreamingDevice? device = null;
+        var sent = await StorageQueryAfterAnUnfinishedFormatAndAReconnect(
+            (_, _) => { },
+            identification,
+            (failure, tested) =>
+            {
+                Assert.IsType<SdCardBusyException>(failure);
+                device = tested;
+            });
+
+        Assert.Equal(new[] { "*IDN?" }, sent);
+
+        // A status then says that it is another board, and its card is free.
+        device!.ReportSerialNumber(2002);
+        device.SentMessages.Clear();
+
+        var storage = await device.GetSdCardStorageAsync();
+
+        Assert.Equal(1_048_576_000L, storage.FreeBytes);
+        Assert.DoesNotContain("*IDN?", Sent(device));
+        Assert.DoesNotContain("SYSTem:STORage:SD:FORmat?", Sent(device));
+    }
+
+    [Fact]
+    public async Task FormatSdCardAsync_ReconnectWithNoStatusYet_TheQuestionIsCancelled_KeepsTheCard()
+    {
+        TestableSdCardStreamingDevice? device = null;
+        await StorageQueryAfterAnUnfinishedFormatAndAReconnect((_, _) => { }, inspect: (_, tested) => device = tested);
+        using var cts = new CancellationTokenSource();
+        device!.AfterSend = data =>
+        {
+            if (data == "*IDN?")
+            {
+                cts.Cancel();
+                cts.Token.ThrowIfCancellationRequested();
+            }
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => device.GetSdCardStorageAsync(cts.Token));
+
+        device.AfterSend = null;
+        device.SentMessages.Clear();
+        await Assert.ThrowsAsync<SdCardBusyException>(() => device.GetSdCardStorageAsync());
+        Assert.Equal(new[] { "*IDN?" }, Sent(device));
     }
 
     #region GetSdCardStorageAsync Tests
@@ -4186,6 +4269,9 @@ public partial class SdCardOperationsTests
             }
         }
 
+        /// <summary>The line the device answers <c>*IDN?</c> with, or null for none.</summary>
+        public string? IdentificationAnswer { get; set; }
+
         /// <summary>Runs after a command was sent.</summary>
         public Action<string>? AfterSend { get; set; }
 
@@ -4226,6 +4312,11 @@ public partial class SdCardOperationsTests
                     && SentMessages[^1].Data == ScpiMessageProducer.GetStorageSdEnabled.Data)
                 {
                     return new[] { "0" };
+                }
+
+                if (SentMessages.Count > sentBefore && SentMessages[^1].Data == ScpiMessageProducer.GetDeviceIdentity.Data)
+                {
+                    return IdentificationAnswer is { } answer ? new[] { answer } : Array.Empty<string>();
                 }
 
                 // The error-queue read ahead of each SD exchange (#1145) pops the queue and is not

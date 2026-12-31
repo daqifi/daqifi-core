@@ -3249,6 +3249,24 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         };
     }
 
+    async Task<string?> ISdCardOperationHost.AskBoardSerialNumberAsync(CancellationToken cancellationToken)
+    {
+        IReadOnlyList<string> lines;
+        using (EndExchangesOn(FinalReply.Identification))
+        {
+            lines = await ExecuteTextCommandAsync(
+                () => Send(ScpiMessageProducer.GetDeviceIdentity),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+
+        var serialNumber = lines.Select(IdentificationReply.TryRead).FirstOrDefault(reply => reply != null)?.DeviceSn;
+
+        // In the form in which a status reports it: DeviceMetadata does the same.
+        return serialNumber is > 0
+            ? serialNumber.Value.ToString()
+            : lines.Any(IdentificationReply.SaysNoSerial) ? string.Empty : null;
+    }
+
     // A log sends no samples to this machine. Those of a live stream before it are read or discarded
     // before the log starts, and the count begins again with each session.
     bool ISdCardOperationHost.SamplesCameDuringTheLog =>

@@ -3137,11 +3137,11 @@ internal sealed class SdCardOperations
     /// </summary>
     /// <remarks>
     /// On a later connection the check only goes ahead when that connection is to the same board,
-    /// identified by the serial number a status reported on that connection. A different board,
-    /// or one that has not identified itself on that connection yet,
-    /// never owned the format: the claim is released locally and that board is sent nothing, so
-    /// a status query, an SD disable or a LAN enable never interrupts what it is doing (owner
-    /// review on #1138).
+    /// identified by the serial number a status reported on that connection, or else by asking for
+    /// it, which changes nothing on the board. A different board never owned the format: the claim
+    /// is released locally and that board is sent nothing more, so a status query, an SD disable or
+    /// a LAN enable never interrupts what it is doing (owner review on #1138). While the board does
+    /// not say which one it is, the card stays claimed (issue #1155).
     /// </remarks>
     private async Task ResolveUnfinishedFormatAsync(CancellationToken cancellationToken)
     {
@@ -3157,13 +3157,35 @@ internal sealed class SdCardOperations
         // #1138): the card stays claimed, and the next SD operation asks the board then up.
         var queriedOn = Volatile.Read(ref _connectionGeneration);
 
-        if (queriedOn != Volatile.Read(ref _unfinishedFormatOn)
-            && !IsBoardUp(Volatile.Read(ref _unfinishedFormatBoard), queriedOn))
+        if (queriedOn != Volatile.Read(ref _unfinishedFormatOn))
         {
-            // A reconnect to a board that did not own the format: release the claim, send nothing.
-            Interlocked.Exchange(ref _unfinishedFormatPausedStreamOn, 0);
-            MoveBusMode(SdBusMode.Formatting, SdBusMode.LanActive);
-            return;
+            bool? isTheFormattingBoard = null;
+            try
+            {
+                isTheFormattingBoard =
+                    await IsFormattingBoardUpAsync(queriedOn, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (isTheFormattingBoard == null)
+                {
+                    // Not known which board this is. The card can still be formatting, so it stays
+                    // claimed, and the next SD operation asks again (issue #1155).
+                    MoveBusMode(SdBusMode.Formatting, SdBusMode.FormatUnfinished);
+                }
+            }
+
+            if (isTheFormattingBoard == false)
+            {
+                // A reconnect to a board that did not own the format: release the claim, send nothing.
+                Interlocked.Exchange(ref _unfinishedFormatPausedStreamOn, 0);
+                MoveBusMode(SdBusMode.Formatting, SdBusMode.LanActive);
+            }
+
+            if (isTheFormattingBoard != true)
+            {
+                return;
+            }
         }
 
         var formatOver = false;
@@ -3196,13 +3218,30 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// True when a status on <paramref name="connection"/> reported <paramref name="serialNumber"/>,
-    /// and that is a real serial number. A board that has not yet reported one on this connection
-    /// is not identified, whatever the cached metadata still says.
+    /// Whether the board on <paramref name="connection"/> is the one an unfinished format was sent to. A
+    /// board that has reported no serial number on this connection is asked for it, whatever the
+    /// cached metadata still says.
     /// </summary>
-    private bool IsBoardUp(string? serialNumber, int connection) =>
-        !string.IsNullOrEmpty(serialNumber)
-        && string.Equals(serialNumber, BoardIdentifiedOn(connection), StringComparison.Ordinal);
+    /// <returns>
+    /// <see langword="false"/> for another board, and when one of the two has no serial number to compare:
+    /// the claim could then never end. <see langword="null"/> when the board did not answer, or was
+    /// replaced meanwhile.
+    /// </returns>
+    private async Task<bool?> IsFormattingBoardUpAsync(int connection, CancellationToken cancellationToken)
+    {
+        var formattingBoard = Volatile.Read(ref _unfinishedFormatBoard);
+        if (string.IsNullOrEmpty(formattingBoard))
+        {
+            return false;
+        }
+
+        var boardUp = BoardIdentifiedOn(connection)
+            ?? await _host.AskBoardSerialNumberAsync(cancellationToken).ConfigureAwait(false);
+
+        return boardUp == null || !IsCurrentConnection(connection)
+            ? null
+            : string.Equals(formattingBoard, boardUp, StringComparison.Ordinal);
+    }
 
     /// <summary>True when the reply's last error is <c>-113</c>: the device does not know the query.</summary>
     private static bool IsUndefinedHeaderReply(IReadOnlyList<string> reply) =>
