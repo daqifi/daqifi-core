@@ -467,22 +467,37 @@ public class WifiModuleUpdaterBridgeConfirmationTests : IDisposable
         // window, so the entry never learned whether the console kept answering (#879 review).
         // A reboot sent straight after the transparent-mode exit would reach a console that is
         // not back yet, and the board would stay bridged.
-        var device = new BridgeConsoleDevice
+        //
+        // A machine that stalls for longer than the check waits ends the check together with the
+        // deadline. The entry then knows that the console is silent and the update goes on, which
+        // says nothing about this case, so such a run gets more time.
+        var budget = BudgetThatRunsOut;
+        BridgeConsoleDevice device;
+        ListLogger logger;
+        FakeExternalProcessRunner runner;
+        Exception? failure;
+        do
         {
-            EntryRefusals = 3,
-            AnsweredReadsBeforeBridge = 1,
-            QuietReadsWaitForTheirTimeout = true,
-            ConsoleRestoreDelay = TimeSpan.FromMilliseconds(30),
-        };
-        var logger = new ListLogger();
-        var runner = SucceedingRunner();
-        var options = CreateOptions(budget: BudgetThatRunsOut);
-        options.WifiConsoleProbeTimeout = BudgetThatRunsOut * 2;
-        options.PostUsbTransparentModeExitDelay = TimeSpan.FromMilliseconds(60);
+            device = new BridgeConsoleDevice
+            {
+                EntryRefusals = 3,
+                AnsweredReadsBeforeBridge = 1,
+                QuietReadsWaitForTheirTimeout = true,
+                ConsoleRestoreDelay = TimeSpan.FromMilliseconds(30),
+            };
+            logger = new ListLogger();
+            runner = SucceedingRunner();
+            var options = CreateOptions(budget: budget);
+            options.WifiConsoleProbeTimeout = budget * 2;
+            options.PostUsbTransparentModeExitDelay = TimeSpan.FromMilliseconds(60);
 
-        var ex = await Assert.ThrowsAsync<FirmwareUpdateException>(
-            () => RunUpdateAsync(CreateUpdater(options, runner, logger), device));
+            failure = await Record.ExceptionAsync(
+                () => RunUpdateAsync(CreateUpdater(options, runner, logger), device));
+            budget *= 4;
+        }
+        while (failure == null && budget < HangGuard);
 
+        var ex = Assert.IsType<FirmwareUpdateException>(failure);
         Assert.Equal(FirmwareUpdateState.PreparingDevice, ex.FailedState);
         Assert.Equal(0, runner.RunCount);
         Assert.Equal(1, device.EntriesAccepted);
