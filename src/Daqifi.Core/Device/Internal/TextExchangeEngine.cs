@@ -328,8 +328,6 @@ internal sealed class TextExchangeEngine
             _host.EnterOperationLockOwnership();
         }
 
-        _host.IsInsideTextExchange = true;
-
         // Whether the exchange got past validation and so owes its finalize phase, and whether
         // it is on its way out normally rather than with an exception unwinding. Both are read
         // only by the finalize block in the outer finally below.
@@ -343,6 +341,16 @@ internal sealed class TextExchangeEngine
             // transport / consumer reference (closes the TOCTOU window
             // documented in #186).
             RequireTransport("ExecuteTextCommandAsync");
+
+            // An exchange before this one can have given up on an answer that is still on its way: over WiFi,
+            // a board sometimes takes more than a second. Nothing in the answer says which question it
+            // belongs to, so it has to be in before this exchange asks its own. Inside the lock, because the
+            // exchange that gave up can be the one this flow waited for.
+            var isAnswerOurs = await _host.WaitForLateAnswersAsync(cancellationToken).ConfigureAwait(false);
+
+            // Only now: the wait above is an exchange too. Set in this frame, for the reason given at
+            // EnterOperationLockOwnership.
+            _host.IsInsideTextExchange = true;
 
             // Past validation: from here on the exchange acts on the device, so its finalize
             // phase (if any) is owed however this ends — including a prepare phase that failed
@@ -390,6 +398,8 @@ internal sealed class TextExchangeEngine
             // health sink — it only frames what it reads differently until the capture ends. That
             // is what took the consumer swap's cost out of every exchange, and the restart a stuck
             // stream could refuse, leaving no reader on the wire (issues #383, #900).
+            var questionsBefore = _host.QuestionsSent;
+            var isAnswered = false;
             var capture = await _host.BeginTextCaptureAsync(lines.Add, lines.AddProgress, cancellationToken).ConfigureAwait(false);
             try
             {
@@ -428,7 +438,7 @@ internal sealed class TextExchangeEngine
 
                 Log(logger => logger.LogDebug("[ExecuteTextCommandAsync] Setup action completed at {ElapsedMs}ms", ElapsedMs()));
 
-                var answered = await WaitForReplyAsync(
+                isAnswered = await WaitForReplyAsync(
                     lines, responseTimeout, completionTimeout, ElapsedMs, cancellationToken).ConfigureAwait(false);
 
                 // Test-only seam (issue #634), the third of these and a no-op on the real
@@ -436,7 +446,7 @@ internal sealed class TextExchangeEngine
                 // cares whether the exchange recognised the reply can then ask, instead of
                 // inferring it from how long the whole call took on a machine whose scheduler
                 // it does not control.
-                _host.OnReplyWaitCompleted(answered);
+                _host.OnReplyWaitCompleted(isAnswered);
 
                 var collectedLineCount = lines.Arrived.Lines;
                 Log(logger => logger.LogDebug("[ExecuteTextCommandAsync] Collection complete at {ElapsedMs}ms, {LineCount} lines", ElapsedMs(), collectedLineCount));
@@ -447,10 +457,26 @@ internal sealed class TextExchangeEngine
                 // action included. Never throws, so it cannot mask the failure unwinding.
                 capture.Dispose();
 
+                // Also after a cancellation: the question is out, and the device answers it all the same.
+                if (!isAnswered && _host.QuestionsSent != questionsBefore)
+                {
+                    _host.RecordUnanswered();
+                }
+
                 Log(logger => logger.LogDebug("[ExecuteTextCommandAsync] Total elapsed: {ElapsedMs}ms", ElapsedMs()));
             }
 
-            var result = lines.Answer(keepBlankLines);
+            // While an older answer can still come in, a line that did can be that one. The commands had to go
+            // out all the same, because one of them can stop a stream or restore a setting. So this counts as
+            // no answer, which every caller has to handle anyway, and the next exchange waits again.
+            if (!isAnswerOurs)
+            {
+                Log(logger => logger.LogWarning(
+                    "[ExecuteTextCommandAsync] The answer to an earlier question can still come in, so what came in "
+                    + "now counts as no answer"));
+            }
+
+            IReadOnlyList<string> result = isAnswerOurs ? lines.Answer(keepBlankLines) : [];
             completedNormally = true;
             return result;
         }

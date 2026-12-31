@@ -179,6 +179,10 @@ public partial class SdCardOperationsTests
             {
                 _stream.Deliver("REPLY-ONE\r\nREPLY-TWO\r\n"u8.ToArray());
             }
+            else if (command.Contains(ScpiMessageProducer.GetDeviceIdentity.Data, StringComparison.Ordinal))
+            {
+                _stream.Deliver("DAQiFi,Nq1,000000000000004D,01-02\r\n"u8.ToArray());
+            }
         }
     }
 

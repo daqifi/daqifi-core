@@ -477,6 +477,7 @@ public class InitializeEndsOnRepliesTests
                 {
                     AskErrorQueue => _errors.Count > 0 ? _errors.Dequeue() : NoError,
                     AskSdState => "0",
+                    "*IDN?" => "DAQiFi,Nq1,000000000000004D,01-02",
                     _ => null,
                 };
 

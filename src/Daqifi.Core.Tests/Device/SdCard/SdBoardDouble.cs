@@ -478,7 +478,7 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
         {
             if (answer.Length > 0)
             {
-                Send(answer + "\r\n");
+                Answer(command, answer);
             }
 
             if (answer.StartsWith("**ERROR", StringComparison.Ordinal))

@@ -27,7 +27,9 @@ public class ReadOnlySdToolsRefusalTests
         }
 
         await agent.DisconnectAsync(LoopbackBoard.DeviceId);
-        Assert.Equal([LoopbackBoard.AskIfBusy], await board.NextSessionAsync());
+        // Without an answer, the next tool first asks who the board is: that reply shows that no late answer is left.
+        string[] asked = answer == null ? [LoopbackBoard.AskIfBusy, LoopbackBoard.AskWhichBoard] : [LoopbackBoard.AskIfBusy];
+        Assert.Equal(asked, await board.NextSessionAsync());
     }
 
     // The download lists the card first, which can take seconds.
