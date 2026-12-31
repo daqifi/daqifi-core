@@ -1963,6 +1963,7 @@ public class FirmwareUpdateServiceTests
     {
         Assert.Equal(expectedTerminalState, run.Service.CurrentState);
         Assert.Equal(expected, run.Exception.FlashCondition);
+        Assert.Equal(expected == Pic32FlashCondition.ProgrammedNotConfirmed, run.Exception.FirmwareInstalled);
 
         var terminal = run.Events[^1];
         Assert.Equal(expectedTerminalState, terminal.CurrentState);
@@ -3042,6 +3043,7 @@ public class FirmwareUpdateServiceTests
 
             // The structural discriminator: the state itself, not the Operation progress string.
             Assert.Equal(FirmwareUpdateState.ReconnectingAfterFlash, exception.FailedState);
+            Assert.True(exception.FirmwareInstalled);
             Assert.Contains(FirmwareUpdateState.ReconnectingAfterFlash, stateTransitions);
 
             // Guidance is keyed on the same discriminator, so a successful flash no longer tells
