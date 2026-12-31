@@ -127,6 +127,53 @@ public sealed class WincModuleWriterTests : IDisposable
         AssertHoldsNewFirmware();
     }
 
+    // A different calibration, the same one, and none at all.
+    // Cut during the first erase, and later.
+    [Theory]
+    [InlineData(0x0456, 1)]
+    [InlineData((int)Offset, 1)]
+    [InlineData(null, 1)]
+    [InlineData(0x0456, 30)]
+    [InlineData((int)Offset, 30)]
+    [InlineData(null, 30)]
+    public async Task CutConnection_ThatComesBackWithAnotherModule_LeavesThatOneAlone(int? otherOffset, int changes)
+    {
+        var other = ModuleWith(TestImage(seed: 3));
+        other.Flash.AsSpan(0x3000, WincCrystalTable.Length).Fill(0xFF);
+        if (otherOffset is { } offset)
+        {
+            WincCrystalTable.Build((ushort)offset).CopyTo(other.Flash, 0x3000);
+        }
+
+        var before = (byte[])other.Flash.Clone();
+        _module.CutAfterFlashChanges = changes;
+        var opened = 0;
+        var writer = NewWriter(_backups, () => opened++ == 0 ? _module.OpenPort() : other.OpenPort());
+
+        var error = await Assert.ThrowsAsync<WincModuleWriteException>(
+            () => writer.WriteAsync("a port", _image, Board, null, CancellationToken.None));
+
+        Assert.Equal(2, opened);
+        Assert.Equal(WincModuleCondition.NoFirmware, error.Condition);
+        Assert.Empty(other.Erased);
+        Assert.Equal(before, other.Flash);
+    }
+
+    [Fact]
+    public async Task CutConnection_ThatComesBackWithoutTheCalibration_IsFinishedByANewUpdate()
+    {
+        // 2 is the erase of the calibration's sector.
+        _module.CutAfterFlashChanges = 2;
+        _module.ComesBackAfterCut = true;
+
+        await Assert.ThrowsAsync<WincModuleWriteException>(() => WriteAsync());
+        Assert.Equal(2, _module.PortsOpened);
+        Assert.Equal([0, 0x3000], _module.Erased);
+
+        await WriteAsync();
+        AssertHoldsNewFirmware();
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -311,8 +358,8 @@ public sealed class WincModuleWriterTests : IDisposable
         Assert.Empty(_module.Erased);
     }
 
-    private WincModuleWriter NewWriter(string backups) => new(
-        new WincBridgeConnector((_, _) => _module.OpenPort(), NullLogger.Instance, baudSettleDelay: TimeSpan.Zero),
+    private WincModuleWriter NewWriter(string backups, Func<IWincSerialPort>? open = null) => new(
+        new WincBridgeConnector((_, _) => (open ?? _module.OpenPort)(), NullLogger.Instance, baudSettleDelay: TimeSpan.Zero),
         new WincModuleBackupStore(backups),
         NullLogger.Instance,
         attempts: 2,

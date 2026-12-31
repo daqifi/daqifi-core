@@ -43,6 +43,8 @@ internal sealed class WincModuleWriter
     private byte[]? _restoredTable;
     private string? _backupPath;
     private bool _changed;
+    private bool _startErased;
+    private byte[]? _contentsBeforeWrite;
     private int _sectorsWritten;
 
     /// <summary>One writer is for one update of one board.</summary>
@@ -151,6 +153,7 @@ internal sealed class WincModuleWriter
         var present = ReadAll(session.Reader, 0, 25, "Reading the WiFi module.", progress, token);
         var target = image.ForModule(FindCrystalTable(present, board));
         var different = DifferentSectors(present, target);
+        RequireSameModule(present, target, different);
         if (different.Count == 0)
         {
             _logger.LogInformation("The WiFi module already holds firmware {Version}.", image.Version);
@@ -192,12 +195,14 @@ internal sealed class WincModuleWriter
     {
         // From here on, an answer that gets lost can hide an erase that happened.
         var changedBefore = _changed;
+        _contentsBeforeWrite ??= present;
         _changed = true;
         programmer.EraseSector(0);
 
         var start = reader.ReadFlash(0, SectorSize);
         if (start.AsSpan().IndexOfAnyExcept((byte)0xFF) < 0)
         {
+            _startErased = true;
             return;
         }
 
@@ -205,6 +210,41 @@ internal sealed class WincModuleWriter
         _changed = changedBefore || !start.AsSpan().SequenceEqual(present.AsSpan(0, SectorSize));
         throw Failure("The flash of the WiFi module does not erase. Core wrote nothing else to it.");
     }
+
+    /// <summary>
+    /// After a lost link, stops when the flash cannot be the one that this write left. Two modules can have
+    /// the same calibration, but only this one has its start erased, or a part of the new one.
+    /// </summary>
+    private void RequireSameModule(byte[] present, byte[] target, List<int> different)
+    {
+        if (!_changed || different.Count == 0)
+        {
+            return;
+        }
+
+        // The link was lost during the first erase: nothing but the start can differ from what was there.
+        if (!_startErased)
+        {
+            if (!present.AsSpan(SectorSize).SequenceEqual(_contentsBeforeWrite.AsSpan(SectorSize)))
+            {
+                throw AnotherModule();
+            }
+
+            return;
+        }
+
+        // Programming only clears bits, so a start that is written in part has each bit that the new one has.
+        // A whole one is written last, when nothing else differs.
+        var startFits = different.Contains(0)
+            && Enumerable.Range(0, SectorSize).All(at => (present[at] & target[at]) == target[at]);
+        if (!startFits)
+        {
+            throw AnotherModule();
+        }
+    }
+
+    private WincModuleWriteException AnotherModule() => Failure(
+        "After the link was lost, another WiFi module answers on the port. Core did not change it.");
 
     private void RequireKnownChip(WincFlashReader reader)
     {
@@ -228,12 +268,18 @@ internal sealed class WincModuleWriter
 
     private byte[] FindCrystalTable(byte[] present, string board)
     {
+        var table = WincModuleBackupStore.TableOf(present);
         if (_crystalTable != null)
         {
-            return _crystalTable;
+            // The link was lost, and what answers on the port now may be another board. Without the table
+            // there is no proof that it is not. A new update asks the board for its serial number first.
+            return table.AsSpan().SequenceEqual(_crystalTable)
+                ? _crystalTable
+                : throw Failure(
+                    "After the link was lost, the port does not show the radio calibration of the same WiFi " +
+                    "module any more. Core changed nothing since then.");
         }
 
-        var table = WincModuleBackupStore.TableOf(present);
         try
         {
             if (WincCrystalTable.IsValid(table))
