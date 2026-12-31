@@ -128,9 +128,9 @@ directly (no cast required). It implements:
   (see [Channel Management](#channel-management) below)
 - `IDeviceIdentification` — the stored friendly name, and flashing the LEDs to find a board
 - `IPulseMeasurement` — pulse counters, and frequency, period, pulse width and duty cycle on the digital
-  terminals (firmware v3.8.0+, see the [recipe](../README.md#pulse-counting-and-frequency) in the root README)
+  terminals (firmware v3.8.0+, see the [recipe](RECIPES.md#pulse-counting-and-frequency) in the root README)
 - `INetworkConfigurable` — applies, loads and resets the WiFi/LAN configuration (see the
-  [Network configuration](../README.md#network-configuration) recipe in the root README)
+  [Network configuration](RECIPES.md#network-configuration) recipe in the root README)
 - `IWifiLinkStatusProvider` — live WiFi link state and the mode the radio is actually running
   (firmware v3.9.0+, gated by `DeviceFeature.WifiLinkStatus`)
 - `ISdCardOperations` — list/download/delete/format SD card contents, start/stop on-device logging, opt in to CRC-protected SD writes, and hand the shared SPI bus between the SD card and the LAN
@@ -242,7 +242,7 @@ var device = new DaqifiStreamingDevice("Bench", transport) { ExpectedSerialNumbe
 ### Device Discovery and Connection
 
 Find-and-connect recipes (WiFi broadcast, serial, mDNS, `AllTransportsDeviceFinder`) live
-in the root README under [Device discovery](../README.md#device-discovery). The sections
+in the root README under [Device discovery](RECIPES.md#device-discovery). The sections
 below are what that page does not cover: USB `LocationKey` correlation, continuous
 discovery, and the deeper network-finder notes.
 
@@ -291,7 +291,7 @@ reboot.
 
 ### Discover Across All Transports
 
-The README's [Device discovery](../README.md#device-discovery) recipe constructs
+The README's [Device discovery](RECIPES.md#device-discovery) recipe constructs
 `AllTransportsDeviceFinder` from the individual finders. Two helpers live only here:
 
 ```csharp
@@ -1362,7 +1362,7 @@ device.Reboot();
 ```
 
 Digital I/O and PWM recipes live in the root README
-([Digital output](../README.md#digital-output), [PWM output](../README.md#pwm-output)).
+([Digital output](RECIPES.md#digital-output), [PWM output](RECIPES.md#pwm-output)).
 The `SetDio*` / `SetPwm*` members are on `IStreamingDevice` the same way the enable/disable
 calls above are.
 

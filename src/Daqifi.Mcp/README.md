@@ -1,3 +1,5 @@
+![DAQiFi Core: the .NET SDK and MCP server for DAQiFi Nyquist devices](https://raw.githubusercontent.com/daqifi/daqifi-core/main/.github/images/readme-banner.webp)
+
 # Daqifi.Mcp
 
 <!-- Ownership token for the MCP Registry: it verifies that whoever publishes the manifest
@@ -6,13 +8,68 @@
      relationship is asserted by McpRegistryManifestTests. Do not remove. -->
 <!-- mcp-name: io.github.daqifi/daqifi-mcp -->
 
-A [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server that lets an AI agent
-(Claude Desktop, Claude Code, Cursor, Codex, …) drive a DAQiFi Nyquist data-acquisition device:
-discover it, connect, configure analog channels and sample rate, read live measurements, and run
-on-device SD-card logging.
+[![NuGet](https://img.shields.io/nuget/v/Daqifi.Mcp?style=flat-square&color=0083B7)](https://www.nuget.org/packages/Daqifi.Mcp)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0083B7?style=flat-square)](https://github.com/daqifi/daqifi-core/blob/main/LICENSE)
 
-It is a thin layer over [`Daqifi.Core`](https://github.com/daqifi/daqifi-core/tree/main/src/Daqifi.Core) — all device/protocol logic lives there.
-The server speaks MCP over **stdio**, so the client launches it as a subprocess.
+**[Install](#install)** · **[Connect your assistant](#connect-your-assistant)** · **[Tools](#tools)** · **[Read-only mode](#flags)** · **[Report a problem](https://github.com/daqifi/daqifi-core/issues)** · **[daqifi.com](https://daqifi.com/)**
+
+An [MCP](https://modelcontextprotocol.io) server that lets an AI assistant work with a
+[DAQiFi Nyquist](https://daqifi.com/) data acquisition device. Ask in plain words:
+
+- *"What voltage is on AI1 right now?"*
+- *"Capture two seconds off channels 0 to 3 and tell me if anything looks noisy."*
+- *"Discover my DAQiFi, enable analog channels 0 to 3 at 1 kHz, and start logging to the SD card."*
+- *"Stop the log, then download it and tell me the average on AI0."*
+
+It runs on your computer, and your measurements go only to the assistant you use.
+
+## Install
+
+```bash
+dotnet tool install -g Daqifi.Mcp     # provides the `daqifi-mcp` command; needs .NET 10
+```
+
+Or run it without installing, with the .NET 10 SDK. A client that found the server in the
+[MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.daqifi/daqifi-mcp` starts it like this:
+
+```bash
+dnx Daqifi.Mcp --yes
+```
+
+## Connect your assistant
+
+The assistant starts the server itself, over stdio. It needs only the command.
+
+**Claude Desktop** — `claude_desktop_config.json`:
+```json
+{
+  "mcpServers": {
+    "daqifi": { "command": "daqifi-mcp", "args": [] }
+  }
+}
+```
+
+**Claude Code**:
+```bash
+claude mcp add daqifi -- daqifi-mcp
+```
+
+**Cursor** — `~/.cursor/mcp.json` (same shape as Claude Desktop).
+
+**Codex CLI** — `~/.codex/config.toml`:
+```toml
+[mcp_servers.daqifi]
+command = "daqifi-mcp"
+args = []
+```
+
+To run it from source while you develop, use this instead:
+`{ "command": "dotnet", "args": ["run", "--project", "/abs/path/to/src/Daqifi.Mcp"] }`.
+
+Then plug in a Nyquist over USB, or join its WiFi, and ask.
+
+**Before an output moves**, most assistants ask you, because the server marks these tools as destructive. The server
+itself doesn't ask. To make sure that no output moves, start it with [`--read-only`](#flags).
 
 ## Tools
 
@@ -54,121 +111,123 @@ The server speaks MCP over **stdio**, so the client launches it as a subprocess.
 | `download_sd_file` | Fetch a log file to this machine and (by default) parse it into a CSV. Read `csvError` even when there is a `csvPath`: it names rows that were left out, and says when the log does not name its channels. |
 | `delete_sd_file` | Delete a file from the SD card, and its `.mfst` manifest with the last part of a recording. A manifest is not deleted on its own while its recording is there. A name the card does not list is refused, not reported as deleted. Destructive; blocked by `--read-only`. |
 
-> **Two ways to get data, for two different jobs.** `read_channel_values` and `capture_samples`
-> stream live to the agent — good for spot checks and short captures, bounded by a duration and a
-> row budget so the answer stays a tool result rather than a file. SD logging is on-device: the
-> device writes to its own card at full rate, and you retrieve it afterwards with `download_sd_file`,
-> which writes the raw file and a CSV into this machine's temp directory. The log ends when this server
-> closes, so keep the assistant app open and the computer awake for as long as you want to record.
-> The CSV has dates and times when the log has its default name, `log_<date>_<time>`. A log with any
-> other name does not say when it was recorded, so its CSV counts seconds from the first row.
->
-> **Judge a capture by its `statistics`, not its rows.** Every capture reports `sampleCount`,
-> `minimum`, `maximum`, `mean` and `standardDeviation` (n - 1) per channel, over every sample it
-> received. Analog figures are in volts (`unit` is `V`), or in the unit that `label_analog_channel`
-> gave the channel. A digital channel has no unit or standard
-> deviation, and its mean is the fraction of samples that were high. A value that is not a finite
-> number is left out of the figures and counted in `nonFiniteSampleCount`. A few hundred rows are
-> already more text than most models can read, so for a longer capture pass `exportCsv`: it runs for
-> all of `durationMs` (`maxRows` does not apply), writes the rows to a CSV in this machine's temp
-> directory and returns `csvPath` instead of the rows. No file is written unless you ask for one.
->
-> **A file has an ID and a hash.** `captureId` names the capture, so a report can say which data a
-> figure came from. `sha256` is the hash of the CSV file; `shasum -a 256 <csvPath>` gives the same.
-> `get_capture` returns the settings and statistics again, reads the file, and says whether it is
-> `unchanged`, `changed` or `missing`. The server knows the captures it wrote since it started. It
-> does not delete the files.
->
-> **Watch for hours without waiting.** `start_capture` answers as soon as data arrives, and records to
-> its file for as long as you asked, up to 24 hours. `get_capture` shows the statistics so far, with the
-> times of the minimum and maximum, and the newest value of each channel, so a fault can be seen while
-> the capture runs. The state at the end is `complete`, `stopped` or `failed`. A capture is also `failed`
-> when the data stopped before its end, and `longestSilenceMs` is the longest time without a sample. A
-> failed capture keeps the rows it had; only when the file itself could not be finished, as on a full
-> disk, can it not be queried. The capture holds the device: until it ends, the tools that need the
-> device are refused with the capture's ID. Disconnecting, or closing the server, stops it and finishes
-> the file. A row of four analog channels is about 115 bytes, so an hour at 1 kHz is about 400 MB in
-> the temp directory. A capture does not start, and a running one ends as `failed` with its rows kept,
-> when less than 1 GB of that disk is free. A query reads all of the file, so expect seconds for an hour
-> and about a minute for a day.
->
-> **Ask the file, do not read it.** `measure_capture` gives the statistics of any window, with the
-> times of the minimum and maximum, or of up to 100 equal slices of it. `find_capture_events` checks
-> every sample of a channel against a threshold and lists each time it was past it. All times are
-> milliseconds from the first row, by the device's clock. A query reads the whole file and refuses it
-> if its hash has changed. `largestGapMs` says whether data is missing: nothing is known about what
-> happened inside a gap.
->
-> **Test against limits.** `test_capture` compares a capture file with the limits you give, on every
-> sample or on the mean, the peak-to-peak or the standard deviation, over the whole capture or a part
-> of it. One sample past a limit is a `fail`; a value equal to a limit is not past it. The verdict is
-> `pass` only when every limit was checked and data came to the end of the capture. Otherwise it is
-> `incomplete`, for example when a limit asks about a time after the capture ended, or when a channel had a
-> value that is not a number, at any time. A sample past a limit is a `fail` also when data is missing; a
-> mean or a standard deviation is then `incomplete`, because the missing data could change it. `warnings` names samples
-> that this computer dropped and a capture that was stopped early; neither changes the verdict. The
-> report is one HTML file in the temp directory, with the limits, the measured values, a plot of each
-> signal and the hash of the data. It opens in any browser and prints to PDF. It names
-> the device only with `withDeviceId`, because a `deviceId` has the serial number of the board.
->
-> **Say what is wired to an input.** An input reads volts; what matters is often a current or a
-> temperature. `label_analog_channel` takes a name, a unit, and the sensor's gain and offset: for a
-> clamp with 100 mV per ampere, `unit: "A", gain: 10`. From then on `read_channel_values`,
-> `capture_samples` and its CSV report volts * gain + offset in that unit. Results give the name next to
-> the column; the CSV header has the column and the unit. `list_channels` shows the label in force. This server keeps it until the device disconnects;
-> the board does not know it, so a log from the SD card is still in volts.
->
-> Both live tools start the device's stream only if nothing is streaming yet, and stop it again
-> afterwards; a session that was already running is read and left alone. Neither works while the
-> device is logging to its SD card — the data goes to the card instead of to this machine, so those
-> calls are refused with that explanation rather than returning nothing. When the data stops before
-> the end of a capture, or never comes, its `warning` says so.
->
-> **Driving an output while you measure.** A capture holds the device for its whole window, so a
-> separate `set_digital_output` can only land before it or after it — never inside the rows.
-> `drive_and_capture` is the one call that does both: it puts the pin at the opposite level, starts
-> the capture, drives the pin to `high` `delayMs` after the first sample, and with `pulseWidthMs`
-> returns it. A pulse is always released, including when the call fails or is cancelled part-way,
-> and a failed call also undoes a step. An edge that is not due before the capture ends is never
-> sent: `edgeIssuedAtMs` comes back null and the pin stays at its baseline. A capture that ends
-> mid-pulse releases the pin on its way out, so the pulse can be shorter than you asked for.
->
-> **Who asks before an output moves.** This server does not. It marks each tool that drives a pin as
-> destructive, and most AI apps then ask you before they call it, unless you told them to always allow
-> it. The prompt `run_bench_test` tells the agent to show a plan and wait for your yes, but that is an
-> instruction to the agent and not a lock. To make sure that no output moves, use `--read-only`, or
-> disconnect what is wired to the pins.
->
-> **Find the edge in the `DIO` column, not from the timestamps.** Enable the driven channel with
-> `configure_digital_channels`: the firmware reads the pin back, so its `DIO` column shows the real
-> transition, on the device's clock, in the same rows as the analog response. `edgeIssuedAtMs` and
-> `releaseIssuedAtMs` are only host scheduling information — when this server issued each command,
-> counted from when it read the first sample. That sample had already waited in the receive path
-> and the command still had to wait in the write queue and cross the transport, so the transition
-> sits later in the rows than the offset suggests, by an amount nothing measures; timing a response
-> from it would bias the result. They are commands, not readings, and so is `lastCommandedHigh`:
-> nothing in the result confirms the pin followed.
->
-> If issuing a scheduled command throws, the baseline is attempted immediately and the capture
-> stops, rather than leaving the pin asserted until the window runs out. That is as far as the
-> guarantee goes: a command that was accepted into the write queue and then failed on the wire is
-> not something this tool sees, so it is neither retried nor reported — one more reason to read the
-> pin back from its `DIO` column. At least one analog channel has to be enabled — the response is
-> what the capture is for, and a Nyquist streaming digital channels alone often does not start.
->
-> **Retrieve before you stream**, unless `discover_devices` reports a `firmwareVersion` of 3.7.3 or
-> later (treat an empty or unknown version as older). On older firmware a live streaming session
-> collapses the device's SD buffer (firmware #703), after which downloads come back empty until the
-> device is power-cycled or another SD recording re-arms it. Firmware 3.7.3 keeps the buffer large
-> enough to read through and reports a failed read instead of going silent.
+## How the tools work
 
-> **Analog output is Nyquist 3 hardware.** On any other board `set_analog_output` is refused
-> outright, because the firmware would otherwise discard the command without saying so and the call
-> would look like a success. `set_analog_output` applies the voltage immediately unless you pass
-> `latch=false`, which stages it in this server instead, so several channels can be changed with one
-> `latch_analog_outputs`. They change shortly after each other, not at the same instant. Neither
-> the staged value nor `get_analog_output` is a measurement of the pin — the DAC has no readback
-> path, so the device answers with the value it was last told to drive.
+**Two ways to get data, for two different jobs.** `read_channel_values` and `capture_samples`
+stream live to the agent — good for spot checks and short captures, bounded by a duration and a
+row budget so the answer stays a tool result rather than a file. SD logging is on-device: the
+device writes to its own card at full rate, and you retrieve it afterwards with `download_sd_file`,
+which writes the raw file and a CSV into this machine's temp directory. The log ends when this server
+closes, so keep the assistant app open and the computer awake for as long as you want to record.
+The CSV has dates and times when the log has its default name, `log_<date>_<time>`. A log with any
+other name does not say when it was recorded, so its CSV counts seconds from the first row.
+
+**Judge a capture by its `statistics`, not its rows.** Every capture reports `sampleCount`,
+`minimum`, `maximum`, `mean` and `standardDeviation` (n - 1) per channel, over every sample it
+received. Analog figures are in volts (`unit` is `V`), or in the unit that `label_analog_channel`
+gave the channel. A digital channel has no unit or standard
+deviation, and its mean is the fraction of samples that were high. A value that is not a finite
+number is left out of the figures and counted in `nonFiniteSampleCount`. A few hundred rows are
+already more text than most models can read, so for a longer capture pass `exportCsv`: it runs for
+all of `durationMs` (`maxRows` does not apply), writes the rows to a CSV in this machine's temp
+directory and returns `csvPath` instead of the rows. No file is written unless you ask for one.
+
+**A file has an ID and a hash.** `captureId` names the capture, so a report can say which data a
+figure came from. `sha256` is the hash of the CSV file; `shasum -a 256 <csvPath>` gives the same.
+`get_capture` returns the settings and statistics again, reads the file, and says whether it is
+`unchanged`, `changed` or `missing`. The server knows the captures it wrote since it started. It
+does not delete the files.
+
+**Watch for hours without waiting.** `start_capture` answers as soon as data arrives, and records to
+its file for as long as you asked, up to 24 hours. `get_capture` shows the statistics so far, with the
+times of the minimum and maximum, and the newest value of each channel, so a fault can be seen while
+the capture runs. The state at the end is `complete`, `stopped` or `failed`. A capture is also `failed`
+when the data stopped before its end, and `longestSilenceMs` is the longest time without a sample. A
+failed capture keeps the rows it had; only when the file itself could not be finished, as on a full
+disk, can it not be queried. The capture holds the device: until it ends, the tools that need the
+device are refused with the capture's ID. Disconnecting, or closing the server, stops it and finishes
+the file. A row of four analog channels is about 115 bytes, so an hour at 1 kHz is about 400 MB in
+the temp directory. A capture does not start, and a running one ends as `failed` with its rows kept,
+when less than 1 GB of that disk is free. A query reads all of the file, so expect seconds for an hour
+and about a minute for a day.
+
+**Ask the file, do not read it.** `measure_capture` gives the statistics of any window, with the
+times of the minimum and maximum, or of up to 100 equal slices of it. `find_capture_events` checks
+every sample of a channel against a threshold and lists each time it was past it. All times are
+milliseconds from the first row, by the device's clock. A query reads the whole file and refuses it
+if its hash has changed. `largestGapMs` says whether data is missing: nothing is known about what
+happened inside a gap.
+
+**Test against limits.** `test_capture` compares a capture file with the limits you give, on every
+sample or on the mean, the peak-to-peak or the standard deviation, over the whole capture or a part
+of it. One sample past a limit is a `fail`; a value equal to a limit is not past it. The verdict is
+`pass` only when every limit was checked and data came to the end of the capture. Otherwise it is
+`incomplete`, for example when a limit asks about a time after the capture ended, or when a channel had a
+value that is not a number, at any time. A sample past a limit is a `fail` also when data is missing; a
+mean or a standard deviation is then `incomplete`, because the missing data could change it. `warnings` names samples
+that this computer dropped and a capture that was stopped early; neither changes the verdict. The
+report is one HTML file in the temp directory, with the limits, the measured values, a plot of each
+signal and the hash of the data. It opens in any browser and prints to PDF. It names
+the device only with `withDeviceId`, because a `deviceId` has the serial number of the board.
+
+**Say what is wired to an input.** An input reads volts; what matters is often a current or a
+temperature. `label_analog_channel` takes a name, a unit, and the sensor's gain and offset: for a
+clamp with 100 mV per ampere, `unit: "A", gain: 10`. From then on `read_channel_values`,
+`capture_samples` and its CSV report volts * gain + offset in that unit. Results give the name next to
+the column; the CSV header has the column and the unit. `list_channels` shows the label in force. This server keeps it until the device disconnects;
+the board does not know it, so a log from the SD card is still in volts.
+
+Both live tools start the device's stream only if nothing is streaming yet, and stop it again
+afterwards; a session that was already running is read and left alone. Neither works while the
+device is logging to its SD card — the data goes to the card instead of to this machine, so those
+calls are refused with that explanation rather than returning nothing. When the data stops before
+the end of a capture, or never comes, its `warning` says so.
+
+**Driving an output while you measure.** A capture holds the device for its whole window, so a
+separate `set_digital_output` can only land before it or after it — never inside the rows.
+`drive_and_capture` is the one call that does both: it puts the pin at the opposite level, starts
+the capture, drives the pin to `high` `delayMs` after the first sample, and with `pulseWidthMs`
+returns it. A pulse is always released, including when the call fails or is cancelled part-way,
+and a failed call also undoes a step. An edge that is not due before the capture ends is never
+sent: `edgeIssuedAtMs` comes back null and the pin stays at its baseline. A capture that ends
+mid-pulse releases the pin on its way out, so the pulse can be shorter than you asked for.
+
+**Who asks before an output moves.** This server does not. It marks each tool that drives a pin as
+destructive, and most AI apps then ask you before they call it, unless you told them to always allow
+it. The prompt `run_bench_test` tells the agent to show a plan and wait for your yes, but that is an
+instruction to the agent and not a lock. To make sure that no output moves, use `--read-only`, or
+disconnect what is wired to the pins.
+
+**Find the edge in the `DIO` column, not from the timestamps.** Enable the driven channel with
+`configure_digital_channels`: the firmware reads the pin back, so its `DIO` column shows the real
+transition, on the device's clock, in the same rows as the analog response. `edgeIssuedAtMs` and
+`releaseIssuedAtMs` are only host scheduling information — when this server issued each command,
+counted from when it read the first sample. That sample had already waited in the receive path
+and the command still had to wait in the write queue and cross the transport, so the transition
+sits later in the rows than the offset suggests, by an amount nothing measures; timing a response
+from it would bias the result. They are commands, not readings, and so is `lastCommandedHigh`:
+nothing in the result confirms the pin followed.
+
+If issuing a scheduled command throws, the baseline is attempted immediately and the capture
+stops, rather than leaving the pin asserted until the window runs out. That is as far as the
+guarantee goes: a command that was accepted into the write queue and then failed on the wire is
+not something this tool sees, so it is neither retried nor reported — one more reason to read the
+pin back from its `DIO` column. At least one analog channel has to be enabled — the response is
+what the capture is for, and a Nyquist streaming digital channels alone often does not start.
+
+**Retrieve before you stream**, unless `discover_devices` reports a `firmwareVersion` of 3.7.3 or
+later (treat an empty or unknown version as older). On older firmware a live streaming session
+collapses the device's SD buffer (firmware #703), after which downloads come back empty until the
+device is power-cycled or another SD recording re-arms it. Firmware 3.7.3 keeps the buffer large
+enough to read through and reports a failed read instead of going silent.
+
+**Analog output is Nyquist 3 hardware.** On any other board `set_analog_output` is refused
+outright, because the firmware would otherwise discard the command without saying so and the call
+would look like a success. `set_analog_output` applies the voltage immediately unless you pass
+`latch=false`, which stages it in this server instead, so several channels can be changed with one
+`latch_analog_outputs`. They change shortly after each other, not at the same instant. Neither
+the staged value nor `get_analog_output` is a measurement of the pin — the DAC has no readback
+path, so the device answers with the value it was last told to drive.
 
 ### Names, ids and units
 
@@ -236,30 +295,7 @@ would advertise dead ends. Retrieving a log survives because `list_sd_files` and
 still running, `stop_sd_logging` and the card are both refused, and that prompt tells the agent to say
 so and stop there. The board resources are all still served — reading a specification changes nothing.
 
-## Run it
-
-### Option A — install as a .NET global tool (recommended)
-
-```bash
-dotnet tool install -g Daqifi.Mcp     # provides the `daqifi-mcp` command (requires the .NET runtime)
-```
-
-### Option B — run it without installing (.NET 10 SDK)
-
-```bash
-dnx Daqifi.Mcp --yes                  # downloads and runs the server for this invocation
-```
-
-This is how a client that found the server in the [MCP Registry](https://registry.modelcontextprotocol.io)
-(as `io.github.daqifi/daqifi-mcp`) will launch it.
-
-### Option C — from source (development)
-
-```bash
-dotnet run --project src/Daqifi.Mcp
-```
-
-### Flags
+## Flags
 
 ```
 --read-only               Block configuration, outputs and logging; connect without changing the board.
@@ -308,15 +344,9 @@ another program streams or records, or when the board gives no readable answer.
 
 `list_analog_outputs` and `get_analog_output` work and change nothing.
 
-### Staying current
+## Staying current
 
-The tool list grows with each release, so an out-of-date install is not merely behind — it is
-*missing capabilities*. A `Daqifi.Mcp` from before the live-data tools landed, for instance, can
-configure a device and start SD logging but cannot read a single value back, and an agent driving
-it reasonably concludes the hardware cannot measure anything. Nothing about that is visible from
-the inside.
-
-So the server tells you. It reports its version in the MCP handshake, asks nuget.org once at
+The tool list grows with each release, so an old install lacks tools. The server tells you: it reports its version in the MCP handshake, asks nuget.org once at
 startup whether a newer release exists and writes one line to stderr if so, and answers
 `get_server_info` with the same finding — call that whenever a tool you expected is not there.
 
@@ -329,47 +359,12 @@ static nuget.org version index, no device data, five-second timeout, and a failu
 `--no-version-check` turns it off, after which `get_server_info` still reports the running version
 and says staleness is unknown.
 
-## Point your agent at it
-
-An stdio MCP server is just a command the client launches. Every client config reduces to
-**command + args**.
-
-**Claude Desktop** — `claude_desktop_config.json`:
-```json
-{
-  "mcpServers": {
-    "daqifi": { "command": "daqifi-mcp", "args": [] }
-  }
-}
-```
-
-**Claude Code**:
-```bash
-claude mcp add daqifi -- daqifi-mcp
-```
-
-**Cursor** — `~/.cursor/mcp.json` (same shape as Claude Desktop).
-
-**Codex CLI** — `~/.codex/config.toml`:
-```toml
-[mcp_servers.daqifi]
-command = "daqifi-mcp"
-args = []
-```
-
-During development, point the client at the source build instead:
-`{ "command": "dotnet", "args": ["run", "--project", "/abs/path/to/src/Daqifi.Mcp"] }`.
-
-Then plug in a DAQiFi over USB (or join its WiFi) and ask, e.g.:
-*"Discover my DAQiFi, connect, enable analog channels 0–3 at 1 kHz, and start logging to the SD card."*
-*"Stop the log, then download it and tell me the average on AI0."*
-*"What voltage is on AI1 right now?"*
-*"Capture two seconds off channels 0–3 and tell me if anything looks noisy."*
-
 ## Notes
 
 - **stdout is reserved** for the MCP JSON-RPC stream; all logging goes to **stderr**.
-- The server runs **locally** and talks to the device exactly like `Daqifi.Core` does — no
-  measurement, device or configuration data ever leaves your machine. The one outbound request is
+- The server runs **locally** and sends no measurement, device or configuration data anywhere but to
+  the assistant that started it. The one outbound request is
   the startup version check described above, which sends nothing but a user agent and can be
   disabled with `--no-version-check`.
+
+Made by [DAQiFi](https://daqifi.com/) · [Contact](https://daqifi.com/contact) · [MIT license](https://github.com/daqifi/daqifi-core/blob/main/LICENSE)
