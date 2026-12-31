@@ -118,6 +118,7 @@ internal static class CaptureTests
         private long _pastSince;
         private long _pastTicks;
         private long _pastCount;
+        private long _pastSampleCount;
         private double? _firstPastAtMs;
 
         /// <param name="captureProblem">Why the capture has less than it should, or null.</param>
@@ -211,6 +212,7 @@ internal static class CaptureTests
                 }
 
                 _side = side;
+                _pastSampleCount += side == 0 ? 0 : 1;
             }
 
             _previous = at;
@@ -257,7 +259,7 @@ internal static class CaptureTests
             return new CaptureLimitResult(
                 figures.Column, figures.Name, figures.Unit, _limit.Figure, _limit.Low, _limit.High, _startMs, _endMs,
                 isPast ? WireTestVerdict.Fail : problem is null ? WireTestVerdict.Pass : WireTestVerdict.Incomplete,
-                problem, measured, _firstPastAtMs, _pastCount, CaptureQueries.ToMs(_pastTicks), CaptureQueries.ToMs(_gap),
+                problem, measured, _firstPastAtMs, _pastCount, _pastSampleCount, CaptureQueries.ToMs(_pastTicks), CaptureQueries.ToMs(_gap),
                 figures);
         }
     }

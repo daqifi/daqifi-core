@@ -140,10 +140,12 @@ internal static class CaptureTestReport
             return "–";
         }
 
-        var text = $"{Number(minimum, limit.Low, limit.High)} to {Number(maximum, limit.Low, limit.High)}{Unit(limit)}, {figures.SampleCount} samples";
+        // The duration is not in the report: a time of one sample counts as 0 ms there, so a signal
+        // that jumps past the limit at every other sample would look fine.
+        var text = $"{Number(minimum, limit.Low, limit.High)} to {Number(maximum, limit.Low, limit.High)}{Unit(limit)}, ";
         return limit.FirstPastAtMs is { } first
-            ? $"{text}. Past the limit {(limit.PastCount == 1 ? "once" : $"{limit.PastCount} times")}, first at {Number(first)} ms, {Number(limit.PastDurationMs)} ms in all"
-            : text;
+            ? $"{text}{limit.PastSampleCount} of {figures.SampleCount} samples past the limit, first at {Number(first)} ms"
+            : $"{text}{figures.SampleCount} samples";
     }
 
     private static void AppendPlot(

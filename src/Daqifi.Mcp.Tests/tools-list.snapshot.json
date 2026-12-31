@@ -3933,6 +3933,9 @@
               "pastCount": {
                 "type": "integer"
               },
+              "pastSampleCount": {
+                "type": "integer"
+              },
               "pastDurationMs": {
                 "type": "number"
               },
@@ -4029,6 +4032,7 @@
               "measured",
               "firstPastAtMs",
               "pastCount",
+              "pastSampleCount",
               "pastDurationMs",
               "largestGapMs",
               "statistics"

@@ -44,7 +44,16 @@ public sealed class CaptureTestTests : IDisposable
         var test = await RunAsync(await StoreAsync([0, 0, 9, 9, 9, 5, 0, 5]), new CaptureLimit("AI0", 4, 6));
 
         var limit = Assert.Single(test.Limits);
-        Assert.Equal((3L, 0d, 3d), (limit.PastCount, limit.FirstPastAtMs, limit.PastDurationMs));
+        Assert.Equal((3L, 6L, 0d, 3d), (limit.PastCount, limit.PastSampleCount, limit.FirstPastAtMs, limit.PastDurationMs));
+    }
+
+    // Each time past the limit is one sample here, and lasts 0 ms by the capture's times.
+    [Fact]
+    public async Task ASignalThatJumpsPastALimitAtEveryOtherSample_LooksAsBadAsItIs()
+    {
+        var test = await RunAsync(await StoreAsync([5, 9, 5, 9, 5, 9]), new CaptureLimit("AI0", High: 6));
+
+        Assert.Contains("5 to 9 V, 3 of 6 samples past the limit, first at 1 ms", await ReportAsync(test));
     }
 
     [Fact]
