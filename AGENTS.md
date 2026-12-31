@@ -21,6 +21,7 @@ This page is the entrance. Each rule has one home: here, or in the file a line l
 | The text of a SCPI command | `src/Daqifi.Core/Communication/Producers/ScpiMessageProducer.cs`, and nowhere else |
 | Serial, TCP and HID links | `src/Daqifi.Core/Communication/Transport/` |
 | Channels, scaling | `src/Daqifi.Core/Channel/` |
+| Rules that switch a digital output | `src/Daqifi.Core/Automation/`, which decides and sends nothing |
 | CSV export | `src/Daqifi.Core/Export/` |
 | Firmware update | `src/Daqifi.Core/Firmware/` |
 | MCP tools | `src/Daqifi.Mcp/Tools/DaqifiTools.cs` declares, `src/Daqifi.Mcp/DaqifiAgent.cs` does |
