@@ -12,8 +12,8 @@ namespace Daqifi.Core.Firmware.Wifi;
 /// blob; that upload is only required for the erase/program path.
 /// </para>
 /// <para>
-/// Erase and program are deliberately absent. They are the operations that can brick a module, and
-/// nothing in this class can leave the WINC in a worse state than it started.
+/// Erase and program are deliberately absent; they are in <see cref="WincFlashProgrammer"/>. Nothing
+/// in this class can leave the WINC in a worse state than it started.
 /// </para>
 /// </remarks>
 internal sealed class WincFlashReader
@@ -22,19 +22,19 @@ internal sealed class WincFlashReader
     internal const uint ChipIdRegister = 0x1000;
 
     private const uint SpiFlashBase = 0x10200;
-    private const uint RegCommandCount = SpiFlashBase + 0x04;
-    private const uint RegDataCount = SpiFlashBase + 0x08;
-    private const uint RegBuffer1 = SpiFlashBase + 0x0C;
+    internal const uint RegCommandCount = SpiFlashBase + 0x04;
+    internal const uint RegDataCount = SpiFlashBase + 0x08;
+    internal const uint RegBuffer1 = SpiFlashBase + 0x0C;
     private const uint RegBuffer2 = SpiFlashBase + 0x10;
-    private const uint RegBufferDirection = SpiFlashBase + 0x14;
+    internal const uint RegBufferDirection = SpiFlashBase + 0x14;
     private const uint RegTransferDone = SpiFlashBase + 0x18;
-    private const uint RegDmaAddress = SpiFlashBase + 0x1C;
+    internal const uint RegDmaAddress = SpiFlashBase + 0x1C;
 
     /// <summary>Scratch window in WINC memory that flash reads are staged through.</summary>
-    private const uint HostShareMemoryBase = 0xD0000;
+    internal const uint HostShareMemoryBase = 0xD0000;
 
     /// <summary>Register the flash controller parks a byte-wide result in.</summary>
-    private const uint DummyRegister = 0x1084;
+    internal const uint DummyRegister = 0x1084;
 
     // SPI NOR flash commands (MX25L-compatible).
     private const byte FlashCommandFastRead = 0x0B;
@@ -44,7 +44,7 @@ internal sealed class WincFlashReader
     private const byte FastReadDummyByte = 0xA5;
 
     /// <summary>Bit that starts a flash-controller transfer.</summary>
-    private const uint CommandStartBit = 1u << 7;
+    internal const uint CommandStartBit = 1u << 7;
 
     /// <summary>
     /// Highest addressable flash byte. The fast-read command carries a 24-bit address, so this is
@@ -170,7 +170,7 @@ internal sealed class WincFlashReader
     /// Polls the flash controller's done flag. Bounded rather than a bare spin: the firmware's own
     /// equivalent loop is unbounded, and a WINC that stops answering would otherwise hang the host.
     /// </summary>
-    private void WaitForTransferDone(string operation)
+    internal void WaitForTransferDone(string operation)
     {
         for (var attempt = 0; attempt < _transferPollLimit; attempt++)
         {

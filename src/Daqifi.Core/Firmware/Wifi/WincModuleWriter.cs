@@ -1,0 +1,285 @@
+using Microsoft.Extensions.Logging;
+
+namespace Daqifi.Core.Firmware.Wifi;
+
+/// <summary>What a write did.</summary>
+/// <param name="SectorsWritten">How many 4 KB sectors differed and were written. 0 means none.</param>
+/// <param name="BackupPath">The file with the module's contents from before, if this run made one.</param>
+internal sealed record WincModuleWriteResult(int SectorsWritten, string? BackupPath);
+
+/// <summary>
+/// Writes firmware to the WiFi module of a board whose bridge is open for it, without Microchip's tool.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A mistake here can cost a customer the WiFi of a board, so the order is fixed. Core reads the whole flash
+/// and stops unless it finds the module's crystal table, there or in an earlier backup of the same board. It
+/// saves the flash to a file. Only then does it change something, and only the sectors that differ.
+/// </para>
+/// <para>
+/// The first sector holds what the module starts from. It is erased first and written last, after everything
+/// else was read back and compared. So a write that ends in the middle leaves a module that does not start,
+/// never one that runs half of a firmware. The board opens the bridge to such a module too, because it does
+/// that below the module's firmware, and the next try goes on with the sectors that still differ.
+/// </para>
+/// <para>
+/// Once the first sector is erased, a cancel is not obeyed any more: to finish is the shortest way back to
+/// a module that works.
+/// </para>
+/// </remarks>
+internal sealed class WincModuleWriter
+{
+    private const int SectorSize = WincFlashProgrammer.SectorSize;
+    private const int WriteRounds = 3;
+
+    private readonly WincBridgeConnector _connector;
+    private readonly WincModuleBackupStore _backups;
+    private readonly ILogger _logger;
+    private readonly TimeSpan _retryDelay;
+    private readonly int _attempts;
+
+    // What this writer knows about the module from one try to the next.
+    private byte[]? _crystalTable;
+    private string? _backupPath;
+    private bool _changed;
+    private int _sectorsWritten;
+
+    /// <summary>One writer is for one update of one board.</summary>
+    internal WincModuleWriter(
+        WincBridgeConnector connector,
+        WincModuleBackupStore backups,
+        ILogger logger,
+        int attempts,
+        TimeSpan retryDelay)
+    {
+        _connector = connector;
+        _backups = backups;
+        _logger = logger;
+        _attempts = Math.Max(1, attempts);
+        _retryDelay = retryDelay;
+    }
+
+    /// <param name="portName">The board's serial port. The board has to be in WiFi update mode.</param>
+    /// <param name="image">The firmware.</param>
+    /// <param name="board">What identifies the board, to find an earlier backup of its module.</param>
+    /// <param name="progress">Called with 0 to 100 and what is being done.</param>
+    /// <param name="cancellationToken">Obeyed until the first erase.</param>
+    /// <exception cref="WincModuleWriteException">The module does not hold the new firmware.</exception>
+    internal async Task<WincModuleWriteResult> WriteAsync(
+        string portName,
+        WincModuleImage image,
+        string? board,
+        Action<double, string>? progress,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await Task.Run(
+                    () => WriteOnce(portName, image, board, progress ?? ((_, _) => { }), cancellationToken),
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsLinkFailure(ex) && attempt < _attempts)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "The link to the WiFi module failed on try {Attempt} of {Attempts}; trying again.",
+                    attempt,
+                    _attempts);
+                await Task.Delay(_retryDelay, _changed ? CancellationToken.None : cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsLinkFailure(ex))
+            {
+                throw Failure($"The link to the WiFi module failed: {ex.Message}", ex);
+            }
+        }
+    }
+
+    // A wrong image, a missing table and a failed check come as WincModuleWriteException: another try over
+    // the same link does not help against those.
+    private static bool IsLinkFailure(Exception ex) =>
+        ex is not WincModuleWriteException
+        && ex is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException;
+
+    private WincModuleWriteException Failure(string message, Exception? inner = null) =>
+        new(message, _changed ? WincModuleCondition.NoFirmware : WincModuleCondition.NotChanged, inner);
+
+    private WincModuleWriteResult WriteOnce(
+        string portName,
+        WincModuleImage image,
+        string? board,
+        Action<double, string> progress,
+        CancellationToken cancellationToken)
+    {
+        var token = _changed ? CancellationToken.None : cancellationToken;
+        using var session = _connector.Open(portName, token);
+        RequireKnownChip(session.Reader);
+
+        var programmer = new WincFlashProgrammer(session.Bridge, session.Reader);
+        programmer.Prepare();
+        RequireKnownFlash(session.Reader);
+
+        var present = ReadAll(session.Reader, 0, 25, "Reading the WiFi module.", progress, token);
+        var target = image.ForModule(FindCrystalTable(present, board));
+        var different = DifferentSectors(present, target);
+        if (different.Count == 0)
+        {
+            _logger.LogInformation("The WiFi module already holds firmware {Version}.", image.Version);
+            progress(100, "The WiFi module holds the new firmware.");
+            return new WincModuleWriteResult(_sectorsWritten, _backupPath);
+        }
+
+        token.ThrowIfCancellationRequested();
+
+        // From here on, an answer that gets lost can hide an erase that happened.
+        _changed = true;
+        programmer.EraseSector(0);
+        WriteAndCompare(session.Reader, programmer, present, target, different, progress);
+
+        programmer.ProgramSector(0, target.AsSpan(0, SectorSize));
+        programmer.Finish();
+        if (!session.Reader.ReadFlash(0, SectorSize).AsSpan().SequenceEqual(target.AsSpan(0, SectorSize)))
+        {
+            // Not left as it is: a damaged start can be worse than none.
+            programmer.EraseSector(0);
+            programmer.Finish();
+            throw Failure("The start of the firmware reads back wrong after the write.");
+        }
+
+        _sectorsWritten++;
+        _changed = false;
+        _logger.LogInformation(
+            "WiFi firmware {Version} written: {Sectors} sectors, all contents compared.",
+            image.Version,
+            _sectorsWritten);
+        progress(100, "The WiFi module holds the new firmware.");
+        return new WincModuleWriteResult(_sectorsWritten, _backupPath);
+    }
+
+    private void RequireKnownChip(WincFlashReader reader)
+    {
+        var chipId = reader.ReadChipId();
+        if (!WincFlashReader.IsKnownWincChipId(chipId))
+        {
+            throw Failure($"The WiFi module does not answer as a WINC1500 (chip ID 0x{chipId:X8}).");
+        }
+    }
+
+    private void RequireKnownFlash(WincFlashReader reader)
+    {
+        // Byte 2 is the size as a power of two: 0x13 is 512 KB.
+        var flashId = reader.ReadFlashJedecId();
+        var sizePower = (flashId >> 16) & 0xFF;
+        if (sizePower is < 0x13 or > 0x15)
+        {
+            throw Failure($"The flash of the WiFi module is of an unknown kind (ID 0x{flashId:X8}).");
+        }
+    }
+
+    private byte[] FindCrystalTable(byte[] present, string? board)
+    {
+        if (_crystalTable != null)
+        {
+            return _crystalTable;
+        }
+
+        var table = present[WincCrystalTable.FlashOffset..(WincCrystalTable.FlashOffset + WincCrystalTable.Length)];
+        try
+        {
+            if (WincCrystalTable.IsValid(table))
+            {
+                _backupPath = _backups.Save(board, present);
+                _logger.LogInformation("The contents of the WiFi module are saved in {Path}.", _backupPath);
+                return _crystalTable = table;
+            }
+
+            if (_backups.FindCrystalTable(board) is { } saved)
+            {
+                _logger.LogWarning(
+                    "The WiFi module has no crystal table. Using the one that was saved from this board before.");
+                return _crystalTable = saved;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw Failure($"The backup of the WiFi module cannot be written or read: {ex.Message}", ex);
+        }
+
+        throw Failure(
+            "The radio calibration of this WiFi module cannot be read, and there is no backup of it on this " +
+            "computer. Core does not write the module then, because its radio would be off frequency. " +
+            "Microchip's tool on a Windows computer can read the calibration from the chip itself.");
+    }
+
+    private void WriteAndCompare(
+        WincFlashReader reader,
+        WincFlashProgrammer programmer,
+        byte[] present,
+        byte[] target,
+        List<int> different,
+        Action<double, string> progress)
+    {
+        var pending = different.Where(address => address != 0).ToList();
+        for (var round = 1; ; round++)
+        {
+            for (var i = 0; i < pending.Count; i++)
+            {
+                var address = pending[i];
+                if (round > 1 || present.AsSpan(address, SectorSize).IndexOfAnyExcept((byte)0xFF) >= 0)
+                {
+                    programmer.EraseSector(address);
+                }
+
+                programmer.ProgramSector(address, target.AsSpan(address, SectorSize));
+                _sectorsWritten++;
+                progress(25 + 50.0 * (i + 1) / pending.Count, "Writing the WiFi module.");
+            }
+
+            var written = ReadAll(reader, 75, 99, "Comparing the WiFi module.", progress, CancellationToken.None);
+            pending = DifferentSectors(written, target).Where(address => address != 0).ToList();
+            if (pending.Count == 0)
+            {
+                return;
+            }
+
+            if (round == WriteRounds)
+            {
+                throw Failure(
+                    $"The WiFi module reads back wrong in {pending.Count} sector(s) after {WriteRounds} writes, " +
+                    $"the first at 0x{pending[0]:X6}.");
+            }
+
+            _logger.LogWarning(
+                "{Count} sector(s) of the WiFi module read back wrong, the first at 0x{Address:X6}; writing them again.",
+                pending.Count,
+                pending[0]);
+        }
+    }
+
+    private static List<int> DifferentSectors(byte[] present, byte[] target) =>
+        Enumerable.Range(0, target.Length / SectorSize)
+            .Select(sector => sector * SectorSize)
+            .Where(at => !present.AsSpan(at, SectorSize).SequenceEqual(target.AsSpan(at, SectorSize)))
+            .ToList();
+
+    private static byte[] ReadAll(
+        WincFlashReader reader,
+        double from,
+        double to,
+        string operation,
+        Action<double, string> progress,
+        CancellationToken cancellationToken)
+    {
+        const int step = 4 * SectorSize;
+        var flash = new byte[WincModuleImage.Size];
+        for (var at = 0; at < flash.Length; at += step)
+        {
+            reader.ReadFlash((uint)at, step, cancellationToken).CopyTo(flash, at);
+            progress(from + (to - from) * (at + step) / flash.Length, operation);
+        }
+
+        return flash;
+    }
+}
