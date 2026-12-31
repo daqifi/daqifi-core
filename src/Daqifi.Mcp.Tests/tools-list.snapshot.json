@@ -1663,6 +1663,15 @@
                       "integer",
                       "null"
                     ]
+                  },
+                  "simultaneousChannels": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "integer"
+                    }
                   }
                 },
                 "required": [

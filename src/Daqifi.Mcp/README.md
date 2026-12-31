@@ -196,7 +196,7 @@ board do I need for ±10 V?" is a fair question to put to this server.
 
 | Resource | Board |
 |---|---|
-| `daqifi://hardware/nyquist1` | 16 analog inputs, nominally 12-bit over 0 to 5 V, up to 19,250 Hz on one channel, 16 digital I/O. |
+| `daqifi://hardware/nyquist1` | 16 analog inputs, nominally 12-bit over 0 to 5 V, 5 of them sampled simultaneously, 16 digital I/O. |
 | `daqifi://hardware/nyquist2` | 16 analog inputs, nominally 24-bit (AD7173) over 0 to 5 V; 8 DAC outputs this server does not drive. |
 | `daqifi://hardware/nyquist3` | 8 simultaneously-sampled analog inputs, nominally 18-bit (AD7609) over -10 to +10 V; 8 drivable DAC outputs. |
 
@@ -205,8 +205,8 @@ are the weaker source. A device declares both in its capability document (`analo
 `analog_in_port_range`) and `Daqifi.Core` scales every sample by exactly those numbers, so
 **`list_channels` is the authority** for anything connected — which is why the catalog's fields
 are named `nominal…`. The same goes for channel counts, PWM capability and DAC ranges. A value
-the catalog does not know is `null` rather than guessed: only Nyquist 1 publishes a rate ceiling,
-so the other two report `maxSampleRateHz: null`.
+the catalog does not know is `null` rather than guessed. No board has a fixed rate ceiling, so
+`maxSampleRateHz` is `null` for all three: the device sets its own limit, and `configure_analog_channels` reports it.
 
 Resources are how a *person* hands this data to an agent: you attach one in your client. Most
 clients will not let the model fetch one on its own, which is why the same catalog is also the
@@ -241,7 +241,7 @@ so and stop there. The board resources are all still served — reading a specif
 ### Option A — install as a .NET global tool (recommended)
 
 ```bash
-dotnet tool install -g Daqifi.Mcp     # provides the `daqifi-mcp` command (requires the .NET runtime)
+dotnet tool install -g Daqifi.Mcp     # provides the `daqifi-mcp` command (requires the .NET 10 runtime)
 ```
 
 ### Option B — run it without installing (.NET 10 SDK)

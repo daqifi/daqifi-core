@@ -30,7 +30,7 @@ public static class HardwareResources
         Name = "nyquist1_hardware",
         Title = "Nyquist 1 hardware",
         MimeType = "application/json")]
-    [Description("DAQiFi Nyquist 1 specifications: 16 analog inputs, nominally 12-bit over 0 to 5 V, up to 19,250 Hz on one channel, 16 digital I/O, no analog outputs. " + HardwareCatalog.Provenance)]
+    [Description("DAQiFi Nyquist 1 specifications: 16 analog inputs, nominally 12-bit over 0 to 5 V, 16 digital I/O, no analog outputs. " + HardwareCatalog.Provenance)]
     public static string Nyquist1() => Json(WireDeviceType.Nyquist1);
 
     /// <summary>The published specifications of the Nyquist 2.</summary>
