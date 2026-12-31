@@ -26,7 +26,7 @@ public class HardwareCatalogTests
     }
 
     [Fact]
-    public void Nyquist1_IsTwelveBitUnipolarWithAPublishedRateCeiling()
+    public void Nyquist1_IsTwelveBitUnipolarAndPartlySimultaneous()
     {
         var board = Assert.IsType<HardwareProfile>(HardwareCatalog.Find(WireDeviceType.Nyquist1));
 
@@ -34,9 +34,10 @@ public class HardwareCatalogTests
         Assert.Equal(12, board.AnalogInputs.NominalResolutionBits);
         Assert.Equal("0 to 5 V", board.AnalogInputs.NominalRange);
         Assert.False(board.AnalogInputs.SimultaneousSampling);
-        // The ceiling with one channel enabled. The point of publishing it is that an agent can
-        // plan a rate instead of discovering the limit from a set_sample_rate rejection.
-        Assert.Equal(19250, board.AnalogInputs.MaxSampleRateHz);
+        // The inputs with a converter of their own (channel type 1 in the firmware's board table).
+        Assert.Equal([4, 8, 10, 12, 14], board.AnalogInputs.SimultaneousChannels);
+        // No fixed ceiling: 19,250 Hz was published, and firmware 3.10.0 does not accept it (#1230).
+        Assert.Null(board.AnalogInputs.MaxSampleRateHz);
         Assert.Equal(16, board.DigitalChannelCount);
     }
 
@@ -86,13 +87,9 @@ public class HardwareCatalogTests
     [Fact]
     public void AnUnknownRateCeiling_IsNullRatherThanAGuess()
     {
-        // Only Nyquist 1 publishes a single-channel ceiling. A plausible-looking number for the
-        // others would be an agent planning a rate against a figure nobody measured.
-        var withCeiling = HardwareCatalog.All
-            .Where(p => p.AnalogInputs.MaxSampleRateHz is not null)
-            .Select(p => p.DeviceType);
-
-        Assert.Equal(new[] { WireDeviceType.Nyquist1 }, withCeiling);
+        // The limit depends on channels, stream format and diagnostics, and the device reports it. One
+        // number here would be an agent planning a rate that set_sample_rate then refuses (#1230).
+        Assert.All(HardwareCatalog.All, p => Assert.Null(p.AnalogInputs.MaxSampleRateHz));
     }
 
     [Fact]
