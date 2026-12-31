@@ -157,6 +157,33 @@ public class OutputRuleSetTests
 
     /// <summary>Two sensors for one fan: it runs until both are cool.</summary>
     [Fact]
+    public void SilenceWithoutALevelForIt_DropsWhatTheRuleStillWanted()
+    {
+        var set = new OutputRuleSet([Above(3, blind: null)], TimeSpan.FromMilliseconds(100), _clock);
+        set.AddValue(0, 1);
+        Assert.False(set.TakeLevel());
+        set.AddValue(0, 4);
+        Assert.Null(set.TakeLevel());
+
+        Assert.Empty(TakeEachStep(set));
+    }
+
+    [Fact]
+    public void SilenceOfOneRule_KeepsWhatTheOtherOneStillWants()
+    {
+        var set = new OutputRuleSet([Above(3, blind: null), Above(3, blind: null)], TimeSpan.FromMilliseconds(100), _clock);
+        set.AddValue(1, 4);
+        Assert.True(set.TakeLevel());
+
+        // The second rule is over and wants LOW. Then the first one wants HIGH, and goes blind before it gets that.
+        set.AddValue(1, 1);
+        set.AddValue(0, 4);
+        Assert.Null(set.TakeLevel());
+
+        Assert.Equal([false], TakeEachStep(set, () => set.AddValue(1, 1)));
+    }
+
+    [Fact]
     public void TwoRules_SwitchBackWhenTheLastOneIsOver()
     {
         var set = Set(Above(3), Above(3));
@@ -228,6 +255,20 @@ public class OutputRuleSetTests
         var set = Set(Above(3));
         Assert.Throws<ArgumentOutOfRangeException>(() => set.AddValue(1, 0));
         Assert.Throws<ArgumentOutOfRangeException>(() => set.AddValue(-1, 0));
+    }
+
+    /// <summary>What comes out in one second, looked at every 50 ms.</summary>
+    private List<bool> TakeEachStep(OutputRuleSet set, Action? value = null)
+    {
+        var taken = new List<bool>();
+        for (var i = 0; i < 20; i++)
+        {
+            _clock.Advance(TimeSpan.FromMilliseconds(50));
+            value?.Invoke();
+            if (set.TakeLevel() is { } level) { taken.Add(level); }
+        }
+
+        return taken;
     }
 
     private static OutputRule Above(

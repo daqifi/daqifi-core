@@ -36,17 +36,8 @@ public sealed class OutputRuleSet
     private readonly TimeSpan _silence;
     private readonly TimeProvider _clock;
 
-    /// <summary>Counts the times that a rule went past its limit, to know which one was last.</summary>
-    private long _raises;
-
-    /// <summary>A rule went past its limit and the output does not have its level yet.</summary>
-    private bool? _pendingRaise;
-
-    /// <summary>
-    /// What the output gets after <see cref="_pendingRaise"/>. Apart from it, so a short pulse still reaches the
-    /// output while <see cref="MinimumSwitchInterval"/> holds the commands back.
-    /// </summary>
-    private bool? _pendingReturn;
+    /// <summary>Counts what the rules did, to know which one was last.</summary>
+    private long _events;
 
     /// <summary>A level that does not wait for <see cref="MinimumSwitchInterval"/>.</summary>
     private bool? _pendingBlind;
@@ -107,20 +98,19 @@ public sealed class OutputRuleSet
 
         if (state.IsPast && !wasPast)
         {
-            state.RaisedAs = ++_raises;
-            _pendingRaise = state.Rule.OutputLevel;
-            _pendingReturn = null;
+            state.RaisedAs = ++_events;
+            state.PendingRaise = new Switch(state.Rule.OutputLevel, _events);
         }
         else if (!state.IsPast && (wasPast || isFirst) && state.Rule.SwitchesBack)
         {
             var other = LastRaised();
             if (other is null)
             {
-                _pendingReturn = !state.Rule.OutputLevel;
+                state.PendingReturn = new Switch(!state.Rule.OutputLevel, ++_events);
             }
             else if (wasPast && other.RaisedAs < state.RaisedAs)
             {
-                _pendingReturn = other.Rule.OutputLevel;
+                state.PendingReturn = new Switch(other.Rule.OutputLevel, ++_events);
             }
         }
     }
@@ -150,22 +140,25 @@ public sealed class OutputRuleSet
             return null;
         }
 
-        var level = _pendingRaise ?? _pendingReturn;
-        if (_pendingRaise is not null)
+        // A rise comes first, also when it is over by now, so that a short pulse reaches the output.
+        var raise = Newest(state => state.PendingRaise);
+        var next = raise ?? Newest(state => state.PendingReturn);
+        if (next is not { } taken)
         {
-            _pendingRaise = null;
-        }
-        else
-        {
-            _pendingReturn = null;
+            return null;
         }
 
-        if (level is not null)
+        foreach (var state in _rules)
         {
-            _lastTaken = now;
+            state.PendingRaise = null;
+            if (state.PendingReturn is { } back && back.Order <= taken.Order)
+            {
+                state.PendingReturn = null;
+            }
         }
 
-        return level;
+        _lastTaken = now;
+        return taken.Level;
     }
 
     /// <summary>
@@ -199,6 +192,7 @@ public sealed class OutputRuleSet
         {
             state.IsBlind = true;
             state.IsPast = false;
+            state.PendingRaise = state.PendingReturn = null;
 
             // The next value starts it again, as at the start of a run.
             state.HasValue = false;
@@ -210,24 +204,27 @@ public sealed class OutputRuleSet
             // Another rule still sees its signal past the limit, and that is a fact. The output is for it.
             if (other != owner)
             {
-                _pendingRaise = other.Rule.OutputLevel;
-                _pendingReturn = null;
+                other.PendingRaise = new Switch(other.Rule.OutputLevel, ++_events);
             }
         }
         else if (levels.Count > 0)
         {
             _pendingBlind = levels.TrueForAll(level => level);
-            _pendingRaise = _pendingReturn = null;
-        }
-        else if (_hasEnded)
-        {
-            // Nobody wants a level, and nothing may change the output after the end.
-            _pendingRaise = _pendingReturn = null;
+            foreach (var state in _rules)
+            {
+                state.PendingRaise = state.PendingReturn = null;
+            }
         }
     }
 
+    private Switch? Newest(Func<RuleState, Switch?> pending) =>
+        _rules.Select(pending).Where(change => change is not null).MaxBy(change => change!.Value.Order);
+
     /// <summary>The rule that is past its limit and went there last, or null.</summary>
     private RuleState? LastRaised() => _rules.Where(state => state.IsPast).MaxBy(state => state.RaisedAs);
+
+    /// <summary>A level that waits for <see cref="MinimumSwitchInterval"/>. The one with the highest order is the newest.</summary>
+    private readonly record struct Switch(bool Level, long Order);
 
     private sealed class RuleState(OutputRule rule)
     {
@@ -242,5 +239,11 @@ public sealed class OutputRuleSet
         internal long LastValueAt { get; set; }
 
         internal long RaisedAs { get; set; }
+
+        /// <summary>What this rule still wants. It is the rule's own, so it goes when the rule is blind, and only then.</summary>
+        internal Switch? PendingRaise { get; set; }
+
+        /// <summary>Apart from <see cref="PendingRaise"/>, so a short pulse still reaches the output, and then ends.</summary>
+        internal Switch? PendingReturn { get; set; }
     }
 }
