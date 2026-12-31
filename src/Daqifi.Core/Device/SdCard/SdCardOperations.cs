@@ -2004,6 +2004,7 @@ internal sealed class SdCardOperations
     /// </param>
     /// <param name="format">The logging format to use. Defaults to <see cref="SdCardLogFormat.Protobuf"/>.</param>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
+    /// <param name="overwrite">Whether the log may replace a file that is on the card.</param>
     /// <returns>
     /// A task that resolves to an <see cref="SdCardRecording"/> carrying the effective on-card
     /// file name (supplied or auto-generated), the logging format, and the channels recorded.
@@ -2027,7 +2028,11 @@ internal sealed class SdCardOperations
     /// <exception cref="SdCardLogStartRefusedException">Thrown when the device queued an error for the start.</exception>
     /// <exception cref="DeviceCommandFailedException">Thrown when the start could not be confirmed from the error queue.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
-    internal async Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default)
+    internal async Task<SdCardRecording> StartSdCardLoggingAsync(
+        string? fileName = null,
+        SdCardLogFormat format = SdCardLogFormat.Protobuf,
+        CancellationToken cancellationToken = default,
+        bool overwrite = false)
     {
         _host.EnsureConnected();
 
@@ -2058,6 +2063,15 @@ internal sealed class SdCardOperations
         var formatCommand = ScpiMessageProducer.SetStreamFormat((int)format);
 
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
+
+        // Firmware before 3.10.0 empties a file of that name when the log starts, and says nothing.
+        // Not for a generated name, which has the date and the second in it: a card that cannot be
+        // listed would then record nothing at all.
+        var deviceProtectsFiles = _host.Supports(DeviceFeature.SdLogOverwriteProtection);
+        if (!overwrite && !deviceProtectsFiles && !string.IsNullOrWhiteSpace(fileName))
+        {
+            await EnsureLogReplacesNoFileAsync(logFileName, cancellationToken).ConfigureAwait(false);
+        }
 
         // Before the first command: the start itself, and the cleanup of one that fails, would end
         // what another client streams or records. And before the gate: the question takes the device's
@@ -2106,7 +2120,7 @@ internal sealed class SdCardOperations
             _host.Send(ScpiMessageProducer.SetStreamInterface(StreamInterface.SdCard));
             await Task.Delay(SdLogStartCommandSpacing, Clock, cancellationToken).ConfigureAwait(false);
 
-            _host.Send(ScpiMessageProducer.SetSdLoggingFileName(logFileName));
+            _host.Send(ScpiMessageProducer.SetSdLoggingFileName(logFileName, overwrite && deviceProtectsFiles));
             await Task.Delay(SdLogStartCommandSpacing, Clock, cancellationToken).ConfigureAwait(false);
 
             _host.Send(formatCommand);
@@ -2186,6 +2200,20 @@ internal sealed class SdCardOperations
         }
 
         return recording;
+    }
+
+    /// <summary>
+    /// Lists the card and refuses a log that would replace one of its files (issue #1130).
+    /// </summary>
+    /// <exception cref="SdCardLogStartRefusedException">The card has such a file.</exception>
+    /// <exception cref="SdCardOperationException">The card could not be listed, so nobody knows.</exception>
+    private async Task EnsureLogReplacesNoFileAsync(string logFileName, CancellationToken cancellationToken)
+    {
+        var files = (await ReadListingAsync(cancellationToken).ConfigureAwait(false)).Files;
+        if (SdCardLogNames.FindFileALogWouldReplace(files, logFileName) is { } file)
+        {
+            throw new SdCardLogStartRefusedException(logFileName, file.RelativePath);
+        }
     }
 
     /// <summary>

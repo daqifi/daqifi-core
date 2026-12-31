@@ -281,8 +281,8 @@ public static class ScpiMessageProducer
     /// <remarks>
     /// The file is created when logging starts. No firmware appends to one that already exists:
     /// before 3.10.0 the start overwrites it, and from 3.10.0 on the start is refused with
-    /// <c>-200</c>, unless the name was sent with the firmware's overwrite argument, which this
-    /// command does not send (daqifi-core#1130).
+    /// <c>-200</c>, unless the name was sent with the overwrite argument: see
+    /// <see cref="SetSdLoggingFileName(string, bool)"/>.
     /// Command: SYSTem:STORage:SD:FILE "filename.bin"
     /// Requires firmware v3.5.0 or newer; the command was renamed from
     /// <c>SYSTem:STORage:SD:LOGging</c> and older firmware does not accept it (see daqifi-core#251).
@@ -294,6 +294,35 @@ public static class ScpiMessageProducer
     {
         ValidateSdFileName(fileName);
         return new ScpiMessage($"SYSTem:STORage:SD:FILE \"{fileName}\"");
+    }
+
+    /// <summary>
+    /// Creates a command message to set the logging file name on the SD card, and to let the next log
+    /// replace a file of that name.
+    /// </summary>
+    /// <param name="fileName">The name of the file to log to. Provide the bare name without surrounding quotes; they are added automatically.</param>
+    /// <param name="overwrite">
+    /// Whether the log may replace a file that is already on the card. <c>false</c> sends the same
+    /// command as <see cref="SetSdLoggingFileName(string)"/>.
+    /// </param>
+    /// <remarks>
+    /// Command: SYSTem:STORage:SD:FILE "filename.bin",1
+    /// Requires firmware v3.10.0 or newer (<see cref="DeviceFeature.SdLogOverwriteProtection"/>). Older
+    /// firmware answers the argument with <c>-108</c>, and replaces the file without it. The permission
+    /// is for one log.
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="fileName"/> is null, empty, or contains <c>"</c>, <c>;</c>, or a line break.
+    /// </exception>
+    public static IOutboundMessage<string> SetSdLoggingFileName(string fileName, bool overwrite)
+    {
+        if (!overwrite)
+        {
+            return SetSdLoggingFileName(fileName);
+        }
+
+        ValidateSdFileName(fileName);
+        return new ScpiMessage($"SYSTem:STORage:SD:FILE \"{fileName}\",1");
     }
 
     /// <summary>

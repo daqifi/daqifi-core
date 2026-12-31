@@ -4270,12 +4270,13 @@ public partial class SdCardOperationsCollaboratorTests
         public DeviceFeature? UnsupportedFeature { get; set; }
 
         /// <summary>
-        /// Features <see cref="Supports"/> answers yes to. Empty by default, which is what a
+        /// Features <see cref="Supports"/> answers yes to. Nearly empty by default, which is what a
         /// real device reports for every version-gated feature until it has told us its
         /// firmware version — so a test that does not care about a gate gets the pre-gate
-        /// behaviour rather than silently opting in to the newest one.
+        /// behaviour rather than silently opting in to the newest one. The exception is the
+        /// firmware's own protection of a file, without which each log start lists the card first.
         /// </summary>
-        public HashSet<DeviceFeature> SupportedFeatures { get; } = new();
+        public HashSet<DeviceFeature> SupportedFeatures { get; } = [DeviceFeature.SdLogOverwriteProtection];
 
         public List<LowSdSpaceWarningEventArgs> LowSpaceWarnings { get; } = new();
 
@@ -4391,7 +4392,12 @@ public partial class SdCardOperationsCollaboratorTests
 
         public bool Supports(DeviceFeature feature)
         {
-            Record("supports:" + feature);
+            // Asked before every log start, and sends nothing: not part of the order these tests check.
+            if (feature != DeviceFeature.SdLogOverwriteProtection)
+            {
+                Record("supports:" + feature);
+            }
+
             return UnsupportedFeature != feature && SupportedFeatures.Contains(feature);
         }
 

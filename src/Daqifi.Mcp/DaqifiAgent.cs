@@ -1144,7 +1144,7 @@ public sealed class DaqifiAgent
 
         if (!string.IsNullOrWhiteSpace(fileName))
         {
-            return FindFileALogWouldReplace(files, fileName) is not { } file
+            return SdCardLogNames.FindFileALogWouldReplace(files, fileName) is not { } file
                 ? fileName
                 : throw new InvalidOperationException(
                     $"'{file.RelativePath}' is already on the SD card, and a log with the name '{fileName}' "
@@ -1158,51 +1158,13 @@ public sealed class DaqifiAgent
         while (true)
         {
             var name = SdCardOperations.GenerateLogFileName(time, format);
-            if (FindFileALogWouldReplace(files, name) is null)
+            if (SdCardLogNames.FindFileALogWouldReplace(files, name) is null)
             {
                 return name;
             }
 
             time = time.AddSeconds(1);
         }
-    }
-
-    /// <summary>
-    /// The first of <paramref name="files"/> that a log called <paramref name="logName"/> would replace:
-    /// a file of that name, or of one that the log goes on in when it gets too large, which is
-    /// <c>test-1.bin</c> to <c>test-9999.bin</c> for <c>test.bin</c>.
-    /// </summary>
-    private static SdCardFileInfo? FindFileALogWouldReplace(IEnumerable<SdCardFileInfo> files, string logName)
-    {
-        var name = NameWithoutFolder(logName);
-        return files.FirstOrDefault(f =>
-            string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(LogOfPart(f.FileName), name, StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>
-    /// The first file of the log that <paramref name="fileName"/> would be a later file of, as
-    /// <c>test.bin</c> for <c>test-1.bin</c> to <c>test-9999.bin</c>, or <c>null</c> for another name.
-    /// </summary>
-    /// <param name="fileName">A file name without a folder.</param>
-    private static string? LogOfPart(string fileName)
-    {
-        var extension = Path.GetExtension(fileName);
-        var stem = fileName[..^extension.Length];
-        var dash = stem.LastIndexOf('-');
-        return dash > 0
-            && stem[(dash + 1)..] is { Length: >= 1 and <= 4 } number
-            && number[0] != '0'
-            && number.All(char.IsAsciiDigit)
-                ? stem[..dash] + extension
-                : null;
-    }
-
-    /// <summary>The device picks a bucket folder for a file itself, so a log is known without one.</summary>
-    private static string NameWithoutFolder(string fileName)
-    {
-        var name = fileName.Trim();
-        return name[(name.LastIndexOfAny(['/', '\\']) + 1)..];
     }
 
     public async Task<StopLoggingResult> StopLoggingAsync(string deviceId, CancellationToken cancellationToken)
@@ -1779,7 +1741,7 @@ public sealed class DaqifiAgent
     /// under another id still finds it, and the file on its card.
     /// </summary>
     private static string RecordingKey(DaqifiDevice device, string deviceId, string fileName) =>
-        $"{KnownSerialNumber(device.Metadata.SerialNumber) ?? deviceId}\n{NameWithoutFolder(fileName)}";
+        $"{KnownSerialNumber(device.Metadata.SerialNumber) ?? deviceId}\n{SdCardLogNames.NameWithoutFolder(fileName)}";
 
     /// <summary>
     /// Names the later files of a recording, which the board begins when one gets too large or a write
@@ -1795,11 +1757,11 @@ public sealed class DaqifiAgent
     private void ForgetLogsNamedAsPartsOf(DaqifiDevice device, string deviceId, string logName)
     {
         var board = RecordingKey(device, deviceId, "");
-        var log = NameWithoutFolder(logName);
+        var log = SdCardLogNames.NameWithoutFolder(logName);
         foreach (var key in _recordedChannels.Keys)
         {
             if (key.StartsWith(board, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(LogOfPart(key[board.Length..]), log, StringComparison.OrdinalIgnoreCase))
+                && string.Equals(SdCardLogNames.LogOfPart(key[board.Length..]), log, StringComparison.OrdinalIgnoreCase))
             {
                 _recordedChannels.TryRemove(key, out _);
             }
@@ -1814,7 +1776,7 @@ public sealed class DaqifiAgent
     private IReadOnlyList<int>? RecordedChannelsOf(
         DaqifiDevice device, string deviceId, string fileName, IReadOnlyList<SdCardFileInfo> listing)
     {
-        var name = NameWithoutFolder(fileName);
+        var name = SdCardLogNames.NameWithoutFolder(fileName);
         var found = listing.Where(f => string.Equals(f.FileName, name, StringComparison.OrdinalIgnoreCase)).ToList();
         var path = fileName.Trim();
         var isListedPath = found is [var only] && string.Equals(only.RelativePath, path, StringComparison.OrdinalIgnoreCase);
@@ -1823,7 +1785,7 @@ public sealed class DaqifiAgent
 
     private IReadOnlyList<int>? LookUpChannels(DaqifiDevice device, string deviceId, string fileName) =>
         _recordedChannels.TryGetValue(RecordingKey(device, deviceId, fileName), out var own) ? own
-        : LogOfPart(fileName) is { } log
+        : SdCardLogNames.LogOfPart(fileName) is { } log
             ? _recordedChannels.GetValueOrDefault(LaterFilesKey(device, deviceId, log))
             : null;
 

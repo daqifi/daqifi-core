@@ -162,6 +162,8 @@ public class ScpiMessageProducerTests
         // SD card
         { () => ScpiMessageProducer.GetSdFile("test.bin"), "SYSTem:STORage:SD:GET \"test.bin\"" },
         { () => ScpiMessageProducer.SetSdLoggingFileName("log.bin"), "SYSTem:STORage:SD:FILE \"log.bin\"" },
+        { () => ScpiMessageProducer.SetSdLoggingFileName("log.bin", false), "SYSTem:STORage:SD:FILE \"log.bin\"" },
+        { () => ScpiMessageProducer.SetSdLoggingFileName("log.bin", true), "SYSTem:STORage:SD:FILE \"log.bin\",1" },
         { () => ScpiMessageProducer.DeleteSdFile("data.bin"), "SYSTem:STORage:SD:DELete \"data.bin\"" },
         { () => ScpiMessageProducer.SetSdMaximumFileSize(1073741824), "SYSTem:STORage:SD:MAXSize 1073741824" },
         // Zero asks the firmware for its default maximum, so it must not be rejected.
@@ -300,6 +302,7 @@ public class ScpiMessageProducerTests
     {
         var ex = Assert.Throws<ArgumentException>(() => ScpiMessageProducer.SetSdLoggingFileName(fileName));
         Assert.Equal("fileName", ex.ParamName);
+        Assert.Throws<ArgumentException>(() => ScpiMessageProducer.SetSdLoggingFileName(fileName, true));
     }
 
     [Theory]

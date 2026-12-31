@@ -97,6 +97,12 @@ internal static class DeviceFeatureRequirements
     internal static readonly FirmwareVersion SdTransferAbortMinFirmware = new(3, 5, 0, 0, null, 0);
 
     /// <summary>
+    /// Minimum firmware that refuses an SD card log with the name of a file on the card and takes the
+    /// permission to replace it (firmware <c>#1124</c>), first released in <b>v3.10.0</b>.
+    /// </summary>
+    internal static readonly FirmwareVersion SdLogOverwriteProtectionMinFirmware = new(3, 10, 0, 0, null, 0);
+
+    /// <summary>
     /// Minimum firmware whose capability document advertises the PWM frequency floor it actually
     /// enforces (<c>features.pwm.min_freq_hz</c>, computed from the real peripheral clock;
     /// firmware <c>#902</c>/<c>#1244</c>), first released in <b>v3.9.0</b>. Below this version the
@@ -241,7 +247,14 @@ internal static class DeviceFeatureRequirements
             [DeviceFeature.PulseMeasurement] = new(
                 MinVersion: PulseMeasurementMinFirmware,
                 Boards: null,
-                Hardware: HardwareRequirement.None)
+                Hardware: HardwareRequirement.None),
+
+            // An absent or unparseable version resolves to not-supported, which is the safe side: Core
+            // then looks for the file itself.
+            [DeviceFeature.SdLogOverwriteProtection] = new(
+                MinVersion: SdLogOverwriteProtectionMinFirmware,
+                Boards: null,
+                Hardware: HardwareRequirement.SdCard)
         };
 
     /// <summary>

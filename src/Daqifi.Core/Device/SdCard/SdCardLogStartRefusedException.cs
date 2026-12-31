@@ -42,6 +42,16 @@ public class SdCardLogStartRefusedException : SdCardOperationException
     public string FileName { get; }
 
     /// <summary>
+    /// Gets the file on the card that the log would have replaced, when Core found it itself and sent no
+    /// start (firmware before 3.10.0), or <c>null</c> when the device refused the start.
+    /// </summary>
+    /// <remarks>
+    /// It can be a later file of a split log: <c>test.bin</c> goes on in <c>test-1.bin</c> when it gets
+    /// too large, and would replace that one then.
+    /// </remarks>
+    public string? ExistingFile { get; }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="SdCardLogStartRefusedException"/> class.
     /// </summary>
     /// <param name="fileName">The name of the log file the start asked for.</param>
@@ -55,8 +65,18 @@ public class SdCardLogStartRefusedException : SdCardOperationException
         FileName = fileName ?? throw new ArgumentNullException(nameof(fileName));
     }
 
+    /// <summary>A start that Core refused, because the log would replace a file on the card.</summary>
+    internal SdCardLogStartRefusedException(string fileName, string existingFile)
+        : this(fileName, Array.Empty<string>())
+    {
+        ExistingFile = existingFile;
+    }
+
     /// <inheritdoc />
-    public override string Message => string.Format(
+    public override string Message => ExistingFile is { } file
+        ? $"'{file}' is already on the SD card, and a log with the name '{FileName}' would replace it, so the log was " +
+          "not started. Use another name, or ask for the file to be replaced."
+        : string.Format(
         CultureInfo.InvariantCulture,
         "The device refused to start the SD card log '{0}' ({1}), so nothing is being recorded. " +
         "The device's system log (SYSTem:LOG?) says why: for example no card, a sample rate the " +

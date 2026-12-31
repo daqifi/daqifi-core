@@ -379,7 +379,7 @@ public class DaqifiStreamingDeviceStoredRateTests
         device.Responses[DocumentCommand] = [DocumentWithCurrentMaximum(7900)];
         device.SentCommands.Clear();
 
-        await device.StartSdCardLoggingAsync("log.bin");
+        await device.StartSdCardLoggingAsync();
 
         Assert.Equal(7900, device.SampleRateHz);
         Assert.Contains(StartAt(7900), device.SentCommands);
@@ -402,7 +402,7 @@ public class DaqifiStreamingDeviceStoredRateTests
         device.Responses[DocumentCommand] = [DocumentWithCurrentMaximum(7900)];
         device.SentCommands.Clear();
 
-        await device.StartSdCardLoggingAsync("log.bin");
+        await device.StartSdCardLoggingAsync();
 
         Assert.Equal(500, device.SampleRateHz);
         Assert.Contains(StartAt(500), device.SentCommands);
@@ -441,7 +441,7 @@ public class DaqifiStreamingDeviceStoredRateTests
         device.Responses[DocumentCommand] = UnusableCapReply(kind);
         device.SentCommands.Clear();
 
-        await device.StartSdCardLoggingAsync("log.bin");
+        await device.StartSdCardLoggingAsync();
 
         Assert.Contains(DocumentCommand, device.SentCommands);
         Assert.Equal(CoreDefaultHz, device.SampleRateHz);
@@ -461,7 +461,7 @@ public class DaqifiStreamingDeviceStoredRateTests
         device.Responses[DocumentCommand] = UnusableCapReply(kind);
         device.SentCommands.Clear();
 
-        await device.StartSdCardLoggingAsync("log.bin");
+        await device.StartSdCardLoggingAsync();
 
         Assert.Equal(50, device.SampleRateHz);
         Assert.Contains(StartAt(50), device.SentCommands);
@@ -478,7 +478,7 @@ public class DaqifiStreamingDeviceStoredRateTests
         device.Responses[DocumentCommand] = [DocumentWithCurrentMaximum(7900)];
         device.SentCommands.Clear();
 
-        await device.StartSdCardLoggingAsync("log.bin");
+        await device.StartSdCardLoggingAsync();
 
         Assert.Equal(10000, device.SampleRateHz);
         Assert.Contains(StartAt(10000), device.SentCommands);
@@ -494,7 +494,7 @@ public class DaqifiStreamingDeviceStoredRateTests
         await device.ReadCapabilityDocumentAsync();
         device.SentCommands.Clear();
 
-        await device.StartSdCardLoggingAsync("log.bin");
+        await device.StartSdCardLoggingAsync();
 
         Assert.Contains(StartAt(CoreDefaultHz), device.SentCommands);
         Assert.DoesNotContain(DocumentCommand, device.SentCommands);
