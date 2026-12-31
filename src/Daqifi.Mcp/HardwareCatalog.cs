@@ -55,7 +55,10 @@ public static class HardwareCatalog
                 NominalRange: "0 to 5 V",
                 AdcPart: null,
                 SimultaneousSampling: false,
-                MaxSampleRateHz: 19250),
+                MaxSampleRateHz: null)
+            {
+                SimultaneousChannels = [4, 8, 10, 12, 14],
+            },
             AnalogOutputs: new AnalogOutputSpec(
                 ChannelCount: 0,
                 Range: null,
@@ -63,9 +66,13 @@ public static class HardwareCatalog
                 DrivableFromThisServer: false,
                 Note: "This board has no analog outputs; set_analog_output is refused."),
             DigitalChannelCount: 16,
-            Notes: "19,250 Hz is the ceiling with one analog channel enabled; it falls as more are "
-                + "enabled, and set_sample_rate rejects a request above whatever the current "
-                + "selection allows rather than lowering it."),
+            Notes: "There is no one maximum rate: the device sets its own limit from the channels, the "
+                + "stream format and its on-board diagnostics, and set_sample_rate rejects a request "
+                + "above it. Firmware 3.10.0 allows 8,788 Hz with one analog channel at its default "
+                + "settings, and 15,798 Hz with diagnostics off; more channels lower it. Call "
+                + "configure_analog_channels for the present limit, as maxSampleRateHz. Inputs 4, 8, "
+                + "10, 12 and 14 have a converter each and are sampled at the same instant; the other "
+                + "11 share one converter and are read one after the other."),
 
         new HardwareProfile(
             DeviceType: WireDeviceType.Nyquist2,
@@ -110,7 +117,7 @@ public static class HardwareCatalog
                     + "list_analog_outputs for the range each channel accepts — it comes from the "
                     + "device's own capability document — and set_analog_output to drive one."),
             DigitalChannelCount: null,
-            Notes: "The only board that samples its analog inputs simultaneously rather than "
+            Notes: "The only board that samples all its analog inputs simultaneously rather than "
                 + "multiplexed, so values in one row share an instant, and the only one that "
                 + "accepts a bipolar input."),
     ];
@@ -173,8 +180,9 @@ public sealed record HardwareInfo(IReadOnlyList<HardwareProfile> Boards);
 /// </param>
 /// <param name="AdcPart">The ADC part number, where it is published; otherwise null.</param>
 /// <param name="SimultaneousSampling">
-/// True when every channel is sampled at the same instant, false when they are multiplexed, so
-/// values in one captured row are from slightly different instants.
+/// True when every channel is sampled at the same instant, false when at least some are
+/// multiplexed, so values in one captured row can be from slightly different instants; see
+/// <see cref="SimultaneousChannels"/>.
 /// </param>
 /// <param name="MaxSampleRateHz">
 /// The published ceiling with a single analog channel enabled, or null where none is published.
@@ -186,7 +194,14 @@ public sealed record AnalogInputSpec(
     string NominalRange,
     string? AdcPart,
     bool SimultaneousSampling,
-    int? MaxSampleRateHz);
+    int? MaxSampleRateHz)
+{
+    /// <summary>
+    /// The channels that are sampled at the same instant as each other on a board where not all are
+    /// (<see cref="SimultaneousSampling"/> is false), or null where none are published.
+    /// </summary>
+    public IReadOnlyList<int>? SimultaneousChannels { get; init; }
+}
 
 /// <summary>
 /// The analog outputs of a board, and whether this server can drive them.
