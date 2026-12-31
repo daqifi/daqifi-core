@@ -100,7 +100,7 @@ semantic versioning for source code, so [compile again for each new version](htt
 
 [CONTRIBUTING.md](https://github.com/daqifi/daqifi-core/blob/main/CONTRIBUTING.md) has the build, the style rules and how a change gets to `main`.
 [SECURITY.md](https://github.com/daqifi/daqifi-core/blob/main/SECURITY.md) says how to report a vulnerability. For an integration or custom hardware,
-[contact DAQiFi](https://daqifi.com/contact).
+[contact DAQiFi](https://daqifi.com/contact-us/).
 
 ## The DAQiFi family
 
@@ -111,10 +111,11 @@ semantic versioning for source code, so [compile again for each new version](htt
 | [DAQiFi Monitor](https://github.com/daqifi/daqifi-monitor) | Long recordings on the device, collected for you and readable from anywhere (beta) |
 | **DAQiFi Core** (this repository) | The .NET SDK, and an MCP server for AI assistants |
 | [DAQiFi Python](https://github.com/daqifi/daqifi-python-core) | The Python library, with notebooks, Home Assistant and Node-RED |
-| [DAQiFi for LabVIEW](https://github.com/daqifi/daqifi-labview) | VIs for LabVIEW |
+| [DAQiFi for LabVIEW](https://github.com/daqifi/daqifi-labview) | A module for the Python Node, and VIs |
+| [DAQiFi for MATLAB](https://github.com/daqifi/daqifi-matlab) | A MATLAB package to read, record and stream, and to open recordings (beta) |
 | [Nyquist Firmware](https://github.com/daqifi/daqifi-nyquist-firmware) | The firmware that runs on every Nyquist |
 | [Nyquist Hardware](https://github.com/daqifi/daqifi-nyquist-hardware) | Open schematics |
 
 ---
 
-Made by [DAQiFi](https://daqifi.com/) · [Contact](https://daqifi.com/contact) · [MIT license](https://github.com/daqifi/daqifi-core/blob/main/LICENSE)
+Made by [DAQiFi](https://daqifi.com/) · [Contact](https://daqifi.com/contact-us/) · [MIT license](https://github.com/daqifi/daqifi-core/blob/main/LICENSE)
