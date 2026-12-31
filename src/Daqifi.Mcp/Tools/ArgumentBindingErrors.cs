@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
@@ -286,7 +287,10 @@ internal static class ArgumentBindingErrors
             return null;
         }
 
-        return Article(Named(accepted));
+        // "Must be an integer" is no help to a caller that sent one.
+        return Named(accepted) == "integer" && IsNumber(value) && IsWholeNumber(value)
+            ? $"an integer from {int.MinValue} to {int.MaxValue}"
+            : Article(Named(accepted));
     }
 
     /// <summary>The JSON Schema type names a value may have, "null" included.</summary>
@@ -317,7 +321,7 @@ internal static class ArgumentBindingErrors
         // The serializer reads a number out of a string ("100" binds to an int parameter), so a
         // string that parses is not a mismatch.
         "number" => IsNumber(value),
-        "integer" => IsNumber(value) && IsWholeNumber(value),
+        "integer" => IsNumber(value) && IsInt32(value),
         "null" => value.ValueKind == JsonValueKind.Null,
         _ => true,
     };
@@ -333,13 +337,15 @@ internal static class ArgumentBindingErrors
         _ => false,
     };
 
-    /// <summary>
-    /// Whether the value is a whole number the marshaller can hold. A fraction and a number too
-    /// large for an integer parameter fail the same way, and "must be an integer" covers both.
-    /// </summary>
-    private static bool IsWholeNumber(JsonElement value) => value.ValueKind == JsonValueKind.Number
-        ? value.TryGetInt64(out _)
-        : long.TryParse(value.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
+    /// <summary>Whether the marshaller can hold the value: each integer parameter is an <see cref="int"/>.</summary>
+    private static bool IsInt32(JsonElement value) => value.ValueKind == JsonValueKind.Number
+        ? value.TryGetInt32(out _)
+        : int.TryParse(value.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
+
+    /// <summary>Whether the value is a number without a fraction, of any size.</summary>
+    private static bool IsWholeNumber(JsonElement value) => BigInteger.TryParse(
+        value.ValueKind == JsonValueKind.Number ? value.GetRawText() : value.GetString(),
+        NumberStyles.Integer, CultureInfo.InvariantCulture, out _);
 
     private static string Article(string type) => type switch
     {
