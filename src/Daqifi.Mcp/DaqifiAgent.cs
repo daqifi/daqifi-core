@@ -1065,6 +1065,16 @@ public sealed class DaqifiAgent
         var device = Require(deviceId);
         ISdCardOperations sd = device;
 
+        // Before the card is listed for a free name. Over WiFi, old firmware refuses the listing, and
+        // the reason would then name a newer firmware, which cannot start a log over WiFi either.
+        if (!device.IsUsbConnection)
+        {
+            throw new SdCardRequiresUsbException(
+                "Recording to the SD card can only be started over USB, whatever the firmware. Connect "
+                + "the board with a USB cable, call discover_devices, and connect to its 'serial:' "
+                + "deviceId. Over WiFi, start_capture records to a file on this computer instead.");
+        }
+
         return await device.RunExclusiveAsync(async ct =>
         {
             // Use-time backstop for #447: set_sample_rate refuses an over-cap rate and
@@ -1943,6 +1953,13 @@ public sealed class DaqifiAgent
             $"{empty.Message} This is also what a live-streaming session does to the SD subsystem: " +
             "run SD retrieval before streaming in the same connection, or start and stop an SD " +
             "recording to re-arm it.", ex),
+
+        FeatureNotSupportedException { Feature: DeviceFeature.SdFileTransferOverWifi } feature =>
+            new InvalidOperationException(
+                "Over WiFi, the SD card can be used only with firmware newer than 3.10.0, and device "
+                + $"'{deviceId}' has {(string.IsNullOrEmpty(feature.ActualVersion) ? "an unknown version" : feature.ActualVersion)}. "
+                + "Over USB it works without an update: connect the board with a USB cable, call "
+                + "discover_devices, and connect to its 'serial:' deviceId.", ex),
 
         _ => null,
     };
