@@ -32,7 +32,7 @@ INV-STREAM-1 in [start-stream.md](start-stream.md) is about the stream or log of
 
 Who keeps the settings and the calibration of a board through an update is not in this document. It has rules of its own.
 
-- INV-FW-9 — Core writes the WiFi module itself only when it has the radio calibration of that module, and has saved the old contents to a file. It writes the calibration back unchanged.
+- INV-FW-9 — Core writes the WiFi module itself only when it has the radio calibration of that module, and has saved the old contents to a file that it can find again for the same board. It writes the calibration back unchanged.
 - INV-FW-10 — A WiFi module that Core wrote only in part does not start, and the next update can finish it. After the first erase, Core finishes the write even when the caller cancels.
 
 ## Scenarios
@@ -53,6 +53,8 @@ Who keeps the settings and the calibration of a board through an update is not i
 | The board is in the update mode of its WiFi module | The tool fails, or the caller cancels | Core takes the board out of that mode, and restarts it when the request cannot be taken back otherwise. |
 | Core writes the WiFi module itself, and the package is damaged or of a release that Core does not know | The program updates the WiFi module | Update Refused. Core sent nothing to the board. |
 | Core writes the WiFi module itself, and the module has no valid calibration | The program updates the WiFi module | Core takes the calibration from its backup of the same board. Without one, it changes nothing and says so. |
+| Core writes the WiFi module itself, and the board reports no serial number | The program updates the WiFi module | The update failed, and the module is unchanged: Core could not find its backup again. |
+| The flash of the WiFi module ignores the first erase | Core writes the WiFi module itself | Core reads that and stops. The module is unchanged. |
 | Core has begun to write the WiFi module | The USB link is lost | The update failed. Core says that the module has no working firmware, and that the same update on the same computer finishes it. |
 | Core has begun to write the WiFi module | The contents read back wrong | Core writes the wrong parts again, twice. If they stay wrong, the update failed and the module does not start. |
 | The WiFi module has the newest version | The program updates the WiFi module | Core writes nothing and reports the update as complete. |

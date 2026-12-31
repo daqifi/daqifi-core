@@ -32,7 +32,7 @@ internal sealed class WincModuleBackupStore
 
     /// <summary>Writes a backup and returns its path. A backup never replaces another one.</summary>
     /// <remarks>The flash can hold the password of a network, so only this user may read the file.</remarks>
-    internal string Save(string? board, byte[] flash)
+    internal string Save(string board, byte[] flash)
     {
         Directory.CreateDirectory(_directory);
         for (var number = 1; ; number++)
@@ -65,12 +65,11 @@ internal sealed class WincModuleBackupStore
     }
 
     /// <summary>
-    /// The crystal table from the newest backup of this board that has a valid one, or null. Without a name
-    /// for the board there is none: a table of another module must never be used.
+    /// The crystal table from the newest backup of this board that has a valid one, or null.
     /// </summary>
-    internal byte[]? FindCrystalTable(string? board)
+    internal byte[]? FindCrystalTable(string board)
     {
-        if (string.IsNullOrWhiteSpace(board) || !Directory.Exists(_directory))
+        if (!Directory.Exists(_directory))
         {
             return null;
         }
@@ -84,11 +83,10 @@ internal sealed class WincModuleBackupStore
     }
 
     // A digest and not the serial number, because the path goes to the log.
-    private static string Prefix(string? board)
+    private static string Prefix(string board)
     {
-        var name = string.IsNullOrWhiteSpace(board)
-            ? "unknown-board"
-            : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(board.Trim())))[..12];
+        ArgumentException.ThrowIfNullOrWhiteSpace(board);
+        var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(board.Trim())))[..12];
         return $"wifi-module-{name}-";
     }
 }

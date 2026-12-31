@@ -59,6 +59,9 @@ internal sealed class SimulatedWincModule
     /// <summary>When true, erases and programs are accepted and do nothing, like a protected part.</summary>
     internal bool IsProtected { get; set; }
 
+    /// <summary>How many of the next erases the flash accepts and does not do.</summary>
+    internal int IgnoredErases { get; set; }
+
     internal Action? OnErase { get; set; }
 
     internal IWincSerialPort OpenPort()
@@ -159,7 +162,11 @@ internal sealed class SimulatedWincModule
                 {
                     var sector = address & ~0xFFF;
                     Erased.Add(sector);
-                    if (!IsProtected)
+                    if (IgnoredErases > 0)
+                    {
+                        IgnoredErases--;
+                    }
+                    else if (!IsProtected)
                     {
                         Flash.AsSpan(sector, 4096).Fill(0xFF);
                     }

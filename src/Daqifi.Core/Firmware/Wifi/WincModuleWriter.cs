@@ -61,7 +61,7 @@ internal sealed class WincModuleWriter
 
     /// <param name="portName">The board's serial port. The board has to be in WiFi update mode.</param>
     /// <param name="image">The firmware.</param>
-    /// <param name="board">What identifies the board, to find an earlier backup of its module.</param>
+    /// <param name="board">The serial number of the board, to find an earlier backup of its module. Required.</param>
     /// <param name="progress">Called with 0 to 100 and what is being done.</param>
     /// <param name="cancellationToken">Obeyed until the first erase.</param>
     /// <exception cref="WincModuleWriteException">The module does not hold the new firmware.</exception>
@@ -72,6 +72,15 @@ internal sealed class WincModuleWriter
         Action<double, string>? progress,
         CancellationToken cancellationToken)
     {
+        // The backup is found again by the name of its board. Without one, a write that ends in the middle
+        // could lose the calibration for good.
+        if (string.IsNullOrWhiteSpace(board))
+        {
+            throw Failure(
+                "The board does not report a serial number, so a backup of its WiFi module could not be found " +
+                "again. Core does not write the module without that.");
+        }
+
         for (var attempt = 1; ; attempt++)
         {
             try
@@ -109,7 +118,7 @@ internal sealed class WincModuleWriter
     private WincModuleWriteResult WriteOnce(
         string portName,
         WincModuleImage image,
-        string? board,
+        string board,
         Action<double, string> progress,
         CancellationToken cancellationToken)
     {
@@ -133,9 +142,7 @@ internal sealed class WincModuleWriter
 
         token.ThrowIfCancellationRequested();
 
-        // From here on, an answer that gets lost can hide an erase that happened.
-        _changed = true;
-        programmer.EraseSector(0);
+        EraseStart(session.Reader, programmer, present);
         WriteAndCompare(session.Reader, programmer, present, target, different, progress);
 
         programmer.ProgramSector(0, target.AsSpan(0, SectorSize));
@@ -158,6 +165,29 @@ internal sealed class WincModuleWriter
         return new WincModuleWriteResult(_sectorsWritten, _backupPath);
     }
 
+    /// <summary>
+    /// Erases the first sector and proves it by reading it. A flash that ignores an erase says that it is not
+    /// busy, like one that is done. With the old start still there, a write that ends in the middle would
+    /// leave a module that starts with half of a firmware.
+    /// </summary>
+    private void EraseStart(WincFlashReader reader, WincFlashProgrammer programmer, byte[] present)
+    {
+        // From here on, an answer that gets lost can hide an erase that happened.
+        var changedBefore = _changed;
+        _changed = true;
+        programmer.EraseSector(0);
+
+        var start = reader.ReadFlash(0, SectorSize);
+        if (start.AsSpan().IndexOfAnyExcept((byte)0xFF) < 0)
+        {
+            return;
+        }
+
+        programmer.Finish();
+        _changed = changedBefore || !start.AsSpan().SequenceEqual(present.AsSpan(0, SectorSize));
+        throw Failure("The flash of the WiFi module does not erase. Core wrote nothing else to it.");
+    }
+
     private void RequireKnownChip(WincFlashReader reader)
     {
         var chipId = reader.ReadChipId();
@@ -178,7 +208,7 @@ internal sealed class WincModuleWriter
         }
     }
 
-    private byte[] FindCrystalTable(byte[] present, string? board)
+    private byte[] FindCrystalTable(byte[] present, string board)
     {
         if (_crystalTable != null)
         {

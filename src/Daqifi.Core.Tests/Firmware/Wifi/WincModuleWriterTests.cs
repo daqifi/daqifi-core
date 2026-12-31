@@ -128,17 +128,44 @@ public sealed class WincModuleWriterTests : IDisposable
     }
 
     [Theory]
-    [InlineData("another board")]
     [InlineData(null)]
+    [InlineData("")]
     [InlineData(" ")]
-    public async Task MissingCrystalTable_WithoutABackupOfThisBoard_IsRefusedBeforeAnyChange(string? board)
+    public async Task BoardWithoutASerialNumber_IsRefusedBeforeAnyChange(string? board)
+    {
+        // Its backup would be of no use: a new update after a cut could not know that it belongs to it.
+        _module.CutAfterFlashChanges = 2;
+
+        var error = await Assert.ThrowsAsync<WincModuleWriteException>(() => WriteAsync(board));
+
+        Assert.Equal(WincModuleCondition.NotChanged, error.Condition);
+        Assert.Contains("serial number", error.Message, StringComparison.Ordinal);
+        Assert.Empty(_module.Erased);
+    }
+
+    [Fact]
+    public async Task StartThatDoesNotErase_StopsBeforeAnythingElseChanges()
+    {
+        var before = (byte[])_module.Flash.Clone();
+        _module.IgnoredErases = 1;
+
+        var error = await Assert.ThrowsAsync<WincModuleWriteException>(() => WriteAsync());
+
+        Assert.Equal(WincModuleCondition.NotChanged, error.Condition);
+        Assert.Equal([0], _module.Erased);
+        Assert.Equal(0, _module.PagesProgrammed);
+        Assert.Equal(before, _module.Flash);
+    }
+
+    [Fact]
+    public async Task MissingCrystalTable_WithoutABackupOfThisBoard_IsRefusedBeforeAnyChange()
     {
         await WriteAsync();
         _module.Erased.Clear();
         _module.Flash.AsSpan(0x3000, Sector).Fill(0xFF);
         var before = (byte[])_module.Flash.Clone();
 
-        var error = await Assert.ThrowsAsync<WincModuleWriteException>(() => WriteAsync(board));
+        var error = await Assert.ThrowsAsync<WincModuleWriteException>(() => WriteAsync("another board"));
 
         Assert.Equal(WincModuleCondition.NotChanged, error.Condition);
         Assert.Contains("calibration", error.Message, StringComparison.Ordinal);
@@ -200,7 +227,9 @@ public sealed class WincModuleWriterTests : IDisposable
     {
         _module.IsProtected = true;
 
-        await Assert.ThrowsAsync<WincModuleWriteException>(() => WriteAsync());
+        var error = await Assert.ThrowsAsync<WincModuleWriteException>(() => WriteAsync());
+
+        Assert.Equal(WincModuleCondition.NotChanged, error.Condition);
     }
 
     [Theory]
