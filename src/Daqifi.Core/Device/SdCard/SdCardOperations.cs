@@ -2004,6 +2004,7 @@ internal sealed class SdCardOperations
     /// </param>
     /// <param name="format">The logging format to use. Defaults to <see cref="SdCardLogFormat.Protobuf"/>.</param>
     /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
+    /// <param name="overwrite">Whether the log may replace a file that is on the card.</param>
     /// <returns>
     /// A task that resolves to an <see cref="SdCardRecording"/> carrying the effective on-card
     /// file name (supplied or auto-generated), the logging format, and the channels recorded.
@@ -2027,7 +2028,11 @@ internal sealed class SdCardOperations
     /// <exception cref="SdCardLogStartRefusedException">Thrown when the device queued an error for the start.</exception>
     /// <exception cref="DeviceCommandFailedException">Thrown when the start could not be confirmed from the error queue.</exception>
     /// <exception cref="OperationCanceledException">Thrown when the operation is canceled.</exception>
-    internal async Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default)
+    internal async Task<SdCardRecording> StartSdCardLoggingAsync(
+        string? fileName = null,
+        SdCardLogFormat format = SdCardLogFormat.Protobuf,
+        CancellationToken cancellationToken = default,
+        bool overwrite = false)
     {
         _host.EnsureConnected();
 
@@ -2043,13 +2048,15 @@ internal sealed class SdCardOperations
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        var logFileName = !string.IsNullOrWhiteSpace(fileName)
+        var nameIsGenerated = string.IsNullOrWhiteSpace(fileName);
+        var localTime = Clock.GetLocalNow().DateTime;
+        var logFileName = !nameIsGenerated
             ? fileName!
             // Local wall clock, read through the device's clock (issue #637): the name a
             // user sees on the card should match the clock on the wall where the device is,
             // and reading it through the provider is what makes the generated name
             // deterministic in a test instead of whatever second the run landed on.
-            : GenerateLogFileName(Clock.GetLocalNow().DateTime, format);
+            : GenerateLogFileName(localTime, format);
 
         // Before the first send: a bad name must not leave LAN switched off behind it.
         ScpiMessageProducer.ValidateSdFileName(logFileName);
@@ -2058,6 +2065,25 @@ internal sealed class SdCardOperations
         var formatCommand = ScpiMessageProducer.SetStreamFormat((int)format);
 
         await ResolveUnfinishedFormatAsync(cancellationToken).ConfigureAwait(false);
+
+        // Firmware before 3.10.0 empties a file of that name when the log starts, and says nothing.
+        // A generated name can be taken too: the clock of the computer can go back. It then takes a
+        // later second. A card that cannot be listed gets no log: nobody knows which names are free.
+        var deviceProtectsFiles = _host.Supports(DeviceFeature.SdLogOverwriteProtection);
+        if (!overwrite && !deviceProtectsFiles)
+        {
+            var files = (await ReadListingAsync(cancellationToken).ConfigureAwait(false)).Files;
+            while (SdCardLogNames.FindFileALogWouldReplace(files, logFileName) is { } file)
+            {
+                if (!nameIsGenerated)
+                {
+                    throw new SdCardLogStartRefusedException(logFileName, file.RelativePath);
+                }
+
+                localTime = localTime.AddSeconds(1);
+                logFileName = GenerateLogFileName(localTime, format);
+            }
+        }
 
         // Before the first command: the start itself, and the cleanup of one that fails, would end
         // what another client streams or records. And before the gate: the question takes the device's
@@ -2106,7 +2132,7 @@ internal sealed class SdCardOperations
             _host.Send(ScpiMessageProducer.SetStreamInterface(StreamInterface.SdCard));
             await Task.Delay(SdLogStartCommandSpacing, Clock, cancellationToken).ConfigureAwait(false);
 
-            _host.Send(ScpiMessageProducer.SetSdLoggingFileName(logFileName));
+            _host.Send(ScpiMessageProducer.SetSdLoggingFileName(logFileName, overwrite && deviceProtectsFiles));
             await Task.Delay(SdLogStartCommandSpacing, Clock, cancellationToken).ConfigureAwait(false);
 
             _host.Send(formatCommand);

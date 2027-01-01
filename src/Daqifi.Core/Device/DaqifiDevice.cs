@@ -2993,6 +2993,36 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
         _finalReply.Value is FinalReply.StreamState or FinalReply.IdentificationBehindAnswer;
 
     /// <summary>
+    /// How long the device can be quiet between a late answer and the reply that shows that it was the last.
+    /// The device had both ready, so only the link is between them.
+    /// </summary>
+    private static readonly TimeSpan LateAnswerQuietWindow = TimeSpan.FromMilliseconds(500);
+
+    /// <inheritdoc />
+    int ITextExchangeHost.QuestionsSent => _replyLedger.QuestionsSent;
+
+    /// <inheritdoc />
+    void ITextExchangeHost.RecordUnanswered() => _replyLedger.RecordUnanswered();
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// When the replies do not come, the note stays, and the exchange after the next one waits again. A device
+    /// that is silent for good is not asked without end: see <see cref="WaitForEarlierRepliesAsync"/>.
+    /// </remarks>
+    async Task<bool> ITextExchangeHost.WaitForLateAnswersAsync(CancellationToken cancellationToken)
+    {
+        if (!_replyLedger.AnswerCanComeLate)
+        {
+            return true;
+        }
+
+        // Not the final reply of the exchange that waits for this: it could end on a late one.
+        using var scope = EndExchangesOn(FinalReply.None);
+        return await WaitForEarlierRepliesAsync(DefaultTextResponseTimeout, LateAnswerQuietWindow, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// The most <c>*IDN?</c> questions one <see cref="WaitForEarlierRepliesAsync"/> sends.
     /// </summary>
     private const int MaxIdentificationQuestions = 8;
@@ -3026,6 +3056,29 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// is lost, so no more questions than the limit are needed.
     /// </returns>
     internal async Task<bool> WaitForEarlierRepliesAsync(
+        TimeSpan firstReplyTimeout, TimeSpan nextReplyTimeout, CancellationToken cancellationToken)
+    {
+        // This is the wait that the note asks for, so its own exchange must not wait first. The note comes back
+        // when the replies do not.
+        var ledger = _replyLedger;
+        var answerCouldComeLate = ledger.AnswerCanComeLate;
+        ledger.ForgetUnanswered();
+        var areIn = false;
+        try
+        {
+            areIn = await AskUntilEarlierRepliesAreInAsync(firstReplyTimeout, nextReplyTimeout, cancellationToken).ConfigureAwait(false);
+            return areIn;
+        }
+        finally
+        {
+            if (answerCouldComeLate && !areIn)
+            {
+                ledger.RecordUnanswered();
+            }
+        }
+    }
+
+    private async Task<bool> AskUntilEarlierRepliesAreInAsync(
         TimeSpan firstReplyTimeout, TimeSpan nextReplyTimeout, CancellationToken cancellationToken)
     {
         var questions = _replyLedger.IdentificationRepliesOwed + 1;

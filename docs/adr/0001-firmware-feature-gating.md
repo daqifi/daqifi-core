@@ -61,6 +61,7 @@ v3.7.3 and includes its fixes). SD file transfer over WiFi
 | In-firmware iperf2 | `SYSTem:WIFI:IPERF:*` | v3.5.0 | WiFi | #377 |
 | **SD file transfer over WiFi** (list/get/delete routed to the requesting interface) | `SYSTem:STORage:SD:LIST?` / `:GET` / `:DELete` over TCP | **v3.7.0** | **WiFi + SD HW** | [#598/#599](https://github.com/daqifi/daqifi-nyquist-firmware/pull/598) |
 | Pulse counters and signal measurements | `DIO:COUNter:*`, `DIO:MEASure:*` | v3.8.0 | all | #666/#667 |
+| **Protection of a file on the card** when a log starts with its name, and the overwrite argument | `SYSTem:STORage:SD:FILE "name",1` | **v3.10.0** | needs SD HW | #1124 |
 | **Stored streaming rate readback** (seeds `SampleRateHz` on connect) | `SYSTem:STReam:START?` | **v3.9.0** | all | [#1007](https://github.com/daqifi/daqifi-nyquist-firmware/issues/1007)/#1014 |
 
 > **Read this table through the v3.5.0 floor (Decision 1).** Every command daqifi-core issues

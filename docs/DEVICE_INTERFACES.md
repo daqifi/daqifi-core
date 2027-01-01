@@ -739,6 +739,16 @@ nothing recorded. If that answer is lost or gives no usable maximum, a rate abov
 to 100 Hz, the rate such a start sent before the stored rate could be read. A rate you chose is
 sent as it is.
 
+`StartSdCardLoggingAsync` never replaces a file on the card. With a name that is taken it throws
+`SdCardLogStartRefusedException`, and the file stays as it is. Firmware 3.10.0 and newer refuses the
+name itself. Older firmware would empty the file, so Core lists the card first; when it cannot, it
+starts no log. Without a name, Core makes one from the date and the time, and on older firmware takes a
+later second when that name is on the card. To replace a file on purpose:
+
+```csharp
+await device.StartSdCardLoggingAsync("run.bin", SdCardLogFormat.Protobuf, overwrite: true, cancellationToken);
+```
+
 ### Manual Device Connection (Advanced)
 
 For cases where you need more control over the connection process:

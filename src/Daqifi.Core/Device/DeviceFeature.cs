@@ -156,5 +156,17 @@ public enum DeviceFeature
     /// <c>DIO:MEASure:*</c>), behind <see cref="IPulseMeasurement"/>. Firmware-gated: introduced by
     /// firmware <c>#666</c>/<c>#667</c> and first released in <b>v3.8.0</b>; every board has them.
     /// </summary>
-    PulseMeasurement = 13
+    PulseMeasurement = 13,
+
+    /// <summary>
+    /// The device refuses to start an SD card log with the name of a file that is on the card, unless
+    /// the name came with the permission to replace it (<c>SYSTem:STORage:SD:FILE "name",1</c>).
+    /// Firmware-gated: introduced by firmware <c>#1124</c> and first released in <b>v3.10.0</b>;
+    /// requires SD hardware.
+    /// </summary>
+    /// <remarks>
+    /// Older firmware empties the file and says nothing. There Core looks for the file on the card
+    /// itself before it starts a log, and does not send the permission, which that firmware refuses.
+    /// </remarks>
+    SdLogOverwriteProtection = 14
 }

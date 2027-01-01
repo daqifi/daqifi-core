@@ -2748,13 +2748,20 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// channel change from another caller is deferred until the start has finished, so it cannot
     /// slip between the channel set the start records and the stream start (issue #1100).
     /// </remarks>
-    public async Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default)
+#pragma warning disable RS0027 // Shipped before the overload with overwrite, which takes every parameter as required, so a call that leaves options out cannot be ambiguous.
+    public Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default)
+        => StartSdCardLoggingAsync(fileName, format, overwrite: false, cancellationToken);
+#pragma warning restore RS0027
+
+    /// <inheritdoc />
+    /// <remarks>Runs under the exclusive operation lock, as the other overload does.</remarks>
+    public async Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName, SdCardLogFormat format, bool overwrite, CancellationToken cancellationToken)
     {
         // Before the lock wait, so a pre-cancelled token surfaces as OperationCanceledException
         // rather than the lock wait's TaskCanceledException, as it did before the lock.
         cancellationToken.ThrowIfCancellationRequested();
 
-        return await RunExclusiveAsync(ct => _sdCardOperations.StartSdCardLoggingAsync(fileName, format, ct), cancellationToken)
+        return await RunExclusiveAsync(ct => _sdCardOperations.StartSdCardLoggingAsync(fileName, format, ct, overwrite), cancellationToken)
             .ConfigureAwait(false);
     }
 

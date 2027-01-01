@@ -276,6 +276,7 @@ public partial class SdCardOperationsTests
     {
         // Arrange
         var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.0" });
         device.Connect();
 
         // Act
@@ -307,6 +308,7 @@ public partial class SdCardOperationsTests
         // #1086, through the device's own error-queue drain and session: the refusal reaches the
         // caller as a typed exception, and the device does not report a recording.
         var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.0" });
         device.AfterSend = data =>
         {
             if (data.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal))
@@ -423,6 +425,7 @@ public partial class SdCardOperationsTests
     public async Task StartSdCardLoggingAsync_StartCannotBeSent_LeavesTheLiveStreamRecorded()
     {
         var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.0" });
         device.Connect();
         device.StartStreaming();
         var sawSdSession = false;
@@ -827,6 +830,7 @@ public partial class SdCardOperationsTests
     {
         // Arrange
         var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.0" });
         device.Connect();
 
         // Act
@@ -857,6 +861,7 @@ public partial class SdCardOperationsTests
     {
         // Arrange
         var device = new TestableSdCardStreamingDevice("TestDevice");
+        device.UpdateMetadata(metadata => metadata with { FirmwareVersion = "3.10.0" });
         device.Connect();
 
         // Act

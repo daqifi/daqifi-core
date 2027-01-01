@@ -14,7 +14,7 @@ This page is the entrance. Each rule has one home: here, or in the file a line l
 | Connect, disconnect, status, the public face of a board | `src/Daqifi.Core/Device/DaqifiDevice.cs`, which delegates to `src/Daqifi.Core/Device/Internal/` |
 | Live streaming and channel commands | `src/Daqifi.Core/Device/DaqifiStreamingDevice.cs`, `src/Daqifi.Core/Device/Internal/StreamingSessionController.cs`, `src/Daqifi.Core/Device/Internal/ChannelControlOperations.cs` |
 | Wire frames to samples and timestamps | `src/Daqifi.Core/Device/Internal/StreamFrameDecoder.cs`, `src/Daqifi.Core/Device/TimestampProcessor.cs` |
-| Question-and-answer text commands | `src/Daqifi.Core/Device/Internal/TextExchangeEngine.cs` |
+| Question-and-answer text commands | `src/Daqifi.Core/Device/Internal/TextExchangeEngine.cs` (when to stop listening), `src/Daqifi.Core/Device/Internal/ExchangeLines.cs` (which lines count) |
 | Automatic reconnect | `src/Daqifi.Core/Device/Internal/ReconnectSupervisor.cs` |
 | SD card logs: start, list, download, parse | `src/Daqifi.Core/Device/SdCard/` |
 | Finding boards (USB, WiFi, bootloader) | `src/Daqifi.Core/Device/Discovery/` |
