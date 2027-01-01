@@ -20,16 +20,18 @@ public sealed class TimestampResult
 
     /// <summary>
     /// Gets the number of clock cycles between this message and the previous message.
-    /// This value accounts for rollover if one was detected. It has no room for the whole counter periods of a longer
-    /// pause; <see cref="SecondsBetweenMessages"/> has them.
+    /// This value accounts for rollover if one was detected.
     /// </summary>
     public uint ClockCyclesBetweenMessages { get; }
 
     /// <summary>
     /// Gets the calculated time in seconds between this message and the previous message.
-    /// This is <see cref="ClockCyclesBetweenMessages"/> multiplied by the tick period, and after a pause of more than one
-    /// counter period also the whole periods.
+    /// This is <see cref="ClockCyclesBetweenMessages"/> multiplied by the tick period.
     /// </summary>
+    /// <remarks>
+    /// The counter does not show whole periods of a longer pause. <see cref="Timestamp"/> gets them some seconds after the
+    /// pause, at a frame that itself follows the one before it at the usual distance. This value stays that distance.
+    /// </remarks>
     public double SecondsBetweenMessages { get; }
 
     /// <summary>
@@ -46,6 +48,17 @@ public sealed class TimestampResult
     /// timestamps that are wrong by a constant factor with no error, log, or warning.
     /// </summary>
     public bool UsedFallbackTickPeriod { get; }
+
+    /// <summary>
+    /// Whether the frame follows a pause for which whole counter periods can be missing. True up to the frame at which
+    /// that is decided.
+    /// </summary>
+    internal bool IsAfterLongPause { get; init; }
+
+    /// <summary>
+    /// The whole counter periods, in seconds, that <see cref="Timestamp"/> got at this frame for a pause before it.
+    /// </summary>
+    internal double CorrectionSeconds { get; init; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="TimestampResult"/> class.

@@ -271,7 +271,6 @@ public sealed class TimestampProcessor : ITimestampProcessor
             var missedPeriods = MissedPeriods(
                 state, hostTime, hostTimestamp, secondsBetweenMessages, CounterPeriodTicks * tickPeriod);
             signedCycles += missedPeriods * (long)CounterPeriodTicks;
-            secondsBetweenMessages += missedPeriods * CounterPeriodTicks * tickPeriod;
 
             // Scale the signed total once per frame. Adding a rounded interval to the last
             // timestamp loses 720 ms in ten minutes at 22 kHz. Keep the interval above for
@@ -298,7 +297,11 @@ public sealed class TimestampProcessor : ITimestampProcessor
                 clockCyclesBetweenMessages: clockCyclesBetweenMessages,
                 secondsBetweenMessages: secondsBetweenMessages,
                 isFirstMessage: false,
-                usedFallbackTickPeriod: usedFallbackTickPeriod);
+                usedFallbackTickPeriod: usedFallbackTickPeriod)
+            {
+                IsAfterLongPause = state.Pause is not null || missedPeriods > 0,
+                CorrectionSeconds = missedPeriods * CounterPeriodTicks * tickPeriod,
+            };
         }
     }
 

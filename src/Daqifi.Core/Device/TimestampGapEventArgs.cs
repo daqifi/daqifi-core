@@ -18,6 +18,11 @@ public sealed class TimestampGapEventArgs : EventArgs
     /// Gets the device-clock time, in seconds, between the frame before the gap and the frame
     /// that triggered detection — i.e. the duration of the outage.
     /// </summary>
+    /// <remarks>
+    /// The counter of the device begins again after 2^32 ticks, 102.3 s at 42 MHz. After a longer outage this is the part
+    /// that the counter shows, without the whole periods. The timestamps of the samples get those some seconds later. An
+    /// outage of about whole periods shows nothing in the counter: it is reported at that later frame, with its full length.
+    /// </remarks>
     public double SecondsSincePreviousMessage { get; }
 
     /// <summary>
