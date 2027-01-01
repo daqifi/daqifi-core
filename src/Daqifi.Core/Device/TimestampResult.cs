@@ -20,13 +20,15 @@ public sealed class TimestampResult
 
     /// <summary>
     /// Gets the number of clock cycles between this message and the previous message.
-    /// This value accounts for rollover if one was detected.
+    /// This value accounts for rollover if one was detected. It has no room for the whole counter periods of a longer
+    /// pause; <see cref="SecondsBetweenMessages"/> has them.
     /// </summary>
     public uint ClockCyclesBetweenMessages { get; }
 
     /// <summary>
     /// Gets the calculated time in seconds between this message and the previous message.
-    /// This is derived from <see cref="ClockCyclesBetweenMessages"/> multiplied by the tick period.
+    /// This is <see cref="ClockCyclesBetweenMessages"/> multiplied by the tick period, and after a pause of more than one
+    /// counter period also the whole periods.
     /// </summary>
     public double SecondsBetweenMessages { get; }
 

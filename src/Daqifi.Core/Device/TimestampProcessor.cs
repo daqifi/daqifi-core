@@ -43,6 +43,11 @@ namespace Daqifi.Core.Device;
 /// sides of a gap can arrive in one burst after a long stall of the transport.
 /// </para>
 /// <para>
+/// The counter reads the same after a pause of one second and after one of a whole period and one second. After a pause in
+/// which more host time than half a period went missing, the processor adds the whole periods that make the device time agree
+/// with the host time.
+/// </para>
+/// <para>
 /// This class is thread-safe and can be used with multiple devices simultaneously.
 /// </para>
 /// </remarks>
@@ -79,6 +84,18 @@ public sealed class TimestampProcessor : ITimestampProcessor
     /// is a matter of milliseconds.
     /// </summary>
     private const double LongestUncheckedStepBackSeconds = 1.0;
+
+    /// <summary>
+    /// How far the host time and the device time may disagree after a pause, for the pause to be taken as longer by whole
+    /// counter periods. The frame after the gap is a live one, so the two differ by the delay of the transport.
+    /// </summary>
+    private const double LongPauseToleranceSeconds = 5.0;
+
+    /// <summary>
+    /// How long after a pause its gap is looked for. The frames that were buffered before the gap arrive first, in one burst.
+    /// The limit also keeps a step of the wall clock from being taken for a pause by a gap that comes much later.
+    /// </summary>
+    private static readonly TimeSpan LongPauseSearchTime = TimeSpan.FromSeconds(10);
 
     private readonly ConcurrentDictionary<string, DeviceTimestampState> _deviceStates = new();
     private readonly ConcurrentDictionary<string, uint> _deviceFrequencies = new();
@@ -197,6 +214,7 @@ public sealed class TimestampProcessor : ITimestampProcessor
             // Read under the lock, so that the host stamps of one device are stored in the
             // same order as its frames are processed.
             var hostTimestamp = _timeProvider.GetTimestamp();
+            var hostTime = _timeProvider.GetUtcNow();
 
             // First message for this device
             if (!state.HasPreviousTimestamp)
@@ -204,7 +222,8 @@ public sealed class TimestampProcessor : ITimestampProcessor
                 var now = DateTime.Now;
                 state.Anchor = now;
                 state.SessionStart = now;
-                state.HostSessionStart = _timeProvider.GetUtcNow();
+                state.HostSessionStart = hostTime;
+                state.PreviousHostTime = hostTime;
                 state.FrequencyHz = frequencyHz;
                 state.PreviousSystemTimestamp = now;
                 state.PreviousDeviceTimestamp = deviceTimestamp;
@@ -234,7 +253,7 @@ public sealed class TimestampProcessor : ITimestampProcessor
 
                 var counterPeriodSeconds = CounterPeriodTicks * tickPeriod;
                 if (!IsForwardStepAcrossWrap(secondsBetweenMessages, counterPeriodSeconds, hostElapsedSeconds)
-                    && !IsGapInABurst(state, secondsBetweenMessages, counterPeriodSeconds))
+                    && !IsGapInABurst(state, hostTime, secondsBetweenMessages, counterPeriodSeconds))
                 {
                     // Out-of-order frame: go backwards in time.
                     clockCyclesBetweenMessages = previousDeviceTimestamp - deviceTimestamp;
@@ -242,6 +261,12 @@ public sealed class TimestampProcessor : ITimestampProcessor
                     secondsBetweenMessages = signedCycles * tickPeriod;
                 }
             }
+
+            // The counter does not show whole periods, so a longer pause would put every later sample too early.
+            var missedPeriods = MissedPeriods(
+                state, hostTime, hostTimestamp, secondsBetweenMessages, CounterPeriodTicks * tickPeriod);
+            signedCycles += missedPeriods * (long)CounterPeriodTicks;
+            secondsBetweenMessages += missedPeriods * CounterPeriodTicks * tickPeriod;
 
             // Scale the signed total once per frame. Adding a rounded interval to the last
             // timestamp loses 720 ms in ten minutes at 22 kHz. Keep the interval above for
@@ -260,6 +285,8 @@ public sealed class TimestampProcessor : ITimestampProcessor
             state.PreviousSystemTimestamp = messageTimestamp;
             state.PreviousDeviceTimestamp = deviceTimestamp;
             state.PreviousHostTimestamp = hostTimestamp;
+            state.PreviousHostTime = hostTime;
+            state.PreviousStepSeconds = secondsBetweenMessages;
 
             return new TimestampResult(
                 timestamp: messageTimestamp,
@@ -339,21 +366,73 @@ public sealed class TimestampProcessor : ITimestampProcessor
     /// <see cref="LongestUncheckedStepBackSeconds"/> older than the one before it.
     /// </para>
     /// <para>
-    /// A gap of more than one counter period is still short by its whole periods: the counter does
-    /// not show them, and the lag alone does not say which step of the burst they belong to.
+    /// The whole periods of a longer gap are found by <see cref="MissedPeriods"/>.
     /// </para>
     /// </remarks>
-    private bool IsGapInABurst(DeviceTimestampState state, double forwardSeconds, double counterPeriodSeconds)
+    private static bool IsGapInABurst(
+        DeviceTimestampState state, DateTimeOffset hostTime, double forwardSeconds, double counterPeriodSeconds)
     {
         if (counterPeriodSeconds - forwardSeconds <= LongestUncheckedStepBackSeconds)
         {
             return false;
         }
 
-        var hostElapsed = _timeProvider.GetUtcNow() - state.HostSessionStart;
+        var hostElapsed = hostTime - state.HostSessionStart;
         var deviceElapsed = state.PreviousSystemTimestamp - state.SessionStart;
         return IsForwardStepAcrossWrap(
             forwardSeconds, counterPeriodSeconds, (hostElapsed - deviceElapsed).TotalSeconds);
+    }
+
+    /// <summary>
+    /// Returns the whole counter periods that passed without a frame, and that this step therefore lacks.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A stream can go on after a pause longer than one counter period, without a new connection: a computer that slept, or a
+    /// WiFi network that was away for some minutes. The counter then reads the same as after a pause that is one or more
+    /// periods (102.3 s at 42 MHz) shorter.
+    /// </para>
+    /// <para>
+    /// The host time shows the pause at the first frame after it. That frame can still be a buffered one from before the gap.
+    /// So the periods go to the first step that is longer than a step of the stream, and only if the device time then agrees
+    /// with the host time. If nothing agrees, the step stays as the counter gives it.
+    /// </para>
+    /// <para>
+    /// The host time is the wall clock, for the same reason as in <see cref="IsGapInABurst"/>.
+    /// </para>
+    /// </remarks>
+    private long MissedPeriods(
+        DeviceTimestampState state, DateTimeOffset hostTime, long hostTimestamp, double stepSeconds, double counterPeriodSeconds)
+    {
+        if ((hostTime - state.PreviousHostTime).TotalSeconds - stepSeconds >= counterPeriodSeconds / 2)
+        {
+            state.Pause ??= (state.PreviousHostTime, state.PreviousSystemTimestamp, hostTimestamp);
+        }
+
+        if (state.Pause is not { } pause)
+        {
+            return 0;
+        }
+
+        var deviceSeconds = (state.PreviousSystemTimestamp - pause.DeviceTime).TotalSeconds + stepSeconds;
+        var missingSeconds = (hostTime - pause.HostTime).TotalSeconds - deviceSeconds;
+        if (missingSeconds < counterPeriodSeconds / 2
+            || _timeProvider.GetElapsedTime(pause.End, hostTimestamp) > LongPauseSearchTime)
+        {
+            state.Pause = null;
+            return 0;
+        }
+
+        var isGap = state.PreviousStepSeconds > 0
+                    && stepSeconds > state.PreviousStepSeconds * TimestampGapDetector.DefaultGapThresholdMultiplier;
+        var periods = Math.Round(missingSeconds / counterPeriodSeconds);
+        if (!isGap || Math.Abs(missingSeconds - periods * counterPeriodSeconds) > LongPauseToleranceSeconds)
+        {
+            return 0;
+        }
+
+        state.Pause = null;
+        return (long)periods;
     }
 
     /// <summary>
@@ -380,6 +459,18 @@ public sealed class TimestampProcessor : ITimestampProcessor
         /// previous frame was processed.
         /// </summary>
         public long PreviousHostTimestamp;
+
+        /// <summary>The host's wall clock (UTC) when the previous frame was processed.</summary>
+        public DateTimeOffset PreviousHostTime;
+
+        /// <summary>The device time between the two previous frames, in seconds.</summary>
+        public double PreviousStepSeconds;
+
+        /// <summary>
+        /// A pause whose gap is not found yet: the host time and the device time of the last frame before it, and the
+        /// monotonic host stamp of the first frame after it.
+        /// </summary>
+        public (DateTimeOffset HostTime, DateTime DeviceTime, long End)? Pause;
         public bool HasPreviousTimestamp;
     }
 }

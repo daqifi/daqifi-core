@@ -479,6 +479,68 @@ public class TimestampProcessorTests
     }
 
     [Theory]
+    [InlineData(110, 0)]       // the first frame after the pause is a live one
+    [InlineData(110, 50)]      // buffered frames from before the gap arrive first
+    [InlineData(300, 50)]
+    [InlineData(28_800, 0)]    // a computer that slept for a night
+    [InlineData(28_800, 50)]
+    public void ProcessTimestamp_PauseLongerThanTheCounterPeriod_KeepsTheLaterSamplesAtTheirTime(double pauseSeconds, int buffered)
+    {
+        var (processor, clock) = Create42MHzProcessor();
+        var step = Ticks42MHz(0.01);
+        uint counter = 1_000_000;
+        var first = processor.ProcessTimestamp(TestDeviceId, counter);
+        var last = first;
+
+        TimestampResult Next(double hostSeconds, double deviceSeconds)
+        {
+            clock.Advance(TimeSpan.FromSeconds(hostSeconds));
+            counter = unchecked(counter + (uint)(ulong)(deviceSeconds * 42_000_000));
+            return last = processor.ProcessTimestamp(TestDeviceId, counter);
+        }
+
+        for (var i = 0; i < 100; i++) Next(0.01, 0.01);
+        for (var i = 0; i < buffered; i++) Next(i == 0 ? pauseSeconds : 0, 0.01);
+        var gap = Next(buffered == 0 ? pauseSeconds : 0, pauseSeconds - buffered * 0.01);
+        for (var i = 0; i < 100; i++) Next(0.01, 0.01);
+
+        Assert.InRange(gap.SecondsBetweenMessages, pauseSeconds - 1, pauseSeconds + 0.001);
+        Assert.InRange((last.Timestamp - first.Timestamp).TotalSeconds, pauseSeconds + 1.999, pauseSeconds + 2.001);
+    }
+
+    [Theory]
+    [InlineData(0.01)] // the clock is set right while the stream runs
+    [InlineData(0.05)] // and some frames are lost later
+    public void ProcessTimestamp_StepOfTheWallClock_IsNoPause(double laterStepSeconds)
+    {
+        // A computer without a clock battery gets its time from the network some time after the start. The step is chosen
+        // so that it fits whole counter periods.
+        var clock = new SteppedClock();
+        var processor = new TimestampProcessor(TimestampProcessor.DefaultTickPeriod, clock);
+        processor.SetTimestampFrequency(TestDeviceId, 42_000_000);
+        uint counter = 1_000_000;
+        var first = processor.ProcessTimestamp(TestDeviceId, counter);
+        var last = first;
+        for (var i = 1; i <= 2_000; i++)
+        {
+            if (i == 100) clock.Step = TimeSpan.FromSeconds(10 * 4_294_967_296.0 / 42_000_000);
+            var seconds = i == 1_500 ? laterStepSeconds : 0.01;
+            clock.Advance(TimeSpan.FromSeconds(seconds));
+            last = processor.ProcessTimestamp(TestDeviceId, counter += Ticks42MHz(seconds));
+        }
+
+        Assert.InRange((last.Timestamp - first.Timestamp).TotalSeconds, 19.98, 20.06);
+    }
+
+    /// <summary>A wall clock that can be set while the monotonic one runs on.</summary>
+    private sealed class SteppedClock : FakeTimeProvider
+    {
+        public TimeSpan Step { get; set; }
+
+        public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Step;
+    }
+
+    [Theory]
     [InlineData(180, 0.002)] // an old frame in the burst after a long stall
     [InlineData(180, 0.9)]
     [InlineData(5, 20.0)]    // a short stall cannot hide a gap of 82 s
