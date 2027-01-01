@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- See README.md. Replace HOME with your home folder, and CLONE with a clone of this repository that nobody works in. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.daqifi.nightly</string>
+  <key>ProgramArguments</key>
+  <array>
+    <!-- caffeinate keeps the Mac awake while the run lasts. -->
+    <string>/usr/bin/caffeinate</string><string>-is</string>
+    <string>/usr/bin/python3</string>
+    <string>CLONE/scripts/nightly/nightly.py</string>
+    <string>HOME/daqifi-nightly/config.json</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>4</integer><key>Minute</key><integer>0</integer></dict>
+  <key>EnvironmentVariables</key>
+  <!-- launchd does not read the profile of the shell. dotnet, git and lsof have to be in here. -->
+  <dict>
+    <key>DOTNET_ROOT</key><string>HOME/.dotnet</string>
+    <key>PATH</key><string>HOME/.dotnet:/usr/local/share/dotnet:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StandardOutPath</key><string>HOME/daqifi-nightly/launchd.log</string>
+  <key>StandardErrorPath</key><string>HOME/daqifi-nightly/launchd.log</string>
+</dict>
+</plist>

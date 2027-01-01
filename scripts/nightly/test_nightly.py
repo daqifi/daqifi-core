@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Tests the nightly run without a board: python3 scripts/nightly/test_nightly.py
+
+The tests of whole nights build Daqifi.Core.BoardChecks and use its simulated board.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pty
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import compare  # noqa: E402
+import nightly  # noqa: E402
+from board_link import Board, Link, LinkError, ports_by_place  # noqa: E402
+
+Board.PATIENCE_SECONDS = 1
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def check(status: str = "pass", value: float | None = None, commit: str = "a", higher: bool = False) -> dict:
+    metrics = [] if value is None else [{"name": "time", "value": value, "unit": "ms", "slack": 20, "higher_is_better": higher}]
+    return {"status": status, "message": "text", "metrics": metrics, "commit": commit}
+
+
+def night(date: str, **checks: dict) -> dict:
+    return {"date": date, "commits": {"core": "a" * 40}, "checks": checks, "notes": [], "boards": {"board 1": "idle"}}
+
+
+class Compare(unittest.TestCase):
+    def test_slower_needs_a_quarter_more_and_more_than_the_noise(self):
+        nights = [night("1", c=check(value=v)) for v in (100, 102, 500, 98)]  # one odd night does not count
+        self.assertEqual(compare.earlier_value(nights, "c", "time"), 101)
+        for value, worse in ((125, False), (130, True), (90, False)):
+            self.assertEqual(bool(compare.worse_metrics(check(value=value), nights, "c")), worse, value)
+        small = [night("1", c=check(value=10))]
+        self.assertFalse(compare.worse_metrics(check(value=29), small, "c"))
+
+    def test_a_rate_is_worse_when_it_is_lower(self):
+        nights = [night("1", c=check(value=900, higher=True))]
+        self.assertTrue(compare.worse_metrics(check(value=600, higher=True), nights, "c"))
+        self.assertFalse(compare.worse_metrics(check(value=2000, higher=True), nights, "c"))
+
+    def test_a_failed_night_says_nothing_about_the_usual_time(self):
+        nights = [night("2", c=check("fail", 9000)), night("1", c=check(value=100))]
+        self.assertEqual(compare.earlier_value(nights, "c", "time"), 100)
+
+    def test_summary_sorts_what_is_new(self):
+        nights = [
+            night("Jan 3", old=check("fail"), fixed=check("fail"), new=check(), slow=check(value=100), gone=check()),
+            night("Jan 2", old=check("fail"), fixed=check(), new=check(), slow=check(value=100), gone=check()),
+            night("Jan 1", old=check(), fixed=check(), new=check(), slow=check(value=100), gone=check()),
+        ]
+        text = compare.summary(night("Jan 4", old=check("fail"), fixed=check(), new=check("fail"), slow=check(value=300)), nights)
+        self.assertIn("1 new failure, 1 still failing, 1 slower, 2 passed", text)
+        self.assertIn("New failures:\n- new: text.\n", text)
+        self.assertIn("- old: text. Since Jan 2.\n", text)
+        self.assertIn("Works again:\n- fixed\n", text)
+        self.assertIn("- slow, time: 300 ms, usually 100.\n", text)
+        self.assertIn("not tonight:\n- gone\n", text)
+
+    def test_the_first_night_has_nothing_to_compare_with(self):
+        self.assertIn("1 passed", compare.summary(night("Jan 1", c=check(value=5)), []))
+
+
+class Results(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder)
+
+    def test_a_check_that_hangs_is_named(self):
+        file = self.folder / "core.json"
+        row = '{"name": "%s", "status": "%s", "message": "", "metrics": []}'
+        file.write_text('{"rows": [' + row % ("restart", "running") + ", " + row % ("sd-card", "waiting") + "]}")
+        results, left = nightly.read_core(file, None, "")
+        self.assertIn("did not end in time", results["restart"]["message"])
+        self.assertEqual((list(results), left), (["restart"], ["sd-card"]))
+
+    def test_no_result_at_all_is_a_failure(self):
+        self.assertEqual(nightly.read_core(self.folder / "none", 134, "it crashed")[0]["the program"]["status"], "fail")
+        self.assertEqual(nightly.read_app(self.folder / "none", 134, "it crashed")["the program"]["status"], "fail")
+
+    def test_the_lines_of_the_app(self):
+        file = self.folder / "results.jsonl"
+        rows = [("CH-DIO", "works", "pass"), ("CH-DIO", "works", "fail"), ("SD-LIST", "works", "not-run"), ("STREAM-AI", "unexpected", "finding")]
+        lines = [json.dumps({"row": r, "check": c, "status": s, "evidence": "e"}) for r, c, s in rows]
+        file.write_text("\n".join(lines) + '\n{"row": "CONN')
+        results = nightly.read_app(file, 1, "")
+        self.assertEqual({k: v["status"] for k, v in results.items()},
+                         {"CH-DIO/works": "fail", "SD-LIST/works": "skip", "STREAM-AI/unexpected": "pass", "the program": "pass"})
+
+    def test_what_is_private_does_not_leave_the_computer(self):
+        made = nightly.Night({"work": str(self.folder), "boards": [{"name": "b", "port": "/dev/cu.usbmodem42", "serial": "00AB12CD34EF5678"}]})
+        text = made.hide(f"serial ab12cd34ef5678 or {0xAB12CD34EF5678} at 192.168.1.20, /dev/cu.usbmodem42 and {Path.home()}/x")
+        self.assertEqual(text, "serial <serial> or <serial> at <address>, <port> and ~/x")
+
+    def test_a_program_that_hangs_is_killed_with_its_children(self):
+        made = nightly.Night({"work": str(self.folder), "boards": []})
+        code, output = made.run(["sh", "-c", "sleep 987 & echo $!; wait"], 0.02)
+        self.assertIsNone(code)
+        child = int(output.splitlines()[-1])
+        time.sleep(0.2)
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True, check=False).stdout.strip()
+        self.assertIn(state[:1], ("", "Z"))
+
+
+class SerialPort(unittest.TestCase):
+    """A real terminal device in place of the USB port, with a board at its other end."""
+
+    def open(self, answer: bytes) -> tuple[str, list[bytes]]:
+        ours, theirs = pty.openpty()
+        got: list[bytes] = []
+
+        def board() -> None:
+            try:
+                while True:
+                    line = os.read(ours, 1000)
+                    got.append(line)
+                    if b"*IDN?" in line:
+                        os.write(ours, answer)
+            except OSError:
+                pass
+        path = os.ttyname(theirs)
+        os.close(theirs)
+        keep = os.open(path, os.O_RDWR | os.O_NOCTTY)  # or the first close ends the terminal
+        threading.Thread(target=board, daemon=True).start()
+        self.addCleanup(os.close, keep)
+        return path, got
+
+    def board(self, path: str) -> Board:
+        # On a Mac only a place is accepted, and a terminal has none.
+        board = Board({"name": "board 1", "port": "sim:", "serial": "3039"}, [])
+        board.settings["port"] = path
+        return board
+
+    def setUp(self):
+        # The test itself holds the other end, which lsof would take for another program.
+        empty = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, empty)
+        path = os.environ["PATH"]
+        os.environ["PATH"] = empty
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+
+    def test_finds_the_answer_between_the_frames_of_a_stream(self):
+        path, _ = self.open(b"\x08\x00\xffDAQi\x0a\r\nDAQiFi,Nq1,0000000000003039,3.10.0;1;0\r\n\x01\x02")
+        with Link(path) as link:
+            self.assertEqual(self.board(path).state(link), (True, False))
+
+    def test_another_board_gets_questions_only(self):
+        path, got = self.open(b"DAQiFi,Nq1,0000000000003040,3.10.0;0;0\r\n")
+        for use in (self.board(path).check_free, self.board(path).leave_idle):
+            with self.assertRaisesRegex(LinkError, "another board"):
+                use()
+        self.assertTrue(got)
+        self.assertTrue(all(b"*IDN?" in line for line in got), got)
+
+    def test_a_port_that_is_not_there(self):
+        with self.assertRaisesRegex(LinkError, "not there"):
+            self.board("/dev/none").check_free()
+
+
+class Places(unittest.TestCase):
+    def test_a_port_belongs_to_the_nearest_device_above_it(self):
+        def device(location: int, *children: dict) -> dict:
+            return {"locationID": location, "IORegistryEntryChildren": list(children)}
+
+        def port(name: str) -> dict:
+            return {"IORegistryEntryChildren": [{"IOCalloutDevice": name}]}
+        tree = [device(0x00130000, device(0x00132000, port("/dev/cu.usbmodem13201")), device(0x00133000, port("/dev/cu.usbmodem13301"))),
+                device(0x02100000, port("/dev/cu.other"))]
+        self.assertEqual(ports_by_place(tree), {
+            "0-1.3.2": "/dev/cu.usbmodem13201", "0-1.3.3": "/dev/cu.usbmodem13301", "2-1": "/dev/cu.other"})
+
+    def test_a_configuration_that_could_do_harm_is_refused(self):
+        good = {"name": "board 1", "place": "0-1.3.3", "serial": "3039", "never_drive": [3], "digital_wire": "4:3"}
+        Board(good, ["0-1.3.2"])
+        for change, why in (({"place": "0-1.3.2"}, "never used"), ({"digital_wire": "3:4"}, "never_drive"),
+                            ({"app": True}, "chooses the line"), ({"port": "/dev/x"}, "not both")):
+            with self.assertRaisesRegex(LinkError, why):
+                Board({**good, **change}, ["0-1.3.2"])
+
+    def test_the_lock_of_another_program_stops_the_night(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        config = {"lock_folders": [str(folder / "a"), str(folder / "b")]}
+        with nightly.bench_locks(config):
+            self.assertTrue((folder / "b").exists())
+        self.assertEqual(list(folder.iterdir()), [])
+        (folder / "b").mkdir()
+        with self.assertRaisesRegex(nightly.Stopped, "another program"), nightly.bench_locks(config):
+            self.fail("it ran")
+        self.assertEqual([f.name for f in folder.iterdir()], ["b"])  # and only its own lock is gone
+
+
+class WholeNight(unittest.TestCase):
+    """The real checks against the simulated board."""
+
+    program: Path
+
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = Path(tempfile.mkdtemp())
+        cls.addClassCleanup(shutil.rmtree, cls.folder)
+        if "DAQIFI_BOARD_CHECKS" in os.environ:  # a build that is there already
+            cls.program = Path(os.environ["DAQIFI_BOARD_CHECKS"])
+            return
+        cls.program = cls.folder / "program"
+        subprocess.run(["dotnet", "publish", ROOT / "src/Daqifi.Core.BoardChecks", "-c", "Release", "-o", cls.program],
+                       check=True, stdout=subprocess.DEVNULL)
+
+    def start_board(self, fault: str | None = None, port: int = 0) -> int:
+        process = subprocess.Popen(
+            ["dotnet", self.program / "Daqifi.Core.BoardChecks.dll", "simulate", str(port), *(["--fault", fault] if fault else [])],
+            stdout=subprocess.PIPE, text=True)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.process = process
+        return int(process.stdout.readline().rsplit(":", 1)[1])
+
+    def config(self, port: int, rows: list[str], **more) -> dict:
+        work = Path(tempfile.mkdtemp(dir=self.folder))
+        return {"work": str(work), "boards": [{"name": "board 1", "port": f"sim:127.0.0.1:{port}", "serial": "3039", "rows": rows, **more}]}
+
+    def run_night(self, config: dict, commit: str = "a") -> tuple[dict, str]:
+        made = nightly.Night(config)
+        build = made.work / "builds" / f"core-{commit}"
+        if not build.exists():
+            build.symlink_to(self.program)
+
+        def prepare() -> dict:
+            made.record["commits"]["core"] = commit
+            return {"core": (build, commit)}
+        made.prepare = prepare
+        made.go()
+        text = made.save()
+        time.sleep(1)  # the name of a night has its second
+        return made.record, text
+
+    def test_two_good_nights_over_both_links(self):
+        port = self.start_board()
+        config = self.config(port, ["connect", "digital-wire"], digital_wire="3:4", wifi=True, wifi_address=f"127.0.0.1:{port}")
+        for _ in range(2):
+            record, text = self.run_night(config)
+            self.assertEqual({c["status"] for c in record["checks"].values()}, {"pass"}, text)
+            self.assertEqual(len(record["checks"]), 4)
+            self.assertEqual(record["boards"], {"board 1": "idle"})
+        self.assertIn("core a, no change", text)
+
+    def test_a_board_that_hangs_is_restarted_and_works_again(self):
+        config = self.config(self.start_board("deaf"), ["stream-16-inputs"], may_restart=True)
+        record, text = self.run_night(config)
+        self.assertEqual(record["checks"]["board 1 / USB / stream-16-inputs"]["status"], "fail")
+        self.assertEqual(record["boards"], {"board 1": "idle"}, text)
+        self.assertIn("was restarted", text)
+        Board(config["boards"][0], []).check_free()
+
+    def test_a_board_that_may_not_be_restarted_is_reported(self):
+        config = self.config(self.start_board("deaf"), ["stream-16-inputs"])
+        record, text = self.run_night(config)
+        self.assertIn("NEEDS A LOOK: it does not answer", record["boards"]["board 1"])
+        self.assertIn("board 1 / left working", text)
+        self.assertTrue((Path(config["work"]) / "state" / "in-use-board-1").exists())
+
+    def test_the_checks_after_one_that_hangs_still_run(self):
+        # The result of the first run is changed to that of a program that hung in its first check.
+        config = self.config(self.start_board(), ["left-streaming", "connect"])
+        made = nightly.Night(config)
+        run = made.run
+
+        def run_and_hang(command: list, minutes: float, **more) -> tuple[int | None, str]:
+            code, output = run(command, minutes, **more)
+            file = Path(command[command.index("--out") + 1])
+            rows = json.loads(file.read_text())["rows"]
+            if len(rows) == 2:
+                rows[0]["status"], rows[1]["status"] = "running", "waiting"
+                file.write_text(json.dumps({"rows": rows}))
+                return None, output
+            return code, output
+        made.run = run_and_hang
+        board = Board(config["boards"][0], [])
+        results = made.core_checks(board, None)(self.program, None)
+        self.assertEqual([(c, r["status"]) for c, r in results.items()], [("connect", "fail"), ("left-streaming", "pass")])
+
+    def test_a_fault_of_the_board_is_not_blamed_on_the_code(self):
+        port = self.start_board()
+        config = self.config(port, ["digital-wire"], digital_wire="3:4")
+        self.run_night(config, "old")
+        self.process.kill()
+        self.process.wait()
+        self.start_board("cut-wire", port)
+        record, _ = self.run_night(config, "new")
+        found = record["checks"]["board 1 / USB / digital-wire"]
+        self.assertEqual(found["status"], "fail")
+        self.assertIn("old, which was fine", found["cause"])
+        self.assertIn("look at the board", found["cause"])
+
+    def test_a_board_in_use_is_left_alone(self):
+        config = self.config(self.start_board(), ["connect"])
+        with Link(config["boards"][0]["port"]) as link:
+            link.send("SYSTem:StartStreamData 10")
+        record, text = self.run_night(config)
+        self.assertEqual(record["checks"], {})
+        self.assertIn("streams or records for another program", text)
+        with self.assertRaisesRegex(LinkError, "streams or records"):  # and the stream goes on
+            Board(config["boards"][0], []).check_free()
+
+    def test_a_night_that_broke_off_is_cleaned_up_by_the_next(self):
+        config = self.config(self.start_board(), ["connect"])
+        with Link(config["boards"][0]["port"]) as link:
+            link.send("SYSTem:StartStreamData 10")
+        mark = Path(config["work"]) / "state" / "in-use-board-1"
+        mark.parent.mkdir()
+        mark.touch()
+        record, _ = self.run_night(config)
+        self.assertEqual(record["checks"]["board 1 / USB / connect"]["status"], "pass")
+        self.assertFalse(mark.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

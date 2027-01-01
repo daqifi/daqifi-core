@@ -1,0 +1,99 @@
+# Nightly run on real boards
+
+Every night, a computer with boards on its USB ports tests the newest `main` of this repository and of
+[daqifi-app](https://github.com/daqifi/daqifi-app), with nobody there. In the morning a short text says what passed,
+what failed, and what got slower than usual.
+
+## What it does
+
+1. It gets and builds the newest Core, the newest app, and that app with the newest Core in it. What does not build is
+   in the result too.
+2. On each board it runs the checks of Core (`dotnet run --project src/Daqifi.Core.BoardChecks -- list` names them),
+   over USB and, where the board has it, over WiFi. Then it runs the real app with
+   [HeadlessBench](https://github.com/daqifi/daqifi-app/blob/main/tools/system-test/HeadlessBench/README.md).
+3. A check that fails or is slower than usual runs once more. If it stays bad, an older build that was fine runs on the
+   same board. So the result can say whether to look at the code or at the board.
+4. It compares the night with the ones before. "Slower" is more than 25% above the median of the last seven nights, and
+   also above the noise of that number, in the run and in its repeat.
+
+## What it never does
+
+- **It opens only the boards in its configuration.** It never searches. The boards give no serial number before their
+  port is open, and they all look the same, so a board is named by its place on the USB hub. If the place can't be read,
+  nothing is opened. Then the board has to answer with the right serial number before it gets anything but that question.
+- **No test program can open another port**, even if the code under test tries to, as the app does when it searches for a
+  board. macOS refuses it (`sandbox-exec`), and the night does not start if a try with two files shows that it doesn't.
+  On Linux there is no such guard, so connect only boards there that may be tested.
+- It leaves a board alone that streams or records, or whose port another program has open.
+- It changes no network or calibration setting and no firmware. It writes one file to an SD card, `nightly.bin`, and
+  deletes it. The app's run gives the board another name for a moment and puts the old one back.
+- It leaves no board busy. After each program, also one that hung and was killed, `board_link.py` stops the stream and
+  the log and releases the outputs, without Core. If a board does not answer for 30 seconds, it is left as it is, and the
+  result says `NEEDS A LOOK`. Only with `may_restart` it is restarted. A night that broke off is cleaned up at the start
+  of the next one.
+
+## Set it up
+
+It needs macOS or Linux, Python 3.9, git and the .NET SDK that the `global.json` of the app names. Write a configuration
+and keep it on that computer: it has serial numbers in it.
+
+```json
+{
+  "work": "~/daqifi-nightly",
+  "never_places": ["0-1.3.2"],
+  "boards": [
+    {
+      "name": "board 1",
+      "place": "0-1.3.3",
+      "serial": "<as *IDN? gives it, hexadecimal>",
+      "wifi": true,
+      "app": false,
+      "sd": false,
+      "never_drive": [3],
+      "analog_wire": "0:0",
+      "digital_wire": "4:3"
+    }
+  ]
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `place` | Where the board is: `0-1.3.3` is port 3 of the hub at `0-1.3`. `ioreg -p IOUSB` shows it, and so does pyserial as `location`. On Linux, give `port` instead |
+| `never_places` | A board at one of these places is refused, also when someone writes it into the configuration |
+| `never_drive` | Digital lines that must stay inputs. A wire that starts there is refused, and so is the app, which chooses its line itself |
+| `may_restart` | A board that does not answer may be restarted |
+| `lock_folders` | Folders that other programs of the bench make while they use it. The night makes them too, and does not run if one is there |
+| `min_free_gb` | With less free space than this, 20 without it, nothing runs |
+| `wifi` | Test over WiFi too. The board says its address over USB |
+| `app` | Run the app on this board too |
+| `sd` | Test the SD card. Firmware 3.10.0 loses samples on the card while its WiFi joins a network, so leave it out there |
+| `analog_wire`, `digital_wire` | `0:0` is a wire from DIO0 to AI0, `4:3` one from DIO4 to DIO3. The first line gets driven: **nothing else may drive it** |
+| `rows` | Only these checks of Core |
+| `max_minutes` | The night ends after this time, 120 without it |
+| `results` | A second folder for the results |
+| `slack_webhook_file` | A file with the address of a Slack webhook. The result then goes there too |
+
+```bash
+python3 scripts/nightly/nightly.py ~/daqifi-nightly/config.json --check   # are the boards there and free?
+python3 scripts/nightly/nightly.py ~/daqifi-nightly/config.json           # one night, now
+```
+
+`~/daqifi-nightly/latest.md` has the newest result, `nights/` every night with its numbers, and `logs/` all the output of
+the last 14. Serial numbers, addresses and ports are taken out of the results, and are still in the logs.
+
+To run it every night on a Mac, adapt `com.daqifi.nightly.plist`, copy it to `~/Library/LaunchAgents/`, and load it with
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.daqifi.nightly.plist`.
+
+macOS may ask whether a new program may use the local network, and then waits for a person. Start one night from that
+plist while somebody is there (`launchctl kickstart gui/$(id -u)/com.daqifi.nightly`) before you set `wifi`.
+
+**To keep the boards for yourself**, make a file `hold` in the work folder. No night starts while it is there, and one
+that runs stops before its next board.
+
+## Change it
+
+`python3 scripts/nightly/test_nightly.py` runs whole nights against a simulated board, in about three minutes. The
+simulated board can lose samples, answer slowly, hang, or have its wires cut
+(`dotnet run --project src/Daqifi.Core.BoardChecks -- simulate 9760 --fault lose`). To add a check, add it to `Checks.All`.
+Each has a connection of its own and puts back what it changes.
