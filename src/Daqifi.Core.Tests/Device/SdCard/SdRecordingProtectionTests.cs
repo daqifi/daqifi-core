@@ -173,7 +173,8 @@ public class SdRecordingProtectionTests
 
         Assert.Equal(SdBoardDouble.Recording, board.Card);
         Assert.DoesNotContain(board.Commands, command => command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal));
-        await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1");
+        // The first one is from the listing before the start, the second from the cleanup after it.
+        await board.Received("SYSTem:COMMunicate:LAN:ENAbled 1", times: 2);
         Assert.False(board.SdEnabled);
         Assert.False(board.IsStreaming);
         Assert.False(device.IsLoggingToSdCard);
