@@ -7,12 +7,10 @@ namespace Daqifi.Core.BoardChecks;
 
 /// <summary>
 /// The checks. Each one has a connection of its own, so a failure does not spoil the next one. None changes a
-/// network, name or calibration setting or the firmware, and the only file they touch is <see cref="LogFile"/>.
+/// network, name or calibration setting or the firmware, and the only file they touch is a new one of their own.
 /// </summary>
 internal sealed class Checks(RunOptions options)
 {
-    public const string LogFile = "nightly.bin";
-
     public static readonly IReadOnlyList<(string Name, string What, Func<Checks, string?> WhyNot, Func<Checks, List<Metric>, Task<string>> Run)> All =
     [
         ("connect", "connects again and again", _ => null, (c, m) => c.ConnectAsync(m)),
@@ -23,7 +21,7 @@ internal sealed class Checks(RunOptions options)
         ("left-streaming", "connects to a board that still streams", _ => null, (c, m) => c.LeftStreamingAsync(m)),
         ("analog-wire", "an output switches the input that it is wired to", c => c._options.AnalogWire is null ? "no wire" : null, (c, m) => c.WireAsync(m, c._options.AnalogWire!, true)),
         ("digital-wire", "an output switches the line that it is wired to", c => c._options.DigitalWire is null ? "no wire" : null, (c, m) => c.WireAsync(m, c._options.DigitalWire!, false)),
-        ("sd-card", "records, lists, downloads and reads a log", c => c._options.Sd ? null : "not on this board", (c, m) => c.SdCardAsync(m)),
+        ("sd-card", "records, lists, downloads and reads a log", c => !c._options.Sd ? "not on this board" : c._options.IsTcp ? "only over USB" : null, (c, m) => c.SdCardAsync(m)),
     ];
 
     private readonly RunOptions _options = options;
@@ -42,7 +40,7 @@ internal sealed class Checks(RunOptions options)
                 continue;
             }
 
-            await report.RunAsync(name, metrics => run(checks, metrics));
+            checks._bench.MayBeBusy = !await report.RunAsync(name, metrics => run(checks, metrics));
             await Task.Delay(checks._bench.BetweenConnections);
         }
 
@@ -211,6 +209,7 @@ internal sealed class Checks(RunOptions options)
         // The card first: a stream that starts while it logs writes over the last recording.
         await _bench.SendRawAsync("SYSTem:STORage:SD:ENAble 0", $"SYSTem:STReam:INTerface {(_options.IsTcp ? 1 : 0)}",
             "ENAble:VOLTage:DC 1", "SYSTem:StartStreamData 100");
+        _bench.MayBeBusy = true;
         var start = Stopwatch.GetTimestamp();
         await using var board = await _bench.ConnectAsync();
         metrics.Add(new Metric("time to connect", Ms(start), "ms", 500));
@@ -290,31 +289,34 @@ internal sealed class Checks(RunOptions options)
         ISdCardOperations card = board;
         Enable(board, 4);
         board.SampleRateHz = rateHz;
-        await board.StartSdCardLoggingAsync(LogFile, SdCardLogFormat.Protobuf, overwrite: true, CancellationToken.None);
-        try
-        {
-            await Task.Delay(TimeSpan.FromSeconds(seconds));
-        }
-        finally
-        {
-            await board.StopSdCardLoggingAsync();
-        }
 
-        Require(!board.LastSdCardLogEndedEarly, "the log ended early");
-        var start = Stopwatch.GetTimestamp();
-        var files = await board.GetSdCardFilesAsync();
-        metrics.Add(new Metric("list", Ms(start), "ms", 500));
-        Require(files.Any(f => f.FileName.Equals(LogFile, StringComparison.OrdinalIgnoreCase)), $"{LogFile} is not in the list of {files.Count} files");
-
+        // A name that no recording has, and no overwriting, so the file that is deleted at the end is the one of this check.
+        var logFile = $"nightly_{DateTime.UtcNow:yyyyMMdd}_{Guid.NewGuid().ToString("N")[..8]}.bin";
+        await board.StartSdCardLoggingAsync(logFile, SdCardLogFormat.Protobuf, overwrite: false, CancellationToken.None);
         var local = Path.Combine(Path.GetTempPath(), $"nightly-{Guid.NewGuid():N}.bin");
         var message = "";
         await ThenAlwaysAsync(async () =>
         {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(seconds));
+            }
+            finally
+            {
+                await board.StopSdCardLoggingAsync();
+            }
+
+            Require(!board.LastSdCardLogEndedEarly, "the log ended early");
+            var start = Stopwatch.GetTimestamp();
+            var files = await board.GetSdCardFilesAsync();
+            metrics.Add(new Metric("list", Ms(start), "ms", 500));
+            Require(files.Any(f => f.FileName.Equals(logFile, StringComparison.OrdinalIgnoreCase)), $"{logFile} is not in the list of {files.Count} files");
+
             SdCardDownloadResult download;
             await using (var to = File.Create(local))
             {
                 start = Stopwatch.GetTimestamp();
-                download = await board.DownloadSdCardFileAsync(LogFile, to);
+                download = await board.DownloadSdCardFileAsync(logFile, to);
                 metrics.Add(new Metric("download", download.SizeInBytes / 1024.0 / (Ms(start) / 1000), "KiB/s", 50, HigherIsBetter: true));
             }
 
@@ -334,7 +336,7 @@ internal sealed class Checks(RunOptions options)
         async () =>
         {
             File.Delete(local);
-            await card.DeleteSdCardFileAsync(LogFile);
+            await card.DeleteSdCardFileAsync(logFile);
         });
         return message;
     }

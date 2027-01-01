@@ -51,6 +51,13 @@ class Link:
         if self._socket is not None:
             self._socket.close()
         else:
+            import fcntl
+            import termios
+
+            try:
+                fcntl.ioctl(self._fd, termios.TIOCNXCL)  # the test program opens the port next
+            except OSError:
+                pass  # The board is gone, and its port with it.
             os.close(self._fd)
 
     def send(self, command: str) -> None:
@@ -166,6 +173,16 @@ def check_guard() -> None:
                 raise LinkError("macOS does not keep a program away from the other ports")
 
 
+def lines_of(name: str, settings: dict, wire: str) -> tuple[int, int] | None:
+    """The two ends of a wire as numbers: other programs read "03:4" as 3, so nothing may compare the text."""
+    if not settings.get(wire):
+        return None
+    found = re.fullmatch(r"([0-9]{1,2}):([0-9]{1,2})", str(settings[wire]))
+    if not found or max(ends := (int(found.group(1)), int(found.group(2)))) > 15:
+        raise LinkError(f"{name}: {wire} has to be two numbers from 0 to 15, for example 4:3")
+    return ends
+
+
 class Board:
     """One board of the configuration. Nothing else is ever opened, so no other board can be disturbed."""
 
@@ -182,13 +199,17 @@ class Board:
             raise LinkError(f"{self.name} is at a place that is never used")
         if sys.platform == "darwin" and not settings.get("port", "sim:").startswith("sim:"):
             raise LinkError(f"{self.name} needs its place on the USB hub: a port can belong to another board after a cable was moved")
-        fixed = [str(line) for line in settings.get("never_drive", [])]
-        for wire in ("analog_wire", "digital_wire"):
-            if settings.get(wire, "").split(":")[0] in fixed:
+        fixed = settings.get("never_drive", [])
+        if not isinstance(fixed, list) or any(type(line) is not int or not 0 <= line <= 15 for line in fixed):
+            raise LinkError(f"{self.name}: never_drive has to be a list of numbers from 0 to 15, for example [3]")
+        wires = {wire: lines_of(self.name, settings, wire) for wire in ("analog_wire", "digital_wire")}
+        self.wires = {wire: ends for wire, ends in wires.items() if ends}
+        for wire, ends in self.wires.items():
+            if ends[0] in fixed:
                 raise LinkError(f"{self.name}: {wire} drives a line that is in never_drive")
         # Two outputs on one wire work against each other and can damage the board.
-        ends = settings.get("digital_wire", "").split(":")
-        if ends[0] and (ends[0] == ends[-1] or settings.get("analog_wire", "").split(":")[0] == ends[-1]):
+        read = self.wires.get("digital_wire", (None, None))[1]
+        if read is not None and read in [ends[0] for ends in self.wires.values()]:
             raise LinkError(f"{self.name}: a line at the reading end of digital_wire would be driven too")
         if fixed and settings.get("app"):
             raise LinkError(f"{self.name} has never_drive, and the run of the app chooses the line that it drives itself")
@@ -228,8 +249,20 @@ class Board:
         address = found.group(1).decode() if found else None
         return None if address == "0.0.0.0" else address
 
+    def release_lines(self) -> None:
+        """Makes the wired lines inputs again after a night that broke off. A board that is busy by now is left alone."""
+        with Link(self.target) as link:
+            if any(self.state(link)):
+                raise InUse("it streams or records for another program")
+            self._release_lines(link)
+
+    def _release_lines(self, link: Link) -> None:
+        lines = {ends[0] for ends in self.wires.values()} | set(self.wires.get("digital_wire", ()))
+        for line in sorted(lines):
+            link.send(f"DIO:PORT:DIRection {line},0")
+
     def leave_idle(self) -> str:
-        """Stops all that a test can have left behind: 'idle', 'restarted', or LinkError if nothing helps."""
+        """Only right after a test. Stops all that it can have left behind: 'idle', 'restarted', or LinkError if nothing helps."""
         try:
             self._quiet_within(self.PATIENCE_SECONDS)
             return "idle"
@@ -264,8 +297,6 @@ class Board:
             time.sleep(0.5)  # It may still close a log.
             link.send("SYSTem:STORage:SD:ENAble 0")
             link.send("SYSTem:STReam:INTerface 0")
-            lines = self.settings.get("analog_wire", "").split(":")[:1] + self.settings.get("digital_wire", "").split(":")
-            for line in filter(None, lines):
-                link.send(f"DIO:PORT:DIRection {line},0")
+            self._release_lines(link)
             if any(self.state(link)):
                 raise LinkError("it does not stop")

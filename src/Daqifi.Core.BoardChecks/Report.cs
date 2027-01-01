@@ -38,7 +38,8 @@ internal sealed class Report(string path, IReadOnlyList<string> names)
 
     public void Skip(string name, string why) => Add(new RowResult(name, "skip", why, 0, []));
 
-    public async Task RunAsync(string name, Func<List<Metric>, Task<string>> check)
+    /// <returns>Whether it passed.</returns>
+    public async Task<bool> RunAsync(string name, Func<List<Metric>, Task<string>> check)
     {
         Write([.. _rows, new RowResult(name, "running", "", 0, [])]);
         var clock = Stopwatch.StartNew();
@@ -64,6 +65,7 @@ internal sealed class Report(string path, IReadOnlyList<string> names)
         }
 
         Add(result with { Seconds = Math.Round(clock.Elapsed.TotalSeconds, 2) });
+        return result.Status == "pass";
     }
 
     private void Add(RowResult row)

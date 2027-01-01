@@ -28,12 +28,15 @@ what failed, and what got slower than usual.
   if another program has a lock of the bench, the night ends at once. The result says so, and it is not a failure.
 - It never drives both ends of a wire between two digital lines, which could damage the board. A configuration that
   would do it is refused.
-- It changes no network or calibration setting and no firmware. It writes one file to an SD card, `nightly.bin`, and
-  deletes it. The app's run gives the board another name for a moment and puts the old one back.
+- It changes no network or calibration setting and no firmware. It writes one file with a new name to an SD card, `nightly_<date>_<number>.bin`,
+  never over another one, and deletes only that. The app's run gives the board another name for a moment and puts the old one back.
 - It leaves no board busy. After each program, also one that hung and was killed, `board_link.py` stops the stream and
   the log and releases the outputs, without Core. If a board does not answer for 30 seconds, it is left as it is, and the
-  result says `NEEDS A LOOK`. Only with `may_restart` it is restarted. A night that broke off is cleaned up at the start
-  of the next one.
+  result says `NEEDS A LOOK`. Only with `may_restart` it is restarted. If a night
+  broke off and its board is busy at the next one, that can also be a recording that somebody started since. So it is
+  left alone, and the result says `NEEDS A LOOK`.
+- **Each connection of the checks of Core first asks which board it is**, and whether it is idle, and sends nothing else
+  if the answer is not the right one. That counts for an old WiFi address too.
 
 ## Set it up
 

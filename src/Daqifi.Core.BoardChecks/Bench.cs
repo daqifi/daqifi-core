@@ -1,5 +1,9 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Communication.Transport;
@@ -18,12 +22,18 @@ internal sealed class Board(IStreamTransport link) : DaqifiStreamingDevice("nigh
 }
 
 /// <summary>Opens the board of this run, and no other.</summary>
-internal sealed class Bench(RunOptions options)
+internal sealed partial class Bench(RunOptions options)
 {
     /// <summary>Over WiFi a board refuses connections for some seconds after quick ones.</summary>
     public TimeSpan BetweenConnections { get; } = options.IsTcp && !options.Target.StartsWith("tcp:127.", StringComparison.Ordinal)
         ? TimeSpan.FromSeconds(3)
         : TimeSpan.FromMilliseconds(300);
+
+    /// <summary>
+    /// Whether the board may be busy when the next connection opens: a check of this run failed, or it left a stream
+    /// running to see what happens. At any other time a busy board works for somebody else, and is left alone.
+    /// </summary>
+    public bool MayBeBusy { get; set; }
 
     public async Task<Board> ConnectAsync()
     {
@@ -56,7 +66,9 @@ internal sealed class Bench(RunOptions options)
         await Task.Delay(BetweenConnections);
     }
 
-    private IStreamTransport Open()
+    private CheckedLink Open() => new(OpenUnchecked(), options.Serial, () => MayBeBusy);
+
+    private IStreamTransport OpenUnchecked()
     {
         var isSimulatedCable = options.Target.StartsWith("sim:", StringComparison.Ordinal);
         if (!options.IsTcp && !isSimulatedCable)
@@ -67,6 +79,85 @@ internal sealed class Bench(RunOptions options)
         var end = IPEndPoint.Parse(options.Target[4..]);
         var link = new TcpStreamTransport(end.Address, end.Port == 0 ? DaqifiDeviceFactory.DefaultTcpDataPort : end.Port);
         return isSimulatedCable ? new SimulatedCable(link) : link;
+    }
+
+    /// <summary>
+    /// A link that is open only when the right board has answered on it. Core asks for the serial number too, but it
+    /// has sent other commands by then, and a WiFi address can belong to another board since yesterday.
+    /// </summary>
+    private sealed partial class CheckedLink(IStreamTransport inner, ulong serial, Func<bool> mayBeBusy) : IStreamTransport
+    {
+        private static readonly byte[] s_question = "\r\n*IDN?;:SYST:StreamData?;:SYST:STOR:SD:ENA?\r\n"u8.ToArray();
+
+        public event EventHandler<TransportStatusEventArgs>? StatusChanged
+        {
+            add => inner.StatusChanged += value;
+            remove => inner.StatusChanged -= value;
+        }
+
+        public Stream Stream => inner.Stream;
+        public bool IsConnected => inner.IsConnected;
+        public string ConnectionInfo => inner.ConnectionInfo;
+        public bool IsUsbConnection => inner.IsUsbConnection;
+        public Task DisconnectAsync(CancellationToken cancellationToken = default) => inner.DisconnectAsync(cancellationToken);
+        public void Dispose() => inner.Dispose();
+
+        public async Task ConnectAsync(ConnectionRetryOptions? retryOptions = null, CancellationToken cancellationToken = default)
+        {
+            await inner.ConnectAsync(retryOptions, cancellationToken);
+            try
+            {
+                var answer = await Task.Run(Ask, cancellationToken);
+                if (ulong.Parse(answer.Groups[1].Value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture) != serial)
+                {
+                    throw new CheckFailedException("another board is there, so nothing was sent to it");
+                }
+
+                if (!mayBeBusy() && (answer.Groups[2].Value != "0" || answer.Groups[3].Value != "0"))
+                {
+                    throw new CheckFailedException("the board streams or records for another program, so it was left alone");
+                }
+            }
+            catch
+            {
+                await inner.DisconnectAsync(CancellationToken.None);
+                throw;
+            }
+        }
+
+        [GeneratedRegex(@"DAQiFi,[^,;\r\n]*,([0-9A-Fa-f]{1,16}),[^;\r\n]*;\s*(\d)\s*;\s*(\d)")]
+        private static partial Regex Answer();
+
+        private Match Ask()
+        {
+            var got = "";
+            var buffer = new byte[4096];
+            for (var i = 0; i < 3; i++)
+            {
+                inner.Stream.Write(s_question);
+                for (var start = Stopwatch.GetTimestamp(); Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(2);)
+                {
+                    try
+                    {
+                        // The links give up a read after a moment. The answer can be between the frames of a stream.
+                        got = got[Math.Max(0, got.Length - 4096)..] + Encoding.Latin1.GetString(buffer, 0, inner.Stream.Read(buffer));
+                    }
+                    catch (TimeoutException)
+                    {
+                    }
+                    catch (IOException e) when (e.InnerException is SocketException { SocketErrorCode: SocketError.TimedOut })
+                    {
+                    }
+
+                    if (Answer().Match(got) is { Success: true } answer)
+                    {
+                        return answer;
+                    }
+                }
+            }
+
+            throw new CheckFailedException("the board does not say who it is");
+        }
     }
 
     /// <summary>A link to the simulated board that Core takes for a USB cable, so that the SD card can be tried too.</summary>

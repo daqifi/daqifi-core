@@ -6,9 +6,12 @@ namespace Daqifi.Core.BoardChecks;
 internal sealed record Wire(int From, int To)
 {
     public static Wire Parse(string text) =>
-        text.Split(':') is [var from, var to] && int.TryParse(from, out var f) && int.TryParse(to, out var t)
+        text.Split(':') is [var from, var to] && Line(from) is { } f && Line(to) is { } t
             ? new Wire(f, t)
             : throw new ArgumentException($"a wire is <line>:<input>, for example 0:0, and not '{text}'");
+
+    private static int? Line(string text) =>
+        int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var line) && line < 16 ? line : null;
 }
 
 /// <summary>What one run checks. A check that the bench can't do, for example one without its wire, is skipped.</summary>

@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 import os
 import pty
+import re
 import shutil
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -186,6 +188,10 @@ class Places(unittest.TestCase):
         for change, why in (({"place": "0-1.3.2"}, "never used"), ({"digital_wire": "3:4"}, "never_drive"),
                             ({"digital_wire": "4:4"}, "driven too"),
                             ({"analog_wire": "3:0", "never_drive": []}, "driven too"),
+                            ({"digital_wire": "03:4"}, "never_drive"), ({"analog_wire": "03:0"}, "never_drive"),
+                            ({"digital_wire": "+3:4"}, "two numbers"), ({"analog_wire": " 3:0"}, "two numbers"),
+                            ({"digital_wire": "4:16"}, "two numbers"), ({"digital_wire": "4"}, "two numbers"),
+                            ({"never_drive": ["3"]}, "list of numbers"), ({"never_drive": 3}, "list of numbers"),
                             ({"app": True}, "chooses the line"), ({"port": "/dev/x"}, "not both")):
             with self.assertRaisesRegex(LinkError, why):
                 Board({**good, **change}, ["0-1.3.2"])
@@ -333,16 +339,80 @@ class WholeNight(unittest.TestCase):
         with self.assertRaisesRegex(LinkError, "streams or records"):  # and the stream goes on
             Board(config["boards"][0], []).check_free()
 
-    def test_a_night_that_broke_off_is_cleaned_up_by_the_next(self):
+    def test_a_recording_that_started_after_a_broken_night_goes_on(self):
         config = self.config(self.start_board(), ["connect"])
         with Link(config["boards"][0]["port"]) as link:
             link.send("SYSTem:StartStreamData 10")
         mark = Path(config["work"]) / "state" / "in-use-board-1"
         mark.parent.mkdir()
         mark.touch()
+        record, text = self.run_night(config)
+        self.assertIn("NEEDS A LOOK: it streams or records for another program", record["boards"]["board 1"])
+        self.assertIn("board 1 / left working", text)
+        self.assertTrue(mark.exists())
+        with Link(config["boards"][0]["port"]) as link:
+            self.assertTrue(Board(config["boards"][0], []).state(link)[0])
+            link.send("SYSTem:StopStreamData")  # a person had a look
         record, _ = self.run_night(config)
         self.assertEqual(record["checks"]["board 1 / USB / connect"]["status"], "pass")
         self.assertFalse(mark.exists())
+
+    def checks(self, target: str, *more: str) -> tuple[subprocess.Popen, Path]:
+        out = Path(tempfile.mkdtemp(dir=self.folder)) / "out.json"
+        process = subprocess.Popen(["dotnet", self.program / "Daqifi.Core.BoardChecks.dll", "run", target, "--serial", "3039", "--out", out, *more],
+                                   stdout=subprocess.DEVNULL)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process, out
+
+    def test_a_board_that_is_not_ours_gets_questions_only(self):
+        for state, why in ((b"0000000000003040,3.10.0;0;0", "another board"), (b"0000000000003039,3.10.0;1;0", "another program"),
+                           (b"0000000000003039,3.10.0;0;1", "another program")):
+            got: list[bytes] = []
+
+            class Other(socketserver.StreamRequestHandler):
+                def handle(self):
+                    for line in self.rfile:
+                        got.append(line.strip())
+                        if b"*IDN?" in line:
+                            self.wfile.write(b"DAQiFi,Nq1," + state + b"\r\n")
+            with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Other) as server:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                for link in ("tcp", "sim"):
+                    # One that writes past Core comes first and last.
+                    process, out = self.checks(f"{link}:127.0.0.1:{server.server_address[1]}", "--rows", "left-streaming")
+                    self.assertEqual(process.wait(60), 1)
+                    self.assertIn(why, json.loads(out.read_text())["rows"][0]["message"])
+                server.shutdown()
+            self.assertEqual(set(got) - {b""}, {b"*IDN?;:SYST:StreamData?;:SYST:STOR:SD:ENA?"})
+
+    def test_the_lines_are_released_after_a_program_that_was_killed(self):
+        config = self.config(self.start_board(), [], analog_wire="0:0", digital_wire="3:4")["boards"][0]
+        board = Board(config, [])
+
+        def outputs() -> int:
+            with Link(config["port"]) as link:
+                return int(link.ask("DIO:PORT:DIRection?", re.compile(rb"(?:^|\n)(\d+)\r\n")).group(1))
+        for wire, line in (("analog", 0), ("digital", 3)):
+            for seconds in (1.5, 2, 2.5, 3, 4):  # until it is stopped while it drives the line
+                process, _ = self.checks(config["port"], f"--{wire}-wire", f"{line}:{line + line // 3}", "--rows", f"{wire}-wire")
+                time.sleep(seconds)
+                process.kill()
+                process.wait()
+                if outputs():
+                    break
+            self.assertEqual(outputs(), 1 << line)
+            board.leave_idle()
+            self.assertEqual(outputs(), 0)
+
+    def test_the_card_keeps_what_was_on_it(self):
+        port = self.start_board()
+        process, out = self.checks(f"sim:127.0.0.1:{port}", "--sd", "--rows", "sd-card")
+        self.assertEqual(process.wait(90), 0, out.read_text())
+        with Link(f"sim:127.0.0.1:{port}") as link:
+            files = link.ask("SYSTem:STORage:SD:LIST?", re.compile(rb"((?:Daqifi/.*\r\n)*)__END_OF_LIST__")).group(1)
+            self.assertEqual(files, b"Daqifi/nightly.bin 23\r\n")
+            self.assertTrue(link.ask('SYSTem:STORage:SD:GET "nightly.bin"', re.compile(b"a recording of somebody__END_OF_FILE__")))
 
 
 if __name__ == "__main__":

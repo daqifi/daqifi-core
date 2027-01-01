@@ -297,9 +297,8 @@ class Night:
         def run(program: Path, rows: list[str] | None) -> dict:
             target = f"tcp:{address}" if address else board.target
             command = [*board.only_this_port(), "dotnet", program / "Daqifi.Core.BoardChecks.dll", "run", target, "--serial", board.settings["serial"]]
-            for wire in ("analog_wire", "digital_wire"):
-                if board.settings.get(wire):
-                    command += ["--" + wire.replace("_", "-"), board.settings[wire]]
+            for wire, (driven, read) in board.wires.items():
+                command += ["--" + wire.replace("_", "-"), f"{driven}:{read}"]
             if board.settings.get("sd"):
                 command.append("--sd")
             rows = rows or board.settings.get("rows")
@@ -349,9 +348,9 @@ class Night:
 
     def test_board(self, board: Board, programs: dict) -> None:
         if self.dirty(board).exists():
-            self.leave_idle(board)
-        else:
-            board.check_free()
+            # The last night broke off. What the board does now can be that, or a recording that somebody started since.
+            board.release_lines()
+        board.check_free()
         self.dirty(board).touch()
         self.record["boards"][board.name] = "in use"
         try:
@@ -374,20 +373,19 @@ class Night:
             self.record["boards"][board.name] = "idle"
 
     def in_use(self, board: Board) -> str | None:
-        """Why the board can't be had now. None if it is free, or if something else is wrong, which its test will say."""
+        """Why the board can't be had now. None if it is free, or if a person has to know more, which its test will say."""
         try:
             board.check_free()
         except InUse as e:
-            # A stream that a broken night left behind is ours. A port that is open never is.
-            return None if self.dirty(board).exists() and "streams" in str(e) else str(e)
+            return None if self.dirty(board).exists() else str(e)
         except LinkError:
             pass
         return None
 
     def go(self) -> None:
-        boards = [Board(settings, self.config.get("never_places", [])) for settings in self.config["boards"]]
-        self.record["boards"] = {board.name: "not touched" for board in boards}
         try:
+            boards = [Board(settings, self.config.get("never_places", [])) for settings in self.config["boards"]]
+            self.record["boards"] = {board.name: "not touched" for board in boards}
             free = shutil.disk_usage(self.work).free / 1e9
             if free < self.config.get("min_free_gb", 20):
                 raise Stopped(f"only {free:.0f} GB of the disk are free")
@@ -403,7 +401,10 @@ class Night:
                 try:
                     self.test_board(board, programs)
                 except LinkError as e:
-                    if self.dirty(board).exists() and not (isinstance(e, InUse) and self.record["boards"][board.name] == "not touched"):
+                    if self.dirty(board).exists():
+                        if self.record["boards"][board.name] == "not touched":
+                            e = LinkError(f"{e}. An earlier night broke off on it, so nothing was stopped: stop the board yourself "
+                                          f"if that is what still runs, and then delete {self.dirty(board)}")
                         self.record["boards"][board.name] = f"NEEDS A LOOK: {e}"
                         self.record["checks"][f"{board.name} / left working"] = result("fail", str(e))
                     else:

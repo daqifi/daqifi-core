@@ -11,7 +11,7 @@ namespace Daqifi.Core.BoardChecks;
 
 /// <summary>
 /// A Nyquist 1 in software on a TCP port of this computer, to try the checks and the nightly run without a board. It
-/// knows the commands that the checks need, has an SD card, and has DIO0 wired to AI0 and DIO3 to DIO4.
+/// knows the commands that the checks need, has an SD card with a recording of somebody, <c>nightly.bin</c>, and has DIO0 wired to AI0 and DIO3 to DIO4.
 /// </summary>
 /// <remarks>
 /// Faults: <c>lose</c> leaves out one frame of a thousand, <c>slow</c> waits before each answer, <c>cut-wire</c> has no
@@ -23,7 +23,7 @@ internal sealed class SimulatedBoard(string? fault)
     private const uint ClockHz = 50_000_000;
 
     private readonly Lock _gate = new();
-    private readonly Dictionary<string, MemoryStream> _card = [];
+    private readonly Dictionary<string, MemoryStream> _card = new() { ["nightly.bin"] = new MemoryStream("a recording of somebody"u8.ToArray()) };
     private Stream? _link;
     private Stopwatch? _stream;
     private int _rateHz;
@@ -127,6 +127,7 @@ internal sealed class SimulatedBoard(string? fault)
             case "ENABLE:VOLTAGE:DC": _inputs = uint.Parse(value, CultureInfo.InvariantCulture); return null;
             case "DIO:PORT:ENABLE": _hasDigital = value == "1"; return null;
             case "DIO:PORT:DIRECTION": Set(ref _outputs, value); return null;
+            case "DIO:PORT:DIRECTION?": return _outputs.ToString(CultureInfo.InvariantCulture);
             case "DIO:PORT:STATE": Set(ref _levels, value); return null;
             case "SYSTEM:STARTSTREAMDATA":
                 _rateHz = int.Parse(value, CultureInfo.InvariantCulture);
