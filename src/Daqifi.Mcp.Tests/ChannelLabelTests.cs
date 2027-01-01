@@ -36,7 +36,7 @@ public class ChannelLabelTests
         await agent.LabelAnalogChannelAsync(Id, 0, "supply current", "A", 10, -0.5);
         Stream(device, 0, 0.25, 0.35);
 
-        var capture = await agent.CaptureSamplesAsync(Id, 60_000, 1, exportCsv: false, CancellationToken.None);
+        var capture = await agent.Captures.CaptureSamplesAsync(Id, 60_000, 1, exportCsv: false, CancellationToken.None);
 
         var labelled = capture.Statistics[0];
         Assert.Equal(("AI0", "supply current", "A"), (labelled.Column, labelled.Name, labelled.Unit));
@@ -54,7 +54,7 @@ public class ChannelLabelTests
         await agent.LabelAnalogChannelAsync(Id, 0, null, "degC", 100, 0);
         Stream(device, 0, 0.251);
 
-        var reading = Assert.Single((await agent.ReadChannelValuesAsync(Id, 30_000, CancellationToken.None)).Channels);
+        var reading = Assert.Single((await agent.Captures.ReadChannelValuesAsync(Id, 30_000, CancellationToken.None)).Channels);
 
         Assert.Equal(25.1, reading.Value!.Value, 9);
         Assert.Equal((null, "degC"), (reading.Name, reading.Unit));
@@ -124,7 +124,7 @@ public class ChannelLabelTests
             return held.Task;
         };
         Stream(device, 0, 1.0, 2.0);
-        var capture = agent.CaptureSamplesAsync(Id, 60_000, 1, exportCsv: false, CancellationToken.None);
+        var capture = agent.Captures.CaptureSamplesAsync(Id, 60_000, 1, exportCsv: false, CancellationToken.None);
         await tearingDown.Task.WaitAsync(TimeSpan.FromSeconds(60));
 
         var label = agent.LabelAnalogChannelAsync(Id, 0, "x", "A", 10, 0);
@@ -143,10 +143,10 @@ public class ChannelLabelTests
         await agent.ConfigureAnalogChannelsAsync(Id, [0]);
         await agent.LabelAnalogChannelAsync(Id, 0, null, "A, \"rms\"", 1, 0);
         Stream(device, 0, 1.0, 2.0);
-        var capture = await agent.CaptureSamplesAsync(Id, 60_000, 1, exportCsv: false, CancellationToken.None);
+        var capture = await agent.Captures.CaptureSamplesAsync(Id, 60_000, 1, exportCsv: false, CancellationToken.None);
         var path = Path.Combine(Path.GetTempPath(), $"daqifi_test_{Guid.NewGuid():N}.csv");
 
-        await DaqifiAgent.WriteCaptureCsvAsync(path, capture, CancellationToken.None);
+        await Captures.WriteCaptureCsvAsync(path, capture, CancellationToken.None);
 
         try
         {

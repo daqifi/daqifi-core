@@ -337,7 +337,7 @@ public class DigitalStimulusTests
     public void Stimulus_IsClampedIntoTheCaptureWindow(
         int delayMs, int pulseWidthMs, int windowMs, int expectedDelayMs, int? expectedPulseMs)
     {
-        var (delay, pulseWidth) = DaqifiAgent.ClampStimulus(delayMs, pulseWidthMs, TimeSpan.FromMilliseconds(windowMs));
+        var (delay, pulseWidth) = Captures.ClampStimulus(delayMs, pulseWidthMs, TimeSpan.FromMilliseconds(windowMs));
 
         Assert.Equal(expectedDelayMs, delay.TotalMilliseconds);
         Assert.Equal(expectedPulseMs, (int?)pulseWidth?.TotalMilliseconds);
@@ -429,7 +429,7 @@ public class DriveAndCaptureContractTests
         var (agent, device) = await ReadyDeviceAsync();
         using var pump = new SamplePump(device, pourWhen: AfterPinWrites(device, 4));
 
-        var result = await agent.DriveAndCaptureAsync(
+        var result = await agent.Captures.DriveAndCaptureAsync(
             Id, Pin, high: true, delayMs: 50, pulseWidthMs: 50, NeverMs, RowBudget, CancellationToken.None)
             .WaitAsync(Bound);
 
@@ -466,14 +466,14 @@ public class DriveAndCaptureContractTests
         using var pump = new SamplePump(device, pourWhen: AfterPinWrites(device, 4));
 
         // One row fills the budget at once, so the edge is in the data only when a file has no budget.
-        var driven = agent.DriveAndCaptureAsync(
+        var driven = agent.Captures.DriveAndCaptureAsync(
             Id, Pin, high: true, delayMs: 20, pulseWidthMs: 20, durationMs: 1000, maxRows: 1, CancellationToken.None, exportCsv: true);
         var capture = (await driven.WaitAsync(Bound)).Capture;
         try
         {
             Assert.True(capture.RowCount > 1);
             Assert.Empty(capture.Rows);
-            var test = await agent.TestCaptureAsync(capture.CaptureId!, "Driven", [new CaptureLimit("AI0", High: 1e9)], null);
+            var test = await agent.Captures.TestCaptureAsync(capture.CaptureId!, "Driven", [new CaptureLimit("AI0", High: 1e9)], null);
             Assert.Equal(capture.Sha256, test.Sha256);
             Assert.NotEqual(WireTestVerdict.Fail, test.Verdict);
             File.Delete(test.ReportPath!);
@@ -491,7 +491,7 @@ public class DriveAndCaptureContractTests
         using var pump = new SamplePump(device, pourWhen: AfterPinWrites(device, 3));
 
         // Active-low this time, so the baseline is high and the edge is the fall.
-        var result = await agent.DriveAndCaptureAsync(
+        var result = await agent.Captures.DriveAndCaptureAsync(
             Id, Pin, high: false, delayMs: 50, pulseWidthMs: 0, NeverMs, RowBudget, CancellationToken.None)
             .WaitAsync(Bound);
 
@@ -525,7 +525,7 @@ public class DriveAndCaptureContractTests
             }
         };
 
-        await agent.DriveAndCaptureAsync(
+        await agent.Captures.DriveAndCaptureAsync(
             Id, Pin, high: true, delayMs: 20, pulseWidthMs: 20, NeverMs, RowBudget, CancellationToken.None)
             .WaitAsync(Bound);
 
@@ -544,7 +544,7 @@ public class DriveAndCaptureContractTests
         using var pump = new SamplePump(device);
         using var cts = new CancellationTokenSource();
 
-        var call = agent.DriveAndCaptureAsync(
+        var call = agent.Captures.DriveAndCaptureAsync(
             Id, Pin, high: true, delayMs: 0, pulseWidthMs, NeverMs, RowBudget, cts.Token);
 
         await WaitUntilAsync(() => device.Sent.Contains(High));
@@ -576,7 +576,7 @@ public class DriveAndCaptureContractTests
         using var pump = new SamplePump(device, pourWhen: () => Volatile.Read(ref attempted));
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DriveAndCaptureAsync(
+            () => agent.Captures.DriveAndCaptureAsync(
                 Id, Pin, high: true, delayMs: 20, pulseWidthMs: 0, NeverMs, RowBudget, CancellationToken.None)
                 .WaitAsync(Bound));
 
@@ -602,7 +602,7 @@ public class DriveAndCaptureContractTests
         using var pump = new SamplePump(device, pourWhen: AfterPinWrites(device, 3));
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DriveAndCaptureAsync(
+            () => agent.Captures.DriveAndCaptureAsync(
                 Id, Pin, high: true, delayMs: 20, pulseWidthMs: 0, NeverMs, RowBudget, CancellationToken.None)
                 .WaitAsync(Bound));
 
@@ -620,7 +620,7 @@ public class DriveAndCaptureContractTests
         using var pump = new SamplePump(device);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DriveAndCaptureAsync(
+            () => agent.Captures.DriveAndCaptureAsync(
                 Id, Pin, high: true, delayMs: 20, pulseWidthMs: 20, NeverMs, RowBudget, CancellationToken.None)
                 .WaitAsync(Bound));
 
@@ -643,7 +643,7 @@ public class DriveAndCaptureContractTests
         using var pump = new SamplePump(device, pourWhen: AfterPinWrites(device, 3));
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DriveAndCaptureAsync(
+            () => agent.Captures.DriveAndCaptureAsync(
                 Id, Pin, high: true, delayMs: 20, pulseWidthMs: NeverMs, NeverMs, RowBudget, CancellationToken.None)
                 .WaitAsync(Bound));
 
@@ -670,7 +670,7 @@ public class DriveAndCaptureContractTests
         // through its decision, and through the write if it makes one, before SetResult returns. An
         // edge that is going to be driven has been by the time the teardown is let go.
         var timer = new TaskCompletionSource();
-        agent.StimulusWait = (_, _) =>
+        agent.Captures.StimulusWait = (_, _) =>
         {
             waiting.TrySetResult();
             return timer.Task;
@@ -682,7 +682,7 @@ public class DriveAndCaptureContractTests
         };
         using var pump = new SamplePump(device);
 
-        var result = await agent.DriveAndCaptureAsync(
+        var result = await agent.Captures.DriveAndCaptureAsync(
             Id, Pin, high: true, delayMs: NeverMs, pulseWidthMs: 0, NeverMs, maxRows: 1, CancellationToken.None)
             .WaitAsync(Bound);
 
@@ -704,7 +704,7 @@ public class DriveAndCaptureContractTests
         var t0 = new DateTime(2026, 11, 24, 12, 0, 0, DateTimeKind.Local);
         using var cts = new CancellationTokenSource();
 
-        var call = agent.DriveAndCaptureAsync(
+        var call = agent.Captures.DriveAndCaptureAsync(
             Id, Pin, high: true, delayMs: 0, pulseWidthMs: 0, NeverMs, maxRows: 1, cts.Token);
 
         // The only row opens, and the step goes out while it is still open.
@@ -742,7 +742,7 @@ public class DriveAndCaptureContractTests
         using var pump = new SamplePump(device);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DriveAndCaptureAsync(
+            () => agent.Captures.DriveAndCaptureAsync(
                 Id, Pin, high: true, delayMs: 20, pulseWidthMs: 20, NeverMs, RowBudget, CancellationToken.None)
                 .WaitAsync(Bound));
 
@@ -760,7 +760,7 @@ public class DriveAndCaptureContractTests
         var (agent, device) = await ReadyDeviceAsync();
         using var pump = new SamplePump(device);
 
-        var result = await agent.DriveAndCaptureAsync(
+        var result = await agent.Captures.DriveAndCaptureAsync(
             Id, Pin, high: true, delayMs: NeverMs, pulseWidthMs: 100, NeverMs, maxRows: 5, CancellationToken.None)
             .WaitAsync(Bound);
 
@@ -777,7 +777,7 @@ public class DriveAndCaptureContractTests
     {
         var (agent, device) = await ReadyDeviceAsync();
 
-        var result = await agent.DriveAndCaptureAsync(
+        var result = await agent.Captures.DriveAndCaptureAsync(
             Id, Pin, high: true, delayMs: 0, pulseWidthMs: 0, durationMs: 250, maxRows: 500, CancellationToken.None);
 
         Assert.DoesNotContain(High, device.Sent);
@@ -793,7 +793,7 @@ public class DriveAndCaptureContractTests
         device.ClearSent();
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DriveAndCaptureAsync(Id, 4, high: true, 50, 0, 250, 500, CancellationToken.None));
+            () => agent.Captures.DriveAndCaptureAsync(Id, 4, high: true, 50, 0, 250, 500, CancellationToken.None));
 
         Assert.Contains("disable_pwm_output", ex.Message);
         Assert.DoesNotContain("SetPwmEnabled", ex.Message);
@@ -812,7 +812,7 @@ public class DriveAndCaptureContractTests
         device.ClearSent();
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DriveAndCaptureAsync(Id, Pin, high: true, 50, 0, 250, 500, CancellationToken.None));
+            () => agent.Captures.DriveAndCaptureAsync(Id, Pin, high: true, 50, 0, 250, 500, CancellationToken.None));
 
         Assert.Contains("configure_analog_channels", ex.Message);
         Assert.Empty(device.Sent);
@@ -824,7 +824,7 @@ public class DriveAndCaptureContractTests
         var (agent, device) = await ReadyDeviceAsync();
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DriveAndCaptureAsync(Id, 99, high: true, 50, 0, 250, 500, CancellationToken.None));
+            () => agent.Captures.DriveAndCaptureAsync(Id, 99, high: true, 50, 0, 250, 500, CancellationToken.None));
 
         Assert.Contains("Unknown digital channel 99", ex.Message);
         Assert.Empty(device.Sent);
@@ -836,7 +836,7 @@ public class DriveAndCaptureContractTests
         var agent = new DaqifiAgent(new ServerOptions());
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DriveAndCaptureAsync("serial:NOPE", Pin, high: true, 50, 0, 250, 500, CancellationToken.None));
+            () => agent.Captures.DriveAndCaptureAsync("serial:NOPE", Pin, high: true, 50, 0, 250, 500, CancellationToken.None));
 
         Assert.Contains("connect_device", ex.Message);
     }

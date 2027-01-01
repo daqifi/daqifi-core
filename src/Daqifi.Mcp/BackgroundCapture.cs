@@ -31,7 +31,7 @@ internal sealed class BackgroundCapture : ILiveSampleSink
     private CaptureFile? _file;
     private SampleRowSink? _sink;
     private LatestValueSink? _latest;
-    private DaqifiAgent.LiveSetup _setup;
+    private LiveSetup _setup;
     private long _droppedBefore;
     private string? _sha256;
     private LiveCaptureOutcome? _outcome;
@@ -46,7 +46,7 @@ internal sealed class BackgroundCapture : ILiveSampleSink
         DeviceId = deviceId;
         _device = device;
         Window = window;
-        _path = DaqifiAgent.CapturePath(id);
+        _path = Captures.CapturePath(id);
         _freeDiskBytes = freeDiskBytes;
     }
 
@@ -68,7 +68,7 @@ internal sealed class BackgroundCapture : ILiveSampleSink
     internal void Stop() => _stop.Cancel();
 
     /// <summary>Opens the file. Called with the device held, so the setup stays true to the end.</summary>
-    internal BackgroundCapture Begin(DaqifiAgent.LiveSetup setup)
+    internal BackgroundCapture Begin(LiveSetup setup)
     {
         CheckDisk("was not started");
         lock (_lock)
@@ -155,7 +155,7 @@ internal sealed class BackgroundCapture : ILiveSampleSink
         {
             return new StoredCapture(Id, state, error, File: null, Figures())
             {
-                Latest = state == WireCaptureState.Running && _latest is { } latest ? DaqifiAgent.ToReadings(latest, _setup) : null,
+                Latest = state == WireCaptureState.Running && _latest is { } latest ? LiveCaptureRunner.ToReadings(latest, _setup) : null,
             };
         }
     }
@@ -170,7 +170,7 @@ internal sealed class BackgroundCapture : ILiveSampleSink
 
         var elapsed = _clock.Elapsed;
         var silence = elapsed - _lastSampleAt;
-        var run = new DaqifiAgent.LiveRun<SampleRowSink>(
+        var run = new LiveRun<SampleRowSink>(
             sink,
             _setup,
             _outcome ?? new LiveCaptureOutcome(
@@ -178,7 +178,7 @@ internal sealed class BackgroundCapture : ILiveSampleSink
             ((ILiveSampleSource)_device).DroppedLiveSampleCount - _droppedBefore,
             _device.SampleRateHz);
         var empty = sink.SampleCount == 0;
-        return DaqifiAgent.ToCaptureResult(DeviceId, run, rows: []) with
+        return LiveCaptureRunner.ToCaptureResult(DeviceId, run, rows: []) with
         {
             CaptureId = Id,
             Sha256 = _sha256,
