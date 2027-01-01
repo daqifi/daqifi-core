@@ -43,6 +43,9 @@ internal sealed class CalibrationBoardDouble
     /// <summary>What a command that starts with the key gets as an error.</summary>
     public Dictionary<string, string> Refusals { get; } = [];
 
+    /// <summary>How often the board still takes a command before it refuses each further one.</summary>
+    public Dictionary<string, int> TakenBeforeARefusal { get; } = [];
+
     /// <summary>How many answers to a value query are lost, after <see cref="AnswersBeforeTheLoss"/>.</summary>
     public int LostAnswers { get; set; }
 
@@ -105,6 +108,15 @@ internal sealed class CalibrationBoardDouble
         if (!command.StartsWith("CONFigure:ADC:", StringComparison.Ordinal))
         {
             return null;
+        }
+
+        if (TakenBeforeARefusal.TryGetValue(command, out var left))
+        {
+            TakenBeforeARefusal[command] = Math.Max(0, left - 1);
+            if (left == 0)
+            {
+                return Refuse(SettingsConflict);
+            }
         }
 
         var refusal = Refusals.FirstOrDefault(entry => command.StartsWith(entry.Key, StringComparison.Ordinal)).Value

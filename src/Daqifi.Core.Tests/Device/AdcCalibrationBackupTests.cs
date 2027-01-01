@@ -113,6 +113,26 @@ public class AdcCalibrationBackupTests
         Assert.Equal(0, board.Writes);
     }
 
+    /// <summary>Both calibrations are read by then, and only the way back is refused.</summary>
+    [Fact]
+    public async Task AReadWhoseLastLoadIsRefused_LeavesTheLiveValuesAsTheyWere()
+    {
+        var board = new CalibrationBoardDouble
+        {
+            Factory = CalibrationBoardDouble.Calibration(0.01),
+            User = CalibrationBoardDouble.Calibration(0.02),
+        };
+        using var device = await board.ConnectAsync();
+        board.Live[1] = (1.5, 0.25);
+        var live = new Dictionary<int, (double, double)>(board.Live);
+        board.TakenBeforeARefusal["CONFigure:ADC:LOADFcal"] = 1;
+
+        await Assert.ThrowsAsync<DeviceCommandFailedException>(() => ReadAsync(device));
+
+        AssertSame(live, board.Live);
+        Assert.Equal(0, board.Writes);
+    }
+
     [Fact]
     public async Task AStoredValueThatIsNoNumber_IsAFailure()
     {
