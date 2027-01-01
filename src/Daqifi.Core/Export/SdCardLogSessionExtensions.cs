@@ -37,8 +37,10 @@ public static class SdCardLogSessionExtensions
     /// digital column is still exported on its own.
     /// </para>
     /// <para>
-    /// A session that names its channels (<see cref="SdCardLogSession.AnalogChannelNumbers"/>) gets one
-    /// column for each of them, however many ports the device has.
+    /// A <c>.bin</c> log whose enabled-channel mask names its channels gets one column for each of them,
+    /// however many ports the device has. A list from
+    /// <see cref="SdCardParseOptions.AnalogChannelNumbers"/> can be short, so there each stated port
+    /// still gets a column, and a later entry with more values loses none.
     /// </para>
     /// <para>
     /// A width that is still zero while entries carry values — a log whose first values lie
@@ -126,9 +128,11 @@ public static class SdCardLogSessionExtensions
 
         // What the log states, or failing that the fallback device. A log that states a count —
         // zero included — is not widened from the fallback, so the log's own word is read first.
-        // A count of ports says nothing once the channels are named: a column for each further port
+        // The ports say nothing once the file has named every channel: a column for each further port
         // would be empty, and named after a channel that is in the list already or was never recorded.
-        var statedCount = session.AnalogChannelNumbers is { Count: > 0 } named
+        // A caller's list can be short, and the parse saw only the start of the log, so there the
+        // ports keep a column for a wider entry that comes later.
+        var statedCount = session is { NamesEveryAnalogChannel: true, AnalogChannelNumbers: { Count: > 0 } named }
             ? named.Count
             : Math.Max(0, config?.AnalogPortCount ?? fallbackConfiguration?.AnalogPortCount ?? 0);
 

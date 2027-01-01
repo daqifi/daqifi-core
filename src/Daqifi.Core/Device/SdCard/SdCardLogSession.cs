@@ -130,6 +130,13 @@ public sealed class SdCardLogSession
     public IReadOnlyList<int>? AnalogChannelNumbers { get; init; }
 
     /// <summary>
+    /// Gets a value indicating whether <see cref="AnalogChannelNumbers"/> comes from the
+    /// enabled-channel mask of a <c>.bin</c> log, so it is every analog channel of the log. A caller's
+    /// list can be short or belong to another recording.
+    /// </summary>
+    internal bool NamesEveryAnalogChannel { get; init; }
+
+    /// <summary>
     /// Gets a value indicating whether an entry whose
     /// <see cref="SdCardLogEntry.SourceAnalogValueUnit"/> is
     /// <see cref="SdCardAnalogValueUnit.RawAdcCodes"/> holds volts (<c>true</c>), or the ADC
