@@ -724,7 +724,7 @@ public class SampleRateToolContractTests
         var (agent, device) = AgentHarness.WithConnectedDevice();
         await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, new[] { 0 });
         await StartAcquiringAsync(agent, device, sdLog: true);
-        await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+        await agent.SdLogs.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
 
         var result = await agent.SetSampleRateAsync(AgentHarness.DeviceId, 1_000);
 
@@ -735,7 +735,7 @@ public class SampleRateToolContractTests
     {
         if (sdLog)
         {
-            await agent.StartLoggingAsync(AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
+            await agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
         }
         else
         {
@@ -820,7 +820,7 @@ public class ReadOnlyModeContractTests
         "set_analog_output" => agent.SetAnalogOutputAsync(deviceId, 0, 2.5, latch: true),
         "latch_analog_outputs" => agent.LatchAnalogOutputsAsync(deviceId),
         "set_sample_rate" => agent.SetSampleRateAsync(deviceId, 100),
-        "drive_and_capture" => agent.DriveAndCaptureAsync(deviceId, 0, high: true, 50, 0, 250, 500, CancellationToken.None),
+        "drive_and_capture" => agent.Captures.DriveAndCaptureAsync(deviceId, 0, high: true, 50, 0, 250, 500, CancellationToken.None),
         _ => throw new ArgumentOutOfRangeException(nameof(tool), tool, "No call is wired up for this tool."),
     };
 

@@ -96,8 +96,7 @@ internal static class SdCardAnalogValueUnitRule
     /// The unit of the last row before this one with a finite value, or at the start of the log of the
     /// first one after it. <c>null</c> when the log has none.
     /// </param>
-    /// <param name="finiteValueCount">See <see cref="ResolveRowUnit"/>.</param>
-    /// <param name="decimalFormCount">See <see cref="ResolveRowUnit"/>.</param>
+    /// <param name="reading">The values of the row, with the forms they are written in.</param>
     /// <param name="integerValueUnits">See <see cref="ResolveRowUnit"/>.</param>
     /// <param name="line">See <see cref="ResolveRowUnit"/>.</param>
     /// <returns>The unit to apply to the row.</returns>
@@ -105,22 +104,17 @@ internal static class SdCardAnalogValueUnitRule
     internal static SdCardAnalogValueUnit Resolve(
         SdCardAnalogValueUnit? statedUnit,
         SdCardAnalogValueUnit? knownUnit,
-        int finiteValueCount,
-        int decimalFormCount,
+        SdCardAnalogReading reading,
         SdCardIntegerValueUnits? integerValueUnits,
         string line) =>
         statedUnit
-        ?? (finiteValueCount == 0 ? knownUnit : null)
-        ?? ResolveRowUnit(finiteValueCount, decimalFormCount, integerValueUnits, line);
+        ?? (reading.FiniteValueCount == 0 ? knownUnit : null)
+        ?? ResolveRowUnit(reading, integerValueUnits, line);
 
     /// <summary>
     /// Decides one row's unit from how many of its values are written in the volts form.
     /// </summary>
-    /// <param name="finiteValueCount">
-    /// How many analog values the row holds that state a unit — that is, every value except the
-    /// non-finite ones, which <see cref="IsUnitlessValue"/> identifies.
-    /// </param>
-    /// <param name="decimalFormCount">How many of those are written in the volts form.</param>
+    /// <param name="reading">The values of the row, with the forms they are written in.</param>
     /// <param name="integerValueUnits">
     /// What the caller says a whole number means. <c>null</c> means the caller did not say, and
     /// the row is then read as raw ADC codes, which is what every release before this one did.
@@ -134,17 +128,16 @@ internal static class SdCardAnalogValueUnitRule
     /// The row mixes the volts form and the whole-number form, so no single unit covers it.
     /// </exception>
     internal static SdCardAnalogValueUnit ResolveRowUnit(
-        int finiteValueCount,
-        int decimalFormCount,
+        SdCardAnalogReading reading,
         SdCardIntegerValueUnits? integerValueUnits,
         string line)
     {
-        if (decimalFormCount == finiteValueCount && finiteValueCount > 0)
+        if (reading.DecimalFormCount == reading.FiniteValueCount && reading.FiniteValueCount > 0)
         {
             return SdCardAnalogValueUnit.Volts;
         }
 
-        if (decimalFormCount > 0)
+        if (reading.DecimalFormCount > 0)
         {
             // One JSON object can hold many samples, and so be thousands of characters long.
             var quoted = line.Length > MaxQuotedLength ? line[..MaxQuotedLength] + "..." : line;

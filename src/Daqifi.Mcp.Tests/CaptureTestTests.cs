@@ -201,7 +201,7 @@ public sealed class CaptureTestTests : IDisposable
     {
         var id = await StoreAsync([5, 5, 5]);
 
-        var test = await _agent.TestCaptureAsync(id, "<script>5 V</script>", [new CaptureLimit("AI0", 4.75, 5.25)], "Load: 10 Ω & a <b>fan</b>");
+        var test = await _agent.Captures.TestCaptureAsync(id, "<script>5 V</script>", [new CaptureLimit("AI0", 4.75, 5.25)], "Load: 10 Ω & a <b>fan</b>");
         var report = await ReportAsync(test);
 
         Assert.Contains("&lt;script&gt;5 V&lt;/script&gt;: PASS", report);
@@ -217,8 +217,8 @@ public sealed class CaptureTestTests : IDisposable
         var id = await StoreAsync([5, 5]);
         CaptureLimit[] limits = [new("AI0", 4, 6)];
 
-        var plain = await ReportAsync(await _agent.TestCaptureAsync(id, "Supply", limits, null));
-        var named = await ReportAsync(await _agent.TestCaptureAsync(id, "Supply", limits, null, withDeviceId: true));
+        var plain = await ReportAsync(await _agent.Captures.TestCaptureAsync(id, "Supply", limits, null));
+        var named = await ReportAsync(await _agent.Captures.TestCaptureAsync(id, "Supply", limits, null, withDeviceId: true));
 
         Assert.DoesNotContain(AgentHarness.DeviceId, plain);
         Assert.DoesNotContain(Path.GetTempPath(), plain);
@@ -255,7 +255,7 @@ public sealed class CaptureTestTests : IDisposable
     }
 
     private Task<CaptureTestResult> RunAsync(string id, params CaptureLimit[] limits) =>
-        _agent.TestCaptureAsync(id, "Supply", limits, conditions: null);
+        _agent.Captures.TestCaptureAsync(id, "Supply", limits, conditions: null);
 
     private Task<InvalidOperationException> Refused(string id, params CaptureLimit[] limits) =>
         Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(id, limits));
@@ -277,7 +277,7 @@ public sealed class CaptureTestTests : IDisposable
         }
 
         var result = CaptureStatisticsTests.Result(sink);
-        var stored = await _agent.MoveRowsToCsvAsync(change?.Invoke(result) ?? result, CancellationToken.None);
+        var stored = await _agent.Captures.MoveRowsToCsvAsync(change?.Invoke(result) ?? result, CancellationToken.None);
         _files.Add(stored.CsvPath!);
         return stored.CaptureId!;
     }

@@ -8,7 +8,7 @@ namespace Daqifi.Core.Communication.Transport;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A port is CLAIMED (atomically, via <see cref="GetOrAdd"/>) before its probe starts and released
+/// A port is CLAIMED (atomically, via <see cref="TryClaimAsync"/>) before its probe starts and released
 /// when the probe completes, so at most one probe can ever be in flight or abandoned per port across
 /// ALL finder instances — the desktop apps sweep every 2-3s and the MCP DaqifiAgent constructs a
 /// fresh finder per call, so without this a port whose <c>SerialPort.Open()</c> wedges in
@@ -17,7 +17,7 @@ namespace Daqifi.Core.Communication.Transport;
 /// <para>
 /// Lifecycle: claim -> probe -> (completes: released by owner) or (times out: claim marked
 /// abandoned; a continuation releases it the moment the stuck I/O finally completes — device replug
-/// usually errors the stale handle — and the finder's retry window bounds the worst case by letting
+/// usually errors the stale handle — and the retry window bounds the worst case by letting
 /// ONE fresh attempt replace a still-stuck claim per window, so a recovered port re-appears without
 /// a process restart at a bounded leak rate).
 /// </para>
@@ -63,12 +63,97 @@ internal static class SerialPortProbeClaims
         public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    /// <summary>The claim that holds the port: <paramref name="claim"/> itself when the port was free.</summary>
-    internal static Claim GetOrAdd(string portName, Claim claim) => Claims.GetOrAdd(portName, claim);
+    /// <summary>
+    /// Claims <paramref name="portName"/> for a probe. The caller ends the claim with
+    /// <see cref="Release"/>, or hands it over with <see cref="Abandon"/>.
+    /// </summary>
+    /// <param name="portName">The serial port name.</param>
+    /// <param name="retryAfterMs">How long an abandoned probe keeps the port, in milliseconds.</param>
+    /// <param name="drainWaitMs">
+    /// How long after a probe was abandoned a caller still waits for it to end, in milliseconds.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>The claim, or <c>null</c> when another probe has the port.</returns>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled during the wait.</exception>
+    internal static async Task<Claim?> TryClaimAsync(
+        string portName, long retryAfterMs, long drainWaitMs, CancellationToken cancellationToken)
+    {
+        var claim = new Claim();
+        var drainWaited = false;
 
-    /// <summary>Takes the port over from <paramref name="existing"/>, if that claim still holds it.</summary>
-    internal static bool TryReplace(string portName, Claim existing, Claim claim) =>
-        Claims.TryUpdate(portName, claim, existing);
+        // Attempt 2 is for a claim whose probe has ended and whose release raced us, so that an
+        // available port isn't skipped for a whole sweep: the 2-3s desktop sweeps don't notice, a
+        // one-shot MCP discovery call does. Attempt 3 covers the wait below, whose worst path is
+        // wait -> observe completed claim -> clear -> claim.
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var existing = Claims.GetOrAdd(portName, claim);
+            if (ReferenceEquals(existing, claim))
+            {
+                return claim;
+            }
+
+            if (existing.Probe is { IsCompleted: true })
+            {
+                Release(portName, existing);
+                continue;
+            }
+
+            var abandonedAt = existing.AbandonedAtTicks;
+            if (abandonedAt < 0)
+            {
+                return null; // In flight elsewhere.
+            }
+
+            var abandonedForMs = Environment.TickCount64 - abandonedAt;
+            if (abandonedForMs >= retryAfterMs && Claims.TryUpdate(portName, claim, existing))
+            {
+                return claim;
+            }
+
+            // Freshly abandoned: the PREVIOUS pass ended by timeout or caller cancellation and left
+            // this claim behind while its probe unwinds — measured ~57ms, not wedged. Giving up here
+            // costs ~1ms, so a caller that retries promptly (the MCP DaqifiAgent builds a fresh finder
+            // per call) would burn every retry inside that time and conclude no device exists.
+            //
+            // The wait starts NO new probe and blocks NO new thread, so the bound of one blocked
+            // thread per port holds (#294). A wedged port costs the wait once and then ages out of it.
+            var remainingMs = drainWaitMs - abandonedForMs;
+            if (drainWaited || remainingMs <= 0 || existing.Probe is not { } pending
+                || cancellationToken.IsCancellationRequested)
+            {
+                return null;
+            }
+
+            drainWaited = true;
+
+            // However the wait ends, the next attempt looks at the claim again. The continuation of
+            // the abandoned probe observes its fault.
+            await pending.WaitAsync(TimeSpan.FromMilliseconds(remainingMs), cancellationToken)
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Leaves <paramref name="probe"/>, which can't be cancelled and may be blocked in native I/O, to
+    /// itself. The claim ends when the probe does.
+    /// </summary>
+    internal static void Abandon(string portName, Claim claim, Task probe)
+    {
+        claim.AbandonedAtTicks = Environment.TickCount64;
+        _ = probe.ContinueWith(
+            t =>
+            {
+                _ = t.Exception; // Observed, so it can't surface as an UnobservedTaskException.
+                Release(portName, claim);
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
 
     /// <summary>Ends <paramref name="claim"/>. A newer claim on the same port stays.</summary>
     internal static void Release(string portName, Claim claim)

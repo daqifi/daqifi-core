@@ -4,3 +4,7 @@ Daqifi.Core.Device.DeviceFeature.SdLogOverwriteProtection = 14 -> Daqifi.Core.De
 Daqifi.Core.Device.SdCard.ISdCardOperations.StartSdCardLoggingAsync(string? fileName, Daqifi.Core.Device.SdCard.SdCardLogFormat format, bool overwrite, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Daqifi.Core.Device.SdCard.SdCardRecording!>!
 Daqifi.Core.Device.SdCard.SdCardLogStartRefusedException.ExistingFile.get -> string?
 static Daqifi.Core.Communication.Producers.ScpiMessageProducer.SetSdLoggingFileName(string! fileName, bool overwrite) -> Daqifi.Core.Communication.Messages.IOutboundMessage<string!>!
+Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.UseBuiltInWifiModuleWriter.get -> bool
+Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.UseBuiltInWifiModuleWriter.set -> void
+Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiModuleBackupDirectory.get -> string?
+Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiModuleBackupDirectory.set -> void

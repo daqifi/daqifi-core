@@ -32,4 +32,10 @@ internal enum FinalReply
 
     /// <summary>The answer to <c>ScpiMessageProducer.GetStreamState</c>, or the start of one that a frame has cut.</summary>
     StreamState,
+
+    /// <summary>
+    /// None, as <see cref="None"/>. But the question is whether the device streams, so frames can come in ahead
+    /// of the answer and around it. They are no part of it, and no sign that it has begun.
+    /// </summary>
+    NoneAmongFrames,
 }

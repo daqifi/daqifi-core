@@ -25,7 +25,7 @@ public class LiveDataAgentGuardTests
     public async Task ReadChannelValues_UnknownDevice_PointsAtConnectDevice()
     {
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().ReadChannelValuesAsync("serial:NOPE", 2000, CancellationToken.None));
+            () => NewAgent().Captures.ReadChannelValuesAsync("serial:NOPE", 2000, CancellationToken.None));
         Assert.Contains("connect_device", ex.Message);
     }
 
@@ -33,7 +33,7 @@ public class LiveDataAgentGuardTests
     public async Task CaptureSamples_UnknownDevice_PointsAtConnectDevice()
     {
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().CaptureSamplesAsync("serial:NOPE", 1000, 500, exportCsv: false, CancellationToken.None));
+            () => NewAgent().Captures.CaptureSamplesAsync("serial:NOPE", 1000, 500, exportCsv: false, CancellationToken.None));
         Assert.Contains("connect_device", ex.Message);
     }
 
@@ -49,8 +49,8 @@ public class LiveDataAgentGuardTests
         var agent = NewAgent(readOnly: true);
 
         Task Call() => operation == "read"
-            ? agent.ReadChannelValuesAsync("serial:NOPE", 2000, CancellationToken.None)
-            : agent.CaptureSamplesAsync("serial:NOPE", 1000, 500, exportCsv: false, CancellationToken.None);
+            ? agent.Captures.ReadChannelValuesAsync("serial:NOPE", 2000, CancellationToken.None)
+            : agent.Captures.CaptureSamplesAsync("serial:NOPE", 1000, 500, exportCsv: false, CancellationToken.None);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(Call);
         Assert.DoesNotContain("read-only", ex.Message);
@@ -62,21 +62,21 @@ public class LiveDataAgentGuardTests
     [Fact]
     public void StreamAlreadyRunning_IsReadWithoutBeingOwned_EvenInReadOnlyMode()
     {
-        Assert.False(DaqifiAgent.DecideStreamOwnership(isStreaming: true, readOnly: false));
-        Assert.False(DaqifiAgent.DecideStreamOwnership(isStreaming: true, readOnly: true));
+        Assert.False(LiveCaptureRunner.DecideStreamOwnership(isStreaming: true, readOnly: false));
+        Assert.False(LiveCaptureRunner.DecideStreamOwnership(isStreaming: true, readOnly: true));
     }
 
     [Fact]
     public void IdleDevice_IsStartedByTheCaller_WhoThenOwnsTheStream()
     {
-        Assert.True(DaqifiAgent.DecideStreamOwnership(isStreaming: false, readOnly: false));
+        Assert.True(LiveCaptureRunner.DecideStreamOwnership(isStreaming: false, readOnly: false));
     }
 
     [Fact]
     public void IdleDeviceInReadOnlyMode_IsRefused_AndDoesNotSayTheBoardIsIdle()
     {
         var ex = Assert.Throws<InvalidOperationException>(
-            () => DaqifiAgent.DecideStreamOwnership(isStreaming: false, readOnly: true));
+            () => LiveCaptureRunner.DecideStreamOwnership(isStreaming: false, readOnly: true));
 
         Assert.Contains("read-only", ex.Message);
         // A stream another program started is not one this server can see (#1237).
@@ -84,25 +84,25 @@ public class LiveDataAgentGuardTests
     }
 
     [Theory]
-    [InlineData(0, DaqifiAgent.MinReadTimeoutMs)]
-    [InlineData(-5, DaqifiAgent.MinReadTimeoutMs)]
+    [InlineData(0, Captures.MinReadTimeoutMs)]
+    [InlineData(-5, Captures.MinReadTimeoutMs)]
     [InlineData(2000, 2000)]
-    [InlineData(int.MaxValue, DaqifiAgent.MaxReadTimeoutMs)]
+    [InlineData(int.MaxValue, Captures.MaxReadTimeoutMs)]
     public void ReadTimeout_IsClampedIntoTheSupportedRange(int requestedMs, int expectedMs)
     {
-        var window = DaqifiAgent.ClampLiveWindow(
-            requestedMs, DaqifiAgent.MinReadTimeoutMs, DaqifiAgent.MaxReadTimeoutMs);
+        var window = Captures.ClampLiveWindow(
+            requestedMs, Captures.MinReadTimeoutMs, Captures.MaxReadTimeoutMs);
         Assert.Equal(expectedMs, window.TotalMilliseconds);
     }
 
     [Theory]
-    [InlineData(0, DaqifiAgent.MinCaptureDurationMs)]
+    [InlineData(0, Captures.MinCaptureDurationMs)]
     [InlineData(1000, 1000)]
-    [InlineData(600_000, DaqifiAgent.MaxCaptureDurationMs)]
+    [InlineData(600_000, Captures.MaxCaptureDurationMs)]
     public void CaptureDuration_IsClampedIntoTheSupportedRange(int requestedMs, int expectedMs)
     {
-        var window = DaqifiAgent.ClampLiveWindow(
-            requestedMs, DaqifiAgent.MinCaptureDurationMs, DaqifiAgent.MaxCaptureDurationMs);
+        var window = Captures.ClampLiveWindow(
+            requestedMs, Captures.MinCaptureDurationMs, Captures.MaxCaptureDurationMs);
         Assert.Equal(expectedMs, window.TotalMilliseconds);
     }
 }

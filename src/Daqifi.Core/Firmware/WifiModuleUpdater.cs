@@ -90,12 +90,18 @@ internal sealed class WifiModuleUpdater
     private readonly FirmwareUpdateContext _context;
     private readonly IExternalProcessRunner _externalProcessRunner;
     private readonly IFirmwareDownloadService _firmwareDownloadService;
+    private readonly Func<string, int, IWincSerialPort> _modulePortFactory;
+    private readonly Func<string, string?, WincModuleImage> _moduleImageLoader;
 
     internal WifiModuleUpdater(
         FirmwareUpdateContext context,
         IExternalProcessRunner externalProcessRunner,
-        IFirmwareDownloadService firmwareDownloadService)
+        IFirmwareDownloadService firmwareDownloadService,
+        Func<string, int, IWincSerialPort>? modulePortFactory = null,
+        Func<string, string?, WincModuleImage>? moduleImageLoader = null)
     {
+        _moduleImageLoader = moduleImageLoader ?? WincModuleImage.Load;
+        _modulePortFactory = modulePortFactory ?? ((port, baud) => new SystemWincSerialPort(port, baud));
         _context = context;
         _externalProcessRunner = externalProcessRunner;
         _firmwareDownloadService = firmwareDownloadService;
@@ -133,6 +139,10 @@ internal sealed class WifiModuleUpdater
         // the device left its normal state, so the update state machine never started.
         ArgumentException? missingFirmwareVersion = null;
 
+        // Read once: the options stay mutable, and prep and programming have to agree.
+        var useBuiltInWriter = Options.UseBuiltInWifiModuleWriter;
+        WincModuleImage? moduleImage = null;
+
         try
         {
             if (!skipVersionCheck
@@ -146,7 +156,7 @@ internal sealed class WifiModuleUpdater
             // before prep, because the WINC tool exits without programming when it is not told
             // which release folder to flash (#1113), and putting the board into update mode for
             // a flash that cannot program only strands it.
-            missingFirmwareVersion = CreateMissingFirmwareVersionError(firmwareVersion);
+            missingFirmwareVersion = useBuiltInWriter ? null : CreateMissingFirmwareVersionError(firmwareVersion);
             if (missingFirmwareVersion != null)
             {
                 throw missingFirmwareVersion;
@@ -154,6 +164,14 @@ internal sealed class WifiModuleUpdater
 
             _context.TransitionToState(FirmwareUpdateState.PreparingDevice, "Preparing device for WiFi module update.");
             _context.ReportProgress(progress, FirmwareUpdateState.PreparingDevice, 0, _context.CurrentOperation, 0, totalBytes);
+
+            if (useBuiltInWriter)
+            {
+                // The whole image is put together and checked before the board hears of the update, and so
+                // is the port: a wrong package never takes the board out of its normal mode (INV-FW-2).
+                moduleImage = _moduleImageLoader(firmwarePath, firmwareVersion);
+                ResolveWifiPort(device);
+            }
 
             await _context.ExecuteWithStateTimeoutAsync(
                 FirmwareUpdateState.PreparingDevice,
@@ -299,37 +317,14 @@ internal sealed class WifiModuleUpdater
                 },
                 cancellationToken).ConfigureAwait(false);
 
-            _context.TransitionToState(FirmwareUpdateState.Programming, "Running WiFi module flash tool.");
-            _context.ReportProgress(progress, FirmwareUpdateState.Programming, 20, _context.CurrentOperation, 0, totalBytes);
-
-            // Build a fresh request per attempt: the stdin prompt responder carries one-shot
-            // state (it answers the WINC prompt exactly once), so reusing a request across a
-            // retry would leave the responder already "spent". The factory takes the per-attempt
-            // linked token so the prompt-delay wait stays cancellable.
-            var processResult = await RunWifiFlashToolWithRetryAsync(
-                ct => BuildWifiProcessRequest(device, firmwarePath, firmwareVersion, progress, ct),
-                cancellationToken).ConfigureAwait(false);
-
-            if (processResult.TimedOut)
+            if (moduleImage != null)
             {
-                throw new TimeoutException(
-                    $"WiFi flashing process timed out after {Options.WifiProcessTimeout.TotalSeconds:F0} seconds " +
-                    $"(exit code {processResult.ExitCode}). " +
-                    BuildProcessLogExcerpt(processResult));
+                await WriteModuleAsync(device, moduleImage, progress, cancellationToken).ConfigureAwait(false);
             }
-
-            // Verify success from the tool's OWN output, not from its exit code or run duration.
-            // A genuine flash ends with "verify passed" then the success marker; when the tool
-            // cannot reach the WINC — most often because the device never released the serial port,
-            // so the tool couldn't open it and bailed in ~1s — it produces none of these. The exit
-            // code is unreliable in both directions (some WINC script/tool combinations emit failure
-            // markers yet still exit 0), so the success marker is the authority.
-            if (!ContainsAny(processResult.StandardOutputLines, Options.WifiFlashSuccessMarker))
+            else
             {
-                throw new IOException(
-                    $"WiFi flashing did not complete successfully — the flash tool never reported " +
-                    $"'{Options.WifiFlashSuccessMarker}'. {DescribeWifiFlashFailure(processResult)} " +
-                    BuildProcessLogExcerpt(processResult));
+                await RunFlashToolAsync(device, firmwarePath, firmwareVersion, progress, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             // Everything past this point runs on an already-flashed, already-verified WINC image,
@@ -420,8 +415,100 @@ internal sealed class WifiModuleUpdater
             SafeLog(() => Logger.LogError(ex, "WiFi module update failed in state {State}.", failedState));
 
             throw _context.CreateFirmwareUpdateException(
-                failedState, failedOperation, ex, Pic32FlashCondition.NotChanged);
+                failedState,
+                failedOperation,
+                ex,
+                Pic32FlashCondition.NotChanged,
+                (ex as WincModuleWriteException)?.Guidance);
         }
+    }
+
+    /// <summary>Runs Microchip's tool against the open bridge and takes its word only for a success.</summary>
+    private async Task RunFlashToolAsync(
+        IStreamingDevice device,
+        string firmwarePath,
+        string? firmwareVersion,
+        IProgress<FirmwareUpdateProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        _context.TransitionToState(FirmwareUpdateState.Programming, "Running WiFi module flash tool.");
+        _context.ReportProgress(progress, FirmwareUpdateState.Programming, 20, _context.CurrentOperation, 0, 100);
+
+        // Build a fresh request per attempt: the stdin prompt responder carries one-shot
+        // state (it answers the WINC prompt exactly once), so reusing a request across a
+        // retry would leave the responder already "spent". The factory takes the per-attempt
+        // linked token so the prompt-delay wait stays cancellable.
+        var processResult = await RunWifiFlashToolWithRetryAsync(
+            ct => BuildWifiProcessRequest(device, firmwarePath, firmwareVersion, progress, ct),
+            cancellationToken).ConfigureAwait(false);
+
+        if (processResult.TimedOut)
+        {
+            throw new TimeoutException(
+                $"WiFi flashing process timed out after {Options.WifiProcessTimeout.TotalSeconds:F0} seconds " +
+                $"(exit code {processResult.ExitCode}). " +
+                BuildProcessLogExcerpt(processResult));
+        }
+
+        // Verify success from the tool's OWN output, not from its exit code or run duration.
+        // A genuine flash ends with "verify passed" then the success marker; when the tool
+        // cannot reach the WINC — most often because the device never released the serial port,
+        // so the tool couldn't open it and bailed in ~1s — it produces none of these. The exit
+        // code is unreliable in both directions (some WINC script/tool combinations emit failure
+        // markers yet still exit 0), so the success marker is the authority.
+        if (!ContainsAny(processResult.StandardOutputLines, Options.WifiFlashSuccessMarker))
+        {
+            throw new IOException(
+                $"WiFi flashing did not complete successfully — the flash tool never reported " +
+                $"'{Options.WifiFlashSuccessMarker}'. {DescribeWifiFlashFailure(processResult)} " +
+                BuildProcessLogExcerpt(processResult));
+        }
+    }
+
+    /// <summary>
+    /// Writes the module without Microchip's tool. Returns only when all contents were read back and are
+    /// right.
+    /// </summary>
+    private async Task WriteModuleAsync(
+        IStreamingDevice device,
+        WincModuleImage image,
+        IProgress<FirmwareUpdateProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        _context.TransitionToState(FirmwareUpdateState.Programming, "Writing the WiFi module.");
+        _context.ReportProgress(progress, FirmwareUpdateState.Programming, 20, _context.CurrentOperation, 0, 100);
+
+        var writer = new WincModuleWriter(
+            new WincBridgeConnector(_modulePortFactory, Logger),
+            new WincModuleBackupStore(Options.WifiModuleBackupDirectory),
+            Logger,
+            Options.WifiFlashAttempts,
+            Options.WifiFlashRetryDelay);
+
+        // The state timeout reaches the writer as a cancel, so it too counts only until the first erase.
+        // After that each exchange with the module has a time limit of its own.
+        var reported = 0.0;
+        await _context.ExecuteWithStateTimeoutAsync(
+            FirmwareUpdateState.Programming,
+            "write the WiFi module",
+            ct => writer.WriteAsync(
+                ResolveWifiPort(device),
+                image,
+                device.Metadata.SerialNumber,
+                (percent, operation) =>
+                {
+                    // A second try starts from the beginning; the bar does not go back with it.
+                    reported = Math.Max(reported, percent);
+                    _context.ReportProgress(
+                        progress,
+                        FirmwareUpdateState.Programming,
+                        20 + reported * 0.70,
+                        operation,
+                        (long)Math.Round(reported),
+                        100);
+                },
+                ct),
+            cancellationToken).ConfigureAwait(false);
     }
 
     internal async Task<WifiFirmwareStatus> CheckStatusAsync(
@@ -939,7 +1026,9 @@ internal sealed class WifiModuleUpdater
             ? string.Empty
             : $" On {(OperatingSystem.IsMacOS() ? "macOS" : "this platform")} the WiFi flash tool is " +
               "unavailable — Microchip ships it as a Windows program. WiFi module flashing is " +
-              "currently Windows-only; see issue #271.";
+              "Windows-only with that tool. Core can write the module itself: set " +
+              $"{nameof(FirmwareUpdateServiceOptions)}.{nameof(FirmwareUpdateServiceOptions.UseBuiltInWifiModuleWriter)}, " +
+              "and see issue #271.";
 
         throw new FileNotFoundException(
             $"Could not locate '{Options.WifiFlashToolFileName}' under '{firmwarePath}'.{platformNote}");
