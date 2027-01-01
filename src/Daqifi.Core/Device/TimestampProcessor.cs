@@ -272,6 +272,12 @@ public sealed class TimestampProcessor : ITimestampProcessor
                 state, hostTime, hostTimestamp, secondsBetweenMessages, CounterPeriodTicks * tickPeriod);
             signedCycles += missedPeriods * (long)CounterPeriodTicks;
 
+            // In live delivery, as much host time as device time passes between two frames, also if some are lost in between.
+            var isAfterLongPause = state.Pause is not null || missedPeriods > 0;
+            var canBeTheLongPause = isAfterLongPause && Math.Abs(
+                _timeProvider.GetElapsedTime(state.PreviousHostTimestamp, hostTimestamp).TotalSeconds - secondsBetweenMessages)
+                > secondsBetweenMessages / 2;
+
             // Scale the signed total once per frame. Adding a rounded interval to the last
             // timestamp loses 720 ms in ten minutes at 22 kHz. Keep the interval above for
             // gap detection. Only a real clock change starts a new segment at the last frame.
@@ -299,7 +305,8 @@ public sealed class TimestampProcessor : ITimestampProcessor
                 isFirstMessage: false,
                 usedFallbackTickPeriod: usedFallbackTickPeriod)
             {
-                IsAfterLongPause = state.Pause is not null || missedPeriods > 0,
+                IsAfterLongPause = isAfterLongPause,
+                CanBeTheLongPause = canBeTheLongPause,
                 CorrectionSeconds = missedPeriods * CounterPeriodTicks * tickPeriod,
             };
         }

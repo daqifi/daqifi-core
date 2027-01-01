@@ -824,13 +824,14 @@ internal sealed class StreamFrameDecoder
 
         // A pause of about a whole counter period looks like a usual step, so nothing was reported at it. The time moves at
         // this frame, and this is the first moment that anybody can know of the pause.
-        isGap |= timestampResult.CorrectionSeconds > 0 && !_hasReportedLongPause;
+        var unreportedSeconds = _hasReportedLongPause ? 0 : timestampResult.CorrectionSeconds;
         // Before the event, because a subscriber can begin a new session.
-        _hasReportedLongPause = timestampResult.IsAfterLongPause && (_hasReportedLongPause || isGap);
-        if (isGap)
+        _hasReportedLongPause = timestampResult.IsAfterLongPause
+            && (_hasReportedLongPause || (isGap && timestampResult.CanBeTheLongPause));
+        if (isGap || unreportedSeconds > 0)
         {
             _host.RaiseGapDetected(new TimestampGapEventArgs(
-                hostTimestamp, timestampResult.SecondsBetweenMessages + timestampResult.CorrectionSeconds, deviceTimestamp));
+                hostTimestamp, timestampResult.SecondsBetweenMessages + unreportedSeconds, deviceTimestamp));
         }
 
         // The warmup frame stops here, after it has anchored the clock and fed gap detection.

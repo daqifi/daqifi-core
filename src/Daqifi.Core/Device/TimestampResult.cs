@@ -56,6 +56,12 @@ public sealed class TimestampResult
     internal bool IsAfterLongPause { get; init; }
 
     /// <summary>
+    /// Whether the step to this frame can be the pause of <see cref="IsAfterLongPause"/>, or a part of it. False for frames
+    /// that are lost while the delivery is live again.
+    /// </summary>
+    internal bool CanBeTheLongPause { get; init; }
+
+    /// <summary>
     /// The whole counter periods, in seconds, that <see cref="Timestamp"/> got at this frame for a pause before it.
     /// </summary>
     internal double CorrectionSeconds { get; init; }
