@@ -492,6 +492,24 @@ public class TimestampProcessorTests
         Assert.InRange((older.Timestamp - last.Timestamp).TotalSeconds, -olderSeconds - 0.001, -olderSeconds + 0.001);
     }
 
+    [Fact]
+    public void ProcessTimestamp_OlderFrame_LongAfterTheStart_StillGivesNegativeStep()
+    {
+        // The time that the stream already lasts is no lag: the host and the device both saw it pass.
+        var (processor, clock) = Create42MHzProcessor();
+        var counter = 2_000_000_000u;
+        var last = processor.ProcessTimestamp(TestDeviceId, counter);
+        for (var i = 0; i < 20; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(10));
+            last = processor.ProcessTimestamp(TestDeviceId, unchecked(counter += Ticks42MHz(10)));
+        }
+
+        var older = processor.ProcessTimestamp(TestDeviceId, unchecked(counter - Ticks42MHz(20)));
+
+        Assert.InRange((older.Timestamp - last.Timestamp).TotalSeconds, -20.001, -19.999);
+    }
+
     [Theory]
     [InlineData(0.0)]
     [InlineData(0.001)]
