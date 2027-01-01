@@ -1,6 +1,9 @@
+using Daqifi.Core.Communication.Producers;
 using Daqifi.Core.Device;
 using Daqifi.Core.Device.Diagnostics;
+using Daqifi.Core.Device.Internal;
 using Daqifi.Core.Tests.Device.SdCard;
+using Daqifi.Core.Tests.TestSupport;
 using System;
 using System.Linq;
 using System.Threading;
@@ -167,5 +170,36 @@ public class LateAnswerTests
 
         Assert.Equal(1, error.UnreadableResponseLines);
         Assert.DoesNotContain("may be unresponsive", error.Message);
+    }
+
+    /// <summary>
+    /// The question of that diagnosis takes any line, but only for itself. The next caller still waits for the late answer.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheDiagnosisOfAConnect_LeavesTheLateAnswerToTheNextCaller(bool isCancelled)
+    {
+        var board = NewBoard();
+        using var device = await board.ConnectInitializedDeviceAsync();
+        board.HoldAnswer(ErrorCount);
+        await Assert.ThrowsAsync<DeviceDiagnosticsException>(() => device.GetSystemErrorCountAsync());
+        var diagnosis = ((IInitializationWaitHost)device).AskAsync(ScpiMessageProducer.GetDeviceIdentity, new CancellationToken(isCancelled));
+        if (isCancelled)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => diagnosis);
+        }
+        else
+        {
+            await diagnosis;
+        }
+
+        var asked = board.Commands.Count(command => command == Identification);
+        var levels = device.GetHighDigitalChannelsAsync();
+        await WaitUntil.ThatAsync(
+            () => board.Commands.Count(command => command == Identification) > asked, "the caller asks for the late answer first");
+        board.ReleaseAnswer();
+
+        Assert.Equal([3], await levels);
     }
 }

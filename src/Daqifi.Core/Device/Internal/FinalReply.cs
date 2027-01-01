@@ -38,4 +38,10 @@ internal enum FinalReply
     /// of the answer and around it. They are no part of it, and no sign that it has begun.
     /// </summary>
     NoneAmongFrames,
+
+    /// <summary>
+    /// None, as <see cref="None"/>. But the question is only whether the device sends anything, so a late answer to
+    /// an earlier question counts too.
+    /// </summary>
+    NoneAndAnyLineCounts,
 }

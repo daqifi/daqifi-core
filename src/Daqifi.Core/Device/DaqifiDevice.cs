@@ -3012,7 +3012,8 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// </remarks>
     async Task<bool> ITextExchangeHost.WaitForLateAnswersAsync(CancellationToken cancellationToken)
     {
-        if (!_replyLedger.AnswerCanComeLate)
+        // An exchange that takes any line has nothing to wait for. The note stays for the ones after it.
+        if (!_replyLedger.AnswerCanComeLate || _finalReply.Value == FinalReply.NoneAndAnyLineCounts)
         {
             return true;
         }
@@ -3583,14 +3584,14 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     void IInitializationWaitHost.Send<T>(IOutboundMessage<T> message) => Send(message);
 
     /// <inheritdoc />
-    Task<IReadOnlyList<string>> IInitializationWaitHost.AskAsync(
+    async Task<IReadOnlyList<string>> IInitializationWaitHost.AskAsync(
         IOutboundMessage<string> query,
         CancellationToken cancellationToken)
     {
         // The connect has failed, and this asks why. A late answer to an earlier question shows too that the
         // device sends something, so it must count (issue #911).
-        _replyLedger.ForgetUnanswered();
-        return ExecuteTextCommandAsync(() => Send(query), cancellationToken: cancellationToken);
+        using var scope = EndExchangesOn(FinalReply.NoneAndAnyLineCounts);
+        return await ExecuteTextCommandAsync(() => Send(query), cancellationToken: cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
