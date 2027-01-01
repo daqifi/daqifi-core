@@ -1,4 +1,20 @@
 #nullable enable
+Daqifi.Core.Automation.LimitSide
+Daqifi.Core.Automation.LimitSide.Above = 0 -> Daqifi.Core.Automation.LimitSide
+Daqifi.Core.Automation.LimitSide.Below = 1 -> Daqifi.Core.Automation.LimitSide
+Daqifi.Core.Automation.OutputRule
+Daqifi.Core.Automation.OutputRule.Hysteresis.get -> double
+Daqifi.Core.Automation.OutputRule.Level.get -> double
+Daqifi.Core.Automation.OutputRule.LevelWhenBlind.get -> bool?
+Daqifi.Core.Automation.OutputRule.OutputLevel.get -> bool
+Daqifi.Core.Automation.OutputRule.OutputRule(Daqifi.Core.Automation.LimitSide side, double level, double hysteresis, bool outputLevel, bool switchesBack, bool? levelWhenBlind) -> void
+Daqifi.Core.Automation.OutputRule.Side.get -> Daqifi.Core.Automation.LimitSide
+Daqifi.Core.Automation.OutputRule.SwitchesBack.get -> bool
+Daqifi.Core.Automation.OutputRuleSet
+Daqifi.Core.Automation.OutputRuleSet.AddValue(int ruleIndex, double value) -> void
+Daqifi.Core.Automation.OutputRuleSet.End() -> void
+Daqifi.Core.Automation.OutputRuleSet.OutputRuleSet(System.Collections.Generic.IEnumerable<Daqifi.Core.Automation.OutputRule!>! rules, System.TimeSpan silence, System.TimeProvider? timeProvider = null) -> void
+Daqifi.Core.Automation.OutputRuleSet.TakeLevel() -> bool?
 Daqifi.Core.Channel.AnalogChannel
 Daqifi.Core.Channel.AnalogChannel.ActiveSample.get -> Daqifi.Core.Channel.IDataSample?
 Daqifi.Core.Channel.AnalogChannel.AnalogChannel(int channelNumber, uint fullScaleCount = 65535, bool fullScaleCountIsAssumed = false) -> void
@@ -407,9 +423,45 @@ Daqifi.Core.Device.AcquisitionStatisticsSnapshot.StartedAt.get -> System.DateTim
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.StartedAt.init -> void
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.TotalSampleCount.get -> long
 Daqifi.Core.Device.AcquisitionStatisticsSnapshot.TotalSampleCount.init -> void
+Daqifi.Core.Device.AdcCalibrationBackup
+Daqifi.Core.Device.AdcCalibrationBackup.<Clone>$() -> Daqifi.Core.Device.AdcCalibrationBackup!
+Daqifi.Core.Device.AdcCalibrationBackup.AdcCalibrationBackup() -> void
+Daqifi.Core.Device.AdcCalibrationBackup.Equals(Daqifi.Core.Device.AdcCalibrationBackup? other) -> bool
+Daqifi.Core.Device.AdcCalibrationBackup.Factory.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.AdcChannelCalibration!>?
+Daqifi.Core.Device.AdcCalibrationBackup.Factory.init -> void
+Daqifi.Core.Device.AdcCalibrationBackup.HasCalibration.get -> bool
+Daqifi.Core.Device.AdcCalibrationBackup.SelectedBank.get -> Daqifi.Core.Device.AdcCalibrationBank
+Daqifi.Core.Device.AdcCalibrationBackup.SelectedBank.init -> void
+Daqifi.Core.Device.AdcCalibrationBackup.SerialNumber.get -> string!
+Daqifi.Core.Device.AdcCalibrationBackup.SerialNumber.init -> void
+Daqifi.Core.Device.AdcCalibrationBackup.User.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.AdcChannelCalibration!>?
+Daqifi.Core.Device.AdcCalibrationBackup.User.init -> void
 Daqifi.Core.Device.AdcCalibrationBank
 Daqifi.Core.Device.AdcCalibrationBank.Factory = 0 -> Daqifi.Core.Device.AdcCalibrationBank
 Daqifi.Core.Device.AdcCalibrationBank.User = 1 -> Daqifi.Core.Device.AdcCalibrationBank
+Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreOutcome.AlreadyPresent = 1 -> Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreOutcome.KeptOther = 3 -> Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreOutcome.NotInBackup = 0 -> Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreOutcome.Restored = 2 -> Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreResult
+Daqifi.Core.Device.AdcCalibrationRestoreResult.<Clone>$() -> Daqifi.Core.Device.AdcCalibrationRestoreResult!
+Daqifi.Core.Device.AdcCalibrationRestoreResult.AdcCalibrationRestoreResult() -> void
+Daqifi.Core.Device.AdcCalibrationRestoreResult.Equals(Daqifi.Core.Device.AdcCalibrationRestoreResult? other) -> bool
+Daqifi.Core.Device.AdcCalibrationRestoreResult.Factory.get -> Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreResult.Factory.init -> void
+Daqifi.Core.Device.AdcCalibrationRestoreResult.User.get -> Daqifi.Core.Device.AdcCalibrationRestoreOutcome
+Daqifi.Core.Device.AdcCalibrationRestoreResult.User.init -> void
+Daqifi.Core.Device.AdcChannelCalibration
+Daqifi.Core.Device.AdcChannelCalibration.<Clone>$() -> Daqifi.Core.Device.AdcChannelCalibration!
+Daqifi.Core.Device.AdcChannelCalibration.AdcChannelCalibration() -> void
+Daqifi.Core.Device.AdcChannelCalibration.ChannelNumber.get -> int
+Daqifi.Core.Device.AdcChannelCalibration.ChannelNumber.init -> void
+Daqifi.Core.Device.AdcChannelCalibration.Equals(Daqifi.Core.Device.AdcChannelCalibration? other) -> bool
+Daqifi.Core.Device.AdcChannelCalibration.Offset.get -> double
+Daqifi.Core.Device.AdcChannelCalibration.Offset.init -> void
+Daqifi.Core.Device.AdcChannelCalibration.Slope.get -> double
+Daqifi.Core.Device.AdcChannelCalibration.Slope.init -> void
 Daqifi.Core.Device.BootloaderSessionDevice
 Daqifi.Core.Device.BootloaderSessionDevice.BootloaderSessionDevice(string? name = null) -> void
 Daqifi.Core.Device.BootloaderSessionDevice.Channels.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Channel.IChannel!>!
@@ -472,8 +524,12 @@ Daqifi.Core.Device.Capabilities.CapabilityCalibrationSource.Unknown = 0 -> Daqif
 Daqifi.Core.Device.Capabilities.CapabilityCalibrationSource.User = 3 -> Daqifi.Core.Device.Capabilities.CapabilityCalibrationSource
 Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus
 Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.CapabilityCalibrationStatus() -> void
+Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.ChannelNumbers.get -> System.Collections.Generic.IReadOnlyList<int>?
+Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.ChannelNumbers.init -> void
 Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.FactoryPresent.get -> bool?
 Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.FactoryPresent.init -> void
+Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.FactorySlot.get -> Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot?
+Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.FactorySlot.init -> void
 Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.Source.get -> Daqifi.Core.Device.Capabilities.CapabilityCalibrationSource?
 Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus.Source.init -> void
 Daqifi.Core.Device.Capabilities.CapabilityChannel
@@ -542,6 +598,11 @@ Daqifi.Core.Device.Capabilities.CapabilityDocument.UsbSupported.get -> bool?
 Daqifi.Core.Device.Capabilities.CapabilityDocument.UsbSupported.init -> void
 Daqifi.Core.Device.Capabilities.CapabilityDocument.WifiSupported.get -> bool?
 Daqifi.Core.Device.Capabilities.CapabilityDocument.WifiSupported.init -> void
+Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot
+Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot.Blank = 1 -> Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot
+Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot.Invalid = 3 -> Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot
+Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot.Unknown = 0 -> Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot
+Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot.Valid = 2 -> Daqifi.Core.Device.Capabilities.CapabilityFactoryCalibrationSlot
 Daqifi.Core.Device.Capabilities.CapabilityIdentity
 Daqifi.Core.Device.Capabilities.CapabilityIdentity.Calibration.get -> Daqifi.Core.Device.Capabilities.CapabilityCalibrationStatus?
 Daqifi.Core.Device.Capabilities.CapabilityIdentity.Calibration.init -> void
@@ -795,6 +856,7 @@ Daqifi.Core.Device.DaqifiStreamingDevice.GetActiveIpAddressAsync(System.Threadin
 Daqifi.Core.Device.DaqifiStreamingDevice.GetActiveWifiModeAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.Network.WifiMode?>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetAnalogOutputAsync(Daqifi.Core.Channel.IAnalogOutputChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<double>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetCommandHistoryAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
+Daqifi.Core.Device.DaqifiStreamingDevice.GetHighDigitalChannelsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlySet<int>!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetIdentifyAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<bool>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetMemoryDiagnosticsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.Diagnostics.MemoryDiagnostics!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.GetPulseCountAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<long?>!
@@ -823,9 +885,11 @@ Daqifi.Core.Device.DaqifiStreamingDevice.PrepareSdInterface() -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.PrepareWifiInterface() -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.PwmFrequencyFloorHz.get -> int
 Daqifi.Core.Device.DaqifiStreamingDevice.PwmFrequencyHz.get -> int
+Daqifi.Core.Device.DaqifiStreamingDevice.ReadAdcCalibrationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.AdcCalibrationBackup!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.Reboot() -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.RebootAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.DaqifiStreamingDevice.ResetPulseCountAsync(Daqifi.Core.Channel.IDigitalChannel! channel, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Daqifi.Core.Device.DaqifiStreamingDevice.RestoreAdcCalibrationAsync(Daqifi.Core.Device.AdcCalibrationBackup! backup, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.AdcCalibrationRestoreResult!>!
 Daqifi.Core.Device.DaqifiStreamingDevice.SampleRateHz.get -> int
 Daqifi.Core.Device.DaqifiStreamingDevice.SampleRateHz.set -> void
 Daqifi.Core.Device.DaqifiStreamingDevice.SaveAdcCalibrationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
@@ -1354,6 +1418,9 @@ Daqifi.Core.Device.FeatureNotSupportedException.Board.get -> Daqifi.Core.Device.
 Daqifi.Core.Device.FeatureNotSupportedException.Feature.get -> Daqifi.Core.Device.DeviceFeature
 Daqifi.Core.Device.FeatureNotSupportedException.FeatureNotSupportedException(Daqifi.Core.Device.DeviceFeature feature, Daqifi.Core.Firmware.FirmwareVersion? requiredVersion = null, string? actualVersion = null, Daqifi.Core.Device.DeviceType? board = null) -> void
 Daqifi.Core.Device.FeatureNotSupportedException.RequiredVersion.get -> Daqifi.Core.Firmware.FirmwareVersion?
+Daqifi.Core.Device.IAdcCalibrationBackup
+Daqifi.Core.Device.IAdcCalibrationBackup.ReadAdcCalibrationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.AdcCalibrationBackup!>!
+Daqifi.Core.Device.IAdcCalibrationBackup.RestoreAdcCalibrationAsync(Daqifi.Core.Device.AdcCalibrationBackup! backup, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Daqifi.Core.Device.AdcCalibrationRestoreResult!>!
 Daqifi.Core.Device.IConfirmingDeviceAdministration
 Daqifi.Core.Device.IConfirmingDeviceAdministration.LoadAdcCalibrationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Daqifi.Core.Device.IConfirmingDeviceAdministration.LoadFactoryAdcCalibrationAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
@@ -1638,6 +1705,8 @@ Daqifi.Core.Device.SdCard.SdCardIntegerValueUnits
 Daqifi.Core.Device.SdCard.SdCardIntegerValueUnits.Millivolts = 1 -> Daqifi.Core.Device.SdCard.SdCardIntegerValueUnits
 Daqifi.Core.Device.SdCard.SdCardIntegerValueUnits.RawAdcCodes = 0 -> Daqifi.Core.Device.SdCard.SdCardIntegerValueUnits
 Daqifi.Core.Device.SdCard.SdCardListIncompleteException
+Daqifi.Core.Device.SdCard.SdCardListIncompleteException.IsReplyComplete.get -> bool
+Daqifi.Core.Device.SdCard.SdCardListIncompleteException.ListedFiles.get -> System.Collections.Generic.IReadOnlyList<Daqifi.Core.Device.SdCard.SdCardFileInfo!>!
 Daqifi.Core.Device.SdCard.SdCardListIncompleteException.SdCardListIncompleteException(System.Collections.Generic.IReadOnlyList<string!>! rawDeviceResponse) -> void
 Daqifi.Core.Device.SdCard.SdCardLogEntry
 Daqifi.Core.Device.SdCard.SdCardLogEntry.<Clone>$() -> Daqifi.Core.Device.SdCard.SdCardLogEntry!
@@ -1992,6 +2061,7 @@ Daqifi.Core.Firmware.FirmwareUpdateCheckResult.UpdateAvailable.get -> bool
 Daqifi.Core.Firmware.FirmwareUpdateCheckResult.UpdateAvailable.init -> void
 Daqifi.Core.Firmware.FirmwareUpdateException
 Daqifi.Core.Firmware.FirmwareUpdateException.FailedState.get -> Daqifi.Core.Firmware.FirmwareUpdateState
+Daqifi.Core.Firmware.FirmwareUpdateException.FirmwareInstalled.get -> bool
 Daqifi.Core.Firmware.FirmwareUpdateException.FirmwareUpdateException(Daqifi.Core.Firmware.FirmwareUpdateState failedState, string! operation, string! message, string? recoveryGuidance = null, System.Exception? innerException = null) -> void
 Daqifi.Core.Firmware.FirmwareUpdateException.FlashCondition.get -> Daqifi.Core.Firmware.Pic32FlashCondition?
 Daqifi.Core.Firmware.FirmwareUpdateException.FlashCondition.init -> void
@@ -2442,6 +2512,15 @@ override Daqifi.Core.Communication.Transport.HidDeviceInfo.ToString() -> string!
 override Daqifi.Core.Device.AcquisitionStatisticsSnapshot.Equals(object? obj) -> bool
 override Daqifi.Core.Device.AcquisitionStatisticsSnapshot.GetHashCode() -> int
 override Daqifi.Core.Device.AcquisitionStatisticsSnapshot.ToString() -> string!
+override Daqifi.Core.Device.AdcCalibrationBackup.Equals(object? obj) -> bool
+override Daqifi.Core.Device.AdcCalibrationBackup.GetHashCode() -> int
+override Daqifi.Core.Device.AdcCalibrationBackup.ToString() -> string!
+override Daqifi.Core.Device.AdcCalibrationRestoreResult.Equals(object? obj) -> bool
+override Daqifi.Core.Device.AdcCalibrationRestoreResult.GetHashCode() -> int
+override Daqifi.Core.Device.AdcCalibrationRestoreResult.ToString() -> string!
+override Daqifi.Core.Device.AdcChannelCalibration.Equals(object? obj) -> bool
+override Daqifi.Core.Device.AdcChannelCalibration.GetHashCode() -> int
+override Daqifi.Core.Device.AdcChannelCalibration.ToString() -> string!
 override Daqifi.Core.Device.ChannelAcquisitionStatistics.Equals(object? obj) -> bool
 override Daqifi.Core.Device.ChannelAcquisitionStatistics.GetHashCode() -> int
 override Daqifi.Core.Device.ChannelAcquisitionStatistics.ToString() -> string!
@@ -2654,6 +2733,12 @@ static Daqifi.Core.Communication.Transport.HidTransport.ForPic32Bootloader() -> 
 static Daqifi.Core.Communication.Transport.SerialStreamTransport.GetAvailablePortNames() -> string![]!
 static Daqifi.Core.Device.AcquisitionStatisticsSnapshot.operator !=(Daqifi.Core.Device.AcquisitionStatisticsSnapshot? left, Daqifi.Core.Device.AcquisitionStatisticsSnapshot? right) -> bool
 static Daqifi.Core.Device.AcquisitionStatisticsSnapshot.operator ==(Daqifi.Core.Device.AcquisitionStatisticsSnapshot? left, Daqifi.Core.Device.AcquisitionStatisticsSnapshot? right) -> bool
+static Daqifi.Core.Device.AdcCalibrationBackup.operator !=(Daqifi.Core.Device.AdcCalibrationBackup? left, Daqifi.Core.Device.AdcCalibrationBackup? right) -> bool
+static Daqifi.Core.Device.AdcCalibrationBackup.operator ==(Daqifi.Core.Device.AdcCalibrationBackup? left, Daqifi.Core.Device.AdcCalibrationBackup? right) -> bool
+static Daqifi.Core.Device.AdcCalibrationRestoreResult.operator !=(Daqifi.Core.Device.AdcCalibrationRestoreResult? left, Daqifi.Core.Device.AdcCalibrationRestoreResult? right) -> bool
+static Daqifi.Core.Device.AdcCalibrationRestoreResult.operator ==(Daqifi.Core.Device.AdcCalibrationRestoreResult? left, Daqifi.Core.Device.AdcCalibrationRestoreResult? right) -> bool
+static Daqifi.Core.Device.AdcChannelCalibration.operator !=(Daqifi.Core.Device.AdcChannelCalibration? left, Daqifi.Core.Device.AdcChannelCalibration? right) -> bool
+static Daqifi.Core.Device.AdcChannelCalibration.operator ==(Daqifi.Core.Device.AdcChannelCalibration? left, Daqifi.Core.Device.AdcChannelCalibration? right) -> bool
 static Daqifi.Core.Device.Capabilities.SampleRateCap.Compute(int hardwareMaximumRateHz, int? deviceReportedCapHz, int? modelCapHz) -> int
 static Daqifi.Core.Device.Capabilities.SampleRateCap.ComputeForDevice(Daqifi.Core.Device.IStreamingDevice! device) -> int
 static Daqifi.Core.Device.Capabilities.SampleRateCap.Enforce(int currentRateHz, int capHz) -> (int NewRateHz, int? AdjustedFromHz)
@@ -2778,6 +2863,7 @@ static Daqifi.Core.Firmware.WifiFirmwareStatus.operator !=(Daqifi.Core.Firmware.
 static Daqifi.Core.Firmware.WifiFirmwareStatus.operator ==(Daqifi.Core.Firmware.WifiFirmwareStatus? left, Daqifi.Core.Firmware.WifiFirmwareStatus? right) -> bool
 static Daqifi.Core.Firmware.WifiUpdateOptions.operator !=(Daqifi.Core.Firmware.WifiUpdateOptions? left, Daqifi.Core.Firmware.WifiUpdateOptions? right) -> bool
 static Daqifi.Core.Firmware.WifiUpdateOptions.operator ==(Daqifi.Core.Firmware.WifiUpdateOptions? left, Daqifi.Core.Firmware.WifiUpdateOptions? right) -> bool
+static readonly Daqifi.Core.Automation.OutputRuleSet.MinimumSwitchInterval -> System.TimeSpan
 static readonly Daqifi.Core.Communication.Producers.ScpiMessageProducer.WifiPassphraseRule -> string!
 static readonly Daqifi.Core.Communication.Producers.ScpiMessageProducer.WifiSsidRule -> string!
 static readonly Daqifi.Core.Communication.Transport.SerialStreamTransport.DefaultLivenessCheckInterval -> System.TimeSpan
