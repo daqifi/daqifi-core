@@ -4,6 +4,7 @@ using Daqifi.Core.Device.SdCard;
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -148,7 +149,7 @@ public class SdRecordingProtectionTests
         // selected the card for that log; the caller did not ask for it on this stream.
         var board = new SdBoardDouble();
         using var device = await board.ConnectInitializedDeviceAsync();
-        await device.StartSdCardLoggingAsync(FileName).WaitAsync(SdBoardDouble.Bound);
+        await device.StartSdCardLoggingAsync("new.bin").WaitAsync(SdBoardDouble.Bound);
         await board.Received("SYSTem:StartStreamData");
         Assert.Equal(SdBoardDouble.NewLog, board.Card);
         device.Send(ScpiMessageProducer.StopStreaming);
@@ -181,17 +182,37 @@ public class SdRecordingProtectionTests
     }
 
     [Fact]
-    public async Task StartSdCardLoggingAsync_StillWritesTheCard()
+    public async Task StartSdCardLoggingAsync_AskedToReplaceTheFile_WritesOverIt()
     {
+        // Firmware before 3.10.0 refuses the overwrite argument, so the plain command goes out.
         var board = new SdBoardDouble();
         using var device = await board.ConnectInitializedDeviceAsync();
 
-        await device.StartSdCardLoggingAsync(FileName).WaitAsync(SdBoardDouble.Bound);
+        await device.StartSdCardLoggingAsync(FileName, SdCardLogFormat.Protobuf, overwrite: true, CancellationToken.None).WaitAsync(SdBoardDouble.Bound);
         await board.Received("SYSTem:StartStreamData");
 
         Assert.Equal(SdBoardDouble.NewLog, board.Card);
         Assert.Equal(StreamInterface.SdCard, board.Interface);
         Assert.DoesNotContain("SYSTem:STORage:SD:ENAble 0", board.Commands);
+        Assert.Contains($"SYSTem:STORage:SD:FILE \"{FileName}\"", board.Commands);
+    }
+
+    [Fact]
+    public async Task StartSdCardLoggingAsync_WithTheNameOfAFileOnTheCard_IsRefusedAndKeepsTheFile()
+    {
+        // #1130: firmware before 3.10.0 empties the file when the log starts, and says nothing.
+        var board = new SdBoardDouble();
+        using var device = await board.ConnectInitializedDeviceAsync();
+
+        var refused = await Assert.ThrowsAsync<SdCardLogStartRefusedException>(
+            () => device.StartSdCardLoggingAsync(FileName).WaitAsync(SdBoardDouble.Bound));
+
+        Assert.Equal(FileName, refused.FileName);
+        Assert.EndsWith(FileName, refused.ExistingFile, StringComparison.Ordinal);
+        Assert.Contains("already on the SD card", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(SdBoardDouble.Recording, board.Card);
+        Assert.DoesNotContain(board.Commands, command => command.StartsWith("SYSTem:StartStreamData", StringComparison.Ordinal));
+        Assert.False(device.IsLoggingToSdCard);
     }
 
     [Fact]

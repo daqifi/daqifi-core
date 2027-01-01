@@ -121,7 +121,7 @@ public interface ISdCardOperations
     /// <summary>
     /// Queries the SD card's free space and evaluates it against the optional planned capture, raising
     /// <see cref="LowSdSpaceWarning"/> when the card is nearly full or the capture will not fit.
-    /// Intended to be called immediately before <see cref="StartSdCardLoggingAsync"/> as a pre-flight check.
+    /// Intended to be called immediately before <see cref="StartSdCardLoggingAsync(string?, SdCardLogFormat, CancellationToken)"/> as a pre-flight check.
     /// </summary>
     /// <param name="plannedCapture">
     /// An optional estimate of the upcoming capture. When supplied, the result includes a "won't fit"
@@ -314,14 +314,40 @@ public interface ISdCardOperations
     /// <exception cref="SdCardLogStartRefusedException">
     /// Thrown when the device refused the start, for example because no card is ready, the sample
     /// rate is more than the card can take, or the file name is already on the card. Nothing is
-    /// recorded.
+    /// recorded, and that file is not changed.
+    /// </exception>
+    /// <exception cref="SdCardOperationException">
+    /// Thrown when the firmware is older than 3.10.0 and the card could not be listed. That firmware
+    /// replaces a file without a word, so Core looks for the name on the card itself, and does not
+    /// start a log when it cannot tell.
     /// </exception>
     /// <exception cref="DeviceCommandFailedException">
     /// Thrown when the start could not be confirmed: the error queue could not be read to "No
     /// error" before the first command or ahead of the start (no start is sent), or the first read after the start got no
     /// complete reply (Core stops the log). Either way nothing is recorded.
     /// </exception>
+#pragma warning disable RS0027 // Shipped before the overload with overwrite, which takes every parameter as required, so a call that leaves options out cannot be ambiguous.
     Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName = null, SdCardLogFormat format = SdCardLogFormat.Protobuf, CancellationToken cancellationToken = default);
+#pragma warning restore RS0027
+
+    /// <summary>
+    /// Starts logging data to the SD card, as
+    /// <see cref="StartSdCardLoggingAsync(string?, SdCardLogFormat, CancellationToken)"/> does, and can
+    /// replace a file that is already on the card.
+    /// </summary>
+    /// <param name="fileName">The name of the log file, or null for a generated one.</param>
+    /// <param name="format">The logging format to use.</param>
+    /// <param name="overwrite">
+    /// <c>true</c> to replace a file of that name, whose data is then lost. <c>false</c> is the same as
+    /// the other overload: the start is refused when the card has such a file.
+    /// </param>
+    /// <param name="cancellationToken">A cancellation token to observe while waiting for the task to complete.</param>
+    /// <returns>The recording, as the other overload gives it.</returns>
+    /// <exception cref="NotSupportedException">This implementation cannot replace a file.</exception>
+    Task<SdCardRecording> StartSdCardLoggingAsync(string? fileName, SdCardLogFormat format, bool overwrite, CancellationToken cancellationToken)
+        => overwrite
+            ? throw new NotSupportedException("This device cannot replace a file on the SD card with a new log.")
+            : StartSdCardLoggingAsync(fileName, format, cancellationToken);
 
     /// <summary>
     /// Stops logging data to the SD card and returns the device to the state a live stream

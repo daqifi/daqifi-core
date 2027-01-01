@@ -219,7 +219,8 @@ public class DeviceFeatureSupportTests
             new object[] { DeviceFeature.Identify,               "3.8.0", "3.9.0", "3.10.0" },
             new object[] { DeviceFeature.StoredSampleRateQuery, "3.8.0", "3.9.0", "3.9.1" },
             new object[] { DeviceFeature.SdCardCrcProtection,    "3.8.0", "3.9.0", "3.9.1" },
-            new object[] { DeviceFeature.PulseMeasurement,       "3.7.2", "3.8.0", "3.10.0" }
+            new object[] { DeviceFeature.PulseMeasurement,       "3.7.2", "3.8.0", "3.10.0" },
+            new object[] { DeviceFeature.SdLogOverwriteProtection, "3.9.1", "3.10.0", "3.11.0" }
         };
 
     [Theory]
