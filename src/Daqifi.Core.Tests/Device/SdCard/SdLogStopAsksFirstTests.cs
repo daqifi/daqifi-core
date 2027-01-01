@@ -157,6 +157,7 @@ public class SdLogStopAsksFirstTests : SdLogStopTestBase
         using var device = await LogAsync(board, overUsb);
         board.Interface = StreamInterface.All;
         board.Format = 2;
+        board.SaysWhoStreams = true;
         var sent = board.Commands.Count;
 
         await StopAsync(device, stop);
@@ -456,6 +457,7 @@ public abstract class SdLogStopTestBase
         board.Interface = board.IsUsbConnection ? StreamInterface.Wifi : StreamInterface.Usb;
         board.Format = 2;
         board.IsStreaming = true;
+        board.SaysWhoStreams = true;
     }
 
     private protected static async Task StopAsync(SdBoardDevice device, string stop)

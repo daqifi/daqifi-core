@@ -884,12 +884,12 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     {
         try
         {
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            limit.CancelAfter(StopOwnerQuestionLimit);
+            using var limit = new CancellationTokenSource(StopOwnerQuestionLimit, Clock);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, limit.Token);
             var answer = StreamAnswer.None;
             await RunExclusiveAsync(
                 async ct => answer = await AskStreamOwnerCoreAsync(ct).ConfigureAwait(false),
-                limit.Token).ConfigureAwait(false);
+                linked.Token).ConfigureAwait(false);
 
             return answer;
         }
@@ -902,7 +902,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     }
 
     /// <summary>How long a stop waits for the device to say whose stream it runs.</summary>
-    private static readonly TimeSpan StopOwnerQuestionLimit = TimeSpan.FromSeconds(2.5);
+    internal virtual TimeSpan StopOwnerQuestionLimit => TimeSpan.FromSeconds(2.5);
 
     /// <inheritdoc />
     /// <remarks>
@@ -1455,7 +1455,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     private static readonly TimeSpan StreamOwnerQuestionLimit = TimeSpan.FromSeconds(4);
 
     /// <summary>How long the device has for the first line of its answer to one.</summary>
-    private static readonly TimeSpan StreamOwnerResponseTimeout = TimeSpan.FromSeconds(1);
+    internal virtual TimeSpan StreamOwnerResponseTimeout => TimeSpan.FromSeconds(1);
 
     /// <summary>For how long a new connection starts the question again when it got no complete answer.</summary>
     private static readonly TimeSpan StreamOwnerAskAgainLimit = TimeSpan.FromSeconds(2.5);
