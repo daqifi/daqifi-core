@@ -213,7 +213,7 @@ public static class DaqifiTools
         [Description("Optional log file name. If omitted, the name is log_<timestamp>. A name that is already on the card is refused.")] string? fileName = null,
         [Description("Log format (default protobuf).")] WireSdLogFormat format = WireSdLogFormat.Protobuf,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.StartLoggingAsync(deviceId, fileName, format, cancellationToken));
+        => GuardAsync(() => agent.SdLogs.StartLoggingAsync(deviceId, fileName, format, cancellationToken));
 
     [McpServerTool(Name = "stop_sd_logging", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Stop on-device SD-card logging on a device.")]
@@ -221,7 +221,7 @@ public static class DaqifiTools
         DaqifiAgent agent,
         [Description("The deviceId to stop logging on.")] string deviceId,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.StopLoggingAsync(deviceId, cancellationToken));
+        => GuardAsync(() => agent.SdLogs.StopLoggingAsync(deviceId, cancellationToken));
 
     [McpServerTool(Name = "list_sd_files", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("List the log files on the device's SD card. An empty list means an empty card; a device that fails to answer raises instead. A listed .mfst file is not a log: it is the manifest of a deleted recording, and blocks logging under that name until deleted. In --read-only, refused while the board is streaming or recording.")]
@@ -229,7 +229,7 @@ public static class DaqifiTools
         DaqifiAgent agent,
         [Description("The deviceId to list files on.")] string deviceId,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.ListSdFilesAsync(deviceId, cancellationToken));
+        => GuardAsync(() => agent.SdLogs.ListSdFilesAsync(deviceId, cancellationToken));
 
     [McpServerTool(Name = "get_sd_storage", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Report free, used, and total space on the device's SD card. Refused while logging — call stop_sd_logging first. In --read-only, refused while the board is streaming or recording.")]
@@ -237,7 +237,7 @@ public static class DaqifiTools
         DaqifiAgent agent,
         [Description("The deviceId to inspect.")] string deviceId,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.GetSdStorageAsync(deviceId, cancellationToken));
+        => GuardAsync(() => agent.SdLogs.GetSdStorageAsync(deviceId, cancellationToken));
 
     [McpServerTool(Name = "download_sd_file", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Download an SD-card log file and by default parse it to CSV. Unless the device reports firmware 3.7.3 or later, retrieve before any live stream on the same connection — on older firmware streaming collapses the SD buffer (firmware #703) and later downloads come back empty. In --read-only, refused while the board is streaming or recording.")]
@@ -247,7 +247,7 @@ public static class DaqifiTools
         [Description("The file's path as list_sd_files reports it (its fileName also works when no other folder holds the same name). A name that is not on the card is rejected.")] string fileName,
         [Description("Also parse the download and write a CSV (default true). If the parse fails, the download still succeeds and csvError explains why.")] bool exportCsv = true,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.DownloadSdFileAsync(deviceId, fileName, exportCsv, cancellationToken));
+        => GuardAsync(() => agent.SdLogs.DownloadSdFileAsync(deviceId, fileName, exportCsv, cancellationToken));
 
     [McpServerTool(Name = "delete_sd_file", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
     [Description("Permanently delete a file from the device's SD card, and its .mfst manifest with the last part of a recording. No undo — download first if the data matters. A name the card does not list is refused, naming the files that are there, so a success means that file was found and removed. Refused in --read-only mode and while logging.")]
@@ -256,7 +256,7 @@ public static class DaqifiTools
         [Description("The deviceId to delete from.")] string deviceId,
         [Description("The file's path, exactly as list_sd_files reports it (its fileName also works when no other folder holds the same name). A name that is not on the card is rejected rather than reported as deleted.")] string fileName,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.DeleteSdFileAsync(deviceId, fileName, cancellationToken));
+        => GuardAsync(() => agent.SdLogs.DeleteSdFileAsync(deviceId, fileName, cancellationToken));
 
     [McpServerTool(Name = "read_channel_values", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Read the latest value on every enabled channel (in its unit, or 0/1) with its sample timestamp. Enable channels first — none enabled is refused. Starts the stream if idle; a running stream is left running. Refused in --read-only. Silent channels come back null, not zero.")]
@@ -265,7 +265,7 @@ public static class DaqifiTools
         [Description("The deviceId to read.")] string deviceId,
         [Description("How long to wait for every enabled channel, in milliseconds (default 2000; clamped to 500..30000). Reached only when a channel stays silent.")] int timeoutMs = 2000,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.ReadChannelValuesAsync(deviceId, timeoutMs, cancellationToken));
+        => GuardAsync(() => agent.Captures.ReadChannelValuesAsync(deviceId, timeoutMs, cancellationToken));
 
     [McpServerTool(Name = "capture_samples", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Capture live data: statistics per channel over every sample, then rows (one per sample tick, columns AI0/DIO0). Judge level and noise from statistics, not the rows. Configure channels first. Ends at durationMs or maxRows, whichever first; for a long one use exportCsv or start_capture. Starts the stream if idle; holds the device exclusively. Refused in --read-only. Compare measuredRateHz (host clock) and deviceClockRateHz with sampleRateHz.")]
@@ -276,7 +276,7 @@ public static class DaqifiTools
         [Description("Most rows to return (default 500; clamped to 1..10000). A row is one sample tick across all enabled channels. Ignored with exportCsv.")] int maxRows = 500,
         [Description("Write the rows to a CSV file on this machine instead of returning them, and capture for all of durationMs (default false). Returns csvPath, captureId and sha256.")] bool exportCsv = false,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.CaptureSamplesAsync(deviceId, durationMs, maxRows, exportCsv, cancellationToken));
+        => GuardAsync(() => agent.Captures.CaptureSamplesAsync(deviceId, durationMs, maxRows, exportCsv, cancellationToken));
 
     [McpServerTool(Name = "start_capture", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Start a capture that goes on in the background, for up to 24 hours, and return its captureId. Every row goes to a CSV file on this machine. get_capture shows the statistics so far; stop_capture ends it and keeps the data. Until then other tools that need the device are refused: configure channels, labels and rate first. It also ends when this server does, or when less than 1 GB of disk is free. Refused in --read-only.")]
@@ -285,7 +285,7 @@ public static class DaqifiTools
         [Description("The deviceId to capture from.")] string deviceId,
         [Description("How long to capture, in milliseconds (clamped to 250..86400000).")] int durationMs,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.StartCaptureAsync(deviceId, durationMs, cancellationToken));
+        => GuardAsync(() => agent.Captures.StartCaptureAsync(deviceId, durationMs, cancellationToken));
 
     [McpServerTool(Name = "stop_capture", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("End a capture that start_capture has running, and keep what it recorded. Returns the finished capture. Harmless on one that has ended.")]
@@ -293,7 +293,7 @@ public static class DaqifiTools
         DaqifiAgent agent,
         [Description("The captureId that start_capture returned.")] string captureId,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.StopCaptureAsync(captureId, cancellationToken));
+        => GuardAsync(() => agent.Captures.StopCaptureAsync(captureId, cancellationToken));
 
     [McpServerTool(Name = "get_capture", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Get a capture that goes to a file, by captureId: its state (running, complete, stopped or failed), settings, statistics (so far, while it runs, with the latest value of each channel), csvPath and sha256. file says whether the CSV still has that hash. Knows the captures of this server session only.")]
@@ -301,7 +301,7 @@ public static class DaqifiTools
         DaqifiAgent agent,
         [Description("The captureId from start_capture, or from capture_samples with exportCsv.")] string captureId,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.GetCaptureAsync(captureId, cancellationToken));
+        => GuardAsync(() => agent.Captures.GetCaptureAsync(captureId, cancellationToken));
 
     [McpServerTool(Name = "measure_capture", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Figures of a window of a stored capture: minimum and maximum with their times, mean and standard deviation per channel. slices divides the window into equal parts, which shows a trend or a waveform without the rows. Times are milliseconds from the first row, by the device's clock. A largestGapMs far above one sample period means missing rows.")]
@@ -313,7 +313,7 @@ public static class DaqifiTools
         [Description("End of the window in milliseconds. Omit for the end of the capture.")] double? endMs = null,
         [Description("Equal parts to divide the window into (default 1; clamped to 1..100).")] int slices = 1,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.MeasureCaptureAsync(captureId, columns, startMs, endMs, slices, cancellationToken));
+        => GuardAsync(() => agent.Captures.MeasureCaptureAsync(captureId, columns, startMs, endMs, slices, cancellationToken));
 
     [McpServerTool(Name = "find_capture_events", ReadOnly = true, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
     [Description("Find where a channel of a stored capture was above or below a threshold: how often, when, how long, and how far. Every sample is checked. The answer repeats the threshold and the window. Times are milliseconds from the first row, by the device's clock. cutOff means the event touches an end of the window; an event inside a gap (largestGapMs) is not seen.")]
@@ -330,7 +330,7 @@ public static class DaqifiTools
         [Description("Events to pass over before listing, to read on in a long list (default 0).")] int skip = 0,
         [Description("Most events to list (default 20; clamped to 1..100). All of them are counted.")] int maxEvents = 20,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.FindCaptureEventsAsync(
+        => GuardAsync(() => agent.Captures.FindCaptureEventsAsync(
             captureId, column, side, threshold, minDurationMs, mergeGapMs, startMs, endMs, skip, maxEvents, cancellationToken));
 
     [McpServerTool(Name = "test_capture", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
@@ -343,7 +343,7 @@ public static class DaqifiTools
         [Description("What the report says about how the test was done: what was tested, the wiring, what was driven.")] string? conditions = null,
         [Description("Name the device in the report (default false). Its deviceId has the serial number, and a report is often sent to others.")] bool withDeviceId = false,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.TestCaptureAsync(captureId, name, limits, conditions, withDeviceId, cancellationToken));
+        => GuardAsync(() => agent.Captures.TestCaptureAsync(captureId, name, limits, conditions, withDeviceId, cancellationToken));
 
     [McpServerTool(Name = "drive_and_capture", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
     [Description("capture_samples with a digital edge inside it, to record what an output does to an input. Sets the pin to the opposite level, starts capturing, drives it to `high` after delayMs, and with pulseWidthMs returns it. Needs an analog channel enabled. Also enable the driven channel: its DIO column is where the edge is; edgeIssuedAtMs is only when this host issued the command. Refused while PWM runs on the pin.")]
@@ -358,7 +358,7 @@ public static class DaqifiTools
         [Description("Most rows to return (default 500; clamped to 1..10000). Budget for delayMs at your sample rate, or the capture ends before the edge.")] int maxRows = 500,
         [Description("Write the rows to a CSV on this machine and return csvPath and a captureId instead of them (default false). maxRows is then ignored.")] bool exportCsv = false,
         CancellationToken cancellationToken = default)
-        => GuardAsync(() => agent.DriveAndCaptureAsync(deviceId, channel, high, delayMs, pulseWidthMs, durationMs, maxRows, cancellationToken, exportCsv));
+        => GuardAsync(() => agent.Captures.DriveAndCaptureAsync(deviceId, channel, high, delayMs, pulseWidthMs, durationMs, maxRows, cancellationToken, exportCsv));
 
     // Surface real exception messages (validation + Core errors) to the agent rather than a
     // generic "An error occurred". Cancellation is allowed to propagate untouched.

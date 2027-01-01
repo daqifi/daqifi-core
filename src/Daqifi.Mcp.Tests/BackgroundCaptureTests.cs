@@ -61,11 +61,11 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         Send(3, 1.5);
         await UntilAsync(started, c => c.Statistics[0].SampleCount == 4);
 
-        var newest = Assert.Single((await _agent.GetCaptureAsync(started.CaptureId)).Latest!);
+        var newest = Assert.Single((await _agent.Captures.GetCaptureAsync(started.CaptureId)).Latest!);
         Assert.Equal(("fan current", "A", 1.5), (newest.Name, newest.Unit, newest.Value));
         Assert.Equal(T0.AddMilliseconds(3), newest.Timestamp);
 
-        Assert.Null((await _agent.StopCaptureAsync(started.CaptureId).WaitAsync(Bound)).Latest);
+        Assert.Null((await _agent.Captures.StopCaptureAsync(started.CaptureId).WaitAsync(Bound)).Latest);
     }
 
     // JSON has no NaN, and one bad channel must not hide how the others are doing.
@@ -78,7 +78,7 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         Send(2, value);
         await UntilAsync(started, c => c.Statistics[0].SampleCount == 3);
 
-        var running = await _agent.GetCaptureAsync(started.CaptureId);
+        var running = await _agent.Captures.GetCaptureAsync(started.CaptureId);
 
         JsonSerializer.Serialize(running, ToolRegistration.SerializerOptions);
         var newest = Assert.Single(running.Latest!);
@@ -101,7 +101,7 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
 
         for (var i = 0; i < 500; i++)
         {
-            var running = await _agent.GetCaptureAsync(started.CaptureId);
+            var running = await _agent.Captures.GetCaptureAsync(started.CaptureId);
             if (running.Latest![0].Value is { } newest)
             {
                 Assert.InRange(newest, running.Capture!.Statistics[0].Minimum!.Value, running.Capture.Statistics[0].Maximum!.Value);
@@ -119,7 +119,7 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         Send(2, 9.0);
         await UntilAsync(started, c => c.Statistics[0].SampleCount == 3);
 
-        var stopped = await _agent.StopCaptureAsync(started.Capture!.CaptureId!).WaitAsync(Bound);
+        var stopped = await _agent.Captures.StopCaptureAsync(started.Capture!.CaptureId!).WaitAsync(Bound);
 
         Assert.Equal((WireCaptureState.Stopped, WireCaptureFile.Unchanged), (stopped.State, stopped.File));
         Assert.Equal(3, stopped.Capture!.RowCount);
@@ -137,20 +137,20 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         Assert.Equal(ScpiMessageProducer.StopStreaming.Data, _device.Sent[^1]);
 
         // Again changes nothing, and the device is free.
-        Assert.Equal(WireCaptureState.Stopped, (await _agent.StopCaptureAsync(started.Capture.CaptureId!)).State);
+        Assert.Equal(WireCaptureState.Stopped, (await _agent.Captures.StopCaptureAsync(started.Capture.CaptureId!)).State);
         await _agent.SetSampleRateAsync(Id, 100);
     }
 
     [Fact]
     public async Task ACaptureThatRunsItsTime_IsCompleteAndCanBeQueried()
     {
-        var started = await StartAsync(DaqifiAgent.MinCaptureDurationMs);
+        var started = await StartAsync(Captures.MinCaptureDurationMs);
         var id = started.Capture!.CaptureId!;
 
         var ended = await EndedAsync(id);
 
         Assert.Equal(WireCaptureState.Complete, ended.State);
-        var found = await _agent.FindCaptureEventsAsync(id, "AI0", WireThresholdSide.Above, 4, 0, 0, 0, null, 0, 20);
+        var found = await _agent.Captures.FindCaptureEventsAsync(id, "AI0", WireThresholdSide.Above, 4, 0, 0, 0, null, 0, 20);
         Assert.Equal(1, found.EventCount);
     }
 
@@ -161,14 +161,14 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
 
         foreach (var call in new Func<Task>[]
         {
-            () => _agent.StartCaptureAsync(Id, 1000),
-            () => _agent.CaptureSamplesAsync(Id, 1000, 1, false, CancellationToken.None),
-            () => _agent.ReadChannelValuesAsync(Id, 1000, CancellationToken.None),
+            () => _agent.Captures.StartCaptureAsync(Id, 1000),
+            () => _agent.Captures.CaptureSamplesAsync(Id, 1000, 1, false, CancellationToken.None),
+            () => _agent.Captures.ReadChannelValuesAsync(Id, 1000, CancellationToken.None),
             () => _agent.ConfigureAnalogChannelsAsync(Id, [0, 1]),
             () => _agent.LabelAnalogChannelAsync(Id, 0, "x", "A", 1, 0),
             () => _agent.SetSampleRateAsync(Id, 10),
             () => _agent.SetDigitalOutputAsync(Id, 0, true),
-            () => _agent.ListSdFilesAsync(Id, CancellationToken.None),
+            () => _agent.SdLogs.ListSdFilesAsync(Id, CancellationToken.None),
         })
         {
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(call).WaitAsync(Bound);
@@ -179,7 +179,7 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         Assert.True(_agent.GetStatus(Id).Streaming);
         Assert.NotEmpty(_agent.ListChannels(Id).Channels);
 
-        var early = await Assert.ThrowsAsync<InvalidOperationException>(() => _agent.MeasureCaptureAsync(id, null, 0, null, 1));
+        var early = await Assert.ThrowsAsync<InvalidOperationException>(() => _agent.Captures.MeasureCaptureAsync(id, null, 0, null, 1));
         Assert.Contains("still running", early.Message);
     }
 
@@ -190,7 +190,7 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
 
         await _agent.DisconnectAsync(Id).WaitAsync(Bound);
 
-        var ended = await _agent.GetCaptureAsync(id);
+        var ended = await _agent.Captures.GetCaptureAsync(id);
         Assert.Equal((WireCaptureState.Stopped, WireCaptureFile.Unchanged), (ended.State, ended.File));
         Assert.Equal(2, ended.Capture!.RowCount);
     }
@@ -201,21 +201,21 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         var id = (await StartAsync()).Capture!.CaptureId!;
         _device.BeforeLiveStreamTeardown = () => throw new IOException("unplugged");
 
-        await _agent.StopCaptureAsync(id).WaitAsync(Bound);
+        await _agent.Captures.StopCaptureAsync(id).WaitAsync(Bound);
 
         var ended = await EndedAsync(id);
         Assert.Equal((WireCaptureState.Failed, WireCaptureFile.Unchanged), (ended.State, ended.File));
         Assert.Equal("unplugged", ended.Error);
         Assert.Equal(2, ended.Capture!.RowCount);
-        Assert.Equal(2, (await _agent.MeasureCaptureAsync(id, null, 0, null, 1)).RowCount);
+        Assert.Equal(2, (await _agent.Captures.MeasureCaptureAsync(id, null, 0, null, 1)).RowCount);
     }
 
     [Fact]
     public async Task ADiskThatIsNearlyFull_RefusesTheStart()
     {
-        _agent.FreeDiskBytes = _ => BackgroundCapture.DiskReserveBytes - 1;
+        _agent.Captures.FreeDiskBytes = _ => BackgroundCapture.DiskReserveBytes - 1;
 
-        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => _agent.StartCaptureAsync(Id, AnHourMs));
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => _agent.Captures.StartCaptureAsync(Id, AnHourMs));
 
         Assert.Contains("999 MB free", refused.Message);
         Assert.Contains("was not started", refused.Message);
@@ -227,7 +227,7 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
     public async Task ADiskThatFillsUp_EndsTheCaptureAndKeepsItsRows()
     {
         long? free = null;
-        _agent.FreeDiskBytes = _ => free;
+        _agent.Captures.FreeDiskBytes = _ => free;
         var id = (await StartAsync()).Capture!.CaptureId!;
         free = 0;
         await Task.Delay(1100); // the disk is looked at once a second
@@ -242,7 +242,7 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
 
     [Fact]
     public void TheDiskOfTheCaptures_CanBeRead() =>
-        Assert.True(BackgroundCapture.FreeDiskBytes(Path.GetDirectoryName(DaqifiAgent.CapturePath("x"))!) > 0);
+        Assert.True(BackgroundCapture.FreeDiskBytes(Path.GetDirectoryName(Captures.CapturePath("x"))!) > 0);
 
     // A device that lets go ends the stream without an exception. The capture had an hour to go.
     [Fact]
@@ -290,7 +290,7 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
     {
         await _agent.ConfigureAnalogChannelsAsync(Id, []);
 
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _agent.StartCaptureAsync(Id, 1000));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _agent.Captures.StartCaptureAsync(Id, 1000));
 
         Assert.Contains("No channels are enabled", ex.Message);
         await _agent.ConfigureAnalogChannelsAsync(Id, [0]);
@@ -303,13 +303,13 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
 
         var started = await StartAsync();
         Assert.Equal((WireCaptureState.Running, 0), (started.State, started.Capture!.RowCount));
-        var stopped = await _agent.StopCaptureAsync(started.Capture.CaptureId!).WaitAsync(Bound);
+        var stopped = await _agent.Captures.StopCaptureAsync(started.Capture.CaptureId!).WaitAsync(Bound);
 
         Assert.Null(stopped.Capture!.CsvPath);
         Assert.Contains("No samples", stopped.Capture.CsvError);
-        Assert.False(File.Exists(DaqifiAgent.CapturePath(stopped.Capture.CaptureId!)));
+        Assert.False(File.Exists(Captures.CapturePath(stopped.Capture.CaptureId!)));
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => _agent.MeasureCaptureAsync(stopped.Capture.CaptureId!, null, 0, null, 1));
+            () => _agent.Captures.MeasureCaptureAsync(stopped.Capture.CaptureId!, null, 0, null, 1));
     }
 
     // Shorter than any silence that counts as "the data stopped", and still not a measurement.
@@ -341,7 +341,7 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
             return; // Windows does not
         }
 
-        Assert.Equal(WireCaptureFile.Missing, (await _agent.StopCaptureAsync(capture.CaptureId!).WaitAsync(Bound)).File);
+        Assert.Equal(WireCaptureFile.Missing, (await _agent.Captures.StopCaptureAsync(capture.CaptureId!).WaitAsync(Bound)).File);
     }
 
     // Until the device is free the capture has nothing to show, but it has its id and can be stopped.
@@ -358,11 +358,11 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         });
         await held.Task;
 
-        var waiting = await _agent.StartCaptureAsync(Id, AnHourMs);
+        var waiting = await _agent.Captures.StartCaptureAsync(Id, AnHourMs);
         Assert.Equal((WireCaptureState.Running, null), (waiting.State, waiting.Capture));
         Assert.StartsWith("cap-", waiting.CaptureId);
-        _files.Add(DaqifiAgent.CapturePath(waiting.CaptureId));
-        var stopping = _agent.StopCaptureAsync(waiting.CaptureId);
+        _files.Add(Captures.CapturePath(waiting.CaptureId));
+        var stopping = _agent.Captures.StopCaptureAsync(waiting.CaptureId);
         release.SetResult();
         await other;
 
@@ -392,19 +392,19 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(0, DaqifiAgent.MinCaptureDurationMs)]
+    [InlineData(0, Captures.MinCaptureDurationMs)]
     [InlineData(AnHourMs, AnHourMs)]
     [InlineData(int.MaxValue, 86_400_000)]
     public void TheDuration_IsClampedToADay(int requestedMs, int expectedMs) =>
         Assert.Equal(
             expectedMs,
-            DaqifiAgent.ClampLiveWindow(
-                requestedMs, DaqifiAgent.MinCaptureDurationMs, DaqifiAgent.MaxBackgroundCaptureDurationMs).TotalMilliseconds);
+            Captures.ClampLiveWindow(
+                requestedMs, Captures.MinCaptureDurationMs, Captures.MaxBackgroundCaptureDurationMs).TotalMilliseconds);
 
     private async Task<StoredCapture> StartAsync(int durationMs = AnHourMs)
     {
-        var started = await _agent.StartCaptureAsync(Id, durationMs).WaitAsync(Bound);
-        _files.Add(DaqifiAgent.CapturePath(started.CaptureId));
+        var started = await _agent.Captures.StartCaptureAsync(Id, durationMs).WaitAsync(Bound);
+        _files.Add(Captures.CapturePath(started.CaptureId));
         return started;
     }
 
@@ -417,7 +417,7 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         using var bound = new CancellationTokenSource(Bound);
         while (true)
         {
-            var now = (await _agent.GetCaptureAsync(capture.CaptureId, bound.Token)).Capture!;
+            var now = (await _agent.Captures.GetCaptureAsync(capture.CaptureId, bound.Token)).Capture!;
             if (has(now))
             {
                 return now;
@@ -432,7 +432,7 @@ public sealed class BackgroundCaptureTests : IAsyncLifetime
         using var bound = new CancellationTokenSource(Bound);
         while (true)
         {
-            var now = await _agent.GetCaptureAsync(id, bound.Token);
+            var now = await _agent.Captures.GetCaptureAsync(id, bound.Token);
             if (now.State != WireCaptureState.Running)
             {
                 return now;

@@ -13,7 +13,7 @@ public class RefusedStreamTests
         var agent = await ReadyAgentAsync(board);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.CaptureSamplesAsync(
+            () => agent.Captures.CaptureSamplesAsync(
                 LoopbackBoard.DeviceId, durationMs: 100, maxRows: 10, exportCsv: false, CancellationToken.None));
 
         Assert.Contains("did not start", ex.Message);
@@ -28,7 +28,7 @@ public class RefusedStreamTests
         var agent = await ReadyAgentAsync(board);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.ReadChannelValuesAsync(LoopbackBoard.DeviceId, timeoutMs: 100, CancellationToken.None));
+            () => agent.Captures.ReadChannelValuesAsync(LoopbackBoard.DeviceId, timeoutMs: 100, CancellationToken.None));
 
         Assert.Contains("did not start", ex.Message);
         await agent.DisconnectAsync(LoopbackBoard.DeviceId);
@@ -40,7 +40,7 @@ public class RefusedStreamTests
         await using var board = new LoopbackBoard { StreamingAnswer = "0" };
         var agent = await ReadyAgentAsync(board);
 
-        var result = await agent.CaptureSamplesAsync(
+        var result = await agent.Captures.CaptureSamplesAsync(
             LoopbackBoard.DeviceId, durationMs: 100, maxRows: 10, exportCsv: false, CancellationToken.None);
 
         Assert.Empty(result.Rows);
@@ -63,8 +63,8 @@ public class RefusedStreamTests
         var agent = await ReadyAgentAsync(board);
         Func<Task>[] captures =
         [
-            () => agent.ReadChannelValuesAsync(LoopbackBoard.DeviceId, timeoutMs: 100, CancellationToken.None),
-            () => agent.CaptureSamplesAsync(
+            () => agent.Captures.ReadChannelValuesAsync(LoopbackBoard.DeviceId, timeoutMs: 100, CancellationToken.None),
+            () => agent.Captures.CaptureSamplesAsync(
                 LoopbackBoard.DeviceId, durationMs: 100, maxRows: 10, exportCsv: false, CancellationToken.None),
         ];
         await Task.Delay(100);

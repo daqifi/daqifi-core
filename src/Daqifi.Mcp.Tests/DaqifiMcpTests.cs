@@ -207,25 +207,25 @@ public class ServerRateClampTests
     [Fact]
     public void NoServerOption_LeavesTheDeviceCapAlone()
     {
-        Assert.Equal(7746, DaqifiAgent.ApplyServerRateClamp(7746, maxSampleRateHzOption: null));
+        Assert.Equal(7746, BoardAccess.ApplyServerRateClamp(7746, maxSampleRateHzOption: null));
     }
 
     [Fact]
     public void ServerOptionBelowTheDeviceCap_Wins()
     {
-        Assert.Equal(500, DaqifiAgent.ApplyServerRateClamp(7746, maxSampleRateHzOption: 500));
+        Assert.Equal(500, BoardAccess.ApplyServerRateClamp(7746, maxSampleRateHzOption: 500));
     }
 
     [Fact]
     public void ServerOptionAboveTheDeviceCap_DoesNotRaiseIt()
     {
-        Assert.Equal(7746, DaqifiAgent.ApplyServerRateClamp(7746, maxSampleRateHzOption: 50000));
+        Assert.Equal(7746, BoardAccess.ApplyServerRateClamp(7746, maxSampleRateHzOption: 50000));
     }
 
     [Fact]
     public void ZeroDeviceCap_StaysZero()
     {
         // Nothing enabled: the server option cannot conjure capacity the device does not have.
-        Assert.Equal(0, DaqifiAgent.ApplyServerRateClamp(0, maxSampleRateHzOption: 500));
+        Assert.Equal(0, BoardAccess.ApplyServerRateClamp(0, maxSampleRateHzOption: 500));
     }
 }

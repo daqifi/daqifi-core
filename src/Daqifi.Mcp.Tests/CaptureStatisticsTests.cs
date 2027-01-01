@@ -128,7 +128,7 @@ public class CaptureStatisticsTests
         CaptureResult result;
         try
         {
-            result = await NewAgent().MoveRowsToCsvAsync(captured, CancellationToken.None);
+            result = await NewAgent().Captures.MoveRowsToCsvAsync(captured, CancellationToken.None);
         }
         finally
         {
@@ -161,7 +161,7 @@ public class CaptureStatisticsTests
     [Fact]
     public async Task RowsAsCsv_WhenNothingArrived_SaysSoAndWritesNothing()
     {
-        var result = await NewAgent().MoveRowsToCsvAsync(
+        var result = await NewAgent().Captures.MoveRowsToCsvAsync(
             Result(new SampleRowSink([Ai0], maxRows: 10)), CancellationToken.None);
 
         Assert.Null(result.CsvPath);
@@ -175,7 +175,7 @@ public class CaptureStatisticsTests
         var path = Path.Combine(Path.GetTempPath(), $"daqifi_test_{Guid.NewGuid():N}.csv");
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => DaqifiAgent.WriteCaptureCsvAsync(path, Result(Capture([Ai0], 1.0)), new CancellationToken(canceled: true)));
+            () => Captures.WriteCaptureCsvAsync(path, Result(Capture([Ai0], 1.0)), new CancellationToken(canceled: true)));
 
         Assert.False(File.Exists(path));
     }
@@ -188,7 +188,7 @@ public class CaptureStatisticsTests
         RaiseWhenTheStreamStarts(device, 1.0, 2.0, 3.0);
 
         // Ended by the row limit; the window is only a hang guard.
-        var result = await agent.CaptureSamplesAsync(
+        var result = await agent.Captures.CaptureSamplesAsync(
             AgentHarness.DeviceId, 60_000, maxRows: 2, exportCsv: false, CancellationToken.None);
 
         Assert.True(result.RowLimitReached);
@@ -205,8 +205,8 @@ public class CaptureStatisticsTests
         await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, [0]);
         RaiseWhenTheStreamStarts(device, 1.0, 2.0, 3.0);
 
-        var result = await agent.CaptureSamplesAsync(
-            AgentHarness.DeviceId, DaqifiAgent.MinCaptureDurationMs, maxRows: 1, exportCsv: true, CancellationToken.None);
+        var result = await agent.Captures.CaptureSamplesAsync(
+            AgentHarness.DeviceId, Captures.MinCaptureDurationMs, maxRows: 1, exportCsv: true, CancellationToken.None);
 
         // How many samples are read before the window ends is up to the machine, so the file is
         // checked against what the result says rather than against three.
@@ -224,34 +224,34 @@ public class CaptureStatisticsTests
     public async Task ACsv_CanBeFoundAgainAndCheckedAgainstItsHash()
     {
         var agent = NewAgent();
-        var written = await agent.MoveRowsToCsvAsync(Result(Capture([Ai0], 1.0, 2.0)), CancellationToken.None);
-        var other = await agent.MoveRowsToCsvAsync(Result(Capture([Ai0], 1.0, 2.0)), CancellationToken.None);
+        var written = await agent.Captures.MoveRowsToCsvAsync(Result(Capture([Ai0], 1.0, 2.0)), CancellationToken.None);
+        var other = await agent.Captures.MoveRowsToCsvAsync(Result(Capture([Ai0], 1.0, 2.0)), CancellationToken.None);
 
         Assert.NotEqual(written.CaptureId, other.CaptureId);
         Assert.Equal(written.Sha256, other.Sha256);
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(written.CsvPath!))), written.Sha256);
         Assert.Contains(written.CaptureId!, written.CsvPath);
-        Assert.Equal(new StoredCapture(written.CaptureId!, WireCaptureState.Complete, null, WireCaptureFile.Unchanged, written), await agent.GetCaptureAsync(written.CaptureId!));
+        Assert.Equal(new StoredCapture(written.CaptureId!, WireCaptureState.Complete, null, WireCaptureFile.Unchanged, written), await agent.Captures.GetCaptureAsync(written.CaptureId!));
 
         await File.AppendAllTextAsync(written.CsvPath!, "x");
-        Assert.Equal(WireCaptureFile.Changed, (await agent.GetCaptureAsync(written.CaptureId!)).File);
+        Assert.Equal(WireCaptureFile.Changed, (await agent.Captures.GetCaptureAsync(written.CaptureId!)).File);
 
         File.Delete(written.CsvPath!);
         File.Delete(other.CsvPath!);
-        Assert.Equal(new StoredCapture(written.CaptureId!, WireCaptureState.Complete, null, WireCaptureFile.Missing, written), await agent.GetCaptureAsync(written.CaptureId!));
+        Assert.Equal(new StoredCapture(written.CaptureId!, WireCaptureState.Complete, null, WireCaptureFile.Missing, written), await agent.Captures.GetCaptureAsync(written.CaptureId!));
     }
 
     [Fact]
     public async Task AnUnknownCapture_NamesTheOnesThatExist()
     {
         var agent = NewAgent();
-        var none = await Assert.ThrowsAsync<InvalidOperationException>(() => agent.GetCaptureAsync("cap-0"));
+        var none = await Assert.ThrowsAsync<InvalidOperationException>(() => agent.Captures.GetCaptureAsync("cap-0"));
         Assert.Contains("exportCsv", none.Message);
 
-        var written = await agent.MoveRowsToCsvAsync(Result(Capture([Ai0], 1.0)), CancellationToken.None);
+        var written = await agent.Captures.MoveRowsToCsvAsync(Result(Capture([Ai0], 1.0)), CancellationToken.None);
         File.Delete(written.CsvPath!);
 
-        var some = await Assert.ThrowsAsync<InvalidOperationException>(() => agent.GetCaptureAsync("cap-0"));
+        var some = await Assert.ThrowsAsync<InvalidOperationException>(() => agent.Captures.GetCaptureAsync("cap-0"));
         Assert.Contains(written.CaptureId!, some.Message);
     }
 
@@ -262,7 +262,7 @@ public class CaptureStatisticsTests
         await File.WriteAllTextAsync(path, "mine");
 
         await Assert.ThrowsAsync<IOException>(
-            () => DaqifiAgent.WriteCaptureCsvAsync(path, Result(Capture([Ai0], 1.0)), CancellationToken.None));
+            () => Captures.WriteCaptureCsvAsync(path, Result(Capture([Ai0], 1.0)), CancellationToken.None));
 
         Assert.Equal("mine", await File.ReadAllTextAsync(path));
         File.Delete(path);
