@@ -1,5 +1,6 @@
 using Daqifi.Core.Communication.Producers;
 using System;
+using System.Buffers;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -231,7 +232,7 @@ internal sealed class SdCardFileReceiver
     private async Task<int> ReadSourceAsync(byte[] buffer, CancellationToken cancellationToken)
     {
         var bytesRead = await ReadSourceOnceAsync(buffer, cancellationToken).ConfigureAwait(false);
-        KeepTail(buffer.AsSpan(0, bytesRead));
+        _tailLength = KeepLast(_tail, _tailLength, buffer.AsSpan(0, bytesRead));
         _replyBytes += bytesRead;
         return bytesRead;
     }
@@ -285,17 +286,22 @@ internal sealed class SdCardFileReceiver
     /// <summary>The size the listing gave for the file, or <c>null</c>.</summary>
     private long? _listedSize;
 
-    private void KeepTail(ReadOnlySpan<byte> read)
+    /// <summary>
+    /// Adds <paramref name="read"/> to the end of <paramref name="window"/>, which keeps the last bytes that
+    /// fit in it.
+    /// </summary>
+    /// <returns>How many bytes of <paramref name="window"/> are in use now.</returns>
+    private static int KeepLast(byte[] window, int windowCount, ReadOnlySpan<byte> read)
     {
-        if (read.Length > _tail.Length)
+        if (read.Length > window.Length)
         {
-            read = read[^_tail.Length..];
+            read = read[^window.Length..];
         }
 
-        var kept = Math.Min(_tailLength, _tail.Length - read.Length);
-        _tail.AsSpan(_tailLength - kept, kept).CopyTo(_tail);
-        read.CopyTo(_tail.AsSpan(kept));
-        _tailLength = kept + read.Length;
+        var kept = Math.Min(windowCount, window.Length - read.Length);
+        window.AsSpan(windowCount - kept, kept).CopyTo(window);
+        read.CopyTo(window.AsSpan(kept));
+        return kept + read.Length;
     }
 
     /// <summary>How long the link must be quiet before it is looked at whether the reply has ended.</summary>
@@ -726,28 +732,18 @@ internal sealed class SdCardFileReceiver
         using var heldContent = new HeldContentStream(
             destinationStream,
             listedEmpty ? ListedEmptyFileReplyFramingLimitBytes : ReplyHeadLimitBytes);
-        var contentTarget = (Stream)heldContent;
 
         // While the opening is still being inspected, nothing is released however much is held:
         // the limit could otherwise be crossed (a long echoed file name, one-byte reads) before
         // the answer's error line completes, and a retry would append the file to those bytes.
         heldContent.HoldUntilReleased = true;
 
-        // The raw bytes the reply opened with, kept until they settle whether it is the no-card
-        // answer; null once they have settled that it is not.
-        var replyHead = new MemoryStream();
-
-        // What echo repeats when it is on: the GET exactly as it went out.
-        var expectedEcho = ExpectedEcho(fileName);
+        // What the reply opens with, until that settles whether it is the no-card answer.
+        var replyHead = new ReplyHead(fileName);
 
         // How many bytes of content may move the deadline: those the file has, or as many as a FAT32
         // card can hold in one file. So data that never ends does not move it for ever.
         var mostFileBytes = listedFileSizeBytes ?? uint.MaxValue;
-
-        // Set when the reply opened with the no-card line. The transfer then ends at the first
-        // quiet moment instead of after the inactivity window, since the device sends nothing
-        // more after that answer.
-        var noCardAnswerSeen = false;
 
         // Set once any byte of the device's reply has arrived. Only then does the quiet window for
         // a listed-empty file apply; see ListedEmptyFileQuietWindow.
@@ -780,7 +776,7 @@ internal sealed class SdCardFileReceiver
         async Task<long> EndWithoutTerminatorAsync(
             SdCardTransferStallReason? reason, TimeSpan? window = null, Exception? cause = null)
         {
-            if (noCardAnswerSeen && !heldContent.HasReleasedContent)
+            if (replyHead.IsNoCardAnswer && !heldContent.HasReleasedContent)
             {
                 throw NoCardAnswer(heldContent, replyHead);
             }
@@ -823,14 +819,30 @@ internal sealed class SdCardFileReceiver
         // only while the transfer is still live to write them.
         async Task HoldProbedBytesAsContentAsync()
         {
-            if (listedEmpty || noCardAnswerSeen || replyHead is not { Length: > 0 } probed || token.IsCancellationRequested)
+            if (listedEmpty || replyHead.IsNoCardAnswer || token.IsCancellationRequested)
             {
                 return;
             }
 
-            var content = (int)Math.Max(0, probed.Length - MaxMarkerLength);
-            await heldContent.WriteAsync(probed.GetBuffer(), 0, content, token).ConfigureAwait(false);
-            totalBytesReceived += content;
+            var probed = replyHead.UnsettledBytes.ToArray();
+            await WriteContentAsync(probed, probed.Length - MaxMarkerLength).ConfigureAwait(false);
+        }
+
+        // Writes the first bytes of the trailing window and the data behind it, as one run of bytes.
+        async Task WriteWindowAndDataAsync(byte[] data, int length)
+        {
+            await WriteContentAsync(trailingBytes, Math.Min(length, trailingCount)).ConfigureAwait(false);
+            await WriteContentAsync(data, length - trailingCount).ConfigureAwait(false);
+        }
+
+        // Counted write by write, so an ending between two of them reports what was written.
+        async Task WriteContentAsync(byte[] bytes, int length)
+        {
+            if (length > 0)
+            {
+                await heldContent.WriteAsync(bytes, 0, length, token).ConfigureAwait(false);
+                totalBytesReceived += length;
+            }
         }
 
         try
@@ -850,7 +862,7 @@ internal sealed class SdCardFileReceiver
                 var idleWindow = _idleTimeout;
                 if (replyStarted
                     && !heldContent.HasReleasedContent
-                    && (listedEmpty || noCardAnswerSeen))
+                    && (listedEmpty || replyHead.IsNoCardAnswer))
                 {
                     idleWindow = idleWindow is { } configured && configured < ListedEmptyFileQuietWindow
                         ? configured
@@ -914,46 +926,18 @@ internal sealed class SdCardFileReceiver
                 var data = buffer;
                 var count = bytesRead;
 
-                if (replyHead is not null)
+                if (!replyHead.IsSettled)
                 {
-                    replyHead.Write(buffer, 0, bytesRead);
-
-                    var (kind, framingBytes) = ClassifyReplyHead(
-                        replyHead.GetBuffer().AsSpan(0, (int)replyHead.Length), expectedEcho);
-
-                    // Bounded however the bytes arrive: past the limit after the framing, or past
-                    // the whole probe, the opening is not the answer.
-                    if (kind is ReplyHeadKind.Undecided or ReplyHeadKind.NoCardLine or ReplyHeadKind.NoCardAnswer
-                        && (replyHead.Length - framingBytes > ReplyHeadLimitBytes || replyHead.Length > MaxReplyProbeBytes))
-                    {
-                        kind = ReplyHeadKind.Content;
-                    }
-
-                    switch (kind)
-                    {
-                        case ReplyHeadKind.NoCardAnswer:
-                        case ReplyHeadKind.NoCardLine:
-                            // Tentative until the reply goes quiet: the short quiet window then
-                            // ends it as the answer, while anything more that arrives first is
-                            // classified again with it.
-                            noCardAnswerSeen = true;
-                            break;
-                        case ReplyHeadKind.Content:
-                            noCardAnswerSeen = false;
-                            data = replyHead.ToArray();
-                            count = data.Length;
-                            replyHead.Dispose();
-                            replyHead = null;
-                            break;
-                    }
-
-                    if (replyHead is not null)
+                    if (replyHead.Add(buffer.AsSpan(0, bytesRead)) is not { } opening)
                     {
                         // Still being classified, so nothing about these bytes is decided yet:
                         // they are not scanned for a marker (one can be spelled inside the echoed
                         // file name), not written, and not reported as progress (#1078).
                         continue;
                     }
+
+                    data = opening;
+                    count = opening.Length;
                 }
 
                 // The listed size is a floor for the EOF marker: the marker is ASCII text, so a log
@@ -981,42 +965,8 @@ internal sealed class SdCardFileReceiver
 
                 if (foundMarker)
                 {
-                    // Write only the data bytes before the marker
-                    // markerPosition is relative to the combined [trailing + new] buffer.
-                    // The data we haven't written yet from trailing is trailingCount bytes,
-                    // so we need to figure out how much of the new data is actual file content.
-                    var newDataFileBytes = markerPosition - trailingCount;
-
-                    if (newDataFileBytes < 0)
-                    {
-                        // The marker started within the trailing bytes. We only need to
-                        // write the portion of the trailing buffer before the marker.
-                        var trailingToWrite = markerPosition;
-                        if (trailingToWrite > 0)
-                        {
-                            await contentTarget.WriteAsync(trailingBytes, 0, trailingToWrite, token)
-                                .ConfigureAwait(false);
-                            totalBytesReceived += trailingToWrite;
-                        }
-                    }
-                    else
-                    {
-                        // Write deferred trailing bytes
-                        if (trailingCount > 0)
-                        {
-                            await contentTarget.WriteAsync(trailingBytes, 0, trailingCount, token)
-                                .ConfigureAwait(false);
-                            totalBytesReceived += trailingCount;
-                        }
-
-                        // Write the portion of new data before the marker
-                        if (newDataFileBytes > 0)
-                        {
-                            await contentTarget.WriteAsync(data, 0, newDataFileBytes, token)
-                                .ConfigureAwait(false);
-                            totalBytesReceived += newDataFileBytes;
-                        }
-                    }
+                    // Everything before the marker is file content.
+                    await WriteWindowAndDataAsync(data, markerPosition).ConfigureAwait(false);
 
                     // A terminator settles what the held bytes of a listed-empty transfer were:
                     // the listing was stale and they are file content, so they go to the caller's
@@ -1035,21 +985,17 @@ internal sealed class SdCardFileReceiver
                         throw new SdCardTransferErrorException(fileName, totalBytesReceived);
                     }
 
-                    if (listedFileSizeBytes is null)
+                    if (listedFileSizeBytes is null && totalBytesReceived == 0)
                     {
-                        if (totalBytesReceived == 0)
-                        {
-                            // An immediate EOF marker with no preceding file bytes is ambiguous on
-                            // the wire: a transient/wedged SD subsystem opens the file and sends
-                            // nothing (#264), and so does a genuinely 0-byte file left behind by an
-                            // interrupted logging session. With no listed size to tell them apart
-                            // we keep the conservative #264 behavior so a wedged subsystem is still
-                            // caught (#398 gap 2). There is also nothing to confirm below: with no
-                            // content before the marker there is no content to truncate, and the
-                            // caller's answer is the same retry either way.
-                            throw new SdCardEmptyTransferException(fileName, null);
-                        }
-
+                        // An immediate EOF marker with no preceding file bytes is ambiguous on
+                        // the wire: a transient/wedged SD subsystem opens the file and sends
+                        // nothing (#264), and so does a genuinely 0-byte file left behind by an
+                        // interrupted logging session. With no listed size to tell them apart
+                        // we keep the conservative #264 behavior so a wedged subsystem is still
+                        // caught (#398 gap 2). There is also nothing to confirm below: with no
+                        // content before the marker there is no content to truncate, and the
+                        // caller's answer is the same retry either way.
+                        throw new SdCardEmptyTransferException(fileName, null);
                     }
 
                     // Even a listed size can be stale if another session appended to the file.
@@ -1076,61 +1022,12 @@ internal sealed class SdCardFileReceiver
                     return totalBytesReceived;
                 }
 
-                // No terminal marker found — combine trailing + new data, write
-                // everything except the last MaxMarkerLength bytes (the new trailing window).
-                var combinedLen = trailingCount + count;
+                // No terminal marker found: write everything but the last MaxMarkerLength bytes, which
+                // are the new trailing window, because a marker can start in them.
+                await WriteWindowAndDataAsync(data, trailingCount + count - MaxMarkerLength).ConfigureAwait(false);
+                trailingCount = KeepLast(trailingBytes, trailingCount, data.AsSpan(0, count));
 
-                if (combinedLen >= MaxMarkerLength)
-                {
-                    // How many bytes can we safely write (not part of potential marker)?
-                    var safeCount = combinedLen - MaxMarkerLength;
-
-                    if (safeCount > 0)
-                    {
-                        // Write from the trailing portion first
-                        var fromTrailing = Math.Min(safeCount, trailingCount);
-                        if (fromTrailing > 0)
-                        {
-                            await contentTarget.WriteAsync(trailingBytes, 0, fromTrailing, token)
-                                .ConfigureAwait(false);
-                            totalBytesReceived += fromTrailing;
-                        }
-
-                        // Write from the new data
-                        var fromNew = safeCount - fromTrailing;
-                        if (fromNew > 0)
-                        {
-                            await contentTarget.WriteAsync(data, 0, fromNew, token)
-                                .ConfigureAwait(false);
-                            totalBytesReceived += fromNew;
-                        }
-                    }
-
-                    // Build the new trailing window from the last MaxMarkerLength bytes of [trailing + new]
-                    var newTrailingCount = MaxMarkerLength;
-                    var fromNewData = Math.Min(count, newTrailingCount);
-                    var fromTrailingData = newTrailingCount - fromNewData;
-
-                    if (fromTrailingData > 0)
-                    {
-                        Array.Copy(trailingBytes, trailingCount - fromTrailingData, trailingBytes, 0, fromTrailingData);
-                    }
-
-                    if (fromNewData > 0)
-                    {
-                        Array.Copy(data, count - fromNewData, trailingBytes, fromTrailingData, fromNewData);
-                    }
-
-                    trailingCount = newTrailingCount;
-                }
-                else
-                {
-                    // Combined data is still shorter than the marker — just accumulate
-                    Array.Copy(data, 0, trailingBytes, trailingCount, count);
-                    trailingCount = combinedLen;
-                }
-
-                if (replyHead is null && heldContent.HoldUntilReleased)
+                if (heldContent.HoldUntilReleased)
                 {
                     // The opening has been settled as content. A listed-empty transfer goes back
                     // to its framing limit; any other writes what it holds now, so bytes known to
@@ -1177,9 +1074,46 @@ internal sealed class SdCardFileReceiver
 
             throw;
         }
-        finally
+    }
+
+    /// <summary>The opening of a reply, held until it settles whether it is the device's no-card answer (#1077).</summary>
+    /// <param name="fileName">The file that was asked for; the device can repeat the command.</param>
+    private sealed class ReplyHead(string fileName)
+    {
+        // What echo repeats when it is on: the GET exactly as it went out.
+        private readonly string _expectedEcho = ExpectedEcho(fileName);
+
+        private readonly ArrayBufferWriter<byte> _bytes = new();
+
+        /// <summary>Whether the opening has turned out to be file content.</summary>
+        public bool IsSettled { get; private set; }
+
+        /// <summary>
+        /// Whether the opening is the no-card line so far. Tentative until the reply goes quiet: the
+        /// transfer then ends at the first quiet moment instead of after the inactivity window, since the
+        /// device sends nothing more after that answer. Anything more that arrives first is classified
+        /// again with it.
+        /// </summary>
+        public bool IsNoCardAnswer { get; private set; }
+
+        /// <summary>The opening while it is not settled, or nothing.</summary>
+        public ReadOnlySpan<byte> UnsettledBytes => IsSettled ? default : _bytes.WrittenSpan;
+
+        /// <summary>Adds the next bytes of the reply.</summary>
+        /// <returns>All bytes of the opening when these settle it as file content, or else <c>null</c>.</returns>
+        public byte[]? Add(ReadOnlySpan<byte> read)
         {
-            replyHead?.Dispose();
+            _bytes.Write(read);
+            var (kind, framingBytes) = ClassifyReplyHead(_bytes.WrittenSpan, _expectedEcho);
+
+            // Bounded however the bytes arrive: past the limit after the framing, or past
+            // the whole probe, the opening is not the answer.
+            IsSettled = kind == ReplyHeadKind.Content
+                || _bytes.WrittenCount - framingBytes > ReplyHeadLimitBytes
+                || _bytes.WrittenCount > MaxReplyProbeBytes;
+            IsNoCardAnswer = !IsSettled
+                && (IsNoCardAnswer || kind is ReplyHeadKind.NoCardAnswer or ReplyHeadKind.NoCardLine);
+            return IsSettled ? _bytes.WrittenSpan.ToArray() : null;
         }
     }
 
@@ -1460,14 +1394,12 @@ internal sealed class SdCardFileReceiver
         }
     }
 
-    private static SdCardNotPresentException NoCardAnswer(HeldContentStream heldContent, MemoryStream? replyHead)
+    private static SdCardNotPresentException NoCardAnswer(HeldContentStream heldContent, ReplyHead replyHead)
     {
         heldContent.DiscardHeldBytes();
 
-        var lines = replyHead is null
-            ? Array.Empty<string>()
-            : Encoding.ASCII.GetString(replyHead.GetBuffer(), 0, (int)replyHead.Length)
-                .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        var lines = Encoding.ASCII.GetString(replyHead.UnsettledBytes)
+            .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
         string? lastScpiError = null;
         foreach (var line in lines)
