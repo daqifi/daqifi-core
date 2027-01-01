@@ -234,6 +234,33 @@ public class StreamOwnerAtConnectTests
         await AssertOwnerAsync(DeviceStreamOwner.ThisConnection, board, device);
 
         Assert.Equal(SdBoardDouble.StreamStateQuestion, Assert.Single(board.Commands));
+        Assert.Equal(0x0123456789ABCDEFUL.ToString(), device.Metadata.SerialNumber);
+    }
+
+    /// <summary>
+    /// The answer says which board it is, so a program that has the same board on another link finds that
+    /// out before it takes the board over, with no more questions.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "DAQiFi,Nq1,00000000000004D2,01-02", "1234")]
+    [InlineData(false, "DAQiFi,Nq1,00000000000004D2,01-02", "1234")]
+    [InlineData(true, "DAQiFi,Nq1,0,01-02", "")] // Firmware before 3.5.0.
+    public async Task Asked_TheSerialNumberIsKnownBeforeTheConnectGoesOn(
+        bool overUsb, string identification, string expected)
+    {
+        var board = new SdBoardDouble
+        {
+            IsUsbConnection = overUsb, Echoes = true, IsStreaming = true,
+            Interface = StreamInterface.SdCard, SdEnabled = true, Identification = identification
+        };
+        await using var device = board.ConnectDevice();
+        Assert.Equal("", device.Metadata.SerialNumber);
+
+        await device.GetStreamOwnerAsync().WaitAsync(SdBoardDouble.Bound);
+
+        Assert.Equal(expected, device.Metadata.SerialNumber);
+        Assert.Equal(SdBoardDouble.StreamStateQuestion, Assert.Single(board.Commands));
+        Assert.NotEqual(DeviceState.Ready, device.State);
     }
 
     internal const string RecordedAt1000Hz =

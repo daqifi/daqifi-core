@@ -1487,7 +1487,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// On a connection that <see cref="DaqifiDevice.InitializeAsync"/> has not initialized, this can be
     /// asked too (<see cref="DeviceConnectionOptions.InitializeDevice"/> off). Then
     /// <see cref="DaqifiDevice.InitializeAsync"/> takes the device over, and a disconnect leaves it as it
-    /// is. There, the frames of a stream to this link do not hide the answer.
+    /// is. There, the frames of a stream to this link do not hide the answer. The answer also says which
+    /// board it is: after any result but <see cref="DeviceStreamOwner.Unknown"/>,
+    /// <see cref="DeviceMetadata.SerialNumber"/> in <see cref="DaqifiDevice.Metadata"/> is the one of this
+    /// board. Firmware before 3.5.0 does not say its serial number here.
     /// </para>
     /// <para>
     /// The operations on the SD card ask this before their stream stop. They are refused with
@@ -1615,6 +1618,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     private async Task<DeviceStreamOwner> AskStreamOwnerOnNewConnectionAsync(CancellationToken cancellationToken)
     {
         var startedAt = Clock.GetTimestamp();
+        var connection = StatusConnectionStamp;
         do
         {
             if (!await WaitForEarlierStreamStateAsync(StreamOwnerResponseTimeout, cancellationToken).ConfigureAwait(false))
@@ -1638,6 +1642,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
                 }
 
                 NoteEarlierRepliesAreIn();
+                NoteSerialNumberIn(line, connection);
                 return state switch
                 {
                     { IsStreaming: false } => DeviceStreamOwner.None,
@@ -1653,6 +1658,19 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         while (Clock.GetElapsedTime(startedAt) < StreamOwnerAskAgainLimit);
 
         return DeviceStreamOwner.Unknown;
+    }
+
+    /// <summary>The answer also says which board it is, so a program can know that before it takes the board over.</summary>
+    private void NoteSerialNumberIn(string answer, int connection)
+    {
+        if (IdentificationReply.TryRead(answer)?.DeviceSn is not { } reported || reported == 0)
+        {
+            return;
+        }
+
+        var serialNumber = reported.ToString(CultureInfo.InvariantCulture);
+        OnSerialNumberReported(serialNumber, connection);
+        UpdateMetadata(metadata => metadata with { SerialNumber = serialNumber });
     }
 
     private DeviceStreamOwner OwnerOfStreamTo(StreamInterface? destination)

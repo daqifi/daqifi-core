@@ -645,6 +645,10 @@ await device.InitializeAsync();                   // Takes control, as a connect
 | `NotSupported` | It answers and streams, but its firmware (before 3.5.0) is too old to say where all of the stream goes. |
 | `Unknown` | It gave no complete answer in time. This is not an error, and `InitializeAsync()` can still work. |
 
+The answer also says which board it is: `device.Metadata.SerialNumber` is set then, before the initialization.
+So a program that has the same board on another link can find that out and leave its own stream alone.
+Firmware before 3.5.0 does not say it here.
+
 Leave `PreserveActiveStream` off for this: an observing session that is `Ready` cannot take control later.
 WiFi takes one client. While another program is connected over WiFi, the board closes a second WiFi
 connection, so there is nothing to ask. Another program can still start a stream after the answer.
