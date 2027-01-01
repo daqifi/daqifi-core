@@ -2831,10 +2831,11 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
                 isShuttingDown: true);
         }
 
-        // These two go out while the stream of an earlier connection can still come to this one.
+        // These go out while a stream can still come in: of an earlier connection, or one that has just stopped.
         var capture = new TextReplyCapture(onLine, onLineProgress)
         {
             LinesAmongFrames = _finalReply.Value is FinalReply.StreamState or FinalReply.Identification
+                or FinalReply.NoneAmongFrames
                 ? new LinesAmongFramesParser()
                 : null
         };
