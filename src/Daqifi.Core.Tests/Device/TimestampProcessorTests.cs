@@ -501,17 +501,135 @@ public class TimestampProcessorTests
 
         for (var i = 0; i < 100; i++) Next(0.01, 0.01);
         for (var i = 0; i < buffered; i++) Next(i == 0 ? pauseSeconds : 0, 0.01);
-        var gap = Next(buffered == 0 ? pauseSeconds : 0, pauseSeconds - buffered * 0.01);
-        for (var i = 0; i < 100; i++) Next(0.01, 0.01);
+        Next(buffered == 0 ? pauseSeconds : 0, pauseSeconds - buffered * 0.01);
+        for (var i = 0; i < 300; i++) Next(0.01, 0.01);
 
-        Assert.InRange(gap.SecondsBetweenMessages, pauseSeconds - 1, pauseSeconds + 0.001);
-        Assert.InRange((last.Timestamp - first.Timestamp).TotalSeconds, pauseSeconds + 1.999, pauseSeconds + 2.001);
+        Assert.InRange((last.Timestamp - first.Timestamp).TotalSeconds, pauseSeconds + 3.999, pauseSeconds + 4.001);
     }
 
     [Theory]
-    [InlineData(0.01)] // the clock is set right while the stream runs
-    [InlineData(0.05)] // and some frames are lost later
-    public void ProcessTimestamp_StepOfTheWallClock_IsNoPause(double laterStepSeconds)
+    [InlineData(1.0, 4, 103.0)]  // the counter moved by 0.74 s, less than a usual step
+    [InlineData(1.0, 0, 110.0)]  // the pause comes right after the first frame, so no step is usual yet
+    [InlineData(0.01, 100, 102.3)]
+    public void ProcessTimestamp_LongPauseWithASmallRemainder_KeepsTheLaterSamplesAtTheirTime(double stepSeconds, int framesBefore, double pauseSeconds)
+    {
+        var (processor, clock) = Create42MHzProcessor();
+        uint counter = 1_000_000;
+        var first = processor.ProcessTimestamp(TestDeviceId, counter);
+        TimestampResult Next(double seconds)
+        {
+            clock.Advance(TimeSpan.FromSeconds(seconds));
+            counter = unchecked(counter + (uint)(ulong)(seconds * 42_000_000));
+            return processor.ProcessTimestamp(TestDeviceId, counter);
+        }
+
+        for (var i = 0; i < framesBefore; i++) Next(stepSeconds);
+        var last = Next(pauseSeconds);
+        for (var i = 0; i < 300; i++) last = Next(stepSeconds);
+
+        var all = pauseSeconds + (framesBefore + 300) * stepSeconds;
+        Assert.InRange((last.Timestamp - first.Timestamp).TotalSeconds, all - 0.001, all + 0.001);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]   // with buffered frames before the gap
+    public void ProcessTimestamp_LongPauseThatLooksLikeAUsualStep_KeepsTheLaterSamplesAtTheirTime(int buffered)
+    {
+        var (processor, clock) = Create42MHzProcessor();
+        uint counter = 1_000_000;
+        var first = processor.ProcessTimestamp(TestDeviceId, counter);
+        var last = first;
+        var gapSeconds = 4_294_967_296.0 / 42_000_000 + 1.0;
+        void Next(double hostSeconds)
+        {
+            clock.Advance(TimeSpan.FromSeconds(hostSeconds));
+            counter = unchecked(counter + Ticks42MHz(1.0));
+            last = processor.ProcessTimestamp(TestDeviceId, counter);
+        }
+
+        for (var i = 0; i < 5; i++) Next(1.0);
+        for (var i = 0; i < buffered; i++) Next(i == 0 ? gapSeconds + buffered : 0);
+        Next(buffered == 0 ? gapSeconds : 0);
+        for (var i = 0; i < 10; i++) Next(1.0);
+
+        Assert.InRange((last.Timestamp - first.Timestamp).TotalSeconds, gapSeconds + buffered + 14.999, gapSeconds + buffered + 15.001);
+    }
+
+    [Theory]
+    [InlineData(51, 47)]   // after the first gap, the rest of the pause looks like one counter period
+    [InlineData(47, 51)]
+    [InlineData(100.7, 48)]
+    public void ProcessTimestamp_PauseInSeveralGaps_AddsNoPeriods(double firstGapSeconds, double secondGapSeconds)
+    {
+        // Seen on a board: the program stood still for 150 s, and the computer and the board let small pieces through.
+        var (processor, clock) = Create42MHzProcessor();
+        uint counter = 1_000_000;
+        var first = processor.ProcessTimestamp(TestDeviceId, counter);
+        var last = first;
+        void Next(double hostSeconds, double deviceSeconds)
+        {
+            clock.Advance(TimeSpan.FromSeconds(hostSeconds));
+            counter = unchecked(counter + (uint)(ulong)(deviceSeconds * 42_000_000));
+            last = processor.ProcessTimestamp(TestDeviceId, counter);
+        }
+
+        for (var i = 0; i < 100; i++) Next(0.01, 0.01);
+        Next(150, firstGapSeconds);
+        for (var i = 0; i < 20; i++) Next(0, 0.01);
+        Next(0, secondGapSeconds);
+        var rest = 150 - firstGapSeconds - secondGapSeconds - 0.2;
+        for (var i = 0; i < 100; i++) Next(0, rest / 100);
+        for (var i = 0; i < 500; i++) Next(0.01, 0.01);
+
+        Assert.InRange((last.Timestamp - first.Timestamp).TotalSeconds, 155.999, 156.001);
+    }
+
+    [Fact]
+    public void ProcessTimestamp_TwoPausesBeforeTheBufferedFrames_AddNoPeriods()
+    {
+        // After the second pause, about one counter period is missing. The board has all of it in its buffer.
+        var (processor, clock) = Create42MHzProcessor();
+        uint counter = 1_000_000;
+        var first = processor.ProcessTimestamp(TestDeviceId, counter);
+        var last = first;
+        for (var i = 0; i < 400; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(i switch { 5 => 60, 6 => 45, < 110 and > 6 => 0, _ => 1 }));
+            last = processor.ProcessTimestamp(TestDeviceId, counter = unchecked(counter + Ticks42MHz(1.0)));
+        }
+
+        Assert.InRange((last.Timestamp - first.Timestamp).TotalSeconds, 399.999, 400.001);
+    }
+
+    [Fact]
+    public void ProcessTimestamp_SleepThatTheMonotonicClockMissed_KeepsTheLaterSamplesAtTheirTime()
+    {
+        // The monotonic clock of a Mac or a Linux computer stands still while the computer sleeps.
+        var clock = new SteppedClock();
+        var processor = new TimestampProcessor(TimestampProcessor.DefaultTickPeriod, clock);
+        processor.SetTimestampFrequency(TestDeviceId, 42_000_000);
+        uint counter = 1_000_000;
+        var first = processor.ProcessTimestamp(TestDeviceId, counter);
+        var last = first;
+        for (var i = 1; i <= 600; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(0.01));
+            var seconds = 0.01;
+            if (i == 200) (clock.Step, seconds) = (TimeSpan.FromSeconds(600), 600.01);
+            last = processor.ProcessTimestamp(TestDeviceId, counter = unchecked(counter + (uint)(ulong)(seconds * 42_000_000)));
+        }
+
+        Assert.InRange((last.Timestamp - first.Timestamp).TotalSeconds, 605.999, 606.001);
+    }
+
+    [Theory]
+    [InlineData(1, 0.01, 0)]
+    [InlineData(1, 0.05, 101)]    // some frames are lost right after the clock was set
+    [InlineData(1, 0.05, 200)]
+    [InlineData(1, 0.05, 1_500)]
+    [InlineData(10, 0.05, 200)]   // the transport delivers ten frames at a time
+    public void ProcessTimestamp_StepOfTheWallClock_IsNoPause(int batch, double lossSeconds, int lossAt)
     {
         // A computer without a clock battery gets its time from the network some time after the start. The step is chosen
         // so that it fits whole counter periods.
@@ -521,15 +639,22 @@ public class TimestampProcessorTests
         uint counter = 1_000_000;
         var first = processor.ProcessTimestamp(TestDeviceId, counter);
         var last = first;
+        var (waiting, all) = (0.0, 0.0);
         for (var i = 1; i <= 2_000; i++)
         {
-            if (i == 100) clock.Step = TimeSpan.FromSeconds(10 * 4_294_967_296.0 / 42_000_000);
-            var seconds = i == 1_500 ? laterStepSeconds : 0.01;
-            clock.Advance(TimeSpan.FromSeconds(seconds));
+            if (i == 105) clock.Step = TimeSpan.FromSeconds(10 * 4_294_967_296.0 / 42_000_000);
+            var seconds = i == lossAt ? lossSeconds : 0.01;
+            (waiting, all) = (waiting + seconds, all + seconds);
+            if (i % batch == 0)
+            {
+                clock.Advance(TimeSpan.FromSeconds(waiting));
+                waiting = 0;
+            }
+
             last = processor.ProcessTimestamp(TestDeviceId, counter += Ticks42MHz(seconds));
         }
 
-        Assert.InRange((last.Timestamp - first.Timestamp).TotalSeconds, 19.98, 20.06);
+        Assert.InRange((last.Timestamp - first.Timestamp).TotalSeconds, all - 0.001, all + 0.001);
     }
 
     /// <summary>A wall clock that can be set while the monotonic one runs on.</summary>
@@ -538,6 +663,9 @@ public class TimestampProcessorTests
         public TimeSpan Step { get; set; }
 
         public override DateTimeOffset GetUtcNow() => base.GetUtcNow() + Step;
+
+        // The base class takes its time stamps from GetUtcNow.
+        public override long GetTimestamp() => base.GetUtcNow().Ticks;
     }
 
     [Theory]
