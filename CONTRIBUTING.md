@@ -118,10 +118,7 @@ The build does not notice; `dotnet pack` fails with `CP0006`. In order of prefer
 calls each one. Add yours there too.
 
 [docs/migration/2.0.md](docs/migration/2.0.md) covers 1.x to 2.0 only, so a later break gets no row in
-it. A rename or removal can still leave it pointing at a name that is gone:
-`python3 scripts/check-migration-guide.py` lists those, and `--compile` also builds its code samples.
-Its report of members the guide does not cover was for the 2.0 release; ignore it for a later break.
-CI does not run it.
+it. After a rename or removal, search it for the old name.
 
 ### Regenerating `DaqifiOutMessage`
 
