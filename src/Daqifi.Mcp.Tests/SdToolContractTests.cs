@@ -20,7 +20,7 @@ public class SdCardToolContractTests
         // answer raises instead, so an agent can trust the difference.
         var (agent, _) = AgentHarness.WithConnectedDevice();
 
-        var listing = await agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var listing = await agent.SdLogs.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
 
         Assert.Equal(0, listing.FileCount);
         Assert.Empty(listing.Files);
@@ -34,7 +34,7 @@ public class SdCardToolContractTests
         device.SdFiles.Add(new SdCardFileInfo("log_a.bin", created, sizeInBytes: 0));
         device.SdFiles.Add(new SdCardFileInfo("log_b.bin"));
 
-        var listing = await agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var listing = await agent.SdLogs.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
 
         Assert.Equal(2, listing.FileCount);
 
@@ -58,7 +58,7 @@ public class SdCardToolContractTests
         device.SdFiles.Add(new SdCardFileInfo("log_a.bin"));
         device.SdFiles.Add(new SdCardFileInfo("log_b.bin") { RelativePath = "P001/log_b.bin" });
 
-        var listing = await agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var listing = await agent.SdLogs.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
 
         Assert.Equal(new[] { "log_a.bin", "P001/log_b.bin" }, listing.Files.Select(f => f.Path));
         Assert.Equal(new[] { "log_a.bin", "log_b.bin" }, listing.Files.Select(f => f.FileName));
@@ -71,11 +71,11 @@ public class SdCardToolContractTests
     {
         var (agent, device) = AgentHarness.WithConnectedDevice();
         device.SdFiles.Add(new SdCardFileInfo(Path.GetFileName(path)) { RelativePath = path });
-        var listing = await agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var listing = await agent.SdLogs.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
         var listedPath = Assert.Single(listing.Files).Path;
 
-        var download = await agent.DownloadSdFileAsync(AgentHarness.DeviceId, listedPath, false, CancellationToken.None);
-        var deletion = await agent.DeleteSdFileAsync(AgentHarness.DeviceId, listedPath, CancellationToken.None);
+        var download = await agent.SdLogs.DownloadSdFileAsync(AgentHarness.DeviceId, listedPath, false, CancellationToken.None);
+        var deletion = await agent.SdLogs.DeleteSdFileAsync(AgentHarness.DeviceId, listedPath, CancellationToken.None);
 
         Assert.Equal(path, download.FileName);
         Assert.Equal(path, Assert.Single(device.DownloadedFiles));
@@ -94,9 +94,9 @@ public class SdCardToolContractTests
         device.SdFiles.Add(new SdCardFileInfo("dup.bin") { RelativePath = second });
 
         var downloadError = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DownloadSdFileAsync(AgentHarness.DeviceId, "dup.bin", false, CancellationToken.None));
+            () => agent.SdLogs.DownloadSdFileAsync(AgentHarness.DeviceId, "dup.bin", false, CancellationToken.None));
         var deleteError = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DeleteSdFileAsync(AgentHarness.DeviceId, "dup.bin", CancellationToken.None));
+            () => agent.SdLogs.DeleteSdFileAsync(AgentHarness.DeviceId, "dup.bin", CancellationToken.None));
 
         foreach (var error in new[] { downloadError, deleteError })
         {
@@ -106,8 +106,8 @@ public class SdCardToolContractTests
         Assert.Empty(device.DownloadedFiles);
         Assert.Empty(device.DeletedFiles);
 
-        await agent.DownloadSdFileAsync(AgentHarness.DeviceId, second, false, CancellationToken.None);
-        await agent.DeleteSdFileAsync(AgentHarness.DeviceId, second, CancellationToken.None);
+        await agent.SdLogs.DownloadSdFileAsync(AgentHarness.DeviceId, second, false, CancellationToken.None);
+        await agent.SdLogs.DeleteSdFileAsync(AgentHarness.DeviceId, second, CancellationToken.None);
 
         Assert.Equal(second, Assert.Single(device.DownloadedFiles));
         Assert.Equal(second, Assert.Single(device.DeletedFiles));
@@ -121,9 +121,9 @@ public class SdCardToolContractTests
         device.SdFiles.Add(new SdCardFileInfo("x.bin") { RelativePath = "../x.bin" });
 
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DownloadSdFileAsync(AgentHarness.DeviceId, "x.bin", false, CancellationToken.None));
+            () => agent.SdLogs.DownloadSdFileAsync(AgentHarness.DeviceId, "x.bin", false, CancellationToken.None));
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DeleteSdFileAsync(AgentHarness.DeviceId, "x.bin", CancellationToken.None));
+            () => agent.SdLogs.DeleteSdFileAsync(AgentHarness.DeviceId, "x.bin", CancellationToken.None));
 
         Assert.Empty(device.DownloadedFiles);
         Assert.Empty(device.DeletedFiles);
@@ -139,8 +139,8 @@ public class SdCardToolContractTests
         device.SdFailure = new SdCardBusyException(new[] { "busy" });
 
         Task Call() => tool == "list"
-            ? agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None)
-            : agent.GetSdStorageAsync(AgentHarness.DeviceId, CancellationToken.None);
+            ? agent.SdLogs.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None)
+            : agent.SdLogs.GetSdStorageAsync(AgentHarness.DeviceId, CancellationToken.None);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(Call);
 
@@ -157,7 +157,7 @@ public class SdCardToolContractTests
         device.SdFailure = new SdCardBusyException("Reconnect the device before retrying.");
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None));
+            () => agent.SdLogs.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None));
 
         Assert.Contains("Reconnect the device before retrying.", ex.Message);
     }
@@ -171,7 +171,7 @@ public class SdCardToolContractTests
         device.SdFailure = new SdCardEmptyTransferException("log_a.bin", listedSizeInBytes: 4096);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None));
+            () => agent.SdLogs.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None));
 
         Assert.Contains("streaming", ex.Message, StringComparison.OrdinalIgnoreCase);
         Assert.IsType<SdCardEmptyTransferException>(ex.InnerException);
@@ -186,7 +186,7 @@ public class SdCardToolContractTests
         device.SdFailure = new TimeoutException("the device stopped answering");
 
         var ex = await Assert.ThrowsAsync<TimeoutException>(
-            () => agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None));
+            () => agent.SdLogs.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None));
 
         Assert.Equal("the device stopped answering", ex.Message);
     }
@@ -197,7 +197,7 @@ public class SdCardToolContractTests
         var (agent, device) = AgentHarness.WithConnectedDevice();
         device.SdStorage = new SdCardStorageInfo { FreeBytes = 333, TotalBytes = 1000 };
 
-        var report = await agent.GetSdStorageAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var report = await agent.SdLogs.GetSdStorageAsync(AgentHarness.DeviceId, CancellationToken.None);
 
         Assert.Equal(333, report.FreeBytes);
         Assert.Equal(667, report.UsedBytes);
@@ -211,7 +211,7 @@ public class SdCardToolContractTests
         var (agent, device) = AgentHarness.WithConnectedDevice();
         device.SdStorage = new SdCardStorageInfo { FreeBytes = 0, TotalBytes = 0 };
 
-        var report = await agent.GetSdStorageAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var report = await agent.SdLogs.GetSdStorageAsync(AgentHarness.DeviceId, CancellationToken.None);
 
         Assert.Equal(0, report.FreePercent);
     }
@@ -223,7 +223,7 @@ public class SdCardToolContractTests
         await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, new[] { 0, 1 });
         await agent.SetSampleRateAsync(AgentHarness.DeviceId, 500);
 
-        var result = await agent.StartLoggingAsync(AgentHarness.DeviceId, fileName: null, WireSdLogFormat.Csv, CancellationToken.None);
+        var result = await agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, fileName: null, WireSdLogFormat.Csv, CancellationToken.None);
 
         Assert.Equal(SdCardLogFormat.Csv, device.StartedSession!.Format);
         Assert.Equal(WireSdLogFormat.Csv, result.Format);
@@ -251,7 +251,7 @@ public class SdCardToolContractTests
         await device.ReadCapabilityDocumentAsync();
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None));
+            () => agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None));
 
         Assert.Contains("set_sample_rate", ex.Message);
         Assert.Null(device.StartedSession);
@@ -276,7 +276,7 @@ public class SdCardToolContractTests
         device.SdFiles.Add(new SdCardFileInfo(Path.GetFileName(onTheCard)) { RelativePath = onTheCard });
 
         var ex = await Record.ExceptionAsync(
-            () => agent.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None));
+            () => agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None));
 
         Assert.Null(device.StartedSession);
         Assert.IsType<InvalidOperationException>(ex);
@@ -299,7 +299,7 @@ public class SdCardToolContractTests
         device.SdFiles.Add(new SdCardFileInfo(onTheCard));
 
         var ex = await Record.ExceptionAsync(
-            () => agent.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None));
+            () => agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None));
 
         Assert.Null(device.StartedSession);
         Assert.IsType<InvalidOperationException>(ex);
@@ -319,7 +319,7 @@ public class SdCardToolContractTests
         var (agent, device) = AgentHarness.WithConnectedDevice();
         device.SdFiles.Add(new SdCardFileInfo(onTheCard));
 
-        await agent.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None);
+        await agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None);
 
         Assert.Equal(name, device.StartedSession?.FileName);
     }
@@ -333,7 +333,7 @@ public class SdCardToolContractTests
         var (agent, device) = AgentHarness.WithConnectedDevice();
         device.SetTimeProviderForTesting(new ClockAt(new DateTimeOffset(2026, 11, 1, 1, 30, 0, TimeSpan.Zero)));
 
-        var result = await agent.StartLoggingAsync(AgentHarness.DeviceId, null, format, CancellationToken.None);
+        var result = await agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, null, format, CancellationToken.None);
 
         Assert.Equal("log_20261101_013000" + extension, device.StartedSession?.FileName);
         Assert.Equal("log_20261101_013000" + extension, result.FileName);
@@ -348,7 +348,7 @@ public class SdCardToolContractTests
         device.SdFiles.Add(new SdCardFileInfo("log_20261101_013000.bin"));
         device.SdFiles.Add(new SdCardFileInfo("log_20261101_013001-1.bin") { RelativePath = "P001/log_20261101_013001-1.bin" });
 
-        var result = await agent.StartLoggingAsync(
+        var result = await agent.SdLogs.StartLoggingAsync(
             AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
 
         Assert.Equal("log_20261101_013002.bin", device.StartedSession?.FileName);
@@ -364,7 +364,7 @@ public class SdCardToolContractTests
         device.SdFailure = new SdCardListIncompleteException(Array.Empty<string>());
 
         await Assert.ThrowsAsync<SdCardListIncompleteException>(
-            () => agent.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None));
+            () => agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, name, WireSdLogFormat.Protobuf, CancellationToken.None));
 
         Assert.Null(device.StartedSession);
     }
@@ -375,7 +375,7 @@ public class SdCardToolContractTests
     {
         var (agent, _) = AgentHarness.WithConnectedDevice();
 
-        var result = await agent.StartLoggingAsync(
+        var result = await agent.SdLogs.StartLoggingAsync(
             AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
 
         Assert.Contains("when this server closes", JsonSerializer.Serialize(result));
@@ -387,7 +387,7 @@ public class SdCardToolContractTests
     public async Task DisconnectDevice_DuringALog_SaysThatTheBoardGoesOn()
     {
         var (agent, device) = AgentHarness.WithConnectedDevice();
-        await agent.StartLoggingAsync(AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
+        await agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None);
 
         var result = await agent.DisconnectAsync(AgentHarness.DeviceId);
 
@@ -420,10 +420,10 @@ public class SdCardToolContractTests
     public async Task StopSdLogging_EndsTheSessionAndTheStatusSaysSo()
     {
         var (agent, _) = AgentHarness.WithConnectedDevice();
-        await agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+        await agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
         Assert.True(agent.GetStatus(AgentHarness.DeviceId).LoggingToSdCard);
 
-        var result = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var result = await agent.SdLogs.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
 
         Assert.Equal(AgentHarness.DeviceId, result.DeviceId);
         Assert.False(result.LoggingToSdCard);
@@ -435,10 +435,10 @@ public class SdCardToolContractTests
     public async Task StopSdLogging_AfterAnotherProgramTookTheBoard_SaysThatTheLogEndedEarlier()
     {
         var (agent, device) = AgentHarness.WithConnectedDevice();
-        await agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+        await agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
         device.LogWasTakenOver = true;
 
-        var result = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var result = await agent.SdLogs.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
 
         Assert.False(result.LoggingToSdCard);
         Assert.Contains("ended earlier", result.Note);
@@ -452,11 +452,11 @@ public class SdCardToolContractTests
     public async Task StopSdLogging_SaysWhatDidNotReachTheCard(int streamed, int dropped, int errors, bool says)
     {
         var (agent, device) = AgentHarness.WithConnectedDevice();
-        await agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+        await agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
         device.StreamStatsAnswer =
             [$"TotalBytesStreamed={streamed}", $"SdDroppedBytes={dropped}", $"SdWriteErrors={errors}"];
 
-        var result = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var result = await agent.SdLogs.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
 
         Assert.False(result.LoggingToSdCard);
         if (says)
@@ -473,10 +473,10 @@ public class SdCardToolContractTests
     public async Task StopSdLogging_WhenTheBoardGivesNoTotal_SaysHowMuchIsLost()
     {
         var (agent, device) = AgentHarness.WithConnectedDevice();
-        await agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+        await agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
         device.StreamStatsAnswer = ["SdDroppedBytes=863"];
 
-        var result = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var result = await agent.SdLogs.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
 
         Assert.Contains("could not write 863 bytes of this log", result.Note);
     }
@@ -485,11 +485,11 @@ public class SdCardToolContractTests
     public async Task StopSdLogging_AfterTheBoardLostItsCard_SaysThatTheLogIsShort()
     {
         var (agent, device) = AgentHarness.WithConnectedDevice();
-        await agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+        await agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
         device.LogEndedByTheBoard = true;
 
-        var result = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
-        var again = await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var result = await agent.SdLogs.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+        var again = await agent.SdLogs.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
 
         Assert.False(result.LoggingToSdCard);
         Assert.Contains("stopped recording to the SD card before this stop", result.Note);
@@ -502,7 +502,7 @@ public class SdCardToolContractTests
         var (agent, device) = AgentHarness.WithConnectedDevice(readOnly: true);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None));
+            () => agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None));
 
         Assert.Contains("read-only", ex.Message);
         Assert.Null(device.StartedSession);
@@ -520,7 +520,7 @@ public class SdCardToolContractTests
             "log.bin", SdCardLogFormat.Protobuf, CancellationToken.None);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None));
+            () => agent.SdLogs.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None));
 
         Assert.Contains("read-only", ex.Message);
         Assert.True(card.IsLoggingToSdCard);
@@ -538,7 +538,7 @@ public class SdCardToolContractTests
         device.SdFiles.Add(new SdCardFileInfo("log_20261103_210512.bin"));
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DeleteSdFileAsync(AgentHarness.DeviceId, "no_such_file.bin", CancellationToken.None));
+            () => agent.SdLogs.DeleteSdFileAsync(AgentHarness.DeviceId, "no_such_file.bin", CancellationToken.None));
 
         Assert.Contains("no file named 'no_such_file.bin'", ex.Message);
         Assert.Contains("log_20261103_204314.bin", ex.Message);
@@ -555,7 +555,7 @@ public class SdCardToolContractTests
         var (agent, device) = AgentHarness.WithConnectedDevice();
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DeleteSdFileAsync(AgentHarness.DeviceId, "log_a.bin", CancellationToken.None));
+            () => agent.SdLogs.DeleteSdFileAsync(AgentHarness.DeviceId, "log_a.bin", CancellationToken.None));
 
         Assert.Contains("card is empty", ex.Message);
         Assert.Empty(device.DeletedFiles);
@@ -570,7 +570,7 @@ public class SdCardToolContractTests
 
         // FAT is case-insensitive, so the caller's spelling matches; what goes to the firmware is
         // the card's own.
-        var result = await agent.DeleteSdFileAsync(AgentHarness.DeviceId, "log_a.bin", CancellationToken.None);
+        var result = await agent.SdLogs.DeleteSdFileAsync(AgentHarness.DeviceId, "log_a.bin", CancellationToken.None);
 
         Assert.Equal("LOG_A.BIN", result.FileName);
         Assert.Equal(AgentHarness.DeviceId, result.DeviceId);
@@ -587,7 +587,7 @@ public class SdCardToolContractTests
         device.SdFailure = new SdCardBusyException(new[] { "busy" });
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DeleteSdFileAsync(AgentHarness.DeviceId, "log_a.bin", CancellationToken.None));
+            () => agent.SdLogs.DeleteSdFileAsync(AgentHarness.DeviceId, "log_a.bin", CancellationToken.None));
 
         Assert.Contains("stop_sd_logging", ex.Message);
         Assert.IsType<SdCardBusyException>(ex.InnerException);
@@ -603,7 +603,7 @@ public class SdCardToolContractTests
         device.SdFiles.Add(new SdCardFileInfo("log_a.bin"));
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.DeleteSdFileAsync(AgentHarness.DeviceId, "log_a.bin", CancellationToken.None));
+            () => agent.SdLogs.DeleteSdFileAsync(AgentHarness.DeviceId, "log_a.bin", CancellationToken.None));
 
         Assert.Contains("read-only", ex.Message);
         Assert.Empty(device.DeletedFiles);
@@ -616,7 +616,7 @@ public class SdCardToolContractTests
         // A serial port released with the card still recording leaves the device writing to a log
         // nothing will ever close.
         var (agent, device) = AgentHarness.WithConnectedDevice();
-        await agent.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
+        await agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, "log.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
 
         await agent.ShutdownAsync();
 

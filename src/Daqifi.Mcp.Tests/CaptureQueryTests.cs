@@ -19,7 +19,7 @@ public sealed class CaptureQueryTests : IDisposable
     {
         var id = await StoreAsync([(0, 1), (1, 9), (2, 3), (3, -4), (4, 5), (5, 0)]);
 
-        var measured = await _agent.MeasureCaptureAsync(id, ["ai0"], startMs: 2, endMs: 4, slices: 1);
+        var measured = await _agent.Captures.MeasureCaptureAsync(id, ["ai0"], startMs: 2, endMs: 4, slices: 1);
 
         Assert.Equal((2, 4, 3), (measured.StartMs, measured.EndMs, measured.RowCount));
         var figures = Assert.Single(Assert.Single(measured.Slices).Statistics);
@@ -34,7 +34,7 @@ public sealed class CaptureQueryTests : IDisposable
     {
         var id = await StoreAsync([.. Enumerable.Range(0, 101).Select(i => ((double)i, (double)i))]);
 
-        var measured = await _agent.MeasureCaptureAsync(id, null, 0, null, slices: 4);
+        var measured = await _agent.Captures.MeasureCaptureAsync(id, null, 0, null, slices: 4);
 
         Assert.Equal([0, 25, 50, 75], measured.Slices.Select(s => s.StartMs));
         Assert.Equal([25, 50, 75, 100], measured.Slices.Select(s => s.EndMs));
@@ -48,7 +48,7 @@ public sealed class CaptureQueryTests : IDisposable
     {
         var id = await StoreAsync([(0, 1), (1, 0), (2, 1), (3, 1)], new ChannelKey(ChannelType.Digital, 3));
 
-        var figures = (await _agent.MeasureCaptureAsync(id, ["DIO3"], 0, null, 1)).Slices[0].Statistics[0];
+        var figures = (await _agent.Captures.MeasureCaptureAsync(id, ["DIO3"], 0, null, 1)).Slices[0].Statistics[0];
 
         Assert.Equal(0.75, figures.Mean);
         Assert.Null(figures.StandardDeviation);
@@ -110,7 +110,7 @@ public sealed class CaptureQueryTests : IDisposable
     {
         var id = await StoreAsync([(0, 1), (1, 1), (501, 1), (502, 1)]);
 
-        Assert.Equal(500, (await _agent.MeasureCaptureAsync(id, null, 0, null, 1)).LargestGapMs);
+        Assert.Equal(500, (await _agent.Captures.MeasureCaptureAsync(id, null, 0, null, 1)).LargestGapMs);
         Assert.Equal(500, (await FindAsync(id, WireThresholdSide.Above, 5)).LargestGapMs);
         Assert.Equal(1, (await FindAsync(id, WireThresholdSide.Above, 5, startMs: 400)).LargestGapMs);
     }
@@ -121,9 +121,9 @@ public sealed class CaptureQueryTests : IDisposable
     {
         var id = await StoreAsync([(0, 0), (0.1, 0), (0.2, 9), (0.3, 9), (0.4, 0), (0.5, 0)]);
 
-        var measured = await _agent.MeasureCaptureAsync(id, null, 0, null, 5);
+        var measured = await _agent.Captures.MeasureCaptureAsync(id, null, 0, null, 5);
         Assert.Equal([1L, 1, 1, 1, 2], measured.Slices.Select(s => s.RowCount));
-        Assert.Equal(2, (await _agent.MeasureCaptureAsync(id, null, 0.2, 0.3, 1)).RowCount);
+        Assert.Equal(2, (await _agent.Captures.MeasureCaptureAsync(id, null, 0.2, 0.3, 1)).RowCount);
 
         Assert.Equal(1, (await FindAsync(id, WireThresholdSide.Above, 5, minDurationMs: 0.1)).EventCount);
         Assert.Equal(1, (await FindAsync(id, WireThresholdSide.Below, 5, mergeGapMs: 0.3)).EventCount);
@@ -180,7 +180,7 @@ public sealed class CaptureQueryTests : IDisposable
 
         // The rows have no gap, but this channel does.
         Assert.Equal(2, found.LargestGapMs);
-        Assert.Equal(4, (await _agent.MeasureCaptureAsync(id, ["AI0"], 0, null, 1)).Slices[0].Statistics[0].SampleCount);
+        Assert.Equal(4, (await _agent.Captures.MeasureCaptureAsync(id, ["AI0"], 0, null, 1)).Slices[0].Statistics[0].SampleCount);
     }
 
     [Fact]
@@ -190,11 +190,11 @@ public sealed class CaptureQueryTests : IDisposable
         await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, [0]);
         await agent.LabelAnalogChannelAsync(AgentHarness.DeviceId, 0, "supply current", "A, rms", 10, 0);
         ChannelLabelTests.Stream(device, 0, 0.1, 0.4, 0.1);
-        var rows = await agent.CaptureSamplesAsync(AgentHarness.DeviceId, 60_000, 2, exportCsv: false, CancellationToken.None);
-        var stored = await agent.MoveRowsToCsvAsync(rows, CancellationToken.None);
+        var rows = await agent.Captures.CaptureSamplesAsync(AgentHarness.DeviceId, 60_000, 2, exportCsv: false, CancellationToken.None);
+        var stored = await agent.Captures.MoveRowsToCsvAsync(rows, CancellationToken.None);
         _files.Add(stored.CsvPath!);
 
-        var found = await agent.FindCaptureEventsAsync(stored.CaptureId!, "AI0", WireThresholdSide.Above, 3, 0, 0, 0, null, 0, 20);
+        var found = await agent.Captures.FindCaptureEventsAsync(stored.CaptureId!, "AI0", WireThresholdSide.Above, 3, 0, 0, 0, null, 0, 20);
 
         Assert.Equal("A, rms", found.Unit);
         Assert.Equal(4.0, Assert.Single(found.Events).Extreme, 9);
@@ -210,7 +210,7 @@ public sealed class CaptureQueryTests : IDisposable
         await File.WriteAllTextAsync(_files[0], (await File.ReadAllTextAsync(_files[0])).Replace(was, now));
 
         // A window of the first row only: the change behind it still counts.
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _agent.MeasureCaptureAsync(id, null, 0, 0, 1));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => _agent.Captures.MeasureCaptureAsync(id, null, 0, 0, 1));
         Assert.Contains("SHA-256", ex.Message);
         await Assert.ThrowsAsync<InvalidOperationException>(() => FindAsync(id, WireThresholdSide.Above, 5));
     }
@@ -220,14 +220,14 @@ public sealed class CaptureQueryTests : IDisposable
     {
         var id = await StoreAsync([(0, 1), (1, 2)]);
 
-        Assert.Contains("It has: AI0", (await Fails(() => _agent.MeasureCaptureAsync(id, ["AI9"], 0, null, 1))).Message);
-        Assert.Contains("0 to 1 ms", (await Fails(() => _agent.MeasureCaptureAsync(id, null, 2, null, 1))).Message);
-        Assert.Contains("0 to 1 ms", (await Fails(() => _agent.MeasureCaptureAsync(id, null, double.NaN, null, 1))).Message);
+        Assert.Contains("It has: AI0", (await Fails(() => _agent.Captures.MeasureCaptureAsync(id, ["AI9"], 0, null, 1))).Message);
+        Assert.Contains("0 to 1 ms", (await Fails(() => _agent.Captures.MeasureCaptureAsync(id, null, 2, null, 1))).Message);
+        Assert.Contains("0 to 1 ms", (await Fails(() => _agent.Captures.MeasureCaptureAsync(id, null, double.NaN, null, 1))).Message);
         Assert.Contains("finite", (await Fails(() => FindAsync(id, WireThresholdSide.Above, double.NaN))).Message);
-        Assert.Contains(id, (await Fails(() => _agent.MeasureCaptureAsync("cap-0", null, 0, null, 1))).Message);
+        Assert.Contains(id, (await Fails(() => _agent.Captures.MeasureCaptureAsync("cap-0", null, 0, null, 1))).Message);
 
         File.Delete(_files[0]);
-        Assert.Contains("gone", (await Fails(() => _agent.MeasureCaptureAsync(id, null, 0, null, 1))).Message);
+        Assert.Contains("gone", (await Fails(() => _agent.Captures.MeasureCaptureAsync(id, null, 0, null, 1))).Message);
     }
 
     private static Task<InvalidOperationException> Fails(Func<Task> query) =>
@@ -238,7 +238,7 @@ public sealed class CaptureQueryTests : IDisposable
     private Task<CaptureEvents> FindAsync(
         string id, WireThresholdSide side, double threshold, double minDurationMs = 0, double mergeGapMs = 0,
         double startMs = 0, double? endMs = null, int skip = 0, int maxEvents = 20) =>
-        _agent.FindCaptureEventsAsync(id, "AI0", side, threshold, minDurationMs, mergeGapMs, startMs, endMs, skip, maxEvents);
+        _agent.Captures.FindCaptureEventsAsync(id, "AI0", side, threshold, minDurationMs, mergeGapMs, startMs, endMs, skip, maxEvents);
 
     private Task<string> StoreAsync((double AtMs, double Value)[] samples, ChannelKey? channel = null)
     {
@@ -253,7 +253,7 @@ public sealed class CaptureQueryTests : IDisposable
 
     private async Task<string> StoreAsync(SampleRowSink sink)
     {
-        var stored = await _agent.MoveRowsToCsvAsync(CaptureStatisticsTests.Result(sink), CancellationToken.None);
+        var stored = await _agent.Captures.MoveRowsToCsvAsync(CaptureStatisticsTests.Result(sink), CancellationToken.None);
         _files.Add(stored.CsvPath!);
         return stored.CaptureId!;
     }

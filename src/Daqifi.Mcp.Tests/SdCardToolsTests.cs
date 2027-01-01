@@ -24,7 +24,7 @@ public class SdCardAgentGuardTests
     public async Task ListSdFiles_UnknownDevice_PointsAtConnectDevice()
     {
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().ListSdFilesAsync("serial:NOPE", CancellationToken.None));
+            () => NewAgent().SdLogs.ListSdFilesAsync("serial:NOPE", CancellationToken.None));
         Assert.Contains("connect_device", ex.Message);
     }
 
@@ -32,7 +32,7 @@ public class SdCardAgentGuardTests
     public async Task GetSdStorage_UnknownDevice_PointsAtConnectDevice()
     {
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().GetSdStorageAsync("serial:NOPE", CancellationToken.None));
+            () => NewAgent().SdLogs.GetSdStorageAsync("serial:NOPE", CancellationToken.None));
         Assert.Contains("connect_device", ex.Message);
     }
 
@@ -40,7 +40,7 @@ public class SdCardAgentGuardTests
     public async Task DownloadSdFile_UnknownDevice_PointsAtConnectDevice()
     {
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().DownloadSdFileAsync("serial:NOPE", "log.bin", exportCsv: true, CancellationToken.None));
+            () => NewAgent().SdLogs.DownloadSdFileAsync("serial:NOPE", "log.bin", exportCsv: true, CancellationToken.None));
         Assert.Contains("connect_device", ex.Message);
     }
 
@@ -57,9 +57,9 @@ public class SdCardAgentGuardTests
 
         Task Call() => operation switch
         {
-            "list" => agent.ListSdFilesAsync("serial:NOPE", CancellationToken.None),
-            "storage" => agent.GetSdStorageAsync("serial:NOPE", CancellationToken.None),
-            _ => agent.DownloadSdFileAsync("serial:NOPE", "log.bin", exportCsv: true, CancellationToken.None),
+            "list" => agent.SdLogs.ListSdFilesAsync("serial:NOPE", CancellationToken.None),
+            "storage" => agent.SdLogs.GetSdStorageAsync("serial:NOPE", CancellationToken.None),
+            _ => agent.SdLogs.DownloadSdFileAsync("serial:NOPE", "log.bin", exportCsv: true, CancellationToken.None),
         };
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(Call);
@@ -73,7 +73,7 @@ public class SdCardAgentGuardTests
         // Deliberately a device id that does not exist: the read-only refusal has to win, or a
         // caller could discover that permission was never the obstacle only after connecting.
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent(readOnly: true).DeleteSdFileAsync("serial:NOPE", "log.bin", CancellationToken.None));
+            () => NewAgent(readOnly: true).SdLogs.DeleteSdFileAsync("serial:NOPE", "log.bin", CancellationToken.None));
         Assert.Contains("read-only", ex.Message);
     }
 
@@ -81,7 +81,7 @@ public class SdCardAgentGuardTests
     public async Task DeleteSdFile_WithControl_UnknownDevice_PointsAtConnectDevice()
     {
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().DeleteSdFileAsync("serial:NOPE", "log.bin", CancellationToken.None));
+            () => NewAgent().SdLogs.DeleteSdFileAsync("serial:NOPE", "log.bin", CancellationToken.None));
         Assert.Contains("connect_device", ex.Message);
     }
 
@@ -91,7 +91,7 @@ public class SdCardAgentGuardTests
     public async Task DownloadSdFile_BlankFileName_PointsAtListSdFiles(string fileName)
     {
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().DownloadSdFileAsync("serial:NOPE", fileName, exportCsv: true, CancellationToken.None));
+            () => NewAgent().SdLogs.DownloadSdFileAsync("serial:NOPE", fileName, exportCsv: true, CancellationToken.None));
         Assert.Contains("list_sd_files", ex.Message);
     }
 
@@ -101,7 +101,7 @@ public class SdCardAgentGuardTests
     public async Task DeleteSdFile_BlankFileName_PointsAtListSdFiles(string fileName)
     {
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().DeleteSdFileAsync("serial:NOPE", fileName, CancellationToken.None));
+            () => NewAgent().SdLogs.DeleteSdFileAsync("serial:NOPE", fileName, CancellationToken.None));
         Assert.Contains("list_sd_files", ex.Message);
     }
 
@@ -118,14 +118,14 @@ public class SdCardAgentGuardTests
     public async Task FileNamesWithControlOrCommandCharacters_AreRejectedCleanly(string fileName)
     {
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().DownloadSdFileAsync("serial:NOPE", fileName, exportCsv: true, CancellationToken.None));
+            () => NewAgent().SdLogs.DownloadSdFileAsync("serial:NOPE", fileName, exportCsv: true, CancellationToken.None));
 
         Assert.Contains("not a valid SD file name", ex.Message);
         Assert.DoesNotContain("\n", ex.Message);
         Assert.DoesNotContain("\r", ex.Message);
 
         var deleteEx = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().DeleteSdFileAsync("serial:NOPE", fileName, CancellationToken.None));
+            () => NewAgent().SdLogs.DeleteSdFileAsync("serial:NOPE", fileName, CancellationToken.None));
         Assert.Contains("not a valid SD file name", deleteEx.Message);
     }
 
@@ -148,7 +148,7 @@ public class SdCardAgentGuardTests
     public async Task UnsafeSdPaths_AreRefusedAndSayWhy(string fileName)
     {
         var deleteEx = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().DeleteSdFileAsync("serial:NOPE", fileName, CancellationToken.None));
+            () => NewAgent().SdLogs.DeleteSdFileAsync("serial:NOPE", fileName, CancellationToken.None));
 
         Assert.Contains("not a valid SD file name", deleteEx.Message);
         Assert.Contains("relative path", deleteEx.Message);
@@ -157,7 +157,7 @@ public class SdCardAgentGuardTests
         Assert.DoesNotContain("connect_device", deleteEx.Message);
 
         var downloadEx = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => NewAgent().DownloadSdFileAsync("serial:NOPE", fileName, exportCsv: true, CancellationToken.None));
+            () => NewAgent().SdLogs.DownloadSdFileAsync("serial:NOPE", fileName, exportCsv: true, CancellationToken.None));
         Assert.Contains("not a valid SD file name", downloadEx.Message);
     }
 
@@ -169,7 +169,7 @@ public class SdCardAgentGuardTests
         foreach (var name in new[] { "log_20260812_120000.bin", "iso A 1.bin", "bench-pr2.json" })
         {
             var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => NewAgent().DownloadSdFileAsync("serial:NOPE", name, exportCsv: true, CancellationToken.None));
+                () => NewAgent().SdLogs.DownloadSdFileAsync("serial:NOPE", name, exportCsv: true, CancellationToken.None));
             Assert.Contains("not connected", ex.Message);
         }
     }
@@ -216,7 +216,7 @@ public class SdCardCsvExportTests : IDisposable
     {
         var path = WriteLog("daqifi_abc123.bin", sampleCount: 4);
 
-        var (csvPath, rows, samples, warning) = await DaqifiAgent.ExportCsvAsync(
+        var (csvPath, rows, samples, warning) = await SdLogExport.ExportCsvAsync(
             path, "log_20260812_120000.csv", liveConfig: null, deviceName: "Bench Nq1", CancellationToken.None);
 
         Assert.True(File.Exists(csvPath));
@@ -245,7 +245,7 @@ public class SdCardCsvExportTests : IDisposable
             path,
             string.Concat(known) + "{\"ts\":514000,\"ai\":[{\"ch\":5,\"val\":4567}]}\n");
 
-        var (_, _, samples, warning) = await DaqifiAgent.ExportCsvAsync(
+        var (_, _, samples, warning) = await SdLogExport.ExportCsvAsync(
             path, "log_20260812_120000.json", liveConfig: null, deviceName: null, CancellationToken.None);
 
         Assert.Equal(514, samples);
@@ -263,7 +263,7 @@ public class SdCardCsvExportTests : IDisposable
     {
         var path = WriteLog("daqifi_undated.csv", sampleCount: 3);
 
-        var (csvPath, _, samples, warning) = await DaqifiAgent.ExportCsvAsync(
+        var (csvPath, _, samples, warning) = await SdLogExport.ExportCsvAsync(
             path, deviceFileName, liveConfig: null, deviceName: null, CancellationToken.None);
 
         Assert.Equal(3, samples);
@@ -279,7 +279,7 @@ public class SdCardCsvExportTests : IDisposable
     {
         var path = WriteLog("daqifi_dated.csv", sampleCount: 1);
 
-        var (csvPath, _, _, warning) = await DaqifiAgent.ExportCsvAsync(
+        var (csvPath, _, _, warning) = await SdLogExport.ExportCsvAsync(
             path, "P001/log_20260812_120000.csv", liveConfig: null, deviceName: null, CancellationToken.None);
 
         var lines = File.ReadAllLines(csvPath);
@@ -297,7 +297,7 @@ public class SdCardCsvExportTests : IDisposable
         var path = WriteLog("daqifi_abc123.csv", sampleCount: 4);
         var sourceBytes = File.ReadAllBytes(path);
 
-        var (csvPath, _, samples, _) = await DaqifiAgent.ExportCsvAsync(
+        var (csvPath, _, samples, _) = await SdLogExport.ExportCsvAsync(
             path, "log_20260812_120000.csv", liveConfig: null, deviceName: null, CancellationToken.None);
 
         Assert.NotEqual(path, csvPath);
@@ -332,7 +332,7 @@ public class SdCardCsvExportTests : IDisposable
     {
         var path = WriteProtobufLog([1000, 2000, 3000, 1500, 2500], [5, 24, 22, 25, 5], [1001, 2001, 3001, 1501, 2501]);
 
-        var (csvPath, _, samples, _) = await DaqifiAgent.ExportCsvAsync(
+        var (csvPath, _, samples, _) = await SdLogExport.ExportCsvAsync(
             path, deviceFileName, liveConfig: null, deviceName: null, CancellationToken.None);
 
         Assert.Equal(3, samples);
@@ -348,7 +348,7 @@ public class SdCardCsvExportTests : IDisposable
     {
         var path = WriteLog("daqifi_deadbeef.tmp", sampleCount: 2);
 
-        var (_, _, samples, _) = await DaqifiAgent.ExportCsvAsync(
+        var (_, _, samples, _) = await SdLogExport.ExportCsvAsync(
             path, deviceFileName, liveConfig: null, deviceName: null, CancellationToken.None);
 
         Assert.Equal(2, samples);
@@ -364,7 +364,7 @@ public class SdCardCsvExportTests : IDisposable
         var path = Path.Combine(_directory, "daqifi_deadbeef.tmp");
         File.WriteAllText(path, start + "{\"ts\":1000,\"ai\":[{\"ch\":0,\"val\":10}]}\n{\"ts\":2000,\"ai\":[{\"ch\":0,\"val\":11}]}\n");
 
-        var (_, _, samples, _) = await DaqifiAgent.ExportCsvAsync(
+        var (_, _, samples, _) = await SdLogExport.ExportCsvAsync(
             path, deviceFileName, liveConfig: null, deviceName: null, CancellationToken.None);
 
         Assert.Equal(2, samples);
@@ -382,7 +382,7 @@ public class SdCardCsvExportTests : IDisposable
         var path = Path.Combine(_directory, "daqifi_deadbeef.tmp");
         File.WriteAllText(path, content);
 
-        var (_, _, samples, _) = await DaqifiAgent.ExportCsvAsync(
+        var (_, _, samples, _) = await SdLogExport.ExportCsvAsync(
             path, deviceFileName, liveConfig: null, deviceName: null, CancellationToken.None);
 
         Assert.Equal(2, samples);
@@ -395,7 +395,7 @@ public class SdCardCsvExportTests : IDisposable
         File.WriteAllBytes(path, [0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, .. "\n0,2\n"u8]);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => DaqifiAgent.ExportCsvAsync(path, "run1.csv", liveConfig: null, deviceName: null, CancellationToken.None));
+            () => SdLogExport.ExportCsvAsync(path, "run1.csv", liveConfig: null, deviceName: null, CancellationToken.None));
 
         Assert.Contains("format of 'run1.csv' is not known", ex.Message);
         Assert.Equal(new[] { path }, Directory.GetFiles(_directory));
@@ -410,7 +410,7 @@ public class SdCardCsvExportTests : IDisposable
         var before = Directory.GetFiles(_directory);
 
         var ex = await Assert.ThrowsAsync<ArgumentException>(
-            () => DaqifiAgent.ExportCsvAsync(path, "log.dat", liveConfig: null, deviceName: null, CancellationToken.None));
+            () => SdLogExport.ExportCsvAsync(path, "log.dat", liveConfig: null, deviceName: null, CancellationToken.None));
 
         Assert.Contains("Unsupported file extension", ex.Message);
         Assert.Equal(before, Directory.GetFiles(_directory));
@@ -424,7 +424,7 @@ public class SdCardCsvExportTests : IDisposable
         var path = WriteLog("daqifi_empty.bin", sampleCount: 0);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => DaqifiAgent.ExportCsvAsync(path, "log_20260812_120000.csv", liveConfig: null, deviceName: null, CancellationToken.None));
+            () => SdLogExport.ExportCsvAsync(path, "log_20260812_120000.csv", liveConfig: null, deviceName: null, CancellationToken.None));
 
         Assert.Contains("zero samples", ex.Message);
         Assert.Contains("raw file is still available", ex.Message);
@@ -495,8 +495,8 @@ public class SdCardDownloadChannelTests : IDisposable
     private static async Task RecordAsync(DaqifiAgent agent, string fileName, params int[] channels)
     {
         await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, channels);
-        await agent.StartLoggingAsync(AgentHarness.DeviceId, fileName, WireSdLogFormat.Protobuf, CancellationToken.None);
-        await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+        await agent.SdLogs.StartLoggingAsync(AgentHarness.DeviceId, fileName, WireSdLogFormat.Protobuf, CancellationToken.None);
+        await agent.SdLogs.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
     }
 
     /// <summary>A file as a listing has it: its name, and the path with the bucket folder.</summary>
@@ -509,7 +509,7 @@ public class SdCardDownloadChannelTests : IDisposable
         device.SdFiles.Clear();
         device.SdFiles.Add(FileAt(fileName));
         device.DownloadPath = localPath;
-        return agent.DownloadSdFileAsync(AgentHarness.DeviceId, fileName, exportCsv: true, CancellationToken.None);
+        return agent.SdLogs.DownloadSdFileAsync(AgentHarness.DeviceId, fileName, exportCsv: true, CancellationToken.None);
     }
 
     /// <summary>One channel's column in millivolts, one value per row.</summary>
@@ -559,7 +559,7 @@ public class SdCardDownloadChannelTests : IDisposable
         if (firstIsDeleted)
         {
             device.SdFiles.Add(new SdCardFileInfo("long.bin"));
-            await agent.DeleteSdFileAsync(AgentHarness.DeviceId, "long.bin", CancellationToken.None);
+            await agent.SdLogs.DeleteSdFileAsync(AgentHarness.DeviceId, "long.bin", CancellationToken.None);
         }
 
         var report = await DownloadAsync(agent, device, file, WriteBinLog([10, 100], [11, 101]));
@@ -622,7 +622,7 @@ public class SdCardDownloadChannelTests : IDisposable
         }
 
         device.DownloadPath = WriteBinLog([10, 100]);
-        var report = await agent.DownloadSdFileAsync(AgentHarness.DeviceId, file, exportCsv: true, CancellationToken.None);
+        var report = await agent.SdLogs.DownloadSdFileAsync(AgentHarness.DeviceId, file, exportCsv: true, CancellationToken.None);
 
         Assert.Equal([10], Millivolts(report, "AI0"));
         Assert.Contains("does not say which analog channels", report.CsvError);
@@ -638,11 +638,11 @@ public class SdCardDownloadChannelTests : IDisposable
         var (agent, device) = WithCalibratedDevice();
         await RecordAsync(agent, "long.bin", 1, 3);
         device.SdFiles.Add(FileAt("P001/long.bin"));
-        await agent.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
+        await agent.SdLogs.ListSdFilesAsync(AgentHarness.DeviceId, CancellationToken.None);
         device.SdListingFailure = new TimeoutException("The card did not answer.");
         device.DownloadPath = WriteBinLog([10, 100]);
 
-        var report = await agent.DownloadSdFileAsync(AgentHarness.DeviceId, file, exportCsv: true, CancellationToken.None);
+        var report = await agent.SdLogs.DownloadSdFileAsync(AgentHarness.DeviceId, file, exportCsv: true, CancellationToken.None);
 
         Assert.Equal([isKnown ? 20 : 10], Millivolts(report, isKnown ? "AI1" : "AI0"));
         Assert.Equal(!isKnown, report.CsvError?.Contains("does not say which analog channels") == true);
@@ -757,13 +757,13 @@ public class SdCardDownloadChannelTests : IDisposable
         if (failedStart)
         {
             device.SdStartFailure = new TimeoutException("no answer");
-            await Assert.ThrowsAsync<TimeoutException>(() => agent.StartLoggingAsync(
+            await Assert.ThrowsAsync<TimeoutException>(() => agent.SdLogs.StartLoggingAsync(
                 AgentHarness.DeviceId, "run.bin", WireSdLogFormat.Protobuf, CancellationToken.None));
         }
         else
         {
             device.SdFiles.Add(new SdCardFileInfo("run.bin"));
-            await agent.DeleteSdFileAsync(AgentHarness.DeviceId, "run.bin", CancellationToken.None);
+            await agent.SdLogs.DeleteSdFileAsync(AgentHarness.DeviceId, "run.bin", CancellationToken.None);
         }
 
         var report = await DownloadAsync(agent, device, "run.bin", WriteBinLog([10, 100]));
@@ -778,12 +778,12 @@ public class SdCardDownloadChannelTests : IDisposable
     {
         var (agent, device) = WithCalibratedDevice();
         await agent.ConfigureAnalogChannelsAsync(AgentHarness.DeviceId, new[] { 1, 3 });
-        await agent.StartLoggingAsync(
+        await agent.SdLogs.StartLoggingAsync(
             AgentHarness.DeviceId, "run.bin", WireSdLogFormat.Protobuf, CancellationToken.None);
 
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => agent.StartLoggingAsync(
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => agent.SdLogs.StartLoggingAsync(
             AgentHarness.DeviceId, "run.bin", WireSdLogFormat.Protobuf, CancellationToken.None));
-        await agent.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
+        await agent.SdLogs.StopLoggingAsync(AgentHarness.DeviceId, CancellationToken.None);
         var report = await DownloadAsync(agent, device, "run.bin", WriteBinLog([10, 100]));
 
         Assert.DoesNotContain("does not say which analog channels", report.CsvError ?? "");
@@ -867,7 +867,7 @@ public class SdCardFileNameResolutionTests
     {
         var sd = new FakeSdCard { Cached = [File("log_a.bin"), File("log_b.bin")] };
 
-        var resolved = await DaqifiAgent.ResolveFileNameAsync(
+        var resolved = await SdLogs.ResolveFileNameAsync(
             sd, "log_b.bin", listingIsAuthoritative: false, CancellationToken.None);
 
         Assert.Equal("log_b.bin", resolved);
@@ -881,7 +881,7 @@ public class SdCardFileNameResolutionTests
     {
         var sd = new FakeSdCard { Cached = [File("old.bin")], Fresh = [File("old.bin"), File("just_recorded.bin")] };
 
-        var resolved = await DaqifiAgent.ResolveFileNameAsync(
+        var resolved = await SdLogs.ResolveFileNameAsync(
             sd, "just_recorded.bin", listingIsAuthoritative: false, CancellationToken.None);
 
         Assert.Equal("just_recorded.bin", resolved);
@@ -894,7 +894,7 @@ public class SdCardFileNameResolutionTests
         var sd = new FakeSdCard { Fresh = [File("log_a.bin"), File("log_b.bin")] };
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => DaqifiAgent.ResolveFileNameAsync(
+            () => SdLogs.ResolveFileNameAsync(
                 sd, "typo.bin", listingIsAuthoritative: false, CancellationToken.None));
 
         Assert.Contains("no file named 'typo.bin'", ex.Message);
@@ -906,7 +906,7 @@ public class SdCardFileNameResolutionTests
     public async Task EmptyCard_SaysSo()
     {
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => DaqifiAgent.ResolveFileNameAsync(
+            () => SdLogs.ResolveFileNameAsync(
                 new FakeSdCard(), "anything.bin", listingIsAuthoritative: false, CancellationToken.None));
 
         Assert.Contains("card is empty", ex.Message);
@@ -919,7 +919,7 @@ public class SdCardFileNameResolutionTests
     {
         var sd = new FakeSdCard { Cached = [File("LOG_A.BIN")] };
 
-        Assert.Equal("LOG_A.BIN", await DaqifiAgent.ResolveFileNameAsync(
+        Assert.Equal("LOG_A.BIN", await SdLogs.ResolveFileNameAsync(
             sd, "log_a.bin", listingIsAuthoritative: false, CancellationToken.None));
     }
 
@@ -930,7 +930,7 @@ public class SdCardFileNameResolutionTests
     {
         var sd = new FakeSdCard { ListThrows = new SdCardOperationException("busy", []) };
 
-        Assert.Equal("log_a.bin", await DaqifiAgent.ResolveFileNameAsync(
+        Assert.Equal("log_a.bin", await SdLogs.ResolveFileNameAsync(
             sd, "log_a.bin", listingIsAuthoritative: false, CancellationToken.None));
     }
 
@@ -944,7 +944,7 @@ public class SdCardFileNameResolutionTests
         var sd = new FakeSdCard { ListThrows = failure };
 
         var ex = await Assert.ThrowsAsync<SdCardOperationException>(
-            () => DaqifiAgent.ResolveFileNameAsync(
+            () => SdLogs.ResolveFileNameAsync(
                 sd, "log_a.bin", listingIsAuthoritative: true, CancellationToken.None));
 
         Assert.Same(failure, ex);
@@ -956,7 +956,7 @@ public class SdCardFileNameResolutionTests
         var sd = new FakeSdCard { ListThrows = new OperationCanceledException() };
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => DaqifiAgent.ResolveFileNameAsync(
+            () => SdLogs.ResolveFileNameAsync(
                 sd, "log_a.bin", listingIsAuthoritative: false, CancellationToken.None));
     }
 
@@ -970,7 +970,7 @@ public class SdCardFileNameResolutionTests
     {
         var sd = new FakeSdCard { Cached = [File("log_a.bin"), InFolder("P001/log_b.bin")] };
 
-        Assert.Equal("P001/log_b.bin", await DaqifiAgent.ResolveFileNameAsync(
+        Assert.Equal("P001/log_b.bin", await SdLogs.ResolveFileNameAsync(
             sd, "log_b.bin", listingIsAuthoritative: false, CancellationToken.None));
         Assert.Equal(0, sd.ListCalls);
     }
@@ -980,7 +980,7 @@ public class SdCardFileNameResolutionTests
     {
         var sd = new FakeSdCard { Cached = [InFolder("P001/dup.bin"), InFolder("P002/dup.bin")] };
 
-        Assert.Equal("P002/dup.bin", await DaqifiAgent.ResolveFileNameAsync(
+        Assert.Equal("P002/dup.bin", await SdLogs.ResolveFileNameAsync(
             sd, "p002/DUP.bin", listingIsAuthoritative: false, CancellationToken.None));
     }
 
@@ -994,7 +994,7 @@ public class SdCardFileNameResolutionTests
         };
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => DaqifiAgent.ResolveFileNameAsync(
+            () => SdLogs.ResolveFileNameAsync(
                 sd, "dup.bin", listingIsAuthoritative: true, CancellationToken.None));
 
         Assert.Contains("More than one file", ex.Message);
@@ -1010,7 +1010,7 @@ public class SdCardFileNameResolutionTests
         // name means.
         var sd = new FakeSdCard { Cached = [InFolder("P001/dup.bin"), File("dup.bin")] };
 
-        Assert.Equal("dup.bin", await DaqifiAgent.ResolveFileNameAsync(
+        Assert.Equal("dup.bin", await SdLogs.ResolveFileNameAsync(
             sd, "dup.bin", listingIsAuthoritative: true, CancellationToken.None));
     }
 
@@ -1020,7 +1020,7 @@ public class SdCardFileNameResolutionTests
         var sd = new FakeSdCard { Fresh = [File("log_a.bin"), InFolder("P001/log_b.bin")] };
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => DaqifiAgent.ResolveFileNameAsync(
+            () => SdLogs.ResolveFileNameAsync(
                 sd, "typo.bin", listingIsAuthoritative: false, CancellationToken.None));
 
         Assert.Contains("P001/log_b.bin", ex.Message);
@@ -1043,11 +1043,11 @@ public class SdCardFileNameResolutionTests
     {
         var sd = CardWith([recording], manifest);
 
-        Assert.Equal(manifest, await DaqifiAgent.ResolveFileNameAsync(
+        Assert.Equal(manifest, await SdLogs.ResolveFileNameAsync(
             sd, "EXP.csv.mfst", listingIsAuthoritative: false, CancellationToken.None));
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => DaqifiAgent.ResolveFileNameAsync(
+            () => SdLogs.ResolveFileNameAsync(
                 sd, manifest, listingIsAuthoritative: true, CancellationToken.None));
         Assert.Contains($"Delete '{recording}'", ex.Message, StringComparison.Ordinal);
     }
@@ -1058,10 +1058,10 @@ public class SdCardFileNameResolutionTests
         // The root manifest is left out of Core's listing; the unrelated orphan in "sub" is in it.
         var sd = CardWith(["exp.csv", "sub/exp.csv.mfst"], "exp.csv.mfst");
 
-        Assert.Equal("exp.csv.mfst", await DaqifiAgent.ResolveFileNameAsync(
+        Assert.Equal("exp.csv.mfst", await SdLogs.ResolveFileNameAsync(
             sd, "exp.csv.mfst", listingIsAuthoritative: false, CancellationToken.None));
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => DaqifiAgent.ResolveFileNameAsync(
+            () => SdLogs.ResolveFileNameAsync(
                 sd, "exp.csv.mfst", listingIsAuthoritative: true, CancellationToken.None));
     }
 
@@ -1073,7 +1073,7 @@ public class SdCardFileNameResolutionTests
         var sd = CardWith(["a/exp.csv", "b/exp.csv.mfst"], "a/exp.csv.mfst");
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => DaqifiAgent.ResolveFileNameAsync(
+            () => SdLogs.ResolveFileNameAsync(
                 sd, "exp.csv.mfst", listingIsAuthoritative, CancellationToken.None));
 
         Assert.Contains("b/exp.csv.mfst, a/exp.csv.mfst", ex.Message, StringComparison.Ordinal);
@@ -1086,7 +1086,7 @@ public class SdCardFileNameResolutionTests
         sd.Cached = [new SdCardFileInfo("exp.csv.mfst")];
 
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => DaqifiAgent.ResolveFileNameAsync(
+            () => SdLogs.ResolveFileNameAsync(
                 sd, "exp.csv.mfst", listingIsAuthoritative: true, CancellationToken.None));
     }
 
@@ -1098,7 +1098,7 @@ public class SdCardFileNameResolutionTests
     {
         // Outside DAQiFi the relative path is the file name alone, so two files can share it.
         SdCardFileInfo[] files = [.. listed.Select(p => new SdCardFileInfo(p[(p.LastIndexOf('/') + 1)..]) { ListedPath = p })];
-        var resolve = DaqifiAgent.ResolveFileNameAsync(
+        var resolve = SdLogs.ResolveFileNameAsync(
             new FakeSdCard { Fresh = files }, "exp.csv.mfst", listingIsAuthoritative: true, CancellationToken.None);
 
         if (deletable)
@@ -1118,7 +1118,7 @@ public class SdCardFileNameResolutionTests
     {
         var sd = CardWith(["exp.csv.mfst"]);
 
-        Assert.Equal("exp.csv.mfst", await DaqifiAgent.ResolveFileNameAsync(
+        Assert.Equal("exp.csv.mfst", await SdLogs.ResolveFileNameAsync(
             sd, "EXP.csv.mfst", listingIsAuthoritative, CancellationToken.None));
     }
 
@@ -1128,7 +1128,7 @@ public class SdCardFileNameResolutionTests
         var sd = new FakeSdCard { Fresh = [new SdCardFileInfo("log_a.bin")] };
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => DaqifiAgent.ResolveFileNameAsync(
+            () => SdLogs.ResolveFileNameAsync(
                 sd, "typo.bin.mfst", listingIsAuthoritative: false, CancellationToken.None));
 
         Assert.Contains("There is no file named 'typo.bin.mfst'", ex.Message, StringComparison.Ordinal);

@@ -20,10 +20,10 @@ public class CaptureSilenceTests
         RaiseWhenTheStreamStarts(device, 1.0, 2.0, 3.0);
 
         var capture = withAnEdge
-            ? (await agent.DriveAndCaptureAsync(
+            ? (await agent.Captures.DriveAndCaptureAsync(
                 AgentHarness.DeviceId, 0, high: true, delayMs: 0, pulseWidthMs: 0, durationMs: 1200, maxRows: 100,
                 CancellationToken.None)).Capture
-            : await agent.CaptureSamplesAsync(
+            : await agent.Captures.CaptureSamplesAsync(
                 AgentHarness.DeviceId, 1200, maxRows: 100, exportCsv: false, CancellationToken.None);
 
         Assert.StartsWith("No data arrived in the last", capture.Warning);
@@ -42,7 +42,7 @@ public class CaptureSilenceTests
 
         Assert.Equal(
             expected,
-            DaqifiAgent.SilenceWarning(new(sampleCount, silence, default, silence, silence), sampleRateHz));
+            LiveCaptureRunner.SilenceWarning(new(sampleCount, silence, default, silence, silence), sampleRateHz));
     }
 
     /// <summary>Raises AI0 samples from inside the stream start, which the capture sends once it is subscribed.</summary>

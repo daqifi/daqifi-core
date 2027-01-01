@@ -49,7 +49,7 @@ internal class FakeStreamingDevice : IStreamingDevice, ISerialPortNamed
     public string? SerialPortName { get; set; }
     public bool IsConnected { get; private set; }
     public DeviceState State => _state;
-    public DeviceMetadata Metadata { get; } = new();
+    public DeviceMetadata Metadata { get; init; } = new();
     public IReadOnlyList<IChannel> Channels => Array.Empty<IChannel>();
     public IReadOnlyList<IChannel> GetChannelsSnapshot() => Array.Empty<IChannel>();
     public int SampleRateHz { get; set; }

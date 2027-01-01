@@ -1374,7 +1374,7 @@ public class WifiModuleUpdaterTests : IDisposable
         };
     }
 
-    private static FirmwareUpdateServiceOptions CreateFastOptions() => new()
+    internal static FirmwareUpdateServiceOptions CreateFastOptions() => new()
     {
         PollInterval = TimeSpan.FromMilliseconds(5),
         PreparingDeviceTimeout = TimeSpan.FromSeconds(10),

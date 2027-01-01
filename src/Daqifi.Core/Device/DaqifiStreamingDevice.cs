@@ -1404,10 +1404,10 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// Asks the device whether it is streaming (<c>SYSTem:StreamData?</c>).
     /// </summary>
     /// <remarks>
-    /// Asked again when no answer could be read. Stream frames that are still arriving are framed
-    /// as text during the exchange, and one that runs into the reply makes that reply unreadable;
-    /// a lost reply is then worth one more question, and a device that is really silent is not
-    /// made to look like it.
+    /// Stream frames that are still arriving are taken out of the reply, and they do not count as the start of
+    /// one: over WiFi, the frames of a stopped stream can come in well ahead of it. Asked again when no answer
+    /// could be read, because a cut frame can still make a reply unreadable, and a lost reply is worth one more
+    /// question.
     /// </remarks>
     /// <param name="responseTimeout">How long to wait for the first line of each answer.</param>
     /// <param name="cancellationToken">A cancellation token to observe.</param>
@@ -1421,6 +1421,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     {
         string? error = null;
 
+        using var scope = EndExchangesOn(FinalReply.NoneAmongFrames);
         for (var attempt = 1; attempt <= StreamingStateQueryAttempts; attempt++)
         {
             var lines = await ExecuteTextCommandAsync(

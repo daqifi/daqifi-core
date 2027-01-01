@@ -25,7 +25,7 @@ This page is the entrance. Each rule has one home: here, or in the file a line l
 | CSV export | `src/Daqifi.Core/Export/` |
 | Firmware update | `src/Daqifi.Core/Firmware/` |
 | Checks on real boards, every night | `scripts/nightly/README.md`, `src/Daqifi.Core.BoardChecks/Checks.cs` |
-| MCP tools | `src/Daqifi.Mcp/Tools/DaqifiTools.cs` declares, `src/Daqifi.Mcp/DaqifiAgent.cs` does |
+| MCP tools | `src/Daqifi.Mcp/Tools/DaqifiTools.cs` declares; `src/Daqifi.Mcp/DaqifiAgent.cs` (boards, channels, outputs), `src/Daqifi.Mcp/SdLogs.cs` (SD card) and `src/Daqifi.Mcp/Captures.cs` (live data) do |
 
 Tests mirror these folders in `src/Daqifi.Core.Tests/` and `src/Daqifi.Mcp.Tests/`. The larger device
 classes are being split into internal collaborators that see the device only through a small host

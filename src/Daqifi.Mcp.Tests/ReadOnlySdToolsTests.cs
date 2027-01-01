@@ -103,14 +103,14 @@ public class ReadOnlySdToolsIdleBoardTests
 internal sealed record SdTool(Func<DaqifiAgent, Task> Call, string[] Commands)
 {
     internal static readonly SdTool List = new(
-        agent => agent.ListSdFilesAsync(LoopbackBoard.DeviceId, CancellationToken.None),
+        agent => agent.SdLogs.ListSdFilesAsync(LoopbackBoard.DeviceId, CancellationToken.None),
         [
             "SYSTem:ERRor?", "SYSTem:STORage:SD:ENAble 1",
             "SYSTem:STORage:SD:LIST?", "SYSTem:STORage:SD:ENAble 0",
         ]);
 
     internal static readonly SdTool Storage = new(
-        agent => agent.GetSdStorageAsync(LoopbackBoard.DeviceId, CancellationToken.None),
+        agent => agent.SdLogs.GetSdStorageAsync(LoopbackBoard.DeviceId, CancellationToken.None),
         [
             "SYSTem:ERRor?", "SYSTem:STORage:SD:ENAble 1",
             "SYSTem:STORage:SD:SPACe?", "SYSTem:STORage:SD:ENAble 0",
@@ -119,7 +119,7 @@ internal sealed record SdTool(Func<DaqifiAgent, Task> Call, string[] Commands)
     /// <summary>Lists the card first, to find the file.</summary>
     internal static readonly SdTool Download = new(
         async agent => File.Delete(
-            (await agent.DownloadSdFileAsync(
+            (await agent.SdLogs.DownloadSdFileAsync(
                 LoopbackBoard.DeviceId, "log.bin", exportCsv: false, CancellationToken.None)).FilePath),
         [.. List.Commands, "SYSTem:ECHO -1", "SYSTem:ECHO?", "SYSTem:STORage:SD:GET \"log.bin\""]);
 

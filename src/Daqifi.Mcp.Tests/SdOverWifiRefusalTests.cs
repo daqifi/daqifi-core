@@ -15,7 +15,7 @@ public class SdOverWifiRefusalTests
         board.ForgetCommands();
 
         var ex = await Assert.ThrowsAnyAsync<Exception>(
-            () => agent.StartLoggingAsync(LoopbackBoard.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None));
+            () => agent.SdLogs.StartLoggingAsync(LoopbackBoard.DeviceId, null, WireSdLogFormat.Protobuf, CancellationToken.None));
 
         Assert.Contains("over USB", ex.Message);
         Assert.Contains("start_capture", ex.Message);
@@ -32,7 +32,7 @@ public class SdOverWifiRefusalTests
         await agent.ConnectAsync(LoopbackBoard.DeviceId, CancellationToken.None);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => agent.ListSdFilesAsync(LoopbackBoard.DeviceId, CancellationToken.None));
+            () => agent.SdLogs.ListSdFilesAsync(LoopbackBoard.DeviceId, CancellationToken.None));
 
         Assert.Contains("has 3.10.0", ex.Message);
         Assert.Contains("Over USB it works without an update", ex.Message);

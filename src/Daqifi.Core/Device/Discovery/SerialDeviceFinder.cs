@@ -513,100 +513,12 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
         var claimHandedToContinuation = false;
         try
         {
-            // Claim the port BEFORE probing (atomic): at most one probe may be in
-            // flight or abandoned per port process-wide, so one wedged port costs at
-            // most ONE blocked thread per TTL window regardless of how many finder
-            // instances sweep concurrently.
-            claim = new SerialPortProbeClaims.Claim();
-            var claimed = false;
-            var drainWaited = false;
-            // Up to three attempts. Attempt 2 handles exactly one stale-completed
-            // claim (its release continuation raced us) by clearing it and
-            // re-claiming immediately, so an available port isn't skipped for a
-            // whole sweep — that miss is invisible to the 2-3s desktop sweeps but
-            // real for one-shot MCP discovery calls (Qodo pass 5 #3). Attempt 3
-            // covers the drain wait below, whose worst path is
-            // wait -> observe completed claim -> clear -> claim.
-            for (var attempt = 0; attempt < 3 && !claimed; attempt++)
-            {
-                var existing = SerialPortProbeClaims.GetOrAdd(portName, claim);
-                if (ReferenceEquals(existing, claim))
-                {
-                    claimed = true;
-                    break;
-                }
-
-                if (existing.Probe is { IsCompleted: true })
-                {
-                    // Stale completed claim — clear it and retry the claim once.
-                    SerialPortProbeClaims.Release(portName, existing);
-                    continue;
-                }
-
-                var abandonedAt = existing.AbandonedAtTicks;
-                if (abandonedAt >= 0)
-                {
-                    var abandonedForMs = Environment.TickCount64 - abandonedAt;
-                    if (abandonedForMs >= QuarantineRetryTtlMs
-                        && SerialPortProbeClaims.TryReplace(portName, existing, claim))
-                    {
-                        // TTL elapsed on a still-stuck claim — we won the retry.
-                        claimed = true;
-                        break;
-                    }
-
-                    // Freshly abandoned: the PREVIOUS pass ended by timeout or
-                    // caller cancellation and left this claim behind while its
-                    // probe unwinds — measured ~57ms, not wedged. The
-                    // skip below costs ~1ms, so a caller that retries promptly
-                    // (the MCP DaqifiAgent builds a fresh finder per call) would
-                    // burn every retry inside the drain window and conclude no
-                    // device exists. Wait for the claim to clear instead, bounded
-                    // by both the drain window and the caller's own budget.
-                    //
-                    // This starts NO new probe and blocks NO new thread — we await
-                    // the EXISTING probe task — so the one-blocked-thread-per-port
-                    // bound from #294/#295 is untouched. A genuinely wedged port
-                    // just burns the remaining window once and then ages out of it.
-                    var pending = existing.Probe;
-                    // Long arithmetic on purpose: abandonedForMs is unbounded (a
-                    // claim whose TTL retry lost the race can be arbitrarily old),
-                    // so narrowing it first could overflow into a large positive
-                    // budget. Computed this way the result is always
-                    // <= AbandonedClaimDrainWaitMs, making the cast below safe.
-                    var drainBudgetMs = AbandonedClaimDrainWaitMs - abandonedForMs;
-                    if (!drainWaited && pending != null && drainBudgetMs > 0
-                        && !cancellationToken.IsCancellationRequested)
-                    {
-                        drainWaited = true;
-                        using (var drainCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-                        {
-                            drainCts.CancelAfter((int)drainBudgetMs);
-                            try
-                            {
-                                await pending.WaitAsync(drainCts.Token).ConfigureAwait(false);
-                            }
-                            catch
-                            {
-                                // Drain window elapsed, caller cancelled, or the
-                                // abandoned probe faulted. Its own continuation
-                                // already observed any fault; all we needed was the
-                                // "no longer in flight" edge. Re-check below.
-                            }
-                        }
-
-                        // Surface caller cancellation rather than reporting the port
-                        // as absent (mirrors the hard-timeout path below).
-                        cancellationToken.ThrowIfCancellationRequested();
-                        continue;
-                    }
-                }
-
-                // In flight elsewhere, still wedged past the drain window but inside
-                // the TTL, or another instance won the race — the port is spoken for.
-                return null;
-            }
-            if (!claimed)
+            // Claim the port BEFORE probing: at most one probe may be in flight or abandoned per port
+            // process-wide, so one wedged port costs at most ONE blocked thread per TTL window
+            // regardless of how many finder instances sweep concurrently.
+            claim = await SerialPortProbeClaims.TryClaimAsync(
+                portName, QuarantineRetryTtlMs, AbandonedClaimDrainWaitMs, cancellationToken).ConfigureAwait(false);
+            if (claim == null)
             {
                 return null;
             }
@@ -661,23 +573,8 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
                     // uncancellable probe may still be blocked in native I/O — mark the
                     // claim abandoned BEFORE surfacing cancellation, so a cancelled sweep
                     // can't walk away from an untracked probe (Qodo PR #295 pass 2 #1).
-                    claim.AbandonedAtTicks = Environment.TickCount64;
+                    SerialPortProbeClaims.Abandon(portName, claim, probeTask);
                     claimHandedToContinuation = true;
-
-                    // When the abandoned I/O finally completes (any way), observe its
-                    // fault so it can't surface as an UnobservedTaskException, and release
-                    // the claim — atomically only if it's still ours (a TTL retry may have
-                    // replaced it with a newer attempt that must survive).
-                    var abandonedClaim = claim;
-                    _ = probeTask.ContinueWith(
-                        t =>
-                        {
-                            _ = t.Exception;
-                            SerialPortProbeClaims.Release(portName, abandonedClaim);
-                        },
-                        CancellationToken.None,
-                        TaskContinuationOptions.ExecuteSynchronously,
-                        TaskScheduler.Default);
 
                     // Surface caller cancellation only after tracking the abandoned probe.
                     cancellationToken.ThrowIfCancellationRequested();
@@ -707,9 +604,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
         finally
         {
             // Release our claim unless the abandonment continuation now owns it
-            // (it releases when the stuck I/O eventually completes). Claims we
-            // never won (ReferenceEquals miss) were never inserted under our
-            // identity, so the release is a no-op for them.
+            // (it releases when the stuck I/O eventually completes).
             if (claim != null && !claimHandedToContinuation)
             {
                 SerialPortProbeClaims.Release(portName, claim);
@@ -848,22 +743,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
                 return null; // Not a DAQiFi device or device not responding
             }
 
-            string? locationKey;
-            try
-            {
-                locationKey = _usbLocationProvider.GetLocationKey(portName);
-            }
-            catch
-            {
-                // Location resolution is enrichment metadata, not identification — a
-                // misbehaving custom IUsbLocationProvider must never discard an otherwise
-                // successfully-probed device by throwing into the broad catch below.
-                // Mirrors FilterByUsbDescriptor's handling of a throwing
-                // IUsbPortDescriptorProvider.
-                locationKey = null;
-            }
-
-            return BuildDeviceInfo(statusMessage, portName, locationKey);
+            return BuildDeviceInfo(statusMessage, portName, TryGetLocationKey(portName));
         }
         catch (UnauthorizedAccessException)
         {
@@ -879,17 +759,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
             // The USB physical location is resolved from the OS, not from the port, so it is
             // available precisely here — on the one path where the port cannot be opened. It is
             // what stops a reused port name from vouching for a device that has gone.
-            string? busyLocationKey;
-            try
-            {
-                busyLocationKey = _usbLocationProvider.GetLocationKey(portName);
-            }
-            catch
-            {
-                // Same contract as the success path: a misbehaving custom provider degrades the
-                // match to port-name-only, it does not take out the busy report.
-                busyLocationKey = null;
-            }
+            var busyLocationKey = TryGetLocationKey(portName);
 
             // "Access is denied" does NOT mean "the port is there". This repository already
             // documents the trap (SerialPortConnectException): on macOS and Linux a MISSING port
