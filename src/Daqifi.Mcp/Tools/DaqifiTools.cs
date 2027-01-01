@@ -398,7 +398,7 @@ public static class DaqifiTools
         }
         catch (Exception ex)
         {
-            throw new McpException(ex.Message, ex);
+            throw new McpException(LocalNetworkAccess.Describe(ex), ex);
         }
     }
 }
