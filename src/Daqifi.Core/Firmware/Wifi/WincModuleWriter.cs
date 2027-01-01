@@ -13,8 +13,9 @@ internal sealed record WincModuleWriteResult(int SectorsWritten, string? BackupP
 /// <remarks>
 /// <para>
 /// A mistake here can cost a customer the WiFi of a board, so the order is fixed. Core reads the whole flash
-/// and stops unless it finds the module's crystal table, there or in the backup that belongs to a write that did not end. It
-/// saves the flash to a file. Only then does it change something, and only the sectors that differ.
+/// and stops unless it finds the module's crystal table, there or in the backup that belongs to a write that
+/// did not end. It saves the flash to a file. Only then does it change something, and only the sectors that
+/// differ.
 /// </para>
 /// <para>
 /// The first sector holds what the module starts from. It is erased first and written last, after everything

@@ -29,6 +29,18 @@ public sealed class WincModuleWriterTests : IDisposable
     }
 
     [Fact]
+    public async Task Write_KeepsTheTableOfMicrochipsWindowsTool_ByteForByte()
+    {
+        var table = WincCrystalTable.Build(0x014C, windowsTool: true);
+        table.CopyTo(_module.Flash, 0x3000);
+
+        await WriteAsync();
+
+        Assert.True(_image.ForModule(table).AsSpan().SequenceEqual(_module.Flash));
+        Assert.Equal(table, _module.Flash[0x3000..0x3400]);
+    }
+
+    [Fact]
     public async Task Write_ErasesTheStartFirst_AndWritesItLast()
     {
         var startWasErased = true;
