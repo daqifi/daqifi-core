@@ -5,7 +5,8 @@ using Daqifi.Core.BoardChecks;
 //   run <serial port | tcp:address[:port] | sim:127.0.0.1:port> --serial <hex> --out <file> [--rows a,b] [--analog-wire 0:0] [--digital-wire 3:4] [--sd]
 //   simulate <tcp port> [--fault lose|slow|deaf|cut-wire]
 //   list
-// Exit codes: 0 all passed, 1 a check failed, 2 wrong arguments, 3 a check hung and the ones after it did not run.
+// Exit codes: 0 all passed, 1 a check failed, 2 wrong arguments, 3 a check hung and the ones after it did not run,
+// 4 it is another board, or it works for somebody else, and the run ended there.
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 try

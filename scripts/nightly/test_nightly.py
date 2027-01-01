@@ -5,6 +5,7 @@ The tests of whole nights build Daqifi.Core.BoardChecks and use its simulated bo
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pty
@@ -23,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import compare  # noqa: E402
 import nightly  # noqa: E402
-from board_link import Board, Link, LinkError, ports_by_place  # noqa: E402
+from board_link import STATE, Board, Link, LinkError, ports_by_place  # noqa: E402
 
 Board.PATIENCE_SECONDS = 1
 ROOT = Path(__file__).resolve().parents[2]
@@ -99,6 +100,13 @@ class Results(unittest.TestCase):
         results = nightly.read_app(file, 1, "")
         self.assertEqual({k: v["status"] for k, v in results.items()},
                          {"CH-DIO/works": "fail", "SD-LIST/works": "skip", "STREAM-AI/unexpected": "pass", "the program": "pass"})
+
+    def test_the_app_had_the_board_only_if_it_connected(self):
+        file = self.folder / "results.jsonl"
+        self.assertFalse(nightly.app_had_it(file))
+        for row, status, had in (("CONN-USB", "fail", False), ("CONN-USB", "pass", True), ("DEV-NAME", "pass", True)):
+            file.write_text(json.dumps({"row": row, "check": "works", "status": status, "evidence": ""}))
+            self.assertEqual(nightly.app_had_it(file), had)
 
     def test_what_is_private_does_not_leave_the_computer(self):
         made = nightly.Night({"work": str(self.folder), "boards": [{"name": "b", "port": "/dev/cu.usbmodem42", "serial": "00AB12CD34EF5678"}]})
@@ -301,10 +309,11 @@ class WholeNight(unittest.TestCase):
         def run_and_hang(command: list, minutes: float, **more) -> tuple[int | None, str]:
             code, output = run(command, minutes, **more)
             file = Path(command[command.index("--out") + 1])
-            rows = json.loads(file.read_text())["rows"]
+            report = json.loads(file.read_text())
+            rows = report["rows"]
             if len(rows) == 2:
                 rows[0]["status"], rows[1]["status"] = "running", "waiting"
-                file.write_text(json.dumps({"rows": rows}))
+                file.write_text(json.dumps(report))
                 return None, output
             return code, output
         made.run = run_and_hang
@@ -366,25 +375,45 @@ class WholeNight(unittest.TestCase):
         return process, out
 
     def test_a_board_that_is_not_ours_gets_questions_only(self):
-        for state, why in ((b"0000000000003040,3.10.0;0;0", "another board"), (b"0000000000003039,3.10.0;1;0", "another program"),
-                           (b"0000000000003039,3.10.0;0;1", "another program")):
-            got: list[bytes] = []
-
-            class Other(socketserver.StreamRequestHandler):
-                def handle(self):
-                    for line in self.rfile:
-                        got.append(line.strip())
-                        if b"*IDN?" in line:
-                            self.wfile.write(b"DAQiFi,Nq1," + state + b"\r\n")
-            with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Other) as server:
-                threading.Thread(target=server.serve_forever, daemon=True).start()
+        for state, why in (("0000000000003040,3.10.0;0;0", "another board"), ("0000000000003039,3.10.0;1;0", "another program"),
+                           ("0000000000003039,3.10.0;0;1", "another program"), ("", "does not say")):
+            with self.other_board(lambda _, state=state: state) as (server, got):
                 for link in ("tcp", "sim"):
-                    # One that writes past Core comes first and last.
-                    process, out = self.checks(f"{link}:127.0.0.1:{server.server_address[1]}", "--rows", "left-streaming")
-                    self.assertEqual(process.wait(60), 1)
-                    self.assertIn(why, json.loads(out.read_text())["rows"][0]["message"])
+                    process, out = self.checks(f"{link}:127.0.0.1:{server.server_address[1]}", "--rows", "connect,left-streaming")
+                    self.assertEqual(process.wait(60), nightly.NOT_OUR_BOARD)
+                    report = json.loads(out.read_text())
+                    self.assertIn(why, report["rows"][0]["message"])
+                    self.assertEqual((report["ours"], report["rows"][1]["status"]), (False, "waiting"))
+            self.assertEqual(set(got), {STATE.encode()})
+
+    def test_a_recording_that_starts_during_the_night_goes_on(self):
+        for before in (2, 3):  # the night looks twice before the tests, and the tests look at each connection
+            with self.other_board(lambda count, before=before: f"0000000000003039,3.10.0;{int(count > before)};0") as (server, got):
+                config = self.config(server.server_address[1], ["left-streaming"] if before == 2 else ["connect"], digital_wire="3:4")
+                record, text = self.run_night(config)
+            self.assertIn("NEEDS A LOOK", record["boards"]["board 1"], text)
+            self.assertTrue((Path(config["work"]) / "state" / "in-use-board-1").exists())
+            if before == 2:
+                self.assertEqual(set(got), {STATE.encode()})
+
+    @contextlib.contextmanager
+    def other_board(self, state):
+        """A board that only says who it is. `state` gets the number of the question."""
+        got: list[bytes] = []
+
+        class Other(socketserver.StreamRequestHandler):
+            def handle(self):
+                for line in self.rfile:
+                    if line.strip():
+                        got.append(line.strip())
+                    if b"*IDN?" in line and (answer := state(got.count(STATE.encode()))):
+                        self.wfile.write(f"DAQiFi,Nq1,{answer}\r\n".encode())
+        with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Other) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                yield server, got
+            finally:
                 server.shutdown()
-            self.assertEqual(set(got) - {b""}, {b"*IDN?;:SYST:StreamData?;:SYST:STOR:SD:ENA?"})
 
     def test_the_lines_are_released_after_a_program_that_was_killed(self):
         config = self.config(self.start_board(), [], analog_wire="0:0", digital_wire="3:4")["boards"][0]

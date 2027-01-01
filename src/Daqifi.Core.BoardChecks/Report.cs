@@ -11,7 +11,10 @@ internal sealed record Metric(string Name, double Value, string Unit, double Sla
 internal sealed record RowResult(string Name, string Status, string Message, double Seconds, IReadOnlyList<Metric> Metrics);
 
 /// <summary>A check that did not hold. Its message is for a person.</summary>
-internal sealed class CheckFailedException(string message) : Exception(message);
+internal class CheckFailedException(string message) : Exception(message);
+
+/// <summary>The board is another one, or works for somebody else. The run ends, and nobody may stop what the board does.</summary>
+internal sealed class NotOurBoardException(string message) : CheckFailedException(message);
 
 /// <summary>
 /// The result file. It has all the checks from the start, and it is written before and after each one. So it still
@@ -21,6 +24,7 @@ internal sealed class CheckFailedException(string message) : Exception(message);
 internal sealed class Report(string path, IReadOnlyList<string> names)
 {
     public const int HungExitCode = 3;
+    public const int NotOurBoardExitCode = 4;
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -33,10 +37,26 @@ internal sealed class Report(string path, IReadOnlyList<string> names)
     private static readonly TimeSpan s_limit = TimeSpan.FromSeconds(150);
 
     private readonly List<RowResult> _rows = [];
+    private IReadOnlyList<RowResult> _written = [];
+
+    /// <summary>
+    /// Whether what the board does now comes from this run: it was the right board and idle when the run opened it. It is
+    /// in the file at once, because whoever starts this program has to know it also after a crash.
+    /// </summary>
+    public bool IsOurs { get; private set; }
 
     public bool HasFailure => _rows.Any(r => r.Status == "fail");
 
     public void Skip(string name, string why) => Add(new RowResult(name, "skip", why, 0, []));
+
+    public void Claim()
+    {
+        if (!IsOurs)
+        {
+            IsOurs = true;
+            Write(_written);
+        }
+    }
 
     /// <returns>Whether it passed.</returns>
     public async Task<bool> RunAsync(string name, Func<List<Metric>, Task<string>> check)
@@ -61,6 +81,7 @@ internal sealed class Report(string path, IReadOnlyList<string> names)
         catch (Exception e)
         {
             // Every kind of error is a result here, and the next check has its own connection.
+            IsOurs &= e is not NotOurBoardException;
             result = new RowResult(name, "fail", e is CheckFailedException ? e.Message : $"{e.GetType().Name}: {e.Message}", 0, metrics);
         }
 
@@ -77,9 +98,10 @@ internal sealed class Report(string path, IReadOnlyList<string> names)
 
     private void Write(IReadOnlyList<RowResult> rows)
     {
+        _written = rows;
         RowResult[] all = [.. rows, .. names.Skip(rows.Count).Select(n => new RowResult(n, "waiting", "", 0, []))];
         var next = path + ".new";
-        File.WriteAllText(next, JsonSerializer.Serialize(new { rows = all }, Json));
+        File.WriteAllText(next, JsonSerializer.Serialize(new { ours = IsOurs, rows = all }, Json));
         File.Move(next, path, overwrite: true);
     }
 }

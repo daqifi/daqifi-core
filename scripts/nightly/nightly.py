@@ -29,6 +29,7 @@ from board_link import Board, InUse, LinkError, check_guard
 CORE = "https://github.com/daqifi/daqifi-core.git"
 APP = "https://github.com/daqifi/daqifi-app.git"
 BUILDS_TO_KEEP = 4
+NOT_OUR_BOARD = 4  # the exit code of the checks of Core
 NIGHTS_TO_KEEP = 90
 
 
@@ -52,6 +53,7 @@ class Night:
             "date": self.started.strftime("%Y-%m-%d"), "commits": {}, "checks": {}, "notes": [], "boards": {},
         }
         self.runs = 0
+        self.ours = False  # whether a test of this night left the board as it is now
         for folder in (self.logs, self.work / "nights", self.work / "builds", self.work / "state"):
             folder.mkdir(parents=True, exist_ok=True)
 
@@ -253,7 +255,6 @@ class Night:
                     if r["status"] == "fail" or r["status"] == "pass" and compare.worse_metrics(r, self.nights, key(c))]
 
         results = run(program, None)
-        self.leave_idle(board)
         for check, found in results.items():
             self.record["checks"][key(check)] = {**found, "commit": commit}
         again = bad(results)
@@ -261,7 +262,6 @@ class Night:
             return
 
         second = run(program, again)
-        self.leave_idle(board)
         for check in again:
             one, two = results[check], second.get(check, result("fail", "it did not run again"))
             if one["status"] == "fail" and two["status"] == "pass":
@@ -284,7 +284,6 @@ class Night:
                 older.setdefault(found[0], []).append(check)
         for folder, rows in older.items():
             before = run(folder, rows)
-            self.leave_idle(board)
             for check in rows:
                 entry = self.record["checks"][key(check)]
                 _, old_commit, date = self.older_build(kind, key(check), commit)
@@ -305,14 +304,14 @@ class Night:
             results: dict = {}
             while True:
                 out = self.logs / f"core-{self.runs + 1}.json"
-                code, output = self.run([*command, "--out", out, *(["--rows", ",".join(rows)] if rows else [])], 12)
+                code, output = self.use(board, [*command, "--out", out, *(["--rows", ",".join(rows)] if rows else [])], 12, lambda: is_ours(out))
                 found, left = read_core(out, code, output)
+                if code == NOT_OUR_BOARD:
+                    raise InUse(f"over {'WiFi' if address else 'USB'}, {next(reversed(found.values()))['message']}")
                 results.update(found)
                 if not left or left == rows:
                     return results
-                # One check hung. The ones after it get a board that is idle again.
-                self.leave_idle(board)
-                rows = left
+                rows = left  # One check hung. The ones after it get a board that is idle again.
         return run
 
     def app_checks(self, board: Board):
@@ -321,7 +320,8 @@ class Night:
         def run(program: Path, rows: list[str] | None) -> dict:
             out = self.logs / f"app-{self.runs + 1}"
             command = [*board.only_this_port(), "dotnet", program / "HeadlessBench.dll", "--port", board.target, "--out"]
-            code, output = self.run([*command, out, "--rate", "100", "--seconds", "10"], 8)
+            board.check_free()  # the app does not ask before it takes a board
+            code, output = self.use(board, [*command, out, "--rate", "100", "--seconds", "10"], 8, lambda: app_had_it(out / "results.jsonl"))
             results = read_app(out / "results.jsonl", code, output)
             # The run gives the board another name for a moment. If it was stopped then, the old name has to come back.
             name = re.search(r"name='([^']*)'", results.get("DEV-INFO/works", {}).get("message", ""))
@@ -329,8 +329,9 @@ class Night:
             if name and not stuck:
                 memory.write_text(name.group(1))
             if memory.exists() and (stuck or results.get("DEV-NAME/cleanup", {}).get("status") == "fail"):
-                self.leave_idle(board)
-                code, _ = self.run([*command, self.logs / f"name-{self.runs}"], 3, env={"DAQIFI_RESTORE_NAME": memory.read_text()})
+                folder = self.logs / f"name-{self.runs}"
+                code, _ = self.use(board, [*command, folder], 3, lambda: app_had_it(folder / "results.jsonl"),
+                                   {"DAQIFI_RESTORE_NAME": memory.read_text()})
                 self.note(f"{board.name}: its name was {'put back' if code == 0 else 'NOT put back'} after a run of the app")
             return {c: r for c, r in results.items() if rows is None or c in rows}
         return run
@@ -341,8 +342,20 @@ class Night:
         """This file is there while a test uses the board, so also after a night that ended in the middle."""
         return self.work / "state" / f"in-use-{board.name.replace(' ', '-')}"
 
+    def use(self, board: Board, command: list, minutes: float, is_ours, env: dict | None = None) -> tuple[int | None, str]:
+        """Runs a program that uses the board, and leaves the board idle. What the program did not start is not stopped."""
+        try:
+            return self.run(command, minutes, env=env)
+        finally:
+            self.ours = is_ours()
+            if self.ours:
+                self.leave_idle(board)
+            else:
+                board.check_free()
+
     def leave_idle(self, board: Board) -> None:
         state = board.leave_idle()
+        self.ours = False
         if state == "restarted":
             self.note(f"{board.name} did not answer after a test, and was restarted")
 
@@ -368,9 +381,11 @@ class Night:
                 if "app with the newest core" in programs:
                     self.test(board, "app with the newest core", "both", *programs["app with the newest core"], self.app_checks(board))
         finally:
-            self.leave_idle(board)
-            self.dirty(board).unlink()
-            self.record["boards"][board.name] = "idle"
+            if self.ours:  # it was stopped from outside before the board was idle
+                self.leave_idle(board)
+            if not isinstance(sys.exc_info()[1], LinkError):
+                self.dirty(board).unlink()
+                self.record["boards"][board.name] = "idle"
 
     def in_use(self, board: Board) -> str | None:
         """Why the board can't be had now. None if it is free, or if a person has to know more, which its test will say."""
@@ -409,6 +424,11 @@ class Night:
                         self.record["checks"][f"{board.name} / left working"] = result("fail", str(e))
                     else:
                         self.note(f"{board.name} was not tested: {e}")
+                    cause: BaseException | None = e
+                    while cause and not isinstance(cause, Stopped):
+                        cause = cause.__context__
+                    if cause:  # the board did not get idle after a stop from outside, and the stop still counts
+                        raise cause from None
         except Busy:
             raise
         except (Stopped, LinkError) as e:
@@ -424,6 +444,16 @@ def short(commit: str) -> str:
 
 def result(status: str, message: str, metrics: list | None = None) -> dict:
     return {"status": status, "message": message.rstrip("."), "metrics": metrics or []}
+
+
+def is_ours(file: Path) -> bool:
+    """Whether the checks of Core had the board: it was the right one and idle when they opened it."""
+    return file.exists() and json.loads(file.read_text())["ours"]
+
+
+def app_had_it(file: Path) -> bool:
+    """Whether the app was connected: that row passed, or one of the name, which a run that puts the name back has alone."""
+    return any(r["status"] == "pass" and name.startswith(("CONN-USB/works", "DEV-NAME/")) for name, r in read_app(file, 0, "").items())
 
 
 def read_core(file: Path, code: int | None, output: str) -> tuple[dict, list[str]]:

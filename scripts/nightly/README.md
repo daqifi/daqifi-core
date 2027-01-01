@@ -30,13 +30,13 @@ what failed, and what got slower than usual.
   would do it is refused.
 - It changes no network or calibration setting and no firmware. It writes one file with a new name to an SD card, `nightly_<date>_<number>.bin`,
   never over another one, and deletes only that. The app's run gives the board another name for a moment and puts the old one back.
-- It leaves no board busy. After each program, also one that hung and was killed, `board_link.py` stops the stream and
+- It leaves no board busy. After each program that had the board, also one that hung and was killed, `board_link.py` stops the stream and
   the log and releases the outputs, without Core. If a board does not answer for 30 seconds, it is left as it is, and the
   result says `NEEDS A LOOK`. Only with `may_restart` it is restarted. If a night
   broke off and its board is busy at the next one, that can also be a recording that somebody started since. So it is
   left alone, and the result says `NEEDS A LOOK`.
 - **Each connection of the checks of Core first asks which board it is**, and whether it is idle, and sends nothing else
-  if the answer is not the right one. That counts for an old WiFi address too.
+  if the answer is not the right one. The tests of that board then end, and nothing stops what it does. That counts for an old WiFi address too.
 
 ## Set it up
 

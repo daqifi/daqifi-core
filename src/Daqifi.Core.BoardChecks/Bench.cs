@@ -22,7 +22,7 @@ internal sealed class Board(IStreamTransport link) : DaqifiStreamingDevice("nigh
 }
 
 /// <summary>Opens the board of this run, and no other.</summary>
-internal sealed partial class Bench(RunOptions options)
+internal sealed partial class Bench(RunOptions options, Action claim)
 {
     /// <summary>Over WiFi a board refuses connections for some seconds after quick ones.</summary>
     public TimeSpan BetweenConnections { get; } = options.IsTcp && !options.Target.StartsWith("tcp:127.", StringComparison.Ordinal)
@@ -34,6 +34,9 @@ internal sealed partial class Bench(RunOptions options)
     /// running to see what happens. At any other time a busy board works for somebody else, and is left alone.
     /// </summary>
     public bool MayBeBusy { get; set; }
+
+    /// <summary>Whether another board was there, or one that is busy or silent without our doing. Nothing may follow then.</summary>
+    public bool WasRefused { get; private set; }
 
     public async Task<Board> ConnectAsync()
     {
@@ -66,7 +69,34 @@ internal sealed partial class Bench(RunOptions options)
         await Task.Delay(BetweenConnections);
     }
 
-    private CheckedLink Open() => new(OpenUnchecked(), options.Serial, () => MayBeBusy);
+    private CheckedLink Open() => new(OpenUnchecked(), this);
+
+    private NotOurBoardException Refuse(string why)
+    {
+        WasRefused = true;
+        return new NotOurBoardException(why);
+    }
+
+    private void Examine(Match? answer)
+    {
+        if (answer is null)
+        {
+            // A board that one of our checks made silent is a result like any other.
+            throw MayBeBusy ? new CheckFailedException("the board does not answer") : Refuse("the board does not say who it is");
+        }
+
+        if (ulong.Parse(answer.Groups[1].Value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture) != options.Serial)
+        {
+            throw Refuse("another board is there, so nothing was sent to it");
+        }
+
+        if (!MayBeBusy && (answer.Groups[2].Value != "0" || answer.Groups[3].Value != "0"))
+        {
+            throw Refuse("the board streams or records for another program, so it was left alone");
+        }
+
+        claim();
+    }
 
     private IStreamTransport OpenUnchecked()
     {
@@ -85,7 +115,7 @@ internal sealed partial class Bench(RunOptions options)
     /// A link that is open only when the right board has answered on it. Core asks for the serial number too, but it
     /// has sent other commands by then, and a WiFi address can belong to another board since yesterday.
     /// </summary>
-    private sealed partial class CheckedLink(IStreamTransport inner, ulong serial, Func<bool> mayBeBusy) : IStreamTransport
+    private sealed partial class CheckedLink(IStreamTransport inner, Bench bench) : IStreamTransport
     {
         private static readonly byte[] s_question = "\r\n*IDN?;:SYST:StreamData?;:SYST:STOR:SD:ENA?\r\n"u8.ToArray();
 
@@ -107,16 +137,7 @@ internal sealed partial class Bench(RunOptions options)
             await inner.ConnectAsync(retryOptions, cancellationToken);
             try
             {
-                var answer = await Task.Run(Ask, cancellationToken);
-                if (ulong.Parse(answer.Groups[1].Value, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture) != serial)
-                {
-                    throw new CheckFailedException("another board is there, so nothing was sent to it");
-                }
-
-                if (!mayBeBusy() && (answer.Groups[2].Value != "0" || answer.Groups[3].Value != "0"))
-                {
-                    throw new CheckFailedException("the board streams or records for another program, so it was left alone");
-                }
+                bench.Examine(await Task.Run(Ask, cancellationToken));
             }
             catch
             {
@@ -128,7 +149,7 @@ internal sealed partial class Bench(RunOptions options)
         [GeneratedRegex(@"DAQiFi,[^,;\r\n]*,([0-9A-Fa-f]{1,16}),[^;\r\n]*;\s*(\d)\s*;\s*(\d)")]
         private static partial Regex Answer();
 
-        private Match Ask()
+        private Match? Ask()
         {
             var got = "";
             var buffer = new byte[4096];
@@ -156,7 +177,7 @@ internal sealed partial class Bench(RunOptions options)
                 }
             }
 
-            throw new CheckFailedException("the board does not say who it is");
+            return null;
         }
     }
 

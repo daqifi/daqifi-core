@@ -9,7 +9,7 @@ namespace Daqifi.Core.BoardChecks;
 /// The checks. Each one has a connection of its own, so a failure does not spoil the next one. None changes a
 /// network, name or calibration setting or the firmware, and the only file they touch is a new one of their own.
 /// </summary>
-internal sealed class Checks(RunOptions options)
+internal sealed class Checks
 {
     public static readonly IReadOnlyList<(string Name, string What, Func<Checks, string?> WhyNot, Func<Checks, List<Metric>, Task<string>> Run)> All =
     [
@@ -24,14 +24,22 @@ internal sealed class Checks(RunOptions options)
         ("sd-card", "records, lists, downloads and reads a log", c => !c._options.Sd ? "not on this board" : c._options.IsTcp ? "only over USB" : null, (c, m) => c.SdCardAsync(m)),
     ];
 
-    private readonly RunOptions _options = options;
-    private readonly Bench _bench = new(options);
+    private readonly RunOptions _options;
+    private readonly Report _report;
+    private readonly Bench _bench;
+
+    private Checks(RunOptions options, IReadOnlyList<string> chosen)
+    {
+        _options = options;
+        _report = new Report(options.Out, chosen);
+        _bench = new Bench(options, _report.Claim);
+    }
 
     public static async Task<int> RunAsync(RunOptions options)
     {
-        var checks = new Checks(options);
         var chosen = All.Where(c => options.Rows.Count == 0 || options.Rows.Contains(c.Name)).ToArray();
-        var report = new Report(options.Out, [.. chosen.Select(c => c.Name)]);
+        var checks = new Checks(options, [.. chosen.Select(c => c.Name)]);
+        var report = checks._report;
         foreach (var (name, _, whyNot, run) in chosen)
         {
             if (whyNot(checks) is { } reason)
@@ -40,7 +48,14 @@ internal sealed class Checks(RunOptions options)
                 continue;
             }
 
-            checks._bench.MayBeBusy = !await report.RunAsync(name, metrics => run(checks, metrics));
+            // What a failed check left running is ours only if the check, or one before it, had the board.
+            var hasPassed = await report.RunAsync(name, metrics => run(checks, metrics));
+            checks._bench.MayBeBusy = !hasPassed && report.IsOurs;
+            if (checks._bench.WasRefused)
+            {
+                return Report.NotOurBoardExitCode;
+            }
+
             await Task.Delay(checks._bench.BetweenConnections);
         }
 
