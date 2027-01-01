@@ -46,7 +46,10 @@ internal static class SdCardJoinedLog
 
         IReadOnlyList<SdCardLogSession> ownParts = [.. parts];
         return new SdCardLogSession(
-            first.FileName, first.CreatedDate, first.DeviceConfig, ReadAsync(ownParts, first.TimestampFrequencyHz))
+            first.FileName, first.CreatedDate,
+            // The first file can be empty: firmware 3.10.0 often goes on in a new one before it wrote anything.
+            parts.Select(part => part.DeviceConfig).FirstOrDefault(config => config != null),
+            ReadAsync(ownParts, first.TimestampFrequencyHz))
         {
             TimestampFrequencyHz = first.TimestampFrequencyHz,
             TimestampFrequencySource = parts.Any(part => part.TimestampFrequencySource == SdCardTimestampSource.Fallback)

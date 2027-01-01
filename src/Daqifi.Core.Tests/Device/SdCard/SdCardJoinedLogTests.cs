@@ -83,6 +83,20 @@ public sealed class SdCardJoinedLogTests
         Assert.Equal([0, 0.1, 3], Seconds(await joined.Samples.ToListAsync()));
     }
 
+    /// <summary>Firmware 3.10.0 often leaves the first file of a split recording with 0 bytes, also more than one file.</summary>
+    [Fact]
+    public async Task A_recording_with_an_empty_first_file_begins_in_the_next_one()
+    {
+        var empty = await ParseAsync(new MemoryStream(), ".bin");
+
+        var joined = SdCardLogFile.Join(
+            [empty, await PartAsync(".bin", FirstTick, 2), await ParseAsync(new MemoryStream(), ".bin"), await PartAsync(".bin", TickAt(3), 1)]);
+
+        Assert.Equal([0, 0.1, 3], Seconds(await joined.Samples.ToListAsync()));
+        Assert.Equal("log_20270101_080000.bin", joined.FileName);
+        Assert.NotNull(joined.DeviceConfig);
+    }
+
     /// <summary>Firmware 3.9.1 and older writes late digital samples with an earlier time.</summary>
     [Fact]
     public async Task A_late_digital_sample_at_the_start_of_a_file_is_no_turn_of_the_counter()
