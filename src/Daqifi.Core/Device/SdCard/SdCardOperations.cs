@@ -9,7 +9,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -25,9 +24,9 @@ namespace Daqifi.Core.Device.SdCard;
 /// <see cref="PrepareWifiInterface"/>), which every operation here depends on.
 /// </summary>
 /// <remarks>
-/// Holds the SD-scoped device state — whether a logging session is running, the most recent
-/// directory listing, and the single-download gate — so that state lives next to the only code
-/// that reads it. Everything that touches the wire goes through
+/// Holds the SD-scoped device state — whether a logging session is running, and the most recent
+/// directory listing — so that state lives next to the only code that reads it. A download is a
+/// <see cref="SdCardDownload"/> of its own. Everything that touches the wire goes through
 /// <see cref="ISdCardOperationHost"/>, which keeps the device's virtual members (and therefore
 /// any subclass override of them) in the path.
 /// </remarks>
@@ -47,7 +46,7 @@ internal sealed class SdCardOperations
     /// Maximum number of retry attempts for SD card list operations that receive transient
     /// SCPI errors (e.g., -200 Execution error) due to interface-switch timing.
     /// </summary>
-    private const int SD_LIST_MAX_RETRIES = 1;
+    internal const int SD_LIST_MAX_RETRIES = 1;
 
     /// <summary>
     /// How many times a listing, storage query or download asks again after the device answered
@@ -63,26 +62,7 @@ internal sealed class SdCardOperations
     /// later. Six seconds covers that and the card's start-up. A card that is really absent is
     /// reported about 6 s later, on an SD call only.
     /// </remarks>
-    private const int SD_NO_CARD_MAX_RECHECKS = 3;
-
-    /// <summary>
-    /// SCPI error the device queues when <c>SD:GET</c> names a file or directory that is not on
-    /// the card (firmware v3.9.0+, <c>SD_ASYNC_ERR_FILE_NOT_FOUND</c>).
-    /// </summary>
-    private const int ScpiFileNameNotFound = -256;
-
-    /// <summary>
-    /// SCPI error the device queues when it rejects the name <c>SD:GET</c> asked for (firmware
-    /// v3.9.0+, <c>SD_ASYNC_ERR_FILE_NAME_ERROR</c>).
-    /// </summary>
-    private const int ScpiFileNameError = -257;
-
-    /// <summary>
-    /// SCPI error the device queues when <c>SD:GET</c> cannot open its file because the storage
-    /// is unusable: no card mounted, access denied, out of file handles (firmware v3.9.0+,
-    /// <c>SD_ASYNC_ERR_MASS_STORAGE</c>).
-    /// </summary>
-    private const int ScpiMassStorageError = -250;
+    internal const int SD_NO_CARD_MAX_RECHECKS = 3;
 
     /// <summary>
     /// Most <c>SYSTem:ERRor?</c> reads spent draining the queue before or after an <c>SD:GET</c>.
@@ -335,78 +315,8 @@ internal sealed class SdCardOperations
             : files;
     }
 
-    /// <summary>
-    /// Admits one SD download at a time. A download that hits its deadline is ABANDONED, not
-    /// stopped — its worker can still be parked in native I/O holding the transport stream —
-    /// so the gate is released only when that worker actually finishes, however long that
-    /// takes. Without it, a caller retrying against a device that stays wedged (an "import
-    /// all" loop, say) would start a second reader on the same stream, which is the framing
-    /// corruption <see cref="DaqifiDevice"/> already refuses to risk when restarting its
-    /// reader, and would stack another permanently blocked thread each time (#399).
-    /// </summary>
-    /// <remarks>
-    /// Deliberately not disposed: we only ever wait on it and release it, never <see cref="SemaphoreSlim.AvailableWaitHandle"/>,
-    /// so there is no handle to release — and an abandoned worker may release this long after
-    /// the device is disposed, which would otherwise fault a continuation nobody observes.
-    /// </remarks>
-    private readonly SemaphoreSlim _sdDownloadGate = new(1, 1);
-
-    /// <summary>
-    /// Set while a download that its caller cancelled holds <see cref="_sdDownloadGate"/> and has
-    /// not unwound, which it normally does within one read.
-    /// </summary>
-    private volatile bool _cancelledDownloadUnwinding;
-
-    /// <summary>
-    /// Set while the download that holds <see cref="_sdDownloadGate"/> reads the rest of a file it
-    /// gave up. That is known to end, so the next download waits for it.
-    /// </summary>
-    private volatile bool _discardingRestOfFile;
-
-    /// <summary>How long the next download gives a cancelled one to notice that it was cancelled.</summary>
-    private static readonly TimeSpan CancelledDownloadGrace = TimeSpan.FromSeconds(2);
-
-    /// <summary>
-    /// How long the caller of a download that failed on this side, such as on a full disk, waits
-    /// while the rest of the file is read. After it, the failure is reported and the reading goes on.
-    /// </summary>
-    private static readonly TimeSpan FailedDownloadGrace = TimeSpan.FromSeconds(5);
-
-    /// <summary>
-    /// Takes <see cref="_sdDownloadGate"/>, waiting only for a cancelled download that is unwinding.
-    /// </summary>
-    /// <returns><c>false</c> when the gate is held by a download that is not known to end.</returns>
-    private async Task<bool> TryEnterDownloadGateAsync(TimeSpan budget, CancellationToken cancellationToken)
-    {
-        if (_sdDownloadGate.Wait(0))
-        {
-            return true;
-        }
-
-        if (_cancelledDownloadUnwinding
-            && await _sdDownloadGate.WaitAsync(CancelledDownloadGrace, cancellationToken).ConfigureAwait(false))
-        {
-            return true;
-        }
-
-        return _discardingRestOfFile
-            && await _sdDownloadGate.WaitAsync(budget, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Completed by <see cref="OnConnectionEnded"/> when the device's connection ends, for the
-    /// download that holds <see cref="_sdDownloadGate"/> right now; <c>null</c> when none does
-    /// (#1102).
-    /// </summary>
-    /// <remarks>
-    /// Published and cleared only by <see cref="RunWithHardDeadlineAsync"/>, inside its hold on
-    /// the gate, so there is at most one. Written and read with full fences on both sides: the
-    /// download publishes it and then reads the connection state, the device writes the state and
-    /// then reads this, so at least one of them sees the other and a drop in between is never
-    /// missed. Its continuations run asynchronously, because it is completed on whatever thread
-    /// reported the drop, inside the device's state change.
-    /// </remarks>
-    private TaskCompletionSource? _downloadConnectionEnded;
+    /// <summary>Runs one download at a time, and gives up on one that hangs.</summary>
+    private readonly SdCardDownloadWatchdog _downloadWatchdog;
 
     /// <summary>
     /// Counts the connections this object has outlived: moved on each time the device's
@@ -437,11 +347,11 @@ internal sealed class SdCardOperations
         // then the signal never takes an older connection's signal for a newer connection (#1151).
         var ended = Interlocked.Exchange(ref _connectionEndedSignal, new CancellationTokenSource());
         Interlocked.Increment(ref _connectionGeneration);
-        Interlocked.CompareExchange(ref _downloadConnectionEnded, null, null)?.TrySetResult();
+        _downloadWatchdog.OnConnectionEnded();
 
         // Asynchronously: the operations it wakes must not resume on the thread reporting the
-        // drop, inside the device's state change. Never disposed, for the reason
-        // _sdDownloadGate is not: there is no handle, and no timer, to release.
+        // drop, inside the device's state change. Never disposed, because there is no handle, and
+        // no timer, to release.
         _ = ended.CancelAsync();
     }
 
@@ -530,21 +440,6 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// Ends a download whose connection was replaced before it could send: nothing goes to the
-    /// replacement board, and the caller gets the same lost-connection error as a drop mid-transfer.
-    /// </summary>
-    /// <param name="connection">The generation the download read at its start.</param>
-    /// <param name="fileName">The file being downloaded, for the exception.</param>
-    /// <param name="bytesReceived">How much of the file had arrived, for the exception.</param>
-    private void ThrowIfDownloadConnectionReplaced(int connection, string fileName, long bytesReceived)
-    {
-        if (Volatile.Read(ref _connectionGeneration) != connection)
-        {
-            throw SdCardTransferStalledException.ForLostConnection(fileName, bytesReceived);
-        }
-    }
-
-    /// <summary>
     /// Runs one <see cref="SetSdCardCrcProtectionAsync"/> at a time, from the set to the end of
     /// its confirmation. The device keeps one setting, so an opposite call that got in while this
     /// one waited for the card would leave the card in the other mode, and this call's mount
@@ -554,7 +449,7 @@ internal sealed class SdCardOperations
     /// An SD log start takes it too, around its claim on the bus, so a start can never land
     /// between a change's log check and its defensive stream stop, which would end the new log.
     /// A start that arrives during a change waits for the change to be confirmed.
-    /// Not disposed, for the reason <see cref="_sdDownloadGate"/> is not.
+    /// Not disposed, because only its wait handle would need it, and nobody asks for that.
     /// </remarks>
     private readonly SemaphoreSlim _sdProtectGate = new(1, 1);
 
@@ -675,7 +570,7 @@ internal sealed class SdCardOperations
     /// between two of its exchanges, and the bus switch that comes next would end the recording.
     /// </summary>
     /// <exception cref="SdCardBusyException">A log or a format has the bus.</exception>
-    private void ThrowIfBusHeld()
+    internal void ThrowIfBusHeld()
     {
         if (IsBusHeld())
         {
@@ -796,6 +691,7 @@ internal sealed class SdCardOperations
     internal SdCardOperations(ISdCardOperationHost host)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
+        _downloadWatchdog = new SdCardDownloadWatchdog(host);
     }
 
     /// <summary>
@@ -843,7 +739,7 @@ internal sealed class SdCardOperations
     /// started on was replaced, so the rest of the switch never reaches the replacement board
     /// (owner review on #1135).
     /// </summary>
-    private void PrepareSdInterfaceGuarded(Action? beforeEachSend)
+    internal void PrepareSdInterfaceGuarded(Action? beforeEachSend)
     {
         // The download's check comes before the generic one, so a link that dropped before the
         // switch reads as the download's lost connection, with its file name and byte count,
@@ -876,7 +772,7 @@ internal sealed class SdCardOperations
     /// <see cref="PrepareWifiInterface"/>, calling <paramref name="beforeEachSend"/> ahead of each
     /// of its commands, as <see cref="PrepareSdInterfaceGuarded"/> does for the switch the other way.
     /// </summary>
-    private void PrepareWifiInterfaceGuarded(Action? beforeEachSend)
+    internal void PrepareWifiInterfaceGuarded(Action? beforeEachSend)
     {
         beforeEachSend?.Invoke();
         _host.EnsureConnected();
@@ -1216,7 +1112,7 @@ internal sealed class SdCardOperations
             {
                 connection.EnsureCurrent();
                 ThrowIfBusHeld();
-                queueWasEmpty = await ReadErrorQueueAsync(connection.EnsureCurrent, ct).ConfigureAwait(false) is { ReachedEmpty: true };
+                queueWasEmpty = await ReadErrorQueueAsync(ct, connection.EnsureCurrent).ConfigureAwait(false) is { ReachedEmpty: true };
 
                 lines = await _host.ExecuteTextCommandAsync(
                     send,
@@ -1811,7 +1707,7 @@ internal sealed class SdCardOperations
             try
             {
                 // Read to "No error" first, so the entry the set's SYSTem:ERRor? pops is its own.
-                var queueWasEmpty = await ReadErrorQueueAsync(connection.EnsureCurrent, connection.Token).ConfigureAwait(false)
+                var queueWasEmpty = await ReadErrorQueueAsync(connection.Token, connection.EnsureCurrent).ConfigureAwait(false)
                     is { ReachedEmpty: true };
 
                 var lines = await _host.ExecuteTextCommandAsync(
@@ -2299,7 +2195,7 @@ internal sealed class SdCardOperations
     /// <exception cref="SdCardLogStartRefusedException">A read found an error.</exception>
     private async Task<bool> ReadsNoRefusalAsync(string logFileName, TimeSpan? firstReplyTimeout, CancellationToken cancellationToken)
     {
-        if (await ReadErrorQueueAsync(firstReplyTimeout, cancellationToken).ConfigureAwait(false) is { } first)
+        if (await ReadErrorQueueAsync(cancellationToken, firstResponseTimeout: firstReplyTimeout).ConfigureAwait(false) is { } first)
         {
             if (first.Entries.Count > 0)
             {
@@ -2312,7 +2208,7 @@ internal sealed class SdCardOperations
             }
         }
 
-        if (await ReadErrorQueueAsync(firstReplyTimeout, cancellationToken).ConfigureAwait(false)
+        if (await ReadErrorQueueAsync(cancellationToken, firstResponseTimeout: firstReplyTimeout).ConfigureAwait(false)
             is { Entries.Count: > 0 } retry)
         {
             throw new SdCardLogStartRefusedException(logFileName, retry.Entries);
@@ -2687,7 +2583,7 @@ internal sealed class SdCardOperations
         catch
         {
             // See the remarks.
-            return _sdDownloadGate.CurrentCount > 0;
+            return _downloadWatchdog.IsIdle;
         }
 
         return true;
@@ -3003,7 +2899,7 @@ internal sealed class SdCardOperations
         // "no card" rechecks, a download, an abandoned transfer still holding its gate) would go
         // on switching the bus and resume its stream under the format, so the format refuses.
         // The claim above comes first, so an operation arriving from here on is refused instead.
-        if (Volatile.Read(ref _fileOperationsInFlight) > 0 || _sdDownloadGate.CurrentCount == 0)
+        if (Volatile.Read(ref _fileOperationsInFlight) > 0 || !_downloadWatchdog.IsIdle)
         {
             MoveBusMode(SdBusMode.Formatting, claimedFrom);
             throw new SdCardBusyException(Array.Empty<string>());
@@ -3038,7 +2934,7 @@ internal sealed class SdCardOperations
                 async ct =>
                 {
                     queueWasEmpty = await ReadErrorQueueAsync(
-                            () => ThrowIfConnectionReplaced(connection, formatSent: false), ct)
+                            ct, () => ThrowIfConnectionReplaced(connection, formatSent: false))
                         .ConfigureAwait(false) is { ReachedEmpty: true };
 
                     reply = await _host.ExecuteTextCommandAsync(
@@ -3611,8 +3507,8 @@ internal sealed class SdCardOperations
     {
         // Read before the connection check, so a connection that ends anywhere after it (inside
         // the defensive stream stop below, say) shows as a newer generation, and the download
-        // never sends its GET to a board that reconnected in its place (owner review on #1135).
-        var connection = Volatile.Read(ref _connectionGeneration);
+        // never sends its GET to a board that reconnected in its place (#1135).
+        var connection = ConnectionGeneration;
 
         _host.EnsureConnected();
 
@@ -3625,10 +3521,7 @@ internal sealed class SdCardOperations
         ScpiMessageProducer.ValidateSdFileName(fileName);
         ArgumentNullException.ThrowIfNull(destinationStream);
 
-        // The path every GET below asks for, and the one its listed size and any exception name
-        // (issue #1174). The result still reports the name the caller passed.
-        var requestedFileName = fileName;
-        fileName = ResolveListedFileName(fileName, connection);
+        var path = ResolveListedFileName(fileName, connection);
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -3636,461 +3529,38 @@ internal sealed class SdCardOperations
 
         using var fileOperation = EnterFileOperation();
 
-        var received = new ReceivedByteCounter(progress, Clock);
+        var download = new SdCardDownload(
+            _host, this, _downloadWatchdog, connection, path, destinationStream, progress, options);
 
-        // Run ahead of every command this download sends, the defensive stop through to the
-        // stream restore, including each one inside the bus switch and the helpers' retries: a
-        // connection replaced at any point stops the download before the next command, so the
-        // replacement board's SD, LAN and stream state are never touched (owner review on #1135).
-        void EnsureOnStartingConnection() => ThrowIfDownloadConnectionReplaced(connection, fileName, received.Bytes);
-
-        EnsureOnStartingConnection();
+        download.EnsureSameConnection();
         var streamsHere = await StreamsToThisConnectionAsync(connection: null, cancellationToken).ConfigureAwait(false);
-        EnsureOnStartingConnection();
+        download.EnsureSameConnection();
         var wasStreaming = streamsHere && PauseStreamingForSdOperation();
-
-        // The download's own elapsed clock (issue #637): it feeds the receiver's remaining
-        // budget below and the duration reported on the result, and both are counted in the
-        // seconds-to-minutes range SdCardDownloadTimeout allows.
-        var clock = Clock;
-        var startedAt = clock.GetTimestamp();
-        long fileSize = 0;
-        var budget = _host.SdCardDownloadTimeout;
-
-        // Set when the transfer was given up on and left running (#399/#401). Read only by the
-        // restore below, on this same async flow.
-        var workerAbandoned = false;
-
-        // From firmware v3.9.0 an empty reply is not the whole answer: a file the device could
-        // not open also ends with a bare EOF marker, and the device queues the reason on this
-        // transport (#959). Below it the queue never says why, so it is not read.
-        var readsOpenFailure = _host.Supports(DeviceFeature.SdGetOpenFailureError);
-
-        // Completed with a failure on this side of the link, while the device may still be sending.
-        var failedBeforeTheEnd = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        // Whether this download switched the bus to the SD card, and so has a switch to undo. One
-        // that stopped before it, such as when echo could not be confirmed off, leaves the
-        // interface as the caller had it.
-        var busSwitched = false;
-
-        // Whether the end of a transfer that was given up was asked for with SD commands.
-        var askedForCardState = false;
 
         try
         {
-            await RunWithHardDeadlineAsync(
-                // One operation from echo-off to the end of the capture on both paths, so no other
-                // caller's command (an echo-on among them) lands in between (#1083). Abandonable,
-                // so a disconnect after the worker is given up on does not wait for it (#1097).
-                (token, abandonedSignal) => _host.RunAbandonableExclusiveAsync(
-                    DownloadAndRestoreBusAsync,
-                    abandonedSignal,
-                    token),
-                budget,
-                fileName,
-                received,
-                connection,
-                cancellationToken,
-                onWorkerAbandoned: () => workerAbandoned = true,
-                failedBeforeTheEnd.Task).ConfigureAwait(false);
-
-            // The bus goes back inside the same block, by the worker, which is the one that knows
-            // when the link is free: a caller that gave up on it is long gone (#1215). So no other
-            // operation can start on the card in between either.
-            async Task DownloadAndRestoreBusAsync(CancellationToken token)
-            {
-                ThrowIfBusHeld();
-
-                try
-                {
-                    await (readsOpenFailure ? DownloadReadingOpenFailureAsync(token) : DownloadAsync(token))
-                        .ConfigureAwait(false);
-                }
-                finally
-                {
-                    if (busSwitched)
-                    {
-                        RestoreBusAfterDownload();
-                    }
-
-                    if (askedForCardState)
-                    {
-                        await ForgetRefusalsAsync().ConfigureAwait(false);
-                    }
-                }
-            }
-
-            // Each time the device refused to switch the card off, it queued an error. None of them
-            // is the answer to what the caller does next.
-            async Task ForgetRefusalsAsync()
-            {
-                try
-                {
-                    await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, CancellationToken.None)
-                        .ConfigureAwait(false);
-                }
-                catch
-                {
-                    // Best effort; the transfer's own failure stands.
-                }
-            }
-
-            async Task EndTransferAsync(SdCardFileReceiver receiver, Exception failure, CancellationToken token)
-            {
-                _discardingRestOfFile = true;
-                if (!token.IsCancellationRequested)
-                {
-                    failedBeforeTheEnd.TrySetResult(failure);
-                }
-
-                // A teardown closes the port under the reads here, and that is no link to close and to
-                // report. The connection is read last, so that the state was that of this one.
-                bool IsStillConnected() =>
-                    !_host.IsDisconnecting && _host.IsConnected
-                    && Volatile.Read(ref _connectionGeneration) == connection;
-
-                // Only over USB: an SD command during a stalled reply can silence a board on WiFi.
-                Action? stopSending = null;
-                Action? switchCardOffAndAsk = null;
-                if (_host.IsUsbConnection)
-                {
-                    askedForCardState = true;
-                    switchCardOffAndAsk = () =>
-                    {
-                        SendOnStartingConnection(ScpiMessageProducer.DisableStorageSd);
-                        SendOnStartingConnection(ScpiMessageProducer.GetStorageSdEnabled);
-                    };
-                    if (_host.Supports(DeviceFeature.SdTransferAbort))
-                    {
-                        stopSending = () => SendOnStartingConnection(ScpiMessageProducer.AbortSdTransfer);
-                    }
-                }
-
-                void SendOnStartingConnection(IOutboundMessage<string> command)
-                {
-                    EnsureOnStartingConnection();
-                    _host.Send(command);
-                }
-
-                var ended = await receiver
-                    .DiscardRestOfReplyAsync(stopSending, switchCardOffAndAsk, budget, IsStillConnected)
-                    .ConfigureAwait(false);
-                if (ended || !IsStillConnected())
-                {
-                    return;
-                }
-
-                try
-                {
-                    await _host.CloseUnusableLinkAsync(
-                        $"The device may still be sending '{fileName}' after its download ended early, so the "
-                        + "connection was closed. Connect the device again.").ConfigureAwait(false);
-                }
-                catch
-                {
-                    // A port that does not close cleanly is reported by the transport.
-                }
-            }
-
-            // Not on a connection that replaced the one the download started on: that board never
-            // had its bus switched by this download (owner review on #1135). Each command checks
-            // again, so a replacement that arrives part-way through gets none of the rest.
-            void RestoreBusAfterDownload()
-            {
-                if (!_host.IsConnected || Volatile.Read(ref _connectionGeneration) != connection)
-                {
-                    return;
-                }
-
-                try
-                {
-                    PrepareWifiInterfaceGuarded(EnsureOnStartingConnection);
-                }
-                catch
-                {
-                    // Best-effort; the device may have disconnected or been replaced. A completed
-                    // file is still returned, and a failure is not replaced by this one.
-                }
-            }
-
-            // The v3.9.0+ download. All of it runs in one exclusive block, so no other caller's
-            // command lands between the GET and the reads of the error queue around it: a query
-            // could take the GET's error off the queue, and a failing command could add its own.
-            async Task DownloadAsync(CancellationToken token)
-            {
-                // Inside the operation lock, each command checks the connection first: a
-                // reconnect since the download started must not get even the echo query.
-                await EnsureDeviceEchoOffAsync(EnsureOnStartingConnection, token).ConfigureAwait(false);
-                await ReceiveSdFileAsync(attempt: 0, token).ConfigureAwait(false);
-            }
-
-            async Task DownloadReadingOpenFailureAsync(CancellationToken token)
-            {
-                // Echo first (#1083): with it on, every command below would be repeated into the
-                // raw capture ahead of the file. And not even that once the connection was replaced.
-                await EnsureDeviceEchoOffAsync(EnsureOnStartingConnection, token).ConfigureAwait(false);
-
-                // Empty the queue before the GET, so what it holds afterwards came from this
-                // download and not from an earlier command (a stale -256 would turn a legitimately
-                // empty file into "not found"). Read with SYSTem:ERRor? rather than cleared with
-                // *CLS, which would also reset the status and event registers. Only a read that
-                // reached "No error" is a boundary: one that stopped early may have left an older
-                // entry behind, and then nothing read after the GET is blamed on it.
-                // Every query below reaches the board only while it is still the one the download
-                // started on: each one checks first.
-                var boundaryConfirmed = await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, token).ConfigureAwait(false);
-
-                var emptyRetries = 0;
-                var noCardRechecks = 0;
-                for (var attempt = 0; ; attempt++)
-                {
-                    try
-                    {
-                        await ReceiveSdFileAsync(attempt, token).ConfigureAwait(false);
-                    }
-                    // The same one retry as below v3.9.0 (#264), but in a capture of its own,
-                    // because the queue can only be read between captures. The read gives the
-                    // retry its own clean queue: the first attempt's error is not its answer.
-                    catch (SdCardEmptyTransferException) when (emptyRetries < SD_LIST_MAX_RETRIES)
-                    {
-                        emptyRetries++;
-                        boundaryConfirmed = await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, token).ConfigureAwait(false);
-                        continue;
-                    }
-                    // Read the device's reason for an empty reply before blaming the SD subsystem.
-                    catch (SdCardEmptyTransferException)
-                    {
-                        if (await IsNoCardToRecheckAsync().ConfigureAwait(false))
-                        {
-                            continue;
-                        }
-
-                        throw;
-                    }
-                    // A reply that never started: strict-SCPI firmware answers a GET with no
-                    // card by sending nothing at all and queuing -241 (issue #1171). The queue
-                    // says so. Anything else leaves the stall standing.
-                    catch (SdCardTransferStalledException stall) when (
-                        stall is { Reason: SdCardTransferStallReason.NoDataReceived, BytesReceived: 0 })
-                    {
-                        if (await IsNoCardToRecheckAsync().ConfigureAwait(false))
-                        {
-                            continue;
-                        }
-
-                        // The device gave no reason, so it may only be late.
-                        await _host.ExecuteRawCaptureAsync(
-                            (stream, ct) => EndTransferAsync(NewReceiver(stream), stall, ct), token)
-                            .ConfigureAwait(false);
-                        throw;
-                    }
-
-                    // A file the listing reported as 0 bytes downloads as a legitimate empty file
-                    // without throwing, but by now it may have been deleted, or the card may be
-                    // missing, and either answer is the same empty (or silent) reply. Read the
-                    // queue here too: it tells them apart, and it is the only read that takes the
-                    // device's queued error off the queue, where it would otherwise be left for
-                    // the next exchange to trip over (#898).
-                    if (fileSize == 0 && await IsNoCardToRecheckAsync().ConfigureAwait(false))
-                    {
-                        continue;
-                    }
-
-                    break;
-                }
-
-                // Reads the queue after a GET that drew no file bytes and throws the open failure
-                // it holds. A no-card answer there goes through the same recheck schedule as
-                // today's in-band answer (#1077), wherever the empty reply came from (Codex review
-                // on #1173): true means the wait is done and the queue read empty again, for the
-                // GET to go out once more in a capture of its own.
-                async Task<bool> IsNoCardToRecheckAsync()
-                {
-                    try
-                    {
-                        await ThrowIfSdGetOpenFailedAsync(fileName, boundaryConfirmed, EnsureOnStartingConnection, token).ConfigureAwait(false);
-                        return false;
-                    }
-                    catch (SdCardNotPresentException) when (noCardRechecks < SD_NO_CARD_MAX_RECHECKS)
-                    {
-                        noCardRechecks++;
-                        await Task.Delay(SdNoCardRecheckDelay * noCardRechecks, Clock, token).ConfigureAwait(false);
-                        boundaryConfirmed = await ReadErrorQueueToEmptyAsync(EnsureOnStartingConnection, token).ConfigureAwait(false);
-                        return true;
-                    }
-                }
-            }
-
-            SdCardFileReceiver NewReceiver(Stream stream) => new(
-                stream,
-                zeroLengthReadMeansClosed: !_host.IsUsbConnection,
-                idleTimeout: options?.IdleTimeout ?? _host.SdCardTransferIdleTimeout,
-                asyncReadsIgnoreCancellation: _host.AsyncReadsIgnoreCancellation,
-                timeProvider: Clock);
-
-            async Task ReceiveSdFileAsync(int attempt, CancellationToken token)
-            {
-                await _host.ExecuteRawCaptureAsync(async (stream, ct) =>
-                {
-                    // Prepare SD card interface. Transport-aware: over USB it hands the shared
-                    // SPI bus to the card, over WiFi/TCP it leaves the LAN up because the reply
-                    // comes back over that very connection (#598/#599). A v3.9.0+ retry finds
-                    // the bus already prepared by the first attempt.
-                    if (attempt == 0)
-                    {
-                        busSwitched = true;
-                        PrepareSdInterfaceGuarded(EnsureOnStartingConnection);
-                    }
-
-                    // Let the interface switch settle before the card is asked for anything —
-                    // the same wait the LIST/DELETE/space exchanges take for the same reason.
-                    await Task.Delay(SdInterfaceSettleDelay, Clock, ct).ConfigureAwait(false);
-
-                    // Send the SCPI command to request the file, and only on the connection the
-                    // download started on: each GET below checks first (owner review on #1135).
-                    EnsureOnStartingConnection();
-                    _host.Send(ScpiMessageProducer.GetSdFile(fileName));
-
-                    // Receive the file data. A marker-only (0-byte) transfer for a file the
-                    // listing reports as non-empty means the device's SD subsystem wasn't ready
-                    // when it opened the file - the same kind of transient condition
-                    // GetSdCardFilesAsync's LIST retry already absorbs - so retry the GET a
-                    // bounded number of times before giving up (see #264). Passing the listed
-                    // size keeps that retry off a genuinely 0-byte file, which is a legitimate
-                    // empty download rather than a wedged subsystem (#398 gap 2).
-                    // The receiver is told what its transport's silence means. Over USB serial a
-                    // zero-length read is the per-read ReadTimeout firing on a device that is
-                    // merely quiet; over TCP it is the peer's FIN and nothing else, and the
-                    // socket keeps reporting itself readable either way. Over TCP the socket
-                    // also never surfaces silence at all — ReadAsync ignores the receive
-                    // timeout — so the inactivity window is the only thing standing between a
-                    // device that stopped answering and the full 30-minute budget (#327).
-                    // A reply that never starts gets that same window and no shorter one: a
-                    // healthy GET can be slow to send its first byte, and the error queue cannot
-                    // be asked why while the GET may still be answering, because the query's
-                    // reply could land inside the file (Codex review on #1173).
-                    var receiver = NewReceiver(stream);
-                    var listedFileSizeBytes = TryGetListedFileSize(fileName, connection);
-                    long bytesReceived;
-                    var retries = 0;
-                    var noCardRechecks = 0;
-                    while (true)
-                    {
-                        try
-                        {
-                            // Each attempt gets what is left of the budget, never a fresh full
-                            // one: retries must not be able to push the wait for the file past
-                            // the deadline the caller was promised. Only its bytes start it again.
-                            bytesReceived = await receiver.ReceiveAsync(
-                                destinationStream,
-                                fileName,
-                                received,
-                                timeout: RemainingBudget(budget, clock.GetElapsedTime(startedAt)),
-                                cancellationToken: ct,
-                                listedFileSizeBytes: listedFileSizeBytes,
-                                timeoutAfterBytes: budget).ConfigureAwait(false);
-                            break;
-                        }
-                        // A read the link's loss failed is the closed transport it is, with what
-                        // arrived before it, not a bare IOException (#1102). Only the receiver's
-                        // own read failure: a destination write that failed is the caller's to
-                        // see unchanged, and a read failure the receiver absorbed (closure after
-                        // the end-of-file marker) never reaches here.
-                        catch (Exception ex) when (receiver.IsTransportReadFailure(ex))
-                        {
-                            throw SdCardTransferStalledException.ForLostConnection(fileName, received.Bytes, ex);
-                        }
-                        // Only the marker-only case is retried. A SHORT transfer
-                        // (SdCardTruncatedTransferException, #539) is not, even though it is
-                        // the same kind of transient device condition: by then those bytes
-                        // have already been written to the caller's destinationStream, which
-                        // this method cannot rewind, so a second attempt would append to the
-                        // garbage rather than replace it and could land on the listed size by
-                        // sheer accumulation. Letting it out is the honest answer — the caller
-                        // discards the stream and retries the download. A transfer that ended
-                        // on the device's own read-error marker (SdCardTransferErrorException,
-                        // #720) is left alone for the same reason. On v3.9.0+ the retry is the
-                        // caller's, in a capture of its own (see above).
-                        catch (SdCardEmptyTransferException) when (!readsOpenFailure && retries < SD_LIST_MAX_RETRIES)
-                        {
-                            retries++;
-                            await Task.Delay(SdInterfaceSettleDelay, Clock, ct).ConfigureAwait(false);
-                            EnsureOnStartingConnection();
-                            _host.Send(ScpiMessageProducer.GetSdFile(fileName));
-                        }
-                        catch (SdCardNotPresentException) when (noCardRechecks < SD_NO_CARD_MAX_RECHECKS)
-                        {
-                            // The device answers presence from its last card-detect poll, and can
-                            // say "No SD Card Detected" for a card that is there. A listing asks
-                            // again on the same schedule before believing it (#896); so does a
-                            // download (#1077). The receiver kept the answer out of the caller's
-                            // stream, so the retry starts on an untouched destination.
-                            noCardRechecks++;
-                            await Task.Delay(SdNoCardRecheckDelay * noCardRechecks, Clock, ct).ConfigureAwait(false);
-                            EnsureOnStartingConnection();
-                            _host.Send(ScpiMessageProducer.GetSdFile(fileName));
-                        }
-                        // The transfer is over for us and not for the device. What it still sends
-                        // is read here, before the reader is back on the stream and before the bus
-                        // is put back, which the device refuses until it has sent it all (#1215).
-                        catch (Exception ex) when (LeavesRestOfFileOnLink(ex, receiver, readsOpenFailure, _host.IsUsbConnection))
-                        {
-                            await EndTransferAsync(receiver, ex, ct).ConfigureAwait(false);
-                            throw;
-                        }
-                    }
-
-                    fileSize = bytesReceived;
-                }, token).ConfigureAwait(false);
-            }
+            await download.RunAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            // The worker has put the bus back. The stream this download paused starts again here
-            // (#533), but not when the worker was abandoned: it is still alive and still owns the
+            // The transfer has put the bus back. The stream this download paused starts again here
+            // (#533), but not when the transfer was abandoned: it is still alive and still owns the
             // transport (#399/#401), and by the time it is done the caller may have stopped
             // streaming on purpose. Nor on a connection that replaced the one the download started
-            // on (owner review on #1135).
-            if (!workerAbandoned && _host.IsConnected && Volatile.Read(ref _connectionGeneration) == connection)
+            // on (#1135).
+            if (!download.IsAbandoned && download.IsStillConnected)
             {
-                RestoreStreamingIfNeeded(wasStreaming, EnsureOnStartingConnection);
+                RestoreStreamingIfNeeded(wasStreaming, download.EnsureSameConnection);
             }
         }
 
         return new SdCardDownloadResult
         {
-            FileName = requestedFileName,
-            SizeInBytes = fileSize,
-            Duration = clock.GetElapsedTime(startedAt)
+            FileName = fileName,
+            SizeInBytes = download.FileSize,
+            Duration = download.Duration
         };
     }
-
-    /// <summary>
-    /// Whether the device may still be sending the file after a transfer ended with
-    /// <paramref name="failure"/>. It may after each one but these: the device has answered that it
-    /// sends no file, or the link is gone. A quiet link says nothing, because the device can pause,
-    /// and neither does marker text that came too early, because a file can hold it.
-    /// </summary>
-    /// <param name="failure">How the transfer ended.</param>
-    /// <param name="receiver">The receiver it ended in.</param>
-    /// <param name="silenceIsExplained">
-    /// Whether the caller first asks the device why a reply never began.
-    /// </param>
-    /// <param name="canAsk">
-    /// Whether the device can be asked if it is done. Where it cannot, the receiver's own finding that
-    /// the device reported a read error stands.
-    /// </param>
-    private static bool LeavesRestOfFileOnLink(
-        Exception failure, SdCardFileReceiver receiver, bool silenceIsExplained, bool canAsk) => failure switch
-    {
-        SdCardTransferStalledException { Reason: SdCardTransferStallReason.TransportClosed } => false,
-        SdCardTransferStalledException { Reason: SdCardTransferStallReason.NoDataReceived, BytesReceived: 0 }
-            => !silenceIsExplained,
-        SdCardNotPresentException or SdCardEmptyTransferException => false,
-        SdCardTransferErrorException => canAsk,
-        _ => !receiver.IsTransportReadFailure(failure),
-    };
 
     /// <summary>
     /// The path an <c>SD:GET</c> or <c>SD:DELete</c> sends for <paramref name="fileName"/>,
@@ -4166,7 +3636,7 @@ internal sealed class SdCardOperations
     /// </summary>
     /// <param name="fileName">The path the GET asks for.</param>
     /// <param name="generation">The connection the download is bound to.</param>
-    private long? TryGetListedFileSize(string fileName, int generation)
+    internal long? TryGetListedFileSize(string fileName, int generation)
     {
         // Snapshot the listing: it is replaced wholesale, so a concurrent refresh swaps the
         // reference rather than mutating what we enumerate.
@@ -4201,50 +3671,6 @@ internal sealed class SdCardOperations
     }
 
     /// <summary>
-    /// Reads the device's SCPI error queue after an <c>SD:GET</c> that came back empty, and throws
-    /// if the device queued an open failure for it there (firmware v3.9.0+, #959). Returns when
-    /// it did not, which leaves the caller's own answer (an empty transfer, or a legitimately
-    /// empty file) standing.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// The device cannot push the error while it streams the reply, so it records it and queues
-    /// it at the next command it receives on the same transport, before running that command.
-    /// It records it before it sends the EOF marker, so once Core has seen the marker, the first
-    /// <c>SYSTem:ERRor?</c> is enough to queue it and read it back. It is read to empty rather
-    /// than once, so nothing is left behind to make the next connect fail (#898).
-    /// </para>
-    /// <para>
-    /// What it reads is blamed on the GET only when <paramref name="boundaryConfirmed"/>: the read
-    /// before that GET, in the same exclusive block, reached "No error", so nothing older is on
-    /// the queue. Otherwise an older entry may be among them, so the queue is still read, to take
-    /// the GET's own error off it, but not classified, and the download's own answer stands.
-    /// </para>
-    /// <para>
-    /// Best effort (see <see cref="ReadErrorQueueAsync(CancellationToken)"/>): if the read itself fails, the
-    /// download's own answer is still the right one.
-    /// </para>
-    /// </remarks>
-    /// <exception cref="SdCardFileNotFoundException">The device reported -256 or -257.</exception>
-    /// <exception cref="SdCardFilesystemException">The device reported -250.</exception>
-    /// <exception cref="SdCardNotPresentException">The device reported -241, no card (issue #1171).</exception>
-    private async Task ThrowIfSdGetOpenFailedAsync(
-        string fileName, bool boundaryConfirmed, Action beforeEachQuery, CancellationToken cancellationToken)
-    {
-        var drain = await ReadErrorQueueAsync(beforeEachQuery, cancellationToken).ConfigureAwait(false);
-        if (!boundaryConfirmed || drain is not { } read)
-        {
-            return;
-        }
-
-        var failure = ClassifySdGetOpenFailure(fileName, read.Entries);
-        if (failure != null)
-        {
-            throw failure;
-        }
-    }
-
-    /// <summary>
     /// Reads the device's SCPI error queue until it reports "No error". Returns what it held and
     /// whether it got that far, or <c>null</c> when the read itself failed.
     /// </summary>
@@ -4257,11 +3683,11 @@ internal sealed class SdCardOperations
     /// ahead of every query: a connection replaced part-way through the read stops it before the
     /// next query reaches the replacement board (owner review on #1135).
     /// </remarks>
-    /// <param name="firstResponseTimeout">How long to wait for the first reply; <c>null</c> for the usual wait.</param>
-    /// <param name="beforeEachQuery">Run ahead of every query; <c>null</c> for none.</param>
     /// <param name="cancellationToken">A cancellation token to observe.</param>
-    private async Task<ErrorQueueDrainResult?> ReadErrorQueueAsync(
-        TimeSpan? firstResponseTimeout, Action? beforeEachQuery, CancellationToken cancellationToken)
+    /// <param name="beforeEachQuery">Run ahead of every query; <c>null</c> for none.</param>
+    /// <param name="firstResponseTimeout">How long to wait for the first reply; <c>null</c> for the usual wait.</param>
+    internal async Task<ErrorQueueDrainResult?> ReadErrorQueueAsync(
+        CancellationToken cancellationToken, Action? beforeEachQuery = null, TimeSpan? firstResponseTimeout = null)
     {
         try
         {
@@ -4272,165 +3698,6 @@ internal sealed class SdCardOperations
         {
             return null;
         }
-    }
-
-    /// <summary>
-    /// <see cref="ReadErrorQueueAsync(TimeSpan?, Action?, CancellationToken)"/> with the usual
-    /// first-reply wait and no per-query check.
-    /// </summary>
-    /// <param name="cancellationToken">A cancellation token to observe.</param>
-    private Task<ErrorQueueDrainResult?> ReadErrorQueueAsync(CancellationToken cancellationToken)
-        => ReadErrorQueueAsync(firstResponseTimeout: null, beforeEachQuery: null, cancellationToken);
-
-    /// <summary>
-    /// <see cref="ReadErrorQueueAsync(TimeSpan?, Action?, CancellationToken)"/> with no per-query
-    /// check (the SD log start, issue #1086).
-    /// </summary>
-    /// <param name="firstResponseTimeout">How long to wait for the first reply; <c>null</c> for the usual wait.</param>
-    /// <param name="cancellationToken">A cancellation token to observe.</param>
-    private Task<ErrorQueueDrainResult?> ReadErrorQueueAsync(
-        TimeSpan? firstResponseTimeout, CancellationToken cancellationToken)
-        => ReadErrorQueueAsync(firstResponseTimeout, beforeEachQuery: null, cancellationToken);
-
-    /// <summary>
-    /// <see cref="ReadErrorQueueAsync(TimeSpan?, Action?, CancellationToken)"/> with the usual
-    /// first-reply wait, running the download's connection check ahead of every query.
-    /// </summary>
-    /// <param name="beforeEachQuery">Run ahead of every query.</param>
-    /// <param name="cancellationToken">A cancellation token to observe.</param>
-    private Task<ErrorQueueDrainResult?> ReadErrorQueueAsync(
-        Action beforeEachQuery, CancellationToken cancellationToken)
-        => ReadErrorQueueAsync(firstResponseTimeout: null, beforeEachQuery, cancellationToken);
-
-    /// <summary>How many times a download asks the device to turn echo off before giving up.</summary>
-    private const int EchoOffAttempts = 3;
-
-    /// <summary>
-    /// Turns the device's echo off and confirms it from the device's own answer, before a
-    /// download sends anything it reads a file back from (#1083).
-    /// </summary>
-    /// <remarks>
-    /// With echo on, the bus-switch and GET commands are repeated into the raw capture and read as
-    /// the start of the file, and the download reports success. So the answer to the echo query
-    /// has to say off (<c>-1</c>; the firmware echoes for both <c>0</c> and <c>1</c>). A missing
-    /// or contrary answer, or a failed exchange, is asked again; after
-    /// <see cref="EchoOffAttempts"/> the download fails before anything reaches the destination.
-    /// </remarks>
-    /// <exception cref="DeviceCommandFailedException">Echo was not confirmed off.</exception>
-    private async Task EnsureDeviceEchoOffAsync(Action beforeEachAttempt, CancellationToken cancellationToken)
-    {
-        IReadOnlyList<string> lastAnswer = Array.Empty<string>();
-        for (var attempt = 0; attempt < EchoOffAttempts; attempt++)
-        {
-            // The download's connection check, ahead of every attempt, so an attempt after the
-            // connection was replaced never reaches the replacement board.
-            beforeEachAttempt();
-            try
-            {
-                // The check goes inside the exchange too, ahead of each of its two sends.
-                lastAnswer = await _host.TurnDeviceEchoOffAsync(cancellationToken, beforeEachAttempt).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException
-                and not DeviceNotConnectedException
-                and not TransportNotConnectedException
-                and not SdCardTransferStalledException)
-            {
-                // A closed link is the caller's to see as it is; anything else this connection can
-                // still recover from is asked again.
-                lastAnswer = Array.Empty<string>();
-                continue;
-            }
-
-            if (EchoIsOff(lastAnswer))
-            {
-                return;
-            }
-        }
-
-        var command = ScpiMessageProducer.DisableDeviceEcho.Data;
-        var response = lastAnswer.Count == 0 ? null : string.Join("\n", lastAnswer);
-        throw EchoSetting(lastAnswer) is "0" or "1"
-            ? DeviceCommandFailedException.Contradicted(command, "still reported its command echo on", response!)
-            : DeviceCommandFailedException.Unconfirmed(command, response);
-    }
-
-    /// <summary>
-    /// Whether the last echo setting in an answer to <c>SYSTem:ECHO?</c> is off. The answer is a
-    /// bare <c>-1</c>, <c>0</c> or <c>1</c>, possibly behind the prompt; the echo of the command
-    /// that preceded it is a whole command line and never matches.
-    /// </summary>
-    internal static bool EchoIsOff(IReadOnlyList<string> answer) => EchoSetting(answer) == "-1";
-
-    /// <summary>The last echo setting in an answer to <c>SYSTem:ECHO?</c>, or <c>null</c> for none.</summary>
-    private static string? EchoSetting(IReadOnlyList<string> answer)
-    {
-        string? setting = null;
-        foreach (var raw in answer)
-        {
-            var line = raw.Trim();
-            if (line.StartsWith("DAQIFI>", StringComparison.OrdinalIgnoreCase))
-            {
-                line = line["DAQIFI>".Length..].Trim();
-            }
-
-            if (line is "-1" or "0" or "1")
-            {
-                setting = line;
-            }
-        }
-
-        return setting;
-    }
-
-    /// <summary>
-    /// Reads the error queue as the boundary ahead of a v3.9.0+ <c>SD:GET</c>, and returns
-    /// whether it reached "No error". False when the read failed or stopped early.
-    /// </summary>
-    private async Task<bool> ReadErrorQueueToEmptyAsync(Action beforeEachQuery, CancellationToken cancellationToken)
-    {
-        var drain = await ReadErrorQueueAsync(beforeEachQuery, cancellationToken).ConfigureAwait(false);
-        return drain?.ReachedEmpty == true;
-    }
-
-    /// <summary>
-    /// Picks the open failure out of the error-queue entries read after an empty <c>SD:GET</c>,
-    /// or returns <c>null</c> when none of them is one.
-    /// </summary>
-    /// <remarks>
-    /// The queue is read empty before the GET, so this normally sees at most one entry. If more
-    /// than one arrives anyway, the newest matching entry wins, because the device queues its
-    /// open failure at the latest command boundary. Entries with other codes are not about this
-    /// file and do not change the answer. They are still carried in the exception's
-    /// <see cref="DaqifiDeviceException.RawDeviceResponse"/>.
-    /// <para>
-    /// <see cref="ScpiErrorCodeHardwareMissing"/> is no card: strict-SCPI firmware queues it in
-    /// place of today's "No SD Card Detected" text (issue #1171).
-    /// </para>
-    /// </remarks>
-    internal static SdCardOperationException? ClassifySdGetOpenFailure(
-        string fileName, IReadOnlyList<string> queuedErrors)
-    {
-        for (var i = queuedErrors.Count - 1; i >= 0; i--)
-        {
-            var entry = queuedErrors[i];
-            if (!ScpiResponseClassifier.TryParseSystemErrorReplyCode(entry, out var code))
-            {
-                continue;
-            }
-
-            switch (code)
-            {
-                case ScpiFileNameNotFound:
-                case ScpiFileNameError:
-                    return new SdCardFileNotFoundException(fileName, code, queuedErrors, entry);
-                case ScpiMassStorageError:
-                    return new SdCardFilesystemException(queuedErrors, entry, entry);
-                case ScpiErrorCodeHardwareMissing:
-                    return new SdCardNotPresentException(queuedErrors, entry);
-            }
-        }
-
-        return null;
     }
 
     /// <summary>
@@ -4489,318 +3756,6 @@ internal sealed class SdCardOperations
         }
     }
 
-
-    /// <summary>
-    /// Passes transfer progress on to the caller's reporter and remembers the last count and when it
-    /// came, so a transfer that had to be abandoned can still say how much of the file arrived, and
-    /// one that still gets bytes is not abandoned. Written by the transfer's thread and read by the
-    /// one that gives up on it.
-    /// </summary>
-    private sealed class ReceivedByteCounter(
-        IProgress<SdCardTransferProgress>? inner, TimeProvider clock) : IProgress<SdCardTransferProgress>
-    {
-        private long _bytes;
-        private long _quietSince;
-
-        internal long Bytes => Volatile.Read(ref _bytes);
-
-        /// <summary>The time since the last report, or since <see cref="StartWaiting"/>.</summary>
-        internal TimeSpan QuietFor => clock.GetElapsedTime(Volatile.Read(ref _quietSince));
-
-        internal void StartWaiting() => Volatile.Write(ref _quietSince, clock.GetTimestamp());
-
-        public void Report(SdCardTransferProgress value)
-        {
-            Volatile.Write(ref _bytes, value.BytesReceived);
-            StartWaiting();
-            inner?.Report(value);
-        }
-    }
-
-    /// <summary>
-    /// The part of <paramref name="budget"/> not yet consumed, floored at zero (a negative
-    /// timeout is not a legal <see cref="CancellationTokenSource"/> delay).
-    /// </summary>
-    private static TimeSpan RemainingBudget(TimeSpan budget, TimeSpan elapsed)
-    {
-        var remaining = budget - elapsed;
-        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
-    }
-
-    /// <summary>
-    /// How long after its last bytes a download is given up on regardless of what it is doing. It is
-    /// just past the cooperative <paramref name="budget"/> so that a transfer which IS observing
-    /// its token still fails through the receiver's own timeout — which reports how many
-    /// bytes arrived — and the hard deadline only decides the case where it is not.
-    /// </summary>
-    private static TimeSpan HardDeadlineFor(TimeSpan budget)
-    {
-        var graceMs = Math.Clamp(budget.TotalMilliseconds * 0.1, 100, 5000);
-        return budget + TimeSpan.FromMilliseconds(graceMs);
-    }
-
-    /// <summary>
-    /// How long a download waits for its worker after the device's connection ends, before it
-    /// gives the worker up (#1102). Twice the receiver's end-of-file confirmation window, so a
-    /// transfer that already has the marker finishes that confirmation, which a closing link
-    /// answers at once, and keeps the file.
-    /// </summary>
-    private static readonly TimeSpan ConnectionEndedGrace = SdCardFileReceiver.EndOfFileConfirmationWindow * 2;
-
-    /// <summary>
-    /// Runs an SD download on a worker task and races it against a hard deadline, so neither
-    /// the deadline nor the caller's cancellation depends on the transfer being somewhere it
-    /// can observe a token (#399). On expiry the worker is abandoned rather than awaited. The
-    /// device's connection ending is a third contender, and abandons the worker the same way
-    /// (#1102).
-    /// </summary>
-    /// <param name="operation">
-    /// The transfer. Receives a token cancelled by caller cancellation or the deadline, whichever
-    /// comes first, and a second one cancelled only when the worker is abandoned. The second is
-    /// for the operation lock: while it is cancelled, a teardown does not wait for this worker
-    /// (#1097).
-    /// </param>
-    /// <param name="budget">The cooperative budget; the hard deadline is <see cref="HardDeadlineFor"/> of it.</param>
-    /// <param name="fileName">Used only in the <see cref="SdCardTransferStalledException"/>.</param>
-    /// <param name="received">
-    /// How much of the file has arrived so far, for the same exception, and when: the deadline counts
-    /// from the last bytes, so a large file that still arrives is not cut off.
-    /// </param>
-    /// <param name="connection">
-    /// The connection generation the download read at its start. One that has already moved on
-    /// counts as a connection that ended, like one that is down.
-    /// </param>
-    /// <param name="cancellationToken">The caller's token, observed by the race itself and not only by the worker.</param>
-    /// <param name="onWorkerAbandoned">
-    /// Invoked, before this method throws, when the worker is given up on while still running.
-    /// Lets the caller skip any cleanup that would touch the transport the abandoned worker
-    /// still owns.
-    /// </param>
-    /// <param name="failedBeforeTheEnd">
-    /// Completes with the transfer's own failure when the worker goes on to read the rest of the
-    /// file. The caller gets that failure after <see cref="FailedDownloadGrace"/> at the latest.
-    /// </param>
-    /// <exception cref="SdCardBusyException">
-    /// Thrown when a previous download still owns <see cref="_sdDownloadGate"/> — it is either
-    /// genuinely in flight or was abandoned and is still parked on the transport.
-    /// </exception>
-    private async Task RunWithHardDeadlineAsync(
-        Func<CancellationToken, CancellationToken, Task> operation,
-        TimeSpan budget,
-        string fileName,
-        ReceivedByteCounter received,
-        int connection,
-        CancellationToken cancellationToken,
-        Action onWorkerAbandoned,
-        Task<Exception> failedBeforeTheEnd)
-    {
-        // Checked before taking the gate so a cancelled caller neither acquires it nor gets an
-        // answer about some other transfer.
-        cancellationToken.ThrowIfCancellationRequested();
-
-        // Fail fast rather than becoming a second reader on a stream an abandoned transfer
-        // still holds, unless that transfer is on its way out.
-        if (!await TryEnterDownloadGateAsync(budget, cancellationToken).ConfigureAwait(false))
-        {
-            // Cancellation wins when it raced the gate check — the same precedence the abandon
-            // path below applies. The caller asked to stop; that is a truer answer than a
-            // report about a different download.
-            cancellationToken.ThrowIfCancellationRequested();
-
-            throw new SdCardBusyException(
-                "A previous SD card download is still in flight, or was abandoned after timing out and " +
-                "is still parked on the transport. Reconnect the device before retrying.");
-        }
-
-        // Released exactly once, by whichever path is last to be done with the worker: the
-        // finally below in the normal case, or the abandon-path continuation when the worker
-        // finally unwinds. Interlocked because a worker that completes right at the deadline
-        // boundary can reach both.
-        var gateReleased = 0;
-        void ReleaseGate()
-        {
-            if (Interlocked.Exchange(ref gateReleased, 1) != 0)
-            {
-                return;
-            }
-
-            _cancelledDownloadUnwinding = false;
-            _discardingRestOfFile = false;
-
-            try
-            {
-                _sdDownloadGate.Release();
-            }
-            catch (ObjectDisposedException)
-            {
-                // The device was disposed while a transfer was still abandoned. Benign
-                // teardown, and this can run from a discarded continuation — never throw.
-            }
-        }
-
-        // Published while this download holds the gate, so a drop from here on reaches it (#1102).
-        // The fence of the exchange comes before the reads below; a drop that the device reported
-        // before the publish is caught by them instead, a reconnect since by the generation.
-        var connectionEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        Interlocked.Exchange(ref _downloadConnectionEnded, connectionEnded);
-        if (!_host.IsConnected || Volatile.Read(ref _connectionGeneration) != connection)
-        {
-            connectionEnded.TrySetResult();
-        }
-
-        var hardDeadline = HardDeadlineFor(budget);
-
-        // Cancelled on the abandon path below, so it still reaches the worker if the worker only
-        // returns long after the race was decided. linkedCts is what the worker observes: caller
-        // cancellation OR the deadline.
-        var hardDeadlineCts = new CancellationTokenSource();
-        var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, hardDeadlineCts.Token);
-
-        // Stops the racing delay the moment the outcome is decided — without it, a download
-        // that finishes in a second would leave a 30-minute timer registered behind it.
-        var raceCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-
-        // Cancelled only on the abandon path below, never by the deadline timer or the caller
-        // alone: a worker that is still unwinding on its own keeps the teardown courtesy wait.
-        var abandonedCts = new CancellationTokenSource();
-
-        received.StartWaiting();
-
-        // LongRunning (a dedicated thread, not a pooled one): the transfer's synchronous
-        // prefix — the consumer stop-and-join, PrepareSdInterface's blocking writes — otherwise
-        // runs on the CALLING thread up to the first await, which on a UI thread means a
-        // wedged device freezes the window, and which would put that prefix outside the very
-        // deadline it needs to be inside. A pooled Task.Run would also tie up a worker for the
-        // transfer's full blocking duration. Pass CancellationToken.None to StartNew itself:
-        // the worker's own token still cancels its waits, and "cancelled before start" must
-        // not surface as an operation fault. (Mirrors WifiBridgeActivator, #294/#295/#326.)
-        var workerTask = Task.Factory.StartNew(
-            () => operation(linkedCts.Token, abandonedCts.Token),
-            CancellationToken.None,
-            TaskCreationOptions.LongRunning,
-            TaskScheduler.Default).Unwrap();
-
-        // Completes when no bytes have arrived for the whole deadline. Rounded up to the timer's
-        // millisecond, so that less than one is still waited for and not polled.
-        async Task WaitForHardDeadlineAsync()
-        {
-            TimeSpan left;
-            while ((left = hardDeadline - received.QuietFor) > TimeSpan.Zero)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(left.TotalMilliseconds)), Clock, raceCts.Token)
-                    .ConfigureAwait(false);
-            }
-        }
-
-        try
-        {
-            // The worker first: when it has already finished, its own outcome wins even if the
-            // connection ended at the same moment.
-            var deadlineTask = WaitForHardDeadlineAsync();
-            var winner = await Task.WhenAny(workerTask, deadlineTask, connectionEnded.Task, failedBeforeTheEnd)
-                .ConfigureAwait(false);
-
-            if (winner == failedBeforeTheEnd && !workerTask.IsCompleted)
-            {
-                winner = await Task.WhenAny(
-                    workerTask,
-                    deadlineTask,
-                    Task.Delay(FailedDownloadGrace, Clock, raceCts.Token)).ConfigureAwait(false);
-            }
-
-            // A connection that ended gives the worker a short grace before it is given up on. A
-            // transfer that already has the end-of-file marker is only confirming nothing follows
-            // it, and the closing link is what answers that: given the moment, it completes with
-            // the whole file instead of losing it to the drop. A read parked on the dead link
-            // never returns, and the grace bounds the wait for it.
-            if (winner == connectionEnded.Task && !workerTask.IsCompleted)
-            {
-                winner = await Task.WhenAny(
-                    workerTask,
-                    deadlineTask,
-                    Task.Delay(ConnectionEndedGrace, Clock, raceCts.Token)).ConfigureAwait(false);
-            }
-
-            // Only abandon when the worker is genuinely still running: WhenAny can hand back
-            // the delay even though the worker completed at that same boundary, and awaiting
-            // it below honors that result instead of discarding it.
-            if (winner != workerTask && !workerTask.IsCompleted)
-            {
-                // Tell the caller before unwinding: the worker keeps running and keeps the
-                // transport, so any cleanup that would write to it has to be skipped.
-                onWorkerAbandoned();
-
-                // Before the caller hears of the cancellation, so that its next download sees it.
-                _cancelledDownloadUnwinding = cancellationToken.IsCancellationRequested
-                    && !connectionEnded.Task.IsCompleted;
-
-                // And tell a disconnect not to wait for the operation lock this worker holds:
-                // the transport close that ends its parked read comes after that wait (#1097).
-                abandonedCts.Cancel();
-
-                // Without this a late-returning worker could run one more state-changing step
-                // after the caller already threw. It is also what stops the worker when the
-                // connection ended.
-                hardDeadlineCts.Cancel();
-
-                // The worker may be parked in native serial I/O that no token can interrupt, so
-                // it is ABANDONED, not awaited — waiting for it is the hang being bounded here.
-                // Observe its eventual fault so it cannot resurface as an UnobservedTaskException,
-                // and dispose the sources only once it is done with them (disposing early would
-                // turn its pending waits into ObjectDisposedException instead of cancellation).
-                _ = workerTask.ContinueWith(
-                    t =>
-                    {
-                        _ = t.Exception;
-                        linkedCts.Dispose();
-                        hardDeadlineCts.Dispose();
-                        abandonedCts.Dispose();
-
-                        // Only now is the transport genuinely free for another download.
-                        ReleaseGate();
-                    },
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
-
-                // Prefer surfacing caller cancellation over a generic timeout when both raced.
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (failedBeforeTheEnd.IsCompletedSuccessfully)
-                {
-                    ExceptionDispatchInfo.Throw(await failedBeforeTheEnd.ConfigureAwait(false));
-                }
-
-                // A connection that ended is the truer answer than the deadline: nothing more of
-                // the file could arrive, and the caller needs to reconnect either way.
-                throw connectionEnded.Task.IsCompleted
-                    ? SdCardTransferStalledException.ForLostConnection(fileName, received.Bytes)
-                    : SdCardTransferStalledException.ForAbandonedTransfer(fileName, received.Bytes, hardDeadline);
-            }
-
-            // Propagate success or the transfer's own exception unchanged.
-            await workerTask.ConfigureAwait(false);
-        }
-        finally
-        {
-            // Before the gate can be released below, so a later download never finds this one's
-            // signal. A drop reported after this is not this download's to see.
-            Interlocked.CompareExchange(ref _downloadConnectionEnded, null, connectionEnded);
-
-            raceCts.Cancel();
-            raceCts.Dispose();
-
-            // The abandon path hands disposal and the gate to its continuation instead; do it
-            // here only when the worker actually finished (the common, non-hung case).
-            if (workerTask.IsCompleted)
-            {
-                linkedCts.Dispose();
-                hardDeadlineCts.Dispose();
-                abandonedCts.Dispose();
-                ReleaseGate();
-            }
-        }
-    }
 
     /// <summary>
     /// The refusal in a delete exchange (<c>DELETE</c>, <c>LIST</c>, <c>SYSTem:ERRor?</c>), or

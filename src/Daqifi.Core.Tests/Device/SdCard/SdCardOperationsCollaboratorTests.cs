@@ -2905,7 +2905,7 @@ public partial class SdCardOperationsCollaboratorTests
     [InlineData(new[] { "-1", "1" }, false)]
     [InlineData(new string[0], false)]
     public void EchoIsOff_ReadsTheLastSettingInTheAnswer(string[] answer, bool off)
-        => Assert.Equal(off, SdCardOperations.EchoIsOff(answer));
+        => Assert.Equal(off, SdCardDownload.EchoIsOff(answer));
 
     [Fact]
     public async Task DownloadSdCardFileAsync_NoCardThenTheFile_ProgressCountsOnlyTheFile()
@@ -3573,7 +3573,7 @@ public partial class SdCardOperationsCollaboratorTests
     [Fact]
     public void ClassifySdGetOpenFailure_HardwareMissing_IsNoCard()
     {
-        var failure = SdCardOperations.ClassifySdGetOpenFailure("log.bin", new[] { HardwareMissing });
+        var failure = SdCardDownload.ClassifySdGetOpenFailure("log.bin", new[] { HardwareMissing });
 
         var notPresent = Assert.IsType<SdCardNotPresentException>(failure);
         Assert.Equal(HardwareMissing, notPresent.LastScpiError);
