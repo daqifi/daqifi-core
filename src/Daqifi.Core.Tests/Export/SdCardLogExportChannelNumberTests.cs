@@ -71,6 +71,42 @@ public class SdCardLogExportChannelNumberTests
     }
 
     [Fact]
+    public async Task Bin_TwoInputsOfABoardWithSixteen_ExportsOnlyThoseTwo()
+    {
+        // The status message states the ports of the board. The other fourteen were empty columns, and
+        // two of them had the name of a recorded input: AI1, AI3, AI2, "AI3 2", AI4…
+        using var stream = new SdCardTestFileBuilder()
+            .AddMessage(SdCardTestFileBuilder.CreateStatusMessage(analogPortNum: 16, timestampFreq: 1000, serialNumber: 42))
+            .AddMessage(SdCardTestFileBuilder.CreateStreamMessage(1000, analogIntValues: [400, 700]))
+            .Build();
+
+        var session = await new SdCardFileParser().ParseAsync(
+            stream, "log.bin", new SdCardParseOptions { AnalogChannelNumbers = [1, 3] });
+        var source = session.AsSampleSource();
+
+        Assert.Equal(new[] { "AI1", "AI3", "DIO" }, source.Channels.Select(c => c.ChannelName).ToArray());
+
+        var rows = await Collect(source);
+        Assert.Equal(700.0, rows.Single(r => r.ChannelKey == "DAQiFi Device:42:AI3").Value);
+    }
+
+    [Fact]
+    public async Task Bin_MoreValuesThanNamedInputs_KeepsAColumnForEach()
+    {
+        using var stream = new SdCardTestFileBuilder()
+            .AddMessage(SdCardTestFileBuilder.CreateStatusMessage(analogPortNum: 16, timestampFreq: 1000, serialNumber: 42))
+            .AddMessage(SdCardTestFileBuilder.CreateStreamMessage(1000, analogIntValues: [400, 700]))
+            .Build();
+
+        var session = await new SdCardFileParser().ParseAsync(
+            stream, "log.bin", new SdCardParseOptions { AnalogChannelNumbers = [5] });
+
+        Assert.Equal(
+            new[] { "AI5", "AI1", "DIO" },
+            session.AsSampleSource().Channels.Select(c => c.ChannelName).ToArray());
+    }
+
+    [Fact]
     public void NoChannelNumbers_KeepsThePositionalNames()
     {
         var session = new SdCardLogSession("log.bin", null, Config(analogPorts: 2), Entries());

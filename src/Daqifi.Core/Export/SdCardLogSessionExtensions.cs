@@ -37,6 +37,10 @@ public static class SdCardLogSessionExtensions
     /// digital column is still exported on its own.
     /// </para>
     /// <para>
+    /// A session that names its channels (<see cref="SdCardLogSession.AnalogChannelNumbers"/>) gets one
+    /// column for each of them, however many ports the device has.
+    /// </para>
+    /// <para>
     /// A width that is still zero while entries carry values — a log whose first values lie
     /// beyond <see cref="SdCardParseOptions.ConfigurationScanMessageLimit"/> — is reported by
     /// <see cref="SdCardLogSampleSource.DroppedAnalogColumns"/> as the export runs, so a caller
@@ -122,7 +126,11 @@ public static class SdCardLogSessionExtensions
 
         // What the log states, or failing that the fallback device. A log that states a count —
         // zero included — is not widened from the fallback, so the log's own word is read first.
-        var statedCount = Math.Max(0, config?.AnalogPortCount ?? fallbackConfiguration?.AnalogPortCount ?? 0);
+        // A count of ports says nothing once the channels are named: a column for each further port
+        // would be empty, and named after a channel that is in the list already or was never recorded.
+        var statedCount = session.AnalogChannelNumbers is { Count: > 0 } named
+            ? named.Count
+            : Math.Max(0, config?.AnalogPortCount ?? fallbackConfiguration?.AnalogPortCount ?? 0);
 
         // What the entries carry overrules a stated width that is narrower, because an entry
         // with values and no column to hold them loses readings whichever side is wrong (#902).
