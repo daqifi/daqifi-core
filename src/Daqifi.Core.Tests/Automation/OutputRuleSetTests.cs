@@ -230,6 +230,65 @@ public class OutputRuleSetTests
     }
 
     [Fact]
+    public void BlindRule_GivesTheOutputBackToTheRuleThatIsStillPast()
+    {
+        var set = Set(Above(3, output: true), Above(3, output: false, blind: null));
+        Assert.Equal([true, false], Rows(set, [4, 1], [4, 4]));
+
+        var taken = new List<bool>();
+        for (var i = 0; i < 8; i++) { taken.AddRange(Rows(set, [4, double.NaN])); }
+
+        Assert.Equal([true], taken);
+    }
+
+    /// <summary>The level for blind is newer than what another rule still waited for.</summary>
+    [Fact]
+    public void LevelForBlind_IsNotUndoneByASwitchThatWasHeldBack()
+    {
+        var set = new OutputRuleSet([Above(3, blind: null), Above(3, blind: true)], TimeSpan.FromMilliseconds(100), _clock);
+        set.AddValue(1, 1);
+        set.AddValue(0, 4);
+        Assert.True(set.TakeLevel());
+
+        // The first rule is over and wants LOW, but the switch to HIGH was just now. Then the second one goes blind.
+        Assert.Equal([true], TakeEachStep(set, () => set.AddValue(0, 1)));
+    }
+
+    [Theory]
+    [InlineData(0, 1, false)]
+    [InlineData(1, 0, true)]
+    public void TwoRulesPastBetweenTwoLooks_TheLaterOneWins(int earlier, int later, bool expected)
+    {
+        var set = Set(Above(3, output: true), Above(3, output: false));
+        set.AddValue(earlier, 4);
+        set.AddValue(later, 4);
+
+        Assert.Equal(expected, set.TakeLevel());
+        Assert.Empty(TakeEachStep(set));
+    }
+
+    [Fact]
+    public void RuleThatComesBack_GivesTheOutputToTheNewestOfSeveral()
+    {
+        var set = Set(Above(3, output: true), Above(3, output: false), Above(3, output: true));
+        Assert.Equal([true, false, true], Rows(set, [4, 1, 1], [4, 4, 1], [4, 4, 4]));
+
+        Assert.Equal([false], Rows(set, [4, 4, 1]));
+    }
+
+    [Fact]
+    public void ValueInsideTheLimitAfterSilence_PutsTheOutputBack()
+    {
+        var set = Set(Above(3, blind: true));
+        Assert.Equal([false], Run(set, 1.0));
+        _clock.Advance(Silence);
+        Assert.True(set.TakeLevel());
+        _clock.Advance(OutputRuleSet.MinimumSwitchInterval);
+
+        Assert.Equal([false], Run(set, 1.0));
+    }
+
+    [Fact]
     public void RulesThatGoBlindTogether_LowWins()
     {
         var set = Set(Above(3, blind: true), Above(3, blind: false));
