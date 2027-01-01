@@ -31,7 +31,17 @@ internal sealed class WincBridgeConnector
     /// <summary>
     /// Opens the port, proves a bridge is listening, and negotiates up to the fast baud rate.
     /// </summary>
-    internal WincBridgeSession Open(string portName, CancellationToken cancellationToken)
+    /// <param name="portName">The board's serial port.</param>
+    /// <param name="cancellationToken">Ends the wait for the port and for the bridge.</param>
+    /// <param name="attempts">How often to ask the bridge, all over the one port that was opened.</param>
+    /// <param name="retryDelay">How long to wait before asking again.</param>
+    /// <param name="onPortOpened">Called when the port is open, before anything is sent.</param>
+    internal WincBridgeSession Open(
+        string portName,
+        CancellationToken cancellationToken,
+        int attempts = 1,
+        TimeSpan retryDelay = default,
+        Action? onPortOpened = null)
     {
         if (string.IsNullOrWhiteSpace(portName))
         {
@@ -49,11 +59,23 @@ internal sealed class WincBridgeConnector
         try
         {
             OpenWithTimeout(port, portName, ref ownsPort, cancellationToken);
+            onPortOpened?.Invoke();
 
             var bridge = new WincSerialBridgeClient(port, _responseTimeout, _logger);
 
-            if (!bridge.TryHandshake())
+            for (var attempt = 1; !bridge.TryHandshake(); attempt++)
             {
+                if (attempt < attempts)
+                {
+                    _logger.LogWarning(
+                        "The bridge to the WiFi module did not answer on try {Attempt} of {Attempts}; asking again.",
+                        attempt,
+                        attempts);
+                    cancellationToken.WaitHandle.WaitOne(retryDelay);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    continue;
+                }
+
                 throw new IOException(
                     $"No WINC serial bridge responded on {portName}. The device must be in WiFi " +
                     "firmware-update (bridge) mode before the module can be reached.");

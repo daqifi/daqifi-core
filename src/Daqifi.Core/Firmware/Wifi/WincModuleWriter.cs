@@ -30,8 +30,8 @@ internal sealed record WincModuleWriteResult(int SectorsWritten, string? BackupP
 /// <para>
 /// A link that is lost ends the update, and Core does not open the port again by itself. Another board or
 /// module could answer there by then, and the contents of a flash do not prove which one it is. The next
-/// update asks the board for its serial number first, and goes on from what it finds. Only a bridge that did
-/// not answer yet is tried again.
+/// update asks the board for its serial number first, and goes on from what it finds. So the port is opened
+/// once: Core tries again only while it does not open, and asks a silent bridge again over the same port.
 /// </para>
 /// </remarks>
 internal sealed class WincModuleWriter
@@ -47,7 +47,7 @@ internal sealed class WincModuleWriter
 
     private byte[]? _restoredTable;
     private string? _backupPath;
-    private bool _bridgeWasOpen;
+    private bool _portWasOpen;
     private bool _changed;
     private int _sectorsWritten;
 
@@ -96,11 +96,11 @@ internal sealed class WincModuleWriter
                     () => WriteOnce(portName, image, board, progress ?? ((_, _) => { }), cancellationToken),
                     CancellationToken.None).ConfigureAwait(false);
             }
-            catch (Exception ex) when (IsLinkFailure(ex) && !_bridgeWasOpen && attempt < _attempts)
+            catch (Exception ex) when (IsLinkFailure(ex) && !_portWasOpen && attempt < _attempts)
             {
                 _logger.LogWarning(
                     ex,
-                    "The bridge to the WiFi module did not answer on try {Attempt} of {Attempts}; trying again.",
+                    "The port of the board did not open on try {Attempt} of {Attempts}; trying again.",
                     attempt,
                     _attempts);
                 await Task.Delay(_retryDelay, cancellationToken).ConfigureAwait(false);
@@ -146,8 +146,8 @@ internal sealed class WincModuleWriter
         Action<double, string> progress,
         CancellationToken cancellationToken)
     {
-        using var session = _connector.Open(portName, cancellationToken);
-        _bridgeWasOpen = true;
+        using var session = _connector.Open(
+            portName, cancellationToken, _attempts, _retryDelay, onPortOpened: () => _portWasOpen = true);
         RequireKnownChip(session.Reader);
 
         var programmer = new WincFlashProgrammer(session.Bridge, session.Reader);
@@ -358,7 +358,7 @@ internal sealed class WincModuleWriter
             }
 
             _logger.LogWarning(
-                "{Count} sector(s) of the WiFi module read back wrong, the first at 0x{Address:X6}; writing them again.",
+                "{Count} sector(s) of the WiFi module read back wrong, the first at 0x{Address:X6}; writing again.",
                 pending.Count,
                 pending[0]);
         }

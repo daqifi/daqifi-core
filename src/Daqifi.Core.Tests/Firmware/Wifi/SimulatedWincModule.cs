@@ -64,6 +64,12 @@ internal sealed class SimulatedWincModule
 
     internal Action? OnErase { get; set; }
 
+    /// <summary>How many of the next questions the bridge does not answer, because it is not up yet.</summary>
+    internal int UnansweredHandshakes { get; set; }
+
+    /// <summary>When true, the cable is pulled while the host changes the baud rate.</summary>
+    internal bool CutWhenTheBaudRateChanges { get; set; }
+
     internal IWincSerialPort OpenPort()
     {
         PortsOpened++;
@@ -254,7 +260,16 @@ internal sealed class SimulatedWincModule
 
         public bool IsOpen { get; private set; }
 
-        public int BaudRate { get; set; } = 115200;
+        public int BaudRate
+        {
+            get;
+            set
+            {
+                module._cut |= module.CutWhenTheBaudRateChanges;
+                ThrowIfCut();
+                field = value;
+            }
+        } = 115200;
 
         public void Open()
         {
@@ -318,6 +333,10 @@ internal sealed class SimulatedWincModule
                     Run([.. _frame]);
                     _frame.Clear();
                 }
+            }
+            else if (value == 0x12 && module.UnansweredHandshakes > 0)
+            {
+                module.UnansweredHandshakes--;
             }
             else if (value == 0x12)
             {

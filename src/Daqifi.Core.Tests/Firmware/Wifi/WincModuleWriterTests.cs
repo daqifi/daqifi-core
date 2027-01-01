@@ -104,7 +104,7 @@ public sealed class WincModuleWriterTests : IDisposable
     }
 
     [Fact]
-    public async Task BridgeThatDoesNotAnswerYet_IsTriedAgain()
+    public async Task PortThatDoesNotOpenYet_IsTriedAgain()
     {
         var opened = 0;
         var writer = NewWriter(
@@ -114,6 +114,38 @@ public sealed class WincModuleWriterTests : IDisposable
 
         Assert.Equal(2, opened);
         AssertHoldsNewFirmware();
+    }
+
+    [Fact]
+    public async Task BridgeThatDoesNotAnswerYet_IsAskedAgainOverTheSamePort()
+    {
+        _module.UnansweredHandshakes = 1;
+
+        await WriteAsync();
+
+        Assert.Equal(1, _module.PortsOpened);
+        AssertHoldsNewFirmware();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LostLink_BeforeTheFirstErase_IsNotContinuedOnAnotherModule(bool whileTheBaudRateChanges)
+    {
+        // A bridge that never answers is the other way not to get past the beginning.
+        _module.CutWhenTheBaudRateChanges = whileTheBaudRateChanges;
+        _module.UnansweredHandshakes = whileTheBaudRateChanges ? 0 : 2;
+        var other = ModuleWith(TestImage(seed: 3));
+        var opened = 0;
+        var writer = NewWriter(_backups, () => opened++ == 0 ? _module.OpenPort() : other.OpenPort());
+
+        var error = await Assert.ThrowsAsync<WincModuleWriteException>(
+            () => writer.WriteAsync("a port", _image, Board, null, CancellationToken.None));
+
+        Assert.Equal(WincModuleCondition.NotChanged, error.Condition);
+        Assert.Equal(1, opened);
+        Assert.Empty(other.Erased);
+        Assert.Empty(_module.Erased);
     }
 
     // The power can go in the middle of the erase too. Then the sector holds anything.
