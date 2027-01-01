@@ -52,11 +52,11 @@ internal static class SdCardJoinedLog
             ReadAsync(ownParts, first.TimestampFrequencyHz))
         {
             TimestampFrequencyHz = first.TimestampFrequencyHz,
-            TimestampFrequencySource = parts.Any(part => part.TimestampFrequencySource == SdCardTimestampSource.Fallback)
-                ? SdCardTimestampSource.Fallback
-                : first.TimestampFrequencySource,
+            // One log that states the frequency states it for all: they have the same one.
+            TimestampFrequencySource = (parts.FirstOrDefault(part => part.TimestampFrequencySource != SdCardTimestampSource.Fallback)
+                ?? first).TimestampFrequencySource,
             ObservedAnalogValueCount = parts.Max(part => part.ObservedAnalogValueCount),
-            AnalogChannelNumbers = first.AnalogChannelNumbers,
+            AnalogChannelNumbers = parts.Select(part => part.AnalogChannelNumbers).FirstOrDefault(numbers => numbers != null),
             RawAdcCodesScaled = first.RawAdcCodesScaled,
             FirstAnalogValueUnit = parts.Select(part => part.FirstAnalogValueUnit).FirstOrDefault(unit => unit != null)
         };
@@ -67,6 +67,7 @@ internal static class SdCardJoinedLog
     {
         // The last sample with a tick count, with its time in the joined log.
         SdCardLogEntry? last = null;
+        DateTime? start = null;
         foreach (var part in parts)
         {
             TimeSpan? shift = last == null ? TimeSpan.Zero : null;
@@ -74,7 +75,7 @@ internal static class SdCardJoinedLog
             {
                 if (shift == null && entry.DeviceTicks != null)
                 {
-                    shift = last!.Timestamp + Pause(last, entry, ticksPerSecond) - entry.Timestamp;
+                    shift = last!.Timestamp + Pause(last, entry, start!.Value, ticksPerSecond) - entry.Timestamp;
                 }
 
                 // Before the first tick count of a later file, the end of the file before is the best time known.
@@ -82,6 +83,7 @@ internal static class SdCardJoinedLog
                 if (placed.DeviceTicks != null)
                 {
                     last = placed;
+                    start ??= placed.Timestamp;
                 }
 
                 yield return placed;
@@ -90,18 +92,24 @@ internal static class SdCardJoinedLog
     }
 
     /// <summary>The time from the last sample of a file to the first one of the next file.</summary>
-    private static TimeSpan Pause(SdCardLogEntry last, SdCardLogEntry next, uint ticksPerSecond)
+    private static TimeSpan Pause(SdCardLogEntry last, SdCardLogEntry next, DateTime start, uint ticksPerSecond)
     {
         var ticks = SdCardTickDelta.Compute(last.DeviceTicks!.Value, next.DeviceTicks!.Value);
 
         // As inside one file: a digital sample of old firmware can come a little after newer analog
-        // samples. But board time is lost at a split, so here only a short step back is one.
-        var ticksBack = (1L << 32) - ticks;
-        if (ticksBack <= ticksPerSecond && (last.AnalogValues.Count == 0) != (next.AnalogValues.Count == 0))
-        {
-            ticks = -ticksBack;
-        }
-
-        return new TimeSpan((long)((Int128)ticks * TimeSpan.TicksPerSecond / ticksPerSecond));
+        // samples. But board time is lost at a split, so here only a short step back is one, and none
+        // goes back to before the recording. The counter can't tell the rest from a pause of almost one
+        // turn. SdCardLogFile.Join says so.
+        var back = ToTime((1L << 32) - ticks, ticksPerSecond);
+        return back <= LongestStepBack
+            && last.Timestamp - back >= start
+            && (last.AnalogValues.Count == 0) != (next.AnalogValues.Count == 0)
+                ? -back
+                : ToTime(ticks, ticksPerSecond);
     }
+
+    private static readonly TimeSpan LongestStepBack = TimeSpan.FromSeconds(1);
+
+    private static TimeSpan ToTime(long ticks, uint ticksPerSecond) =>
+        new((long)((Int128)ticks * TimeSpan.TicksPerSecond / ticksPerSecond));
 }

@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading.Tasks;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.SdCard;
+using Google.Protobuf;
 using Xunit;
 
 namespace Daqifi.Core.Tests.Device.SdCard;
@@ -89,12 +90,17 @@ public sealed class SdCardJoinedLogTests
     {
         var empty = await ParseAsync(new MemoryStream(), ".bin");
 
+        var status = Status();
+        status.AnalogInPortEnabled = ByteString.CopyFrom(1);
+
         var joined = SdCardLogFile.Join(
-            [empty, await PartAsync(".bin", FirstTick, 2), await ParseAsync(new MemoryStream(), ".bin"), await PartAsync(".bin", TickAt(3), 1)]);
+            [empty, await ParseAsync(Bin(FirstTick, 2, status), ".bin"), await ParseAsync(new MemoryStream(), ".bin"), await PartAsync(".bin", TickAt(3), 1)]);
 
         Assert.Equal([0, 0.1, 3], Seconds(await joined.Samples.ToListAsync()));
         Assert.Equal("log_20270101_080000.bin", joined.FileName);
         Assert.NotNull(joined.DeviceConfig);
+        Assert.Equal(SdCardTimestampSource.LogFile, joined.TimestampFrequencySource);
+        Assert.Equal([0], joined.AnalogChannelNumbers);
     }
 
     /// <summary>Firmware 3.9.1 and older writes late digital samples with an earlier time.</summary>
@@ -114,6 +120,7 @@ public sealed class SdCardJoinedLogTests
     [Theory]
     [InlineData(60)]
     [InlineData(100)]
+    [InlineData(101.7)] // as a step back, this would be before the recording began
     public async Task A_long_pause_before_a_digital_sample_is_a_pause(double pause)
     {
         var second = new SdCardTestFileBuilder().AddMessage(Status())

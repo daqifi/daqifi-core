@@ -204,7 +204,8 @@ await new CsvExporter().ExportAsync(source, writer, new CsvExportOptions());
 At its size limit, and after a write error, the board goes on in a new file (`log_….csv`,
 `log_…-1.csv`, `log_…-2.csv`). `SdCardLogFile.Join` makes one log of them again: pass it the parsed
 logs in their order, with none left out. The board's tick counter says how long the pause between two
-files was, if it was shorter than one turn of the counter (102 s at 42 MHz).
+files was, if it was shorter than one turn of the counter (102 s at 42 MHz). With analog and digital
+samples in one log, the last second before that turn can come out as a small step back.
 
 A device connected through discovery is named after what that transport reported (a part number over
 USB, a host name over WiFi). Set `DeviceConnectionOptions.DeviceName` to keep one name everywhere, or

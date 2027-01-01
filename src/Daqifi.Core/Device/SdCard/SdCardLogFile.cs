@@ -123,6 +123,10 @@ public static class SdCardLogFile
     /// <para>The counter begins again after 2^32 ticks, which is 102 s at 42 MHz. A longer pause between
     /// two logs comes out too short by that time, and nothing in the files shows it. So don't join
     /// logs when one between them is missing.</para>
+    /// <para>In a log with analog and digital samples, the last second before that turn is not certain
+    /// either (101.3 to 102.3 s at 42 MHz). Firmware 3.9.1 and older writes some digital samples late, so
+    /// such a pause before a sample of the other kind counts as a step back of less than one second. It
+    /// counts as a pause when the step would end before the first sample of the recording.</para>
     /// <para>The logs are read when <see cref="SdCardLogSession.Samples"/> is enumerated, one after the
     /// other, so keep their files or streams until then. Each log reports to the
     /// <see cref="SdCardParseOptions.Progress"/> it was parsed with.</para>
