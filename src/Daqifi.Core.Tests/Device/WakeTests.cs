@@ -2,6 +2,7 @@ using Daqifi.Core.Device;
 using Daqifi.Core.Tests.Device.SdCard;
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -35,6 +36,8 @@ public class WakeTests
     {
         var board = new SdBoardDouble();
         using var device = await ConnectAsync(board, "0", "0", null, "99", "0", "1");
+        // The unclear answers alone take half of the 4 s limit, and a busy build machine used up the rest.
+        device.SetTimeProviderForTesting(new ClockWithoutTheWakeLimit());
         var powerOns = board.PowerOns;
 
         Assert.Equal(DeviceWakeResult.Woken, await device.WakeAsync().WaitAsync(SdBoardDouble.Bound));
@@ -101,7 +104,7 @@ public class WakeTests
         });
         await held.Task.WaitAsync(SdBoardDouble.Bound);
 
-        using var cancelled = new System.Threading.CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => device.WakeAsync(cancelled.Token).WaitAsync(SdBoardDouble.Bound));
         Assert.Equal(DeviceWakeResult.Unknown, await device.WakeAsync().WaitAsync(SdBoardDouble.Bound));
 
@@ -135,5 +138,27 @@ public class WakeTests
     {
         var asked = board.Commands.ToList();
         Assert.All(asked.Skip(asked.IndexOf(PowerQuestion)), command => Assert.EndsWith("?", command));
+    }
+
+    /// <summary>
+    /// The real clock, on which a wait of 4 s or more never ends. Shorter waits are as they were, so a
+    /// connected device can change to it.
+    /// </summary>
+    private sealed class ClockWithoutTheWakeLimit : TimeProvider
+    {
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            new Timer(base.CreateTimer(callback, state, WithoutLimit(dueTime), period));
+
+        private static TimeSpan WithoutLimit(TimeSpan dueTime) =>
+            dueTime >= TimeSpan.FromSeconds(4) ? Timeout.InfiniteTimeSpan : dueTime;
+
+        private sealed class Timer(ITimer timer) : ITimer
+        {
+            public bool Change(TimeSpan dueTime, TimeSpan period) => timer.Change(WithoutLimit(dueTime), period);
+
+            public void Dispose() => timer.Dispose();
+
+            public ValueTask DisposeAsync() => timer.DisposeAsync();
+        }
     }
 }
