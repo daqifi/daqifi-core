@@ -70,6 +70,7 @@ and keep it on that computer: it has serial numbers in it.
 | `sd` | Test the SD card. Firmware 3.10.0 loses samples on the card while its WiFi joins a network, so leave it out there |
 | `analog_wire`, `digital_wire` | `0:0` is a wire from DIO0 to AI0, `4:3` one from DIO4 to DIO3. The first line gets driven: **nothing else may drive it** |
 | `rows` | Only these checks of Core |
+| `core_branch` | Test this branch of Core in place of `main`, for example that of a pull request |
 | `max_minutes` | The night ends after this time, 120 without it |
 | `results` | A second folder for the results |
 | `slack_webhook_file` | A file with the address of a Slack webhook. The result then goes there too |

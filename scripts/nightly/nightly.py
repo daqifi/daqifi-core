@@ -141,7 +141,8 @@ class Night:
         folder = self.work / "src" / name
         if not (folder / ".git").exists():
             self.must(["git", "clone", "--quiet", url, folder], 15, f"the clone of {name}")
-        self.must(["git", "fetch", "--quiet", "origin", "main"], 10, f"the fetch of {name}", folder)
+        branch = self.config.get("core_branch", "main") if name == "core" else "main"
+        self.must(["git", "fetch", "--quiet", "origin", branch], 10, f"the fetch of {name}", folder)
         self.must(["git", "checkout", "--quiet", "--force", "--detach", "FETCH_HEAD"], 5, f"the checkout of {name}", folder)
         return folder, subprocess.run(["git", "rev-parse", "HEAD"], cwd=folder, capture_output=True, text=True, check=True).stdout.strip()
 
