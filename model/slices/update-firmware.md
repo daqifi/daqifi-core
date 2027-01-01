@@ -56,7 +56,7 @@ Who keeps the settings and the calibration of a board through an update is not i
 | Core writes the WiFi module itself, and the board reports no serial number | The program updates the WiFi module | The update failed, and the module is unchanged: Core could not find its backup again. |
 | The flash of the WiFi module ignores the first erase | Core writes the WiFi module itself | Core reads that and stops. The module is unchanged. |
 | Core has begun to write the WiFi module | The USB link is lost | The update failed. Core says that the module has no working firmware, and that the same update on the same computer finishes it. |
-| Core has begun to write the WiFi module and the USB link was lost | Core opens the same port again, and cannot tell that the same module answers | Core stops and leaves that module alone. A new update asks the board for its serial number first. |
+| Core has opened the bridge to the WiFi module, and the USB link was lost | A module answers on the same port again | Core does not go on by itself, because another module could answer by then. A new update asks the board for its serial number first. |
 | Core has begun to write the WiFi module | The contents read back wrong | Core writes the wrong parts again, twice. If they stay wrong, the update failed and the module does not start. |
 | The WiFi module has the newest version | The program updates the WiFi module | Core writes nothing and reports the update as complete. |
 | The release cannot be looked up, and the version of the WiFi module is one that Core supports | The program updates the WiFi module | Core writes nothing and reports the update as complete, with the reason. |

@@ -104,105 +104,16 @@ public sealed class WincModuleWriterTests : IDisposable
     }
 
     [Fact]
-    public async Task CutConnection_ThatComesBack_IsFinishedInTheSameUpdate()
+    public async Task BridgeThatDoesNotAnswerYet_IsTriedAgain()
     {
-        _module.CutAfterFlashChanges = 100;
-        _module.ComesBackAfterCut = true;
-
-        await WriteAsync();
-
-        AssertHoldsNewFirmware();
-        Assert.Equal(2, _module.PortsOpened);
-    }
-
-    [Theory]
-    [InlineData(0x1000, true)]
-    [InlineData(0x9000, true)]
-    [InlineData(0x10000, false)]
-    public async Task CutConnection_AtTheVeryEnd_AcceptsOnlyWhatAStartedModuleWrites(int changedSince, bool accepted)
-    {
-        // The last page is in the flash, and nobody heard of it. The board restarts, and the module starts.
-        _module.CutAfterFlashChanges = await ChangesOfAWholeWriteAsync();
-        _module.ComesBackAfterCut = true;
         var opened = 0;
-        var writer = NewWriter(_backups, () =>
-        {
-            if (opened++ == 1)
-            {
-                _module.Flash[changedSince] ^= 0x01;
-            }
+        var writer = NewWriter(
+            _backups, () => opened++ == 0 ? throw new IOException("Not there yet.") : _module.OpenPort());
 
-            return _module.OpenPort();
-        });
-
-        var write = writer.WriteAsync("a port", _image, Board, null, CancellationToken.None);
-
-        if (accepted)
-        {
-            await write;
-        }
-        else
-        {
-            await Assert.ThrowsAsync<WincModuleWriteException>(() => write);
-        }
+        await writer.WriteAsync("a port", _image, Board, null, CancellationToken.None);
 
         Assert.Equal(2, opened);
-        _module.Flash[changedSince] ^= 0x01;
         AssertHoldsNewFirmware();
-        Assert.Single(_module.Erased, sector => sector == 0);
-        Assert.Empty(_module.Violations);
-    }
-
-    // 1 is the erase of the start, 2 that of the calibration, 40 is in the middle.
-    [Theory]
-    [InlineData(1, null)]
-    [InlineData(2, null)]
-    [InlineData(2, 0x1000)]
-    [InlineData(2, 0x2000)]
-    [InlineData(2, 0x9000)]
-    [InlineData(40, 0x9000)]
-    public async Task CutConnection_ThatComesBackWithACompleteModule_IsNoSuccess_AndTheFirstOneIsStillRecovered(
-        int cutAfter, int? changedByItsFirmware)
-    {
-        // Another module with the same calibration, which already has the new firmware.
-        var other = ModuleWith(_image);
-        if (changedByItsFirmware is { } at)
-        {
-            other.Flash[at] ^= 0x01;
-        }
-
-        var before = (byte[])other.Flash.Clone();
-        _module.CutAfterFlashChanges = cutAfter;
-        var opened = 0;
-        var writer = NewWriter(_backups, () => opened++ == 0 ? _module.OpenPort() : other.OpenPort());
-
-        var error = await Assert.ThrowsAsync<WincModuleWriteException>(
-            () => writer.WriteAsync("a port", _image, Board, null, CancellationToken.None));
-
-        Assert.Equal(2, opened);
-        Assert.Contains("another WiFi module", error.Message, StringComparison.Ordinal);
-        Assert.Equal(before, other.Flash);
-
-        // The first module comes back to a new update, which finds its calibration by itself.
-        _module.ComesBackAfterCut = true;
-        await WriteAsync();
-        AssertHoldsNewFirmware();
-    }
-
-    [Fact]
-    public async Task CutConnection_DuringTheFirstErase_LeavesAModuleAlone_ThatDiffersOnlyInItsStart()
-    {
-        var other = ModuleWith(_image);
-        other.Flash.CopyTo(_module.Flash, 0);
-        _module.Flash[0] ^= 0xFF;
-        _module.CutAfterFlashChanges = 1;
-        var opened = 0;
-        var writer = NewWriter(_backups, () => opened++ == 0 ? _module.OpenPort() : other.OpenPort());
-
-        await Assert.ThrowsAsync<WincModuleWriteException>(
-            () => writer.WriteAsync("a port", _image, Board, null, CancellationToken.None));
-
-        Assert.Empty(other.Erased);
     }
 
     // The power can go in the middle of the erase too. Then the sector holds anything.
@@ -285,35 +196,55 @@ public sealed class WincModuleWriterTests : IDisposable
         Assert.Empty(_module.Erased);
     }
 
-    // Cut during the first erase, and later.
+    // Modules with the same calibration: one that holds what the first one held, one that is already updated,
+    // and one that has started since. After 1 change the start is erased, after 2 the calibration. A number
+    // below 1 counts from the end: the start is written last, and its first page after all the others.
     [Theory]
-    [InlineData(0x0456, 1)]
-    [InlineData((int)Offset, 1)]
-    [InlineData(null, 1)]
-    [InlineData(0x0456, 30)]
-    [InlineData((int)Offset, 30)]
-    [InlineData(null, 30)]
-    public async Task CutConnection_ThatComesBackWithAnotherModule_LeavesThatOneAlone(int? otherOffset, int changes)
+    [InlineData("as before", 1)]
+    [InlineData("as before", 2)]
+    [InlineData("as before", 40)]
+    [InlineData("as before", -4)]
+    [InlineData("as before", -1)]
+    [InlineData("as before", 0)]
+    [InlineData("updated", 1)]
+    [InlineData("updated", 2)]
+    [InlineData("updated", 40)]
+    [InlineData("updated", -4)]
+    [InlineData("updated", -1)]
+    [InlineData("updated", 0)]
+    [InlineData("started", 1)]
+    [InlineData("started", 2)]
+    [InlineData("started", 40)]
+    [InlineData("started", -4)]
+    [InlineData("started", -1)]
+    [InlineData("started", 0)]
+    public async Task CutConnection_ThatComesBackWithAnotherModule_LeavesThatOneAlone(string kind, int cutAfter)
     {
-        var other = ModuleWith(TestImage(seed: 3));
-        other.Flash.AsSpan(0x3000, WincCrystalTable.Length).Fill(0xFF);
-        if (otherOffset is { } offset)
+        var other = ModuleWith(kind == "as before" ? TestImage(seed: 1) : _image);
+        if (kind == "started")
         {
-            WincCrystalTable.Build((ushort)offset).CopyTo(other.Flash, 0x3000);
+            other.Flash[0x1000] ^= 0x01;
+            other.Flash[0x9000] ^= 0x01;
         }
 
         var before = (byte[])other.Flash.Clone();
-        _module.CutAfterFlashChanges = changes;
+        _module.CutAfterFlashChanges = cutAfter > 0 ? cutAfter : await ChangesOfAWholeWriteAsync() + cutAfter;
         var opened = 0;
         var writer = NewWriter(_backups, () => opened++ == 0 ? _module.OpenPort() : other.OpenPort());
 
         var error = await Assert.ThrowsAsync<WincModuleWriteException>(
             () => writer.WriteAsync("a port", _image, Board, null, CancellationToken.None));
 
-        Assert.Equal(2, opened);
         Assert.Equal(WincModuleCondition.NoFirmware, error.Condition);
-        Assert.Empty(other.Erased);
+        Assert.Equal(1, opened);
         Assert.Equal(before, other.Flash);
+        Assert.NotNull(new WincModuleBackupStore(_backups).FindUnfinished(Board));
+
+        // The first module comes back to a new update, which finds its calibration by itself.
+        _module.ComesBackAfterCut = true;
+        await WriteAsync();
+        AssertHoldsNewFirmware();
+        Assert.Null(new WincModuleBackupStore(_backups).FindUnfinished(Board));
     }
 
     [Fact]
@@ -324,7 +255,7 @@ public sealed class WincModuleWriterTests : IDisposable
         _module.ComesBackAfterCut = true;
 
         await Assert.ThrowsAsync<WincModuleWriteException>(() => WriteAsync());
-        Assert.Equal(2, _module.PortsOpened);
+        Assert.Equal(1, _module.PortsOpened);
         Assert.Equal([0, 0x3000], _module.Erased);
 
         await WriteAsync();

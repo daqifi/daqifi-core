@@ -20,6 +20,10 @@ namespace Daqifi.Core.Tests.Firmware.Wifi;
 /// </remarks>
 public sealed class WincModuleBenchTests(ITestOutputHelper output)
 {
+    // The module's own firmware keeps its state there once it runs: which firmware starts, the backup of that,
+    // and the last connection. So a module that has started differs from its image here, and is not damaged.
+    private static readonly int[] _sectorsTheModuleWrites = [0x1000, 0x2000, 0x9000];
+
     [EnvFact("DAQIFI_WINC_INSPECT_PORT", "Needs a board. Name its serial port in DAQIFI_WINC_INSPECT_PORT.")]
     public async Task Inspect_ReadsTheModuleTwice_AndSaysWhetherAWriteIsPossible()
     {
@@ -51,7 +55,7 @@ public sealed class WincModuleBenchTests(ITestOutputHelper output)
             var different = Enumerable.Range(0, WincModuleImage.Size / 4096)
                 .Select(sector => sector * 4096)
                 .Where(at => !first.AsSpan(at, 4096).SequenceEqual(target.AsSpan(at, 4096)))
-                .ToLookup(WincModuleImage.SectorsTheModuleWrites.Contains);
+                .ToLookup(_sectorsTheModuleWrites.Contains);
             Log($"Sectors that differ from {image.Version}: {List(different[false])}");
             Log($"Sectors that the module wrote itself, which is normal after a start: {List(different[true])}");
         }

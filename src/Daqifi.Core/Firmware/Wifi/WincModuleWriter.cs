@@ -27,6 +27,12 @@ internal sealed record WincModuleWriteResult(int SectorsWritten, string? BackupP
 /// Once the first sector is erased, a cancel is not obeyed any more: to finish is the shortest way back to
 /// a module that works.
 /// </para>
+/// <para>
+/// A link that is lost ends the update, and Core does not open the port again by itself. Another board or
+/// module could answer there by then, and the contents of a flash do not prove which one it is. The next
+/// update asks the board for its serial number first, and goes on from what it finds. Only a bridge that did
+/// not answer yet is tried again.
+/// </para>
 /// </remarks>
 internal sealed class WincModuleWriter
 {
@@ -39,17 +45,10 @@ internal sealed class WincModuleWriter
     private readonly TimeSpan _retryDelay;
     private readonly int _attempts;
 
-    // What this writer knows about the module from one try to the next.
-    private byte[]? _crystalTable;
     private byte[]? _restoredTable;
     private string? _backupPath;
+    private bool _bridgeWasOpen;
     private bool _changed;
-    private bool _startErased;
-
-    // True from the moment that the new start goes to the flash, when everything else was compared. Before
-    // that, a module that is complete cannot be the one of this write.
-    private bool _startSent;
-    private byte[]? _contentsBeforeWrite;
     private int _sectorsWritten;
 
     /// <summary>One writer is for one update of one board.</summary>
@@ -97,15 +96,14 @@ internal sealed class WincModuleWriter
                     () => WriteOnce(portName, image, board, progress ?? ((_, _) => { }), cancellationToken),
                     CancellationToken.None).ConfigureAwait(false);
             }
-            catch (Exception ex) when (IsLinkFailure(ex) && attempt < _attempts)
+            catch (Exception ex) when (IsLinkFailure(ex) && !_bridgeWasOpen && attempt < _attempts)
             {
                 _logger.LogWarning(
                     ex,
-                    "The link to the WiFi module failed on try {Attempt} of {Attempts}; trying again.",
+                    "The bridge to the WiFi module did not answer on try {Attempt} of {Attempts}; trying again.",
                     attempt,
                     _attempts);
-                await Task.Delay(_retryDelay, _changed ? CancellationToken.None : cancellationToken)
-                    .ConfigureAwait(false);
+                await Task.Delay(_retryDelay, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (IsLinkFailure(ex))
             {
@@ -148,24 +146,18 @@ internal sealed class WincModuleWriter
         Action<double, string> progress,
         CancellationToken cancellationToken)
     {
-        var token = _changed ? CancellationToken.None : cancellationToken;
-        using var session = _connector.Open(portName, token);
+        using var session = _connector.Open(portName, cancellationToken);
+        _bridgeWasOpen = true;
         RequireKnownChip(session.Reader);
 
         var programmer = new WincFlashProgrammer(session.Bridge, session.Reader);
         programmer.Prepare();
         RequireKnownFlash(session.Reader);
 
-        var present = ReadAll(session.Reader, 0, 25, "Reading the WiFi module.", progress, token);
+        var present = ReadAll(session.Reader, 0, 25, "Reading the WiFi module.", progress, cancellationToken);
         var target = image.ForModule(FindCrystalTable(present, image, board));
         var different = DifferentSectors(present, target);
-
-        // When the start is there after a lost link, this write was complete, and the module may have started
-        // since and written its own sectors.
-        var complete = _changed
-            ? _startSent && different.All(WincModuleImage.SectorsTheModuleWrites.Contains)
-            : different.Count == 0;
-        if (complete)
+        if (different.Count == 0)
         {
             _logger.LogInformation("The WiFi module already holds firmware {Version}.", image.Version);
             MarkFinished(board);
@@ -173,14 +165,12 @@ internal sealed class WincModuleWriter
             return new WincModuleWriteResult(_sectorsWritten, _backupPath);
         }
 
-        RequireSameModule(present, target, different);
-        token.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
 
         MarkUnfinished(board);
         EraseStart(session.Reader, programmer, present);
         WriteAndCompare(session.Reader, programmer, present, target, different, progress);
 
-        _startSent = true;
         programmer.ProgramSector(0, target.AsSpan(0, SectorSize));
         programmer.Finish();
         if (!session.Reader.ReadFlash(0, SectorSize).AsSpan().SequenceEqual(target.AsSpan(0, SectorSize)))
@@ -235,61 +225,19 @@ internal sealed class WincModuleWriter
     private void EraseStart(WincFlashReader reader, WincFlashProgrammer programmer, byte[] present)
     {
         // From here on, an answer that gets lost can hide an erase that happened.
-        var changedBefore = _changed;
-        _contentsBeforeWrite ??= present;
         _changed = true;
-        _startSent = false;
         programmer.EraseSector(0);
 
         var start = reader.ReadFlash(0, SectorSize);
         if (start.AsSpan().IndexOfAnyExcept((byte)0xFF) < 0)
         {
-            _startErased = true;
             return;
         }
 
         programmer.Finish();
-        _changed = changedBefore || !start.AsSpan().SequenceEqual(present.AsSpan(0, SectorSize));
+        _changed = !start.AsSpan().SequenceEqual(present.AsSpan(0, SectorSize));
         throw Failure("The flash of the WiFi module does not erase. Core wrote nothing else to it.");
     }
-
-    /// <summary>
-    /// After a lost link, stops when the flash cannot be the one that this write left. Two modules can have
-    /// the same calibration, but only this one has its start erased, or a part of the new one.
-    /// </summary>
-    private void RequireSameModule(byte[] present, byte[] target, List<int> different)
-    {
-        if (!_changed)
-        {
-            return;
-        }
-
-        // The link was lost during the first erase: nothing but the start can differ from what was there, and
-        // an erase only sets bits.
-        if (!_startErased)
-        {
-            var before = _contentsBeforeWrite!;
-            if (!present.AsSpan(SectorSize).SequenceEqual(before.AsSpan(SectorSize))
-                || Enumerable.Range(0, SectorSize).Any(at => (present[at] & before[at]) != before[at]))
-            {
-                throw AnotherModule();
-            }
-
-            return;
-        }
-
-        // Programming only clears bits, so a start that is written in part has each bit that the new one has.
-        // A whole one is written last, when nothing else differs.
-        var startFits = different.Contains(0)
-            && Enumerable.Range(0, SectorSize).All(at => (present[at] & target[at]) == target[at]);
-        if (!startFits)
-        {
-            throw AnotherModule();
-        }
-    }
-
-    private WincModuleWriteException AnotherModule() => Failure(
-        "After the link was lost, another WiFi module answers on the port. Core did not change it.");
 
     private void RequireKnownChip(WincFlashReader reader)
     {
@@ -314,17 +262,6 @@ internal sealed class WincModuleWriter
     private byte[] FindCrystalTable(byte[] present, WincModuleImage image, string board)
     {
         var table = WincModuleBackupStore.TableOf(present);
-        if (_crystalTable != null)
-        {
-            // The link was lost, and what answers on the port now may be another board. Without the table
-            // there is no proof that it is not. A new update asks the board for its serial number first.
-            return table.AsSpan().SequenceEqual(_crystalTable)
-                ? _crystalTable
-                : throw Failure(
-                    "After the link was lost, the port does not show the radio calibration of the same WiFi " +
-                    "module any more. Core changed nothing since then.");
-        }
-
         try
         {
             if (WincCrystalTable.IsValid(table))
@@ -336,13 +273,13 @@ internal sealed class WincModuleWriter
 
                 _backupPath = _backups.Save(board, present);
                 _logger.LogInformation("The contents of the WiFi module are saved in {Path}.", _backupPath);
-                return _crystalTable = table;
+                return table;
             }
 
             // A restore uses the table of the backup that it was given, and never looks for another.
             if (_restoredTable != null)
             {
-                return _crystalTable = _restoredTable;
+                return _restoredTable;
             }
 
             if (_backups.FindUnfinished(board) is { } path
@@ -354,7 +291,7 @@ internal sealed class WincModuleWriter
                     "that was saved before that write, from {Path}.",
                     path);
                 _backupPath = path;
-                return _crystalTable = WincModuleBackupStore.TableOf(saved);
+                return WincModuleBackupStore.TableOf(saved);
             }
         }
         catch (Exception ex) when (ex is not WincModuleWriteException
