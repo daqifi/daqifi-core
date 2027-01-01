@@ -132,7 +132,7 @@ internal sealed class SdLogs(BoardAccess boards, ILogger logger)
         var time = device.Clock.GetLocalNow().DateTime;
         while (true)
         {
-            var name = SdCardOperations.GenerateLogFileName(time, format);
+            var name = SdCardLogger.GenerateLogFileName(time, format);
             if (SdCardLogNames.FindFileALogWouldReplace(files, name) is null)
             {
                 return name;
