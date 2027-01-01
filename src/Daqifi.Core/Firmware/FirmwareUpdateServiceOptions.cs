@@ -262,6 +262,26 @@ public sealed class FirmwareUpdateServiceOptions
     public string WifiFlashToolFileName { get; set; } = "winc_flash_tool.cmd";
 
     /// <summary>
+    /// Whether <see cref="IFirmwareUpdateService.UpdateWifiModuleAsync"/> writes the WiFi module itself
+    /// instead of running Microchip's flash tool. Off by default. It works the same on Windows, macOS and
+    /// Linux, and needs no tool.
+    /// </summary>
+    /// <remarks>
+    /// <b>Not yet tested on a real module.</b> It has been tested against a simulated one, and the image that
+    /// it writes is identical to the one of Microchip's tool. Before its first write it saves the contents of
+    /// the module in <see cref="WifiModuleBackupDirectory"/>. Once writing has begun, the update runs to its
+    /// end even when it is canceled, because a module that is written halfway has no WiFi.
+    /// </remarks>
+    public bool UseBuiltInWifiModuleWriter { get; set; }
+
+    /// <summary>
+    /// The folder where the built-in writer keeps the contents of each WiFi module from before the write.
+    /// When null, a folder in the user's local application data. Keep it: when a write fails, the radio
+    /// calibration of the module may exist only there. A backup can hold the password of a WiFi network.
+    /// </summary>
+    public string? WifiModuleBackupDirectory { get; set; }
+
+    /// <summary>
     /// Arguments template for WiFi flash tool execution.
     /// Supports the <c>{port}</c>, <c>{version}</c> and optional <c>{firmwarePath}</c> placeholders.
     /// The default WINC script-based flow discovers firmware artifacts from its working directory

@@ -352,6 +352,8 @@ if (device.Supports(DeviceFeature.WifiLinkStatus))
 
 > **Note:** The default WiFi flash tool config uses `winc_flash_tool.cmd` conventions, a Windows program. On macOS / Linux `WifiFlashToolLocator.IsAvailable` reports a Windows-only tool as unavailable; supply a compatible executable and argument template via `FirmwareUpdateServiceOptions`.
 
+> **Experimental:** `FirmwareUpdateServiceOptions.UseBuiltInWifiModuleWriter = true` writes the WiFi module without that tool, on any platform. It is off by default. So far it has written one real module, from a Mac, also after a power cut in the middle of a write; Windows and Linux are not tried. It accepts only WiFi firmware 19.7.7 with the exact contents of that release. Before it changes anything it saves the module's flash to `WifiModuleBackupDirectory`; keep that file, because the radio calibration of the module may exist only there after a write that failed. If a write is cut off, the board works but its WiFi does not: start the same update again on the same computer.
+
 A bootloader is a USB HID device. Give `FirmwareUpdateService` a transport from `HidTransport.ForPic32Bootloader()`
 (30 s timeouts, exclusive open). To keep a board that waits in its bootloader awake on Windows, hold it with
 `Pic32BootloaderHold.StartAsync(devicePath)` and dispose the hold before you flash.
