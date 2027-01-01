@@ -61,6 +61,26 @@ public class AdcCalibrationRestoreTests
         Assert.Equal(0, board.Writes);
     }
 
+    /// <summary>The choice in the backup belongs to its own user calibration, and not to the one that is there now.</summary>
+    [Fact]
+    public async Task AnotherUserCalibration_IsNotChosen()
+    {
+        var factory = CalibrationBoardDouble.Calibration(0.01);
+        var board = new CalibrationBoardDouble { Factory = factory, User = CalibrationBoardDouble.Calibration(0.02), Selected = 1 };
+        using var device = await board.ConnectAsync();
+        var backup = await ReadAsync(device);
+
+        board.User = CalibrationBoardDouble.Calibration(0.03);
+        board.Selected = 0;
+        board.Boot();
+        var result = await RestoreAsync(device, backup);
+
+        Assert.Equal(AdcCalibrationRestoreOutcome.KeptOther, result.User);
+        Assert.Equal(0, board.Selected);
+        AssertSame(factory, board.Live);
+        Assert.Equal(0, board.Writes);
+    }
+
     [Fact]
     public async Task OnlyAUserCalibration_LeavesTheFactoryOneEmpty()
     {

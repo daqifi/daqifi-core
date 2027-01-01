@@ -75,16 +75,42 @@ public class AdcCalibrationBackupTests
         await Assert.ThrowsAsync<DeviceCommandFailedException>(() => ReadAsync(device));
     }
 
-    [Fact]
-    public async Task ALostAnswer_IsAskedForAgain()
+    /// <summary>The live values are read first, and then the factory ones: two answers for each of the ten channels.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(7)]
+    [InlineData(23)]
+    public async Task ALostAnswer_IsAskedForAgain(int answersBefore)
     {
         var board = new CalibrationBoardDouble { Factory = CalibrationBoardDouble.Calibration(0.01) };
         using var device = await board.ConnectAsync();
         board.LostAnswers = 1;
+        board.AnswersBeforeTheLoss = answersBefore;
 
         var backup = await ReadAsync(device);
 
+        Assert.Equal(0, board.LostAnswers);
         AssertSame(board.Factory, backup.Factory!.ToDictionary(value => value.ChannelNumber, value => (value.Slope, value.Offset)));
+        AssertSame(board.Factory, board.Live);
+    }
+
+    /// <summary>The factory values are loaded by then. The board must not go on with them in place of its own.</summary>
+    [Fact]
+    public async Task AReadThatFailsHalfway_LeavesTheLiveValuesAsTheyWere()
+    {
+        var board = new CalibrationBoardDouble
+        {
+            Factory = CalibrationBoardDouble.Calibration(0.01),
+            User = CalibrationBoardDouble.Calibration(0.02),
+            Selected = 1,
+        };
+        using var device = await board.ConnectAsync();
+        board.Refusals["CONFigure:ADC:LOADcal"] = CalibrationBoardDouble.SettingsConflict;
+
+        await Assert.ThrowsAsync<DeviceCommandFailedException>(() => ReadAsync(device));
+
+        AssertSame(board.User, board.Live);
+        Assert.Equal(0, board.Writes);
     }
 
     [Fact]

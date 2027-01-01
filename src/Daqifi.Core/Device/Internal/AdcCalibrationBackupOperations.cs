@@ -329,7 +329,15 @@ internal sealed class AdcCalibrationBackupOperations
         try
         {
             // Not with the caller's token, which can be what ended the operation.
-            await TryLoadAsync(selected, live, isStored: false, CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                await TryLoadAsync(selected, live, isStored: false, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (DeviceCommandFailedException refusal) when (refusal.ErrorCode != null)
+            {
+                // The load can be what failed before. The values below are the ones that count.
+            }
+
             await WriteLiveAsync(live, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception)
