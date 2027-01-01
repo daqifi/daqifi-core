@@ -89,10 +89,16 @@ internal static class SdCardJoinedLog
     /// <summary>The time from the last sample of a file to the first one of the next file.</summary>
     private static TimeSpan Pause(SdCardLogEntry last, SdCardLogEntry next, uint ticksPerSecond)
     {
-        // As inside one file: a digital sample of old firmware can come after newer analog samples.
-        var ticks = (last.AnalogValues.Count == 0) != (next.AnalogValues.Count == 0)
-            ? unchecked((int)(next.DeviceTicks!.Value - last.DeviceTicks!.Value))
-            : SdCardTickDelta.Compute(last.DeviceTicks!.Value, next.DeviceTicks!.Value);
+        var ticks = SdCardTickDelta.Compute(last.DeviceTicks!.Value, next.DeviceTicks!.Value);
+
+        // As inside one file: a digital sample of old firmware can come a little after newer analog
+        // samples. But board time is lost at a split, so here only a short step back is one.
+        var ticksBack = (1L << 32) - ticks;
+        if (ticksBack <= ticksPerSecond && (last.AnalogValues.Count == 0) != (next.AnalogValues.Count == 0))
+        {
+            ticks = -ticksBack;
+        }
+
         return new TimeSpan((long)((Int128)ticks * TimeSpan.TicksPerSecond / ticksPerSecond));
     }
 }

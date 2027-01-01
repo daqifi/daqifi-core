@@ -96,6 +96,21 @@ public sealed class SdCardJoinedLogTests
         Assert.Equal([0, 0.1, 0.05, 0.2], Seconds(await joined.Samples.ToListAsync()));
     }
 
+    /// <summary>A pause of more than half a turn of the counter is no late sample.</summary>
+    [Theory]
+    [InlineData(60)]
+    [InlineData(100)]
+    public async Task A_long_pause_before_a_digital_sample_is_a_pause(double pause)
+    {
+        var second = new SdCardTestFileBuilder().AddMessage(Status())
+            .AddMessage(SdCardTestFileBuilder.CreateStreamMessage(TickAt(pause), digitalData: [1]))
+            .AddMessage(Sample(TickAt(pause + 0.1), 3));
+
+        var joined = SdCardLogFile.Join([await PartAsync(".bin", FirstTick, 2), await ParseAsync(second.Build(), ".bin")]);
+
+        Assert.Equal([0, 0.1, pause, pause + 0.1], Seconds(await joined.Samples.ToListAsync()));
+    }
+
     [Fact]
     public async Task One_log_stays_as_it_is()
     {
