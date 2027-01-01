@@ -150,4 +150,22 @@ public class LateAnswerTests
         board.AnswersIdentification = true;
         Assert.Equal([3], await device.GetHighDigitalChannelsAsync());
     }
+
+    /// <summary>
+    /// A failed connect asks the board why, after questions that it did not answer. Each line counts then, whichever
+    /// question it belongs to: a board that floods the link with unreadable data is not silent.
+    /// </summary>
+    [Fact]
+    public async Task AConnectThatFails_SaysThatTheBoardSendsUnreadableData()
+    {
+        var board = NewBoard();
+        board.Answers = command => command == Identification ? "\u0001\u0002\u0003" : "";
+        using var device = board.ConnectDevice();
+
+        var error = await Assert.ThrowsAsync<ChannelPopulationTimeoutException>(
+            () => device.InitializeAsync(TimeSpan.FromMilliseconds(150)).WaitAsync(SdBoardDouble.Bound));
+
+        Assert.Equal(1, error.UnreadableResponseLines);
+        Assert.DoesNotContain("may be unresponsive", error.Message);
+    }
 }

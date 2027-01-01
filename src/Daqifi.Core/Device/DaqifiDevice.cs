@@ -3585,8 +3585,13 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <inheritdoc />
     Task<IReadOnlyList<string>> IInitializationWaitHost.AskAsync(
         IOutboundMessage<string> query,
-        CancellationToken cancellationToken) =>
-        ExecuteTextCommandAsync(() => Send(query), cancellationToken: cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        // The connect has failed, and this asks why. A late answer to an earlier question shows too that the
+        // device sends something, so it must count (issue #911).
+        _replyLedger.ForgetUnanswered();
+        return ExecuteTextCommandAsync(() => Send(query), cancellationToken: cancellationToken);
+    }
 
     /// <inheritdoc />
     void IInitializationWaitHost.ThrowIfInitializationOvertaken() => ThrowIfInitializationOvertaken();
