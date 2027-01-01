@@ -58,6 +58,12 @@ internal sealed record RunOptions
             throw new ArgumentException($"there is no check '{unknown}'");
         }
 
+        // Two outputs on one wire work against each other and can damage the board.
+        if (options.DigitalWire is { } wire && (wire.To == wire.From || wire.To == options.AnalogWire?.From))
+        {
+            throw new ArgumentException($"DIO{wire.To} is the reading end of --digital-wire, so nothing may drive it");
+        }
+
         return options with
         {
             Serial = serial ?? throw new ArgumentException("--serial is required, so that no other board is used"),

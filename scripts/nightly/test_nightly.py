@@ -184,6 +184,8 @@ class Places(unittest.TestCase):
         good = {"name": "board 1", "place": "0-1.3.3", "serial": "3039", "never_drive": [3], "digital_wire": "4:3"}
         Board(good, ["0-1.3.2"])
         for change, why in (({"place": "0-1.3.2"}, "never used"), ({"digital_wire": "3:4"}, "never_drive"),
+                            ({"digital_wire": "4:4"}, "driven too"),
+                            ({"analog_wire": "3:0", "never_drive": []}, "driven too"),
                             ({"app": True}, "chooses the line"), ({"port": "/dev/x"}, "not both")):
             with self.assertRaisesRegex(LinkError, why):
                 Board({**good, **change}, ["0-1.3.2"])
@@ -196,9 +198,22 @@ class Places(unittest.TestCase):
             self.assertTrue((folder / "b").exists())
         self.assertEqual(list(folder.iterdir()), [])
         (folder / "b").mkdir()
-        with self.assertRaisesRegex(nightly.Stopped, "another program"), nightly.bench_locks(config):
+        with self.assertRaisesRegex(nightly.Busy, "another program"), nightly.bench_locks(config):
             self.fail("it ran")
         self.assertEqual([f.name for f in folder.iterdir()], ["b"])  # and only its own lock is gone
+
+    def test_a_lock_that_is_a_program_is_released_and_respected(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        held = folder / "held"
+        config = {"lock_folders": [str(folder / "a")], "lock_commands": [{"take": ["mkdir", str(held)], "release": ["rmdir", str(held)]}]}
+        with nightly.bench_locks(config):
+            self.assertTrue(held.exists())
+        self.assertEqual(list(folder.iterdir()), [])
+        held.mkdir()
+        with self.assertRaisesRegex(nightly.Busy, "holds the lock"), nightly.bench_locks(config):
+            self.fail("it ran")
+        self.assertEqual(list(folder.iterdir()), [held])
 
 
 class WholeNight(unittest.TestCase):
@@ -308,9 +323,13 @@ class WholeNight(unittest.TestCase):
         config = self.config(self.start_board(), ["connect"])
         with Link(config["boards"][0]["port"]) as link:
             link.send("SYSTem:StartStreamData 10")
-        record, text = self.run_night(config)
-        self.assertEqual(record["checks"], {})
+        file = Path(config["work"]) / "config.json"
+        file.write_text(json.dumps(config))
+        self.assertEqual(nightly.main([str(file)]), 0)  # no failure, and it ends before it gets or builds anything
+        text = (Path(config["work"]) / "latest.md").read_text()
+        self.assertIn("nothing was tested, because the boards are in use", text)
         self.assertIn("streams or records for another program", text)
+        self.assertFalse((Path(config["work"]) / "src").exists())
         with self.assertRaisesRegex(LinkError, "streams or records"):  # and the stream goes on
             Board(config["boards"][0], []).check_free()
 

@@ -5,6 +5,7 @@ to leave it idle. It must not depend on the code under test, so there is no Core
 """
 from __future__ import annotations
 
+import errno
 import os
 import plistlib
 import re
@@ -22,6 +23,10 @@ STATE_ANSWER = re.compile(rb"DAQiFi,[^,;\r\n]*,([0-9A-Fa-f]+),[^;\r\n]*;\s*(\d)\
 
 class LinkError(Exception):
     """The board can't be used. The message is for a person."""
+
+
+class InUse(LinkError):
+    """Another program uses the board. Nothing is wrong."""
 
 
 class Link:
@@ -86,12 +91,14 @@ def _open_port(path: str) -> int:
     try:
         # Not every program locks the port that it opens, so a port that opens can still be in use.
         if subprocess.run(["lsof", "-t", path], capture_output=True, text=True, check=False).stdout.split():
-            raise LinkError("another program uses it")
+            raise InUse("another program uses it")
     except FileNotFoundError:
         pass  # A Mac has lsof, a small Linux can be without.
     try:
         fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     except OSError as e:
+        if e.errno == errno.EBUSY:
+            raise InUse("another program uses it") from e
         raise LinkError(f"its USB port does not open: {e.strerror}") from e
     try:
         fcntl.ioctl(fd, termios.TIOCEXCL)
@@ -179,6 +186,10 @@ class Board:
         for wire in ("analog_wire", "digital_wire"):
             if settings.get(wire, "").split(":")[0] in fixed:
                 raise LinkError(f"{self.name}: {wire} drives a line that is in never_drive")
+        # Two outputs on one wire work against each other and can damage the board.
+        ends = settings.get("digital_wire", "").split(":")
+        if ends[0] and (ends[0] == ends[-1] or settings.get("analog_wire", "").split(":")[0] == ends[-1]):
+            raise LinkError(f"{self.name}: a line at the reading end of digital_wire would be driven too")
         if fixed and settings.get("app"):
             raise LinkError(f"{self.name} has never_drive, and the run of the app chooses the line that it drives itself")
 
@@ -208,7 +219,7 @@ class Board:
         with Link(self.target) as link:
             streams, logs = self.state(link)
             if streams or logs:
-                raise LinkError("it streams or records for another program")
+                raise InUse("it streams or records for another program")
 
     def wifi_address(self) -> str | None:
         with Link(self.target) as link:
@@ -223,7 +234,7 @@ class Board:
             self._quiet_within(self.PATIENCE_SECONDS)
             return "idle"
         except LinkError as e:
-            if str(e) == "another board is at its port" or not self.settings.get("may_restart"):
+            if isinstance(e, InUse) or str(e) == "another board is at its port" or not self.settings.get("may_restart"):
                 raise
         # This board said who it is before the test, and nobody was there to move a cable.
         try:
@@ -242,7 +253,7 @@ class Board:
                 self._quiet()
                 return
             except LinkError as e:
-                if time.monotonic() > end or str(e) == "another board is at its port":
+                if isinstance(e, InUse) or time.monotonic() > end or str(e) == "another board is at its port":
                     raise
             time.sleep(2)
 
@@ -253,8 +264,8 @@ class Board:
             time.sleep(0.5)  # It may still close a log.
             link.send("SYSTem:STORage:SD:ENAble 0")
             link.send("SYSTem:STReam:INTerface 0")
-            for wire in ("analog_wire", "digital_wire"):
-                if self.settings.get(wire):
-                    link.send(f"DIO:PORT:DIRection {self.settings[wire].split(':')[0]},0")
+            lines = self.settings.get("analog_wire", "").split(":")[:1] + self.settings.get("digital_wire", "").split(":")
+            for line in filter(None, lines):
+                link.send(f"DIO:PORT:DIRection {line},0")
             if any(self.state(link)):
                 raise LinkError("it does not stop")

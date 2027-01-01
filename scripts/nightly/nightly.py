@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import json
 import os
 import re
@@ -23,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 import compare
-from board_link import Board, LinkError, check_guard
+from board_link import Board, InUse, LinkError, check_guard
 
 CORE = "https://github.com/daqifi/daqifi-core.git"
 APP = "https://github.com/daqifi/daqifi-app.git"
@@ -33,6 +34,10 @@ NIGHTS_TO_KEEP = 90
 
 class Stopped(Exception):
     """The night has to end early. The message is for a person."""
+
+
+class Busy(Stopped):
+    """Other programs use the bench. That is no failure, and the next night tries again."""
 
 
 class Night:
@@ -56,7 +61,9 @@ class Night:
         nights = []
         for file in sorted((self.work / "nights").glob("*.json"), reverse=True)[:30]:
             try:
-                nights.append(json.loads(file.read_text()))
+                night = json.loads(file.read_text())
+                if "busy" not in night:  # such a night has nothing to compare with
+                    nights.append(night)
             except ValueError:
                 print(f"{file} can't be read, and does not count")
         return nights
@@ -366,6 +373,17 @@ class Night:
             self.dirty(board).unlink()
             self.record["boards"][board.name] = "idle"
 
+    def in_use(self, board: Board) -> str | None:
+        """Why the board can't be had now. None if it is free, or if something else is wrong, which its test will say."""
+        try:
+            board.check_free()
+        except InUse as e:
+            # A stream that a broken night left behind is ours. A port that is open never is.
+            return None if self.dirty(board).exists() and "streams" in str(e) else str(e)
+        except LinkError:
+            pass
+        return None
+
     def go(self) -> None:
         boards = [Board(settings, self.config.get("never_places", [])) for settings in self.config["boards"]]
         self.record["boards"] = {board.name: "not touched" for board in boards}
@@ -375,6 +393,9 @@ class Night:
                 raise Stopped(f"only {free:.0f} GB of the disk are free")
             if sys.platform == "darwin":
                 check_guard()
+            used = {board.name: self.in_use(board) for board in boards}
+            if boards and all(used.values()):
+                raise Busy("; ".join(f"{name}: {why}" for name, why in used.items()))
             programs = self.prepare()
             for board in boards:
                 if (self.work / "hold").exists():
@@ -382,11 +403,13 @@ class Night:
                 try:
                     self.test_board(board, programs)
                 except LinkError as e:
-                    if self.dirty(board).exists():
+                    if self.dirty(board).exists() and not (isinstance(e, InUse) and self.record["boards"][board.name] == "not touched"):
                         self.record["boards"][board.name] = f"NEEDS A LOOK: {e}"
                         self.record["checks"][f"{board.name} / left working"] = result("fail", str(e))
                     else:
                         self.note(f"{board.name} was not tested: {e}")
+        except Busy:
+            raise
         except (Stopped, LinkError) as e:
             self.note(f"The night ended early: {e}")
             if not self.record["checks"]:
@@ -455,20 +478,32 @@ def post(config: dict, text: str) -> None:
 
 @contextlib.contextmanager
 def bench_locks(config: dict):
-    """Takes the locks of the other programs of this bench, or raises Stopped if one of them is taken."""
-    taken = []
+    """Takes the locks of the other programs of this bench, or raises Busy if one of them is taken."""
+    undo = []
     try:
         for name in config.get("lock_folders", []):
             folder = Path(name).expanduser()
             try:
                 folder.mkdir()
             except FileExistsError:
-                raise Stopped(f"another program uses the bench: {folder} is there") from None
-            taken.append(folder)
+                raise Busy(f"another program uses the bench: {folder} is there") from None
+            undo.append(folder.rmdir)
+        for lock in config.get("lock_commands", []):
+            take, release = ([os.path.expanduser(part) for part in lock[key]] for key in ("take", "release"))
+            try:
+                taken = subprocess.run(take, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False).returncode == 0
+            except (OSError, subprocess.TimeoutExpired) as e:
+                raise Stopped(f"a lock of the bench can't be taken: {type(e).__name__}") from None
+            if not taken:
+                raise Busy("another program holds the lock of the bench")
+            undo.append(functools.partial(subprocess.run, release, stdin=subprocess.DEVNULL, timeout=60, check=False))
         yield
     finally:
-        for folder in taken:
-            folder.rmdir()
+        for step in reversed(undo):
+            try:
+                step()
+            except (OSError, subprocess.TimeoutExpired) as e:
+                print(f"a lock of the bench was not released: {type(e).__name__}")
 
 
 def look(config: dict) -> int:
@@ -518,6 +553,8 @@ def main(arguments: list[str]) -> int:
         try:
             with bench_locks(config):
                 night.go()
+        except Busy as e:
+            night.record["busy"] = str(e)
         except Stopped as e:
             night.note(f"Nothing was tested: {e}")
             night.record["checks"][compare.ABOUT_THE_NIGHT[0]] = result("fail", str(e))

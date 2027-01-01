@@ -24,7 +24,10 @@ what failed, and what got slower than usual.
 - **No test program can open another port**, even if the code under test tries to, as the app does when it searches for a
   board. macOS refuses it (`sandbox-exec`), and the night does not start if a try with two files shows that it doesn't.
   On Linux there is no such guard, so connect only boards there that may be tested.
-- It leaves a board alone that streams or records, or whose port another program has open.
+- It leaves a board alone that streams or records, or whose port another program has open. If that is so for all boards, or
+  if another program has a lock of the bench, the night ends at once. The result says so, and it is not a failure.
+- It never drives both ends of a wire between two digital lines, which could damage the board. A configuration that
+  would do it is refused.
 - It changes no network or calibration setting and no firmware. It writes one file to an SD card, `nightly.bin`, and
   deletes it. The app's run gives the board another name for a moment and puts the old one back.
 - It leaves no board busy. After each program, also one that hung and was killed, `board_link.py` stops the stream and
@@ -64,6 +67,7 @@ and keep it on that computer: it has serial numbers in it.
 | `never_drive` | Digital lines that must stay inputs. A wire that starts there is refused, and so is the app, which chooses its line itself |
 | `may_restart` | A board that does not answer may be restarted |
 | `lock_folders` | Folders that other programs of the bench make while they use it. The night makes them too, and does not run if one is there |
+| `lock_commands` | Locks that a program takes and releases, for example `[{"take": ["bash", "~/lock.sh", "acquire", "board", "nightly", "10800", "5"], "release": ["bash", "~/lock.sh", "release", "board", "nightly"]}]`. Any exit code but 0 of `take` means that another program has the lock |
 | `min_free_gb` | With less free space than this, 20 without it, nothing runs |
 | `wifi` | Test over WiFi too. The board says its address over USB |
 | `app` | Run the app on this board too |

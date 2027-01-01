@@ -3,7 +3,7 @@
 A night is a dict that goes to a JSON file as it is:
   date, commits {core, app}, checks {key: check}, notes [text], boards {name: text}
 A check is {status, message, metrics [{name, value, unit, slack, higher_is_better}], builds {name: commit}, cause}.
-Its key is "board / link / check". Its status is pass, flaky (failed once, then passed), fail or skip.
+Its key is "board / link / check". A night that found the boards in use has `busy`, the reason, and no checks. Its status is pass, flaky (failed once, then passed), fail or skip.
 """
 from __future__ import annotations
 
@@ -73,6 +73,8 @@ def _plural(count: int, one: str, more: str) -> str:
 
 def summary(night: dict, nights: list[dict]) -> str:
     """The short result, in Markdown. `nights` are the earlier ones, newest first."""
+    if "busy" in night:
+        return f"**Night of {night['date']}: nothing was tested, because the boards are in use**\n\n- {night['busy']}\n"
     checks = night["checks"]
     last = nights[0]["checks"] if nights else {}
     new, still, slower, fixed, flaky, gone = [], [], [], [], [], []
