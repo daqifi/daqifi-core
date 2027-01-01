@@ -699,9 +699,19 @@ internal sealed class ReconnectSupervisor
             // An attempt can fail after the transport is back up (a re-initialization that
             // times out, say), so tear the half-built session down rather than leaving a live
             // handle and a running reader behind a terminal state.
-            _host.DisconnectCore(
-                wasCanceled ? DeviceState.Lost : DeviceState.Failed,
-                () => !IsSessionStale(epoch));
+            try
+            {
+                _host.DisconnectCore(
+                    wasCanceled ? DeviceState.Lost : DeviceState.Failed,
+                    () => !IsSessionStale(epoch));
+            }
+            catch (Exception ex)
+            {
+                // The system can refuse to close a port whose board is gone. The state is set by then,
+                // and the caller still has to hear that nothing tries to reconnect any more.
+                SafeLog(() => _host.Logger.LogWarning(
+                    ex, "[Reconnect] Closing the connection of device '{DeviceName}' after the last attempt failed.", _host.Name));
+            }
         }
 
         if (wasCanceled)
