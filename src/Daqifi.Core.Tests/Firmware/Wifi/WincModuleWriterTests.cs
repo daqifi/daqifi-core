@@ -115,6 +115,44 @@ public sealed class WincModuleWriterTests : IDisposable
         Assert.Equal(2, _module.PortsOpened);
     }
 
+    [Theory]
+    [InlineData(0x1000, true)]
+    [InlineData(0x9000, true)]
+    [InlineData(0x10000, false)]
+    public async Task CutConnection_AtTheVeryEnd_AcceptsOnlyWhatAStartedModuleWrites(int changedSince, bool accepted)
+    {
+        // The last page is in the flash, and nobody heard of it. The board restarts, and the module starts.
+        _module.CutAfterFlashChanges = await ChangesOfAWholeWriteAsync();
+        _module.ComesBackAfterCut = true;
+        var opened = 0;
+        var writer = NewWriter(_backups, () =>
+        {
+            if (opened++ == 1)
+            {
+                _module.Flash[changedSince] ^= 0x01;
+            }
+
+            return _module.OpenPort();
+        });
+
+        var write = writer.WriteAsync("a port", _image, Board, null, CancellationToken.None);
+
+        if (accepted)
+        {
+            await write;
+        }
+        else
+        {
+            await Assert.ThrowsAsync<WincModuleWriteException>(() => write);
+        }
+
+        Assert.Equal(2, opened);
+        _module.Flash[changedSince] ^= 0x01;
+        AssertHoldsNewFirmware();
+        Assert.Single(_module.Erased, sector => sector == 0);
+        Assert.Empty(_module.Violations);
+    }
+
     [Fact]
     public async Task CutConnection_RightAfterTheCrystalTableWasErased_BringsItBackFromTheBackup()
     {

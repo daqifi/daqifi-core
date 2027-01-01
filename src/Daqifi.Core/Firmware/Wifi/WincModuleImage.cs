@@ -22,6 +22,12 @@ internal sealed class WincModuleImage
     /// <summary>The flash that the image covers: 512 KB, all of the smallest module.</summary>
     internal const int Size = 0x80000;
 
+    /// <summary>
+    /// Sectors that the module's own firmware writes once it runs: which firmware starts, the backup of that,
+    /// and the last connection. So a module that has started differs from its image here, and is not damaged.
+    /// </summary>
+    internal static readonly IReadOnlyList<int> SectorsTheModuleWrites = [0x1000, 0x2000, 0x9000];
+
     // From image_tool 2.0.1 with flash_image.config of the release: the first 512 KB of the raw image, with
     // the 1 KB of the crystal table set to 0xFF.
     private static readonly Dictionary<string, string> KnownDigests = new(StringComparer.Ordinal)

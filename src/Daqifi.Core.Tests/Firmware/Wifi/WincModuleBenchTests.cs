@@ -49,14 +49,20 @@ public sealed class WincModuleBenchTests(ITestOutputHelper output)
 
             var target = image.ForModule(table);
             var different = Enumerable.Range(0, WincModuleImage.Size / 4096)
-                .Where(sector => !first.AsSpan(sector * 4096, 4096).SequenceEqual(target.AsSpan(sector * 4096, 4096)));
-            Log($"Sectors that differ from {image.Version}: {string.Join(", ", different.Select(s => $"0x{s * 4096:X5}"))}");
+                .Select(sector => sector * 4096)
+                .Where(at => !first.AsSpan(at, 4096).SequenceEqual(target.AsSpan(at, 4096)))
+                .ToLookup(WincModuleImage.SectorsTheModuleWrites.Contains);
+            Log($"Sectors that differ from {image.Version}: {List(different[false])}");
+            Log($"Sectors that the module wrote itself, which is normal after a start: {List(different[true])}");
         }
         finally
         {
             await WifiBridgeActivator.DeactivateAsync(port);
         }
     }
+
+    private static string List(IEnumerable<int> sectors) =>
+        string.Join(", ", sectors.Select(at => $"0x{at:X5}").DefaultIfEmpty("none"));
 
     [EnvFact("DAQIFI_WINC_WRITE_PORT", "WRITES to a WiFi module. Name the serial port in DAQIFI_WINC_WRITE_PORT.")]
     public async Task Write_UpdatesTheModuleOfABoard()

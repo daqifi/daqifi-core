@@ -155,8 +155,15 @@ internal sealed class WincModuleWriter
         var present = ReadAll(session.Reader, 0, 25, "Reading the WiFi module.", progress, token);
         var target = image.ForModule(FindCrystalTable(present, image, board));
         var different = DifferentSectors(present, target);
-        RequireSameModule(present, target, different);
-        if (different.Count == 0)
+        // The start is written last. When it is there after a lost link, this write was complete, and the module
+        // may have started since and written its own sectors.
+        var startedSince = _startErased && different.All(WincModuleImage.SectorsTheModuleWrites.Contains);
+        if (!startedSince)
+        {
+            RequireSameModule(present, target, different);
+        }
+
+        if (different.Count == 0 || startedSince)
         {
             _logger.LogInformation("The WiFi module already holds firmware {Version}.", image.Version);
             MarkFinished(board);
