@@ -623,6 +623,7 @@ internal sealed class SdCardFileParser
                     DigitalData = ReadDigitalData(msg),
                     AnalogTimestamps = channelsKnown && msg.AnalogInDataTs.Count > 0 ? msg.AnalogInDataTs.ToArray() : null,
                     HasDeviceTimestamp = hasDeviceTimestamp,
+                    DeviceTicks = hasDeviceTimestamp ? msg.MsgTimeStamp : null,
                     SourceAnalogValueUnit = valueUnit,
                     HasDigitalData = msg.DigitalData.Length > 0,
                     AnalogChannelNumbers = entryChannels

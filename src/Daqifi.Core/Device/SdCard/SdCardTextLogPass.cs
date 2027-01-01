@@ -81,6 +81,7 @@ internal sealed class SdCardTextLogPass(
             DigitalData = sample.DigitalData ?? 0u,
             AnalogTimestamps = sample.AnalogTimestamps,
             HasDeviceTimestamp = hasDeviceTimestamp,
+            DeviceTicks = hasDeviceTimestamp ? sample.Timestamp : null,
             SourceAnalogValueUnit = unit,
             HasDigitalData = sample.DigitalData.HasValue,
             AnalogChannelNumbers = SdCardAnalogScaling.EffectiveChannelNumbers(channels, sample.Analog.Values.Count)

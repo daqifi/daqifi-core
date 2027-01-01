@@ -1,0 +1,98 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
+
+namespace Daqifi.Core.Device.SdCard;
+
+/// <summary>
+/// The files of one recording as one log. The board goes on in a new file at its size limit and after
+/// a write error, and its tick counter runs on, so the counter says how long the pause between two
+/// files was.
+/// </summary>
+internal static class SdCardJoinedLog
+{
+    /// <inheritdoc cref="SdCardLogFile.Join"/>
+    public static SdCardLogSession Join(IReadOnlyList<SdCardLogSession> parts)
+    {
+        ArgumentNullException.ThrowIfNull(parts);
+        if (parts.Count == 0 || parts.Contains(null!))
+        {
+            throw new ArgumentException("At least one log is needed, and none can be null.", nameof(parts));
+        }
+
+        var first = parts[0];
+        if (parts.Count == 1)
+        {
+            return first;
+        }
+
+        if (first.TimestampFrequencyHz == 0 || parts.Any(part => part.TimestampFrequencyHz != first.TimestampFrequencyHz))
+        {
+            throw new ArgumentException("The logs need one known timestamp frequency, or their pauses can't be measured.", nameof(parts));
+        }
+
+        if (parts.Any(part => part.RawAdcCodesScaled != first.RawAdcCodesScaled))
+        {
+            throw new ArgumentException("Some logs were converted to volts and others were not.", nameof(parts));
+        }
+
+        var serials = parts.Select(part => part.DeviceConfig?.DeviceSerialNumber).Where(serial => !string.IsNullOrWhiteSpace(serial));
+        if (serials.Distinct(StringComparer.OrdinalIgnoreCase).Count() > 1)
+        {
+            throw new ArgumentException("The logs are from different devices.", nameof(parts));
+        }
+
+        IReadOnlyList<SdCardLogSession> ownParts = [.. parts];
+        return new SdCardLogSession(
+            first.FileName, first.CreatedDate, first.DeviceConfig, ReadAsync(ownParts, first.TimestampFrequencyHz))
+        {
+            TimestampFrequencyHz = first.TimestampFrequencyHz,
+            TimestampFrequencySource = parts.Any(part => part.TimestampFrequencySource == SdCardTimestampSource.Fallback)
+                ? SdCardTimestampSource.Fallback
+                : first.TimestampFrequencySource,
+            ObservedAnalogValueCount = parts.Max(part => part.ObservedAnalogValueCount),
+            AnalogChannelNumbers = first.AnalogChannelNumbers,
+            RawAdcCodesScaled = first.RawAdcCodesScaled,
+            FirstAnalogValueUnit = parts.Select(part => part.FirstAnalogValueUnit).FirstOrDefault(unit => unit != null)
+        };
+    }
+
+    private static async IAsyncEnumerable<SdCardLogEntry> ReadAsync(
+        IReadOnlyList<SdCardLogSession> parts, uint ticksPerSecond, [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        // The last sample with a tick count, with its time in the joined log.
+        SdCardLogEntry? last = null;
+        foreach (var part in parts)
+        {
+            TimeSpan? shift = last == null ? TimeSpan.Zero : null;
+            await foreach (var entry in part.Samples.WithCancellation(ct).ConfigureAwait(false))
+            {
+                if (shift == null && entry.DeviceTicks != null)
+                {
+                    shift = last!.Timestamp + Pause(last, entry, ticksPerSecond) - entry.Timestamp;
+                }
+
+                // Before the first tick count of a later file, the end of the file before is the best time known.
+                var placed = entry with { Timestamp = shift is { } known ? entry.Timestamp + known : last!.Timestamp };
+                if (placed.DeviceTicks != null)
+                {
+                    last = placed;
+                }
+
+                yield return placed;
+            }
+        }
+    }
+
+    /// <summary>The time from the last sample of a file to the first one of the next file.</summary>
+    private static TimeSpan Pause(SdCardLogEntry last, SdCardLogEntry next, uint ticksPerSecond)
+    {
+        // As inside one file: a digital sample of old firmware can come after newer analog samples.
+        var ticks = (last.AnalogValues.Count == 0) != (next.AnalogValues.Count == 0)
+            ? unchecked((int)(next.DeviceTicks!.Value - last.DeviceTicks!.Value))
+            : SdCardTickDelta.Compute(last.DeviceTicks!.Value, next.DeviceTicks!.Value);
+        return new TimeSpan((long)((Int128)ticks * TimeSpan.TicksPerSecond / ticksPerSecond));
+    }
+}
