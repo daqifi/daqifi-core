@@ -491,7 +491,7 @@ internal sealed class FirmwareUpdateContext
             return firmwareUpdateException;
         }
 
-        var message = $"{failureSubject} failed in state '{failedState}' while {failedOperation}.";
+        var message = $"{failureSubject} failed in state '{failedState}' while {failedOperation.TrimEnd('.')}.";
 
         return new FirmwareUpdateException(
             failedState,

@@ -45,6 +45,10 @@ internal sealed class WincModuleWriter
     private string? _backupPath;
     private bool _changed;
     private bool _startErased;
+
+    // True from the moment that the new start goes to the flash, when everything else was compared. Before
+    // that, a module that is complete cannot be the one of this write.
+    private bool _startSent;
     private byte[]? _contentsBeforeWrite;
     private int _sectorsWritten;
 
@@ -155,15 +159,13 @@ internal sealed class WincModuleWriter
         var present = ReadAll(session.Reader, 0, 25, "Reading the WiFi module.", progress, token);
         var target = image.ForModule(FindCrystalTable(present, image, board));
         var different = DifferentSectors(present, target);
-        // The start is written last. When it is there after a lost link, this write was complete, and the module
-        // may have started since and written its own sectors.
-        var startedSince = _startErased && different.All(WincModuleImage.SectorsTheModuleWrites.Contains);
-        if (!startedSince)
-        {
-            RequireSameModule(present, target, different);
-        }
 
-        if (different.Count == 0 || startedSince)
+        // When the start is there after a lost link, this write was complete, and the module may have started
+        // since and written its own sectors.
+        var complete = _changed
+            ? _startSent && different.All(WincModuleImage.SectorsTheModuleWrites.Contains)
+            : different.Count == 0;
+        if (complete)
         {
             _logger.LogInformation("The WiFi module already holds firmware {Version}.", image.Version);
             MarkFinished(board);
@@ -171,12 +173,14 @@ internal sealed class WincModuleWriter
             return new WincModuleWriteResult(_sectorsWritten, _backupPath);
         }
 
+        RequireSameModule(present, target, different);
         token.ThrowIfCancellationRequested();
 
         MarkUnfinished(board);
         EraseStart(session.Reader, programmer, present);
         WriteAndCompare(session.Reader, programmer, present, target, different, progress);
 
+        _startSent = true;
         programmer.ProgramSector(0, target.AsSpan(0, SectorSize));
         programmer.Finish();
         if (!session.Reader.ReadFlash(0, SectorSize).AsSpan().SequenceEqual(target.AsSpan(0, SectorSize)))
@@ -234,6 +238,7 @@ internal sealed class WincModuleWriter
         var changedBefore = _changed;
         _contentsBeforeWrite ??= present;
         _changed = true;
+        _startSent = false;
         programmer.EraseSector(0);
 
         var start = reader.ReadFlash(0, SectorSize);
@@ -254,15 +259,18 @@ internal sealed class WincModuleWriter
     /// </summary>
     private void RequireSameModule(byte[] present, byte[] target, List<int> different)
     {
-        if (!_changed || different.Count == 0)
+        if (!_changed)
         {
             return;
         }
 
-        // The link was lost during the first erase: nothing but the start can differ from what was there.
+        // The link was lost during the first erase: nothing but the start can differ from what was there, and
+        // an erase only sets bits.
         if (!_startErased)
         {
-            if (!present.AsSpan(SectorSize).SequenceEqual(_contentsBeforeWrite.AsSpan(SectorSize)))
+            var before = _contentsBeforeWrite!;
+            if (!present.AsSpan(SectorSize).SequenceEqual(before.AsSpan(SectorSize))
+                || Enumerable.Range(0, SectorSize).Any(at => (present[at] & before[at]) != before[at]))
             {
                 throw AnotherModule();
             }

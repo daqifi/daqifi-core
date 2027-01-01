@@ -153,8 +153,63 @@ public sealed class WincModuleWriterTests : IDisposable
         Assert.Empty(_module.Violations);
     }
 
+    // 1 is the erase of the start, 2 that of the calibration, 40 is in the middle.
+    [Theory]
+    [InlineData(1, null)]
+    [InlineData(2, null)]
+    [InlineData(2, 0x1000)]
+    [InlineData(2, 0x2000)]
+    [InlineData(2, 0x9000)]
+    [InlineData(40, 0x9000)]
+    public async Task CutConnection_ThatComesBackWithACompleteModule_IsNoSuccess_AndTheFirstOneIsStillRecovered(
+        int cutAfter, int? changedByItsFirmware)
+    {
+        // Another module with the same calibration, which already has the new firmware.
+        var other = ModuleWith(_image);
+        if (changedByItsFirmware is { } at)
+        {
+            other.Flash[at] ^= 0x01;
+        }
+
+        var before = (byte[])other.Flash.Clone();
+        _module.CutAfterFlashChanges = cutAfter;
+        var opened = 0;
+        var writer = NewWriter(_backups, () => opened++ == 0 ? _module.OpenPort() : other.OpenPort());
+
+        var error = await Assert.ThrowsAsync<WincModuleWriteException>(
+            () => writer.WriteAsync("a port", _image, Board, null, CancellationToken.None));
+
+        Assert.Equal(2, opened);
+        Assert.Contains("another WiFi module", error.Message, StringComparison.Ordinal);
+        Assert.Equal(before, other.Flash);
+
+        // The first module comes back to a new update, which finds its calibration by itself.
+        _module.ComesBackAfterCut = true;
+        await WriteAsync();
+        AssertHoldsNewFirmware();
+    }
+
     [Fact]
-    public async Task CutConnection_RightAfterTheCrystalTableWasErased_BringsItBackFromTheBackup()
+    public async Task CutConnection_DuringTheFirstErase_LeavesAModuleAlone_ThatDiffersOnlyInItsStart()
+    {
+        var other = ModuleWith(_image);
+        other.Flash.CopyTo(_module.Flash, 0);
+        _module.Flash[0] ^= 0xFF;
+        _module.CutAfterFlashChanges = 1;
+        var opened = 0;
+        var writer = NewWriter(_backups, () => opened++ == 0 ? _module.OpenPort() : other.OpenPort());
+
+        await Assert.ThrowsAsync<WincModuleWriteException>(
+            () => writer.WriteAsync("a port", _image, Board, null, CancellationToken.None));
+
+        Assert.Empty(other.Erased);
+    }
+
+    // The power can go in the middle of the erase too. Then the sector holds anything.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CutConnection_RightAfterTheCrystalTableWasErased_BringsItBackFromTheBackup(bool halfErased)
     {
         var table = _module.Flash[0x3000..0x3400];
         _module.OnErase = () =>
@@ -167,6 +222,10 @@ public sealed class WincModuleWriterTests : IDisposable
 
         await Assert.ThrowsAsync<WincModuleWriteException>(() => WriteAsync());
         Assert.True(IsErased(0x3000));
+        if (halfErased)
+        {
+            new Random(1).NextBytes(_module.Flash.AsSpan(0x3000, Sector));
+        }
 
         // A new update, so nothing of the first one is in memory.
         _module.OnErase = null;

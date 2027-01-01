@@ -65,6 +65,9 @@ public sealed class WifiModuleUpdaterBuiltInWriterTests : IDisposable
 
         Assert.Equal(FirmwareUpdateState.Programming, error.FailedState);
         Assert.Contains("no working firmware", error.RecoveryGuidance, StringComparison.Ordinal);
+        // A program that shows only the messages tells the user too.
+        Assert.Contains(error.RecoveryGuidance!, error.InnerException!.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("..", error.Message, StringComparison.Ordinal);
         Assert.Contains(_device.SentCommands, command => command.Contains("TRANSPARENT", StringComparison.OrdinalIgnoreCase));
 
         _module.ComesBackAfterCut = true;
@@ -104,7 +107,7 @@ public sealed class WifiModuleUpdaterBuiltInWriterTests : IDisposable
 
         var error = await Assert.ThrowsAsync<FirmwareUpdateException>(() => UpdateAsync());
 
-        Assert.Contains("still has the firmware", error.RecoveryGuidance, StringComparison.Ordinal);
+        Assert.Contains("changed nothing", error.RecoveryGuidance, StringComparison.Ordinal);
     }
 
     private Task UpdateAsync(

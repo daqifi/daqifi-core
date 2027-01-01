@@ -64,7 +64,7 @@ Who keeps the settings and the calibration of a board through an update is not i
 
 ## Open Questions
 
-- [ ] May Core write the WiFi module itself (INV-FW-9 and 10)? It is switched off by default and has run only on a simulated module. Recommendation: first the test on a board, then on for macOS and Linux, where Microchip's tool does not run. [daqifi-core#271](https://github.com/daqifi/daqifi-core/issues/271)
+- [ ] May Core write the WiFi module itself (INV-FW-9 and 10)? It is switched off by default. It has written one real module, from a Mac, also after a power cut. Recommendation: on for macOS and Linux, where Microchip's tool does not run. [daqifi-core#271](https://github.com/daqifi/daqifi-core/issues/271)
 - [ ] Must an update be refused while another client streams or a log runs, unless the caller allows it? Today Core asks nobody and restarts the board, which ends the work of the other client. Recommendation: yes, with the same answers as for a connect, and with a way to continue, because a board that does not answer needs its update most.
 - [ ] Must an update of the WiFi module leave WiFi switched off when it was off before? Today Core switches it on and saves that. Recommendation: yes.
 - [ ] What must Core give the caller after an update (INV-FW-5)? Recommendation: the version that the board reports after its restart, and whether it answered. [daqifi-core#1111](https://github.com/daqifi/daqifi-core/issues/1111) has the details.
