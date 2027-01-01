@@ -396,7 +396,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public bool LastSdCardLogEndedEarly => SdCardLogEndedEarly;
 
     /// <summary><see cref="LastSdCardLogEndedEarly"/>. A seam for a test double that has no device.</summary>
-    internal virtual bool SdCardLogEndedEarly => _sdCardOperations.LastLogEndedEarly;
+    internal virtual bool SdCardLogEndedEarly => _sdCardOperations.Log.LastLogEndedEarly;
 
     /// <summary>
     /// Gets a value indicating whether the device is connected over USB (serial transport).
@@ -831,7 +831,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     public void StopStreaming()
     {
         var session = _session.Current;
-        if (session.Kind == StreamingSessionKind.SdCardLog && _sdCardOperations.TryStopSdCardLogging())
+        if (session.Kind == StreamingSessionKind.SdCardLog && _sdCardOperations.Log.TryStop())
         {
             return;
         }
@@ -3289,8 +3289,8 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
         SafeTrace(() => $"[{nameof(StopSdCardLoggingAsync)}] Sent no stop: the device streams for another client.");
     }
 
-    /// <inheritdoc cref="SdCardOperations.LastLogWasTakenOver"/>
-    internal virtual bool LastSdCardLogWasTakenOver => _sdCardOperations.LastLogWasTakenOver;
+    /// <inheritdoc cref="SdCardLogger.LastLogWasTakenOver"/>
+    internal virtual bool LastSdCardLogWasTakenOver => _sdCardOperations.Log.LastLogWasTakenOver;
 
     TimeSpan ISdCardOperationHost.SdCardDownloadTimeout => SdCardDownloadTimeout;
 
@@ -3440,7 +3440,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
 
     TimeProvider IStreamingSessionHost.Clock => Clock;
 
-    void IStreamingSessionHost.EndSdCardLogSession() => _sdCardOperations.EndLoggingSession();
+    void IStreamingSessionHost.EndSdCardLogSession() => _sdCardOperations.Log.EndSession();
 
     ITrackedSend IStreamingSessionHost.TrackAdcEnableMask(uint mask) => _channelControl.RawAdcMask(mask);
 
