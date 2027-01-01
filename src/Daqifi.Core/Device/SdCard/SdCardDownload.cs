@@ -48,6 +48,7 @@ internal sealed class SdCardDownload
 
     private readonly ISdCardOperationHost _host;
     private readonly SdCardOperations _card;
+    private readonly SdCardBus _bus;
     private readonly SdCardDownloadWatchdog _watchdog;
 
     /// <summary>The connection the download started on, as <see cref="SdCardOperations.ConnectionGeneration"/> counts them.</summary>
@@ -105,6 +106,7 @@ internal sealed class SdCardDownload
     internal SdCardDownload(
         ISdCardOperationHost host,
         SdCardOperations card,
+        SdCardBus bus,
         SdCardDownloadWatchdog watchdog,
         int connection,
         string fileName,
@@ -114,6 +116,7 @@ internal sealed class SdCardDownload
     {
         _host = host;
         _card = card;
+        _bus = bus;
         _watchdog = watchdog;
         _connection = connection;
         _fileName = fileName;
@@ -183,7 +186,7 @@ internal sealed class SdCardDownload
     /// </summary>
     private async Task TransferAndRestoreBusAsync(CancellationToken token)
     {
-        _card.ThrowIfBusHeld();
+        _bus.ThrowIfHeld();
 
         try
         {
@@ -317,7 +320,7 @@ internal sealed class SdCardDownload
             if (isFirst)
             {
                 _busSwitched = true;
-                _card.PrepareSdInterfaceGuarded(EnsureSameConnection);
+                _bus.SwitchToCard(EnsureSameConnection);
             }
 
             await SendGetAsync(_host.SdInterfaceSettleDelay, ct).ConfigureAwait(false);
@@ -510,7 +513,7 @@ internal sealed class SdCardDownload
 
         try
         {
-            _card.PrepareWifiInterfaceGuarded(EnsureSameConnection);
+            _bus.SwitchToLan(EnsureSameConnection);
         }
         catch
         {
