@@ -1452,7 +1452,7 @@ public class DaqifiStreamingDevice : DaqifiDevice, IStreamingDevice, IDeviceIden
     /// How long one question of <see cref="GetStreamOwnerAsync"/> can take, on top of
     /// <see cref="RemainingStopTime"/>.
     /// </summary>
-    private static readonly TimeSpan StreamOwnerQuestionLimit = TimeSpan.FromSeconds(4);
+    internal virtual TimeSpan StreamOwnerQuestionLimit => TimeSpan.FromSeconds(4);
 
     /// <summary>How long the device has for the first line of its answer to one.</summary>
     internal virtual TimeSpan StreamOwnerResponseTimeout => TimeSpan.FromSeconds(1);

@@ -856,6 +856,9 @@ internal sealed class SdBoardDevice(SdBoardDouble board) : DaqifiStreamingDevice
     internal override TimeSpan StopOwnerQuestionLimit =>
         board.SaysWhoStreams ? SdBoardDouble.Bound : base.StopOwnerQuestionLimit;
 
+    internal override TimeSpan StreamOwnerQuestionLimit =>
+        board.SaysWhoStreams ? SdBoardDouble.Bound : base.StreamOwnerQuestionLimit;
+
     internal override TimeSpan StreamOwnerResponseTimeout =>
         board.SaysWhoStreams ? SdBoardDouble.Bound : base.StreamOwnerResponseTimeout;
 

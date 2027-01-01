@@ -2989,9 +2989,12 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     /// <remarks>
     /// The question about the stream goes out only when no earlier answer to it can still come in; see
     /// <see cref="WaitForEarlierStreamStateAsync"/>. The same holds for a <c>*IDN?</c> behind a question.
+    /// A <c>*IDN?</c> alone ends on any reply to one, because they all say the same. On a busy computer the reply
+    /// can be in before the send returns. Without this, the exchange then waits for a second one, and a stop that
+    /// asks first has no time left for the answer that holds it back.
     /// </remarks>
     bool ITextExchangeHost.TerminatorCanComeEarly =>
-        _finalReply.Value is FinalReply.StreamState or FinalReply.IdentificationBehindAnswer;
+        _finalReply.Value is FinalReply.StreamState or FinalReply.IdentificationBehindAnswer or FinalReply.Identification;
 
     /// <summary>
     /// How long the device can be quiet between a late answer and the reply that shows that it was the last.
@@ -3108,19 +3111,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
             responseTimeout: firstReplyTimeout,
             completionTimeout: nextReplyTimeout,
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        if (lines.Count(IdentificationReply.IsIn) < questions)
-        {
-            return false;
-        }
-
-        if (questions == 1)
-        {
-            // On a busy computer the reply can be in before the exchange knows that the question is out.
-            // Then the exchange returns it, but the ledger has not counted it.
-            NoteEarlierRepliesAreIn();
-        }
-
-        return true;
+        return lines.Count(IdentificationReply.IsIn) >= questions;
     }
 
     /// <summary>
