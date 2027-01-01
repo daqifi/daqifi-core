@@ -139,78 +139,7 @@ internal sealed class SdCardFileParser
         var fileCreatedDate = options.SessionStartTime
                               ?? SdCardFileListParser.TryParseDateFromLogFileName(fileName);
 
-        // Only the leading messages are examined, never the whole file: firmware states the
-        // configuration in the status message or in the first handful of stream messages.
-        // No progress is reported for this pass — it is not the caller's read of the file.
-        //
-        // The scan reads only as far as it has to. It used to read the whole
-        // ConfigurationScanMessageLimit window every time and decide afterwards, so the common
-        // case — a status message that states everything, which is then used on its own —
-        // decoded 512 messages and discarded 511 of them before the caller saw a sample
-        // (issue #697). Each break below is a point at which no later message can change the
-        // configuration that comes out of this pass.
-        SdCardDeviceConfiguration? statusConfig = null;
-        var scanner = new ConfigurationScanner();
-        var messagesScanned = 0;
-        var limit = options.ConfigurationScanMessageLimit;
-
-        await foreach (var message in openMessages(null, ct).WithCancellation(ct).ConfigureAwait(false))
-        {
-            // Some firmware versions embed config fields (e.g., AnalogInPortNum/TimestampFreq)
-            // inside stream messages, so we only treat the first message as a dedicated status
-            // message when it has no stream payload.
-            if (messagesScanned == 0 && !HasStreamPayload(message))
-            {
-                statusConfig = ExtractDeviceConfiguration(message);
-            }
-
-            messagesScanned++;
-            scanner.Add(message);
-
-            // A status message that stated the timestamp clock settles it: the embedded-field
-            // scan below is skipped entirely in that case, so what the rest of the file says is
-            // never consulted and there is nothing left to read for.
-            //
-            // Except the width of the data, which takes one entry carrying values — and a status
-            // message never carries any. Stopping before that entry left an export with no analog
-            // columns when the status message stated no port count (issue #902), and left
-            // ObservedAnalogValueCount at 0 when it did (issue #1100): firmware 3.9.1's metadata
-            // message states AnalogInPortNum, which is the board's channel count, not how many
-            // values an entry holds.
-            //
-            // An entry whose mask says it is short does not settle the width either, unless the
-            // file names its channels: the mask says only how wide the log is at least (#1255).
-            if (statusConfig is { TimestampFrequencyHz: not 0 } && scanner.HasSettledAnalogWidth)
-            {
-                break;
-            }
-
-            // Every field the scan can find has been found.
-            if (scanner.IsComplete)
-            {
-                break;
-            }
-
-            if (limit > 0 && messagesScanned >= limit)
-            {
-                break;
-            }
-        }
-
-        var config = statusConfig;
-
-        // If no dedicated status message was found, or the status message had no TimestampFreq,
-        // use the config fields scanned out of the leading messages. Device firmware often embeds
-        // config fields (TimestampFreq, DeviceSn, etc.) in streaming data messages rather than
-        // writing a separate status header.
-        if (config == null || config.TimestampFrequencyHz == 0)
-        {
-            var scannedConfig = scanner.ToConfiguration();
-            if (scannedConfig != null)
-            {
-                config = MergeConfigurations(config, scannedConfig);
-            }
-        }
+        var (config, scanner) = await ScanConfigurationAsync(openMessages, options, ct).ConfigureAwait(false);
 
         // Whatever the file itself stated, captured before the override is merged in so the
         // two sources stay distinguishable when reporting which one was used.
@@ -226,7 +155,7 @@ internal sealed class SdCardFileParser
         // that may not be embedded in the SD card log file.
         if (options.ConfigurationOverride != null)
         {
-            config = MergeConfigurations(config, options.ConfigurationOverride);
+            config = SdCardConfigurationScanner.Merge(config, options.ConfigurationOverride);
         }
 
         var (timestampFrequency, timestampSource) = SdCardTimestampFrequencyResolver.Resolve(
@@ -263,6 +192,65 @@ internal sealed class SdCardFileParser
             AnalogChannelNumbers = channelNumbers,
             RawAdcCodesScaled = config is { FullScaleCount: not 0 }
         };
+    }
+
+    /// <summary>
+    /// Reads the configuration that the log itself states, from its leading messages.
+    /// </summary>
+    /// <returns>The configuration, or <c>null</c> when they state none, and what they say about the data.</returns>
+    /// <remarks>
+    /// Never the whole file: firmware states the configuration in the status message or in the first
+    /// handful of stream messages. And only as far as it has to. Each break below is a point at which
+    /// no later message can change the result; without them, the caller waited for
+    /// <see cref="SdCardParseOptions.ConfigurationScanMessageLimit"/> messages before its first sample
+    /// (issue #697). No progress is reported, because this is not the caller's read of the file.
+    /// </remarks>
+    private static async Task<(SdCardDeviceConfiguration? Config, SdCardConfigurationScanner Scanner)> ScanConfigurationAsync(
+        Func<IProgress<SdCardParseProgress>?, CancellationToken, IAsyncEnumerable<DaqifiOutMessage>> openMessages,
+        SdCardParseOptions options,
+        CancellationToken ct)
+    {
+        SdCardDeviceConfiguration? statusConfig = null;
+        var scanner = new SdCardConfigurationScanner();
+        var messagesScanned = 0;
+        var limit = options.ConfigurationScanMessageLimit;
+
+        await foreach (var message in openMessages(null, ct).WithCancellation(ct).ConfigureAwait(false))
+        {
+            // Some firmware versions embed config fields (e.g., AnalogInPortNum/TimestampFreq)
+            // inside stream messages, so only a first message with no stream payload is a
+            // dedicated status message.
+            if (messagesScanned == 0 && !HasStreamPayload(message))
+            {
+                statusConfig = SdCardConfigurationScanner.ReadStatusMessage(message);
+            }
+
+            messagesScanned++;
+            scanner.Add(message);
+
+            // A status message that states the timestamp clock is used on its own, so what later
+            // messages state does not matter. Only the width of the data is missing then: a status
+            // message carries no values (issue #902), and the port count it states is the board's
+            // channel count, not how many values an entry holds (issue #1100).
+            if (statusConfig is { TimestampFrequencyHz: not 0 } && scanner.HasSettledAnalogWidth)
+            {
+                break;
+            }
+
+            if (scanner.IsComplete || (limit > 0 && messagesScanned >= limit))
+            {
+                break;
+            }
+        }
+
+        if (statusConfig is { TimestampFrequencyHz: not 0 } || scanner.Configuration is not { } scanned)
+        {
+            return (statusConfig, scanner);
+        }
+
+        // Firmware often puts the configuration into its data messages rather than into a status
+        // message, or states no clock in the status message.
+        return (SdCardConfigurationScanner.Merge(statusConfig, scanned), scanner);
     }
 
     /// <summary>
@@ -430,66 +418,78 @@ internal sealed class SdCardFileParser
             yield return zeroEndingFrame;
         }
 
-        // Try to parse any remaining carry bytes (may contain a partial final message)
+        // The bytes left over can hold complete messages and a cut last one.
         if (carry.Length > 0 || paddedCut || zeroEndingFrame != null)
         {
-            var offset = 0;
-            var framesFromCarry = 0;
-            var paddingStart = carry.AsSpan().LastIndexOfAnyExcept((byte)0) + 1;
-
-            while (offset < carry.Length)
+            var (lastMessages, endsInCutRecord) = ReadLastBytes(parser, carry, progress as SkipCountingProgress);
+            foreach (var message in lastMessages)
             {
-                var step = parser.TryReadFrame(carry, offset, framesFromCarry > 0, out var frame, out var nextOffset);
-                if (step == ProtobufFrameStep.EndOfBuffer)
-                {
-                    // A damaged length can claim more bytes than the file has left, up to 4 KB of
-                    // good samples. No more bytes will come, so look for the samples behind it.
-                    var next = FindSamplesBehindDamage(parser, carry, offset + 1);
-                    if (next < 0)
-                    {
-                        break;
-                    }
-
-                    offset = next;
-                    (progress as SkipCountingProgress)?.CountSkipped();
-                    continue;
-                }
-
-                // As above: zeros at the end of the file can stand in for the rest of a cut record.
-                if (offset < paddingStart && nextOffset < carry.Length
-                    && ProtobufMessageParser.StepFrame(
-                        carry.AsSpan(0, paddingStart), offset, framesFromCarry > 0, out _, out _)
-                        == ProtobufFrameStep.EndOfBuffer)
-                {
-                    paddedCut = true;
-                    break;
-                }
-
-                offset = nextOffset;
-
-                if (step != ProtobufFrameStep.Frame)
-                {
-                    continue;
-                }
-
-                framesFromCarry++;
                 messagesRead++;
-                yield return frame!;
+                yield return message;
             }
 
-            // EndOfBuffer with bytes still pending means the decoder needs more of a
-            // length prefix or payload. Only a real EOF makes that a cut record (#1194).
-            // Zero padding and CR LF were consumed by resync. An erased tail of all FF
-            // bytes can look like an unfinished varint, so do not flag it either.
             ct.ThrowIfCancellationRequested();
             progress?.Report(new SdCardParseProgress
             {
                 BytesRead = totalBytesRead,
                 TotalBytes = totalBytes,
                 MessagesRead = messagesRead,
-                TruncatedFinalRow = paddedCut || carry.AsSpan(offset).ContainsAnyExcept((byte)0xFF)
+                TruncatedFinalRow = paddedCut || endsInCutRecord
             });
         }
+    }
+
+    /// <summary>
+    /// Decodes the bytes that were left when the log ended, which no further read can complete.
+    /// </summary>
+    /// <returns>The complete messages in them, and whether a cut record follows.</returns>
+    private static (List<DaqifiOutMessage> Messages, bool EndsInCutRecord) ReadLastBytes(
+        ProtobufMessageParser parser, byte[] data, SkipCountingProgress? progress)
+    {
+        var messages = new List<DaqifiOutMessage>();
+        var offset = 0;
+        var paddingStart = data.AsSpan().LastIndexOfAnyExcept((byte)0) + 1;
+
+        while (offset < data.Length)
+        {
+            var step = parser.TryReadFrame(data, offset, messages.Count > 0, out var frame, out var nextOffset);
+            if (step == ProtobufFrameStep.EndOfBuffer)
+            {
+                // A damaged length can claim more bytes than the file has left, up to 4 KB of
+                // good samples. No more bytes will come, so look for the samples behind it.
+                var next = FindSamplesBehindDamage(parser, data, offset + 1);
+                if (next < 0)
+                {
+                    break;
+                }
+
+                offset = next;
+                progress?.CountSkipped();
+                continue;
+            }
+
+            // Zeros at the end of the file can stand in for the rest of a cut record.
+            if (offset < paddingStart && nextOffset < data.Length
+                && ProtobufMessageParser.StepFrame(
+                    data.AsSpan(0, paddingStart), offset, messages.Count > 0, out _, out _)
+                    == ProtobufFrameStep.EndOfBuffer)
+            {
+                return (messages, EndsInCutRecord: true);
+            }
+
+            offset = nextOffset;
+
+            if (step == ProtobufFrameStep.Frame)
+            {
+                messages.Add(frame!);
+            }
+        }
+
+        // EndOfBuffer with bytes still pending means the decoder needs more of a
+        // length prefix or payload. Only a real EOF makes that a cut record (#1194).
+        // Zero padding and CR LF were consumed by resync. An erased tail of all FF
+        // bytes can look like an unfinished varint, so do not flag it either.
+        return (messages, EndsInCutRecord: data.AsSpan(offset).ContainsAnyExcept((byte)0xFF));
     }
 
     /// <summary>
@@ -579,38 +579,7 @@ internal sealed class SdCardFileParser
                         : null;
                     mergedKinds |= nextKinds;
 
-                    // Merge into a copy. A forward-only stream's messages are kept and read again
-                    // by the next enumeration, which has to find them as they were decoded (issue
-                    // #1274). With two kinds of payload an entry is merged, and copied, once.
-                    msg = msg.Clone();
-
-                    // Take the kinds this message adds. The guard above means every assignment
-                    // here lands on an empty field, so nothing can be overwritten.
-                    if (next.AnalogInDataFloat.Count > 0)
-                    {
-                        msg.AnalogInDataFloat.AddRange(next.AnalogInDataFloat);
-                    }
-                    else if (next.AnalogInData.Count > 0)
-                    {
-                        msg.AnalogInData.AddRange(next.AnalogInData);
-                    }
-
-                    if (next.DigitalData.Length > 0)
-                    {
-                        msg.DigitalData = next.DigitalData;
-                    }
-
-                    // Per-channel timestamps ride along with the analog payload they describe.
-                    if (msg.AnalogInDataTs.Count == 0 && next.AnalogInDataTs.Count > 0)
-                    {
-                        msg.AnalogInDataTs.AddRange(next.AnalogInDataTs);
-                    }
-
-                    // So does the mask that says which channels that payload holds.
-                    if ((nextKinds & StreamPayloadKinds.Analog) != 0)
-                    {
-                        msg.AnalogInDataMask = next.AnalogInDataMask;
-                    }
+                    msg = Merge(msg, next, nextKinds);
                 }
 
                 // Reconstruct timestamp. Firmware 3.9.1 and older stamp a digital sample when the
@@ -640,63 +609,19 @@ internal sealed class SdCardFileParser
                     }
                 }
 
-                // Extract analog values (prefer float, fall back to scaled raw int)
-                IReadOnlyList<double> analogValues;
+                IReadOnlyList<double> analogValues = Array.Empty<double>();
                 var valueUnit = SdCardAnalogValueUnit.RawAdcCodes;
-                if (!channelsKnown)
+                if (channelsKnown)
                 {
-                    analogValues = Array.Empty<double>();
+                    analogValues = ReadAnalogValues(msg, config, entryChannels, out valueUnit);
                 }
-                else if (msg.AnalogInDataFloat.Count > 0)
-                {
-                    // Hand-rolled rather than LINQ: this runs once per sample in the file.
-                    var floats = msg.AnalogInDataFloat;
-                    var converted = new double[floats.Count];
-                    for (var v = 0; v < floats.Count; v++)
-                    {
-                        converted[v] = floats[v];
-                    }
-
-                    analogValues = converted;
-
-                    // The device calibrated these itself and they are passed through unchanged,
-                    // so they are volts. Left at the RawAdcCodes default, a caller was told a
-                    // 2.0 V reading was two ADC counts (issue #1089).
-                    valueUnit = SdCardAnalogValueUnit.Volts;
-                }
-                else if (msg.AnalogInData.Count > 0)
-                {
-                    // Each code with its own channel's coefficients, not those of the channel at
-                    // its position: a log of AI5 alone holds one value per entry (issue #1088).
-                    analogValues = SdCardAnalogScaling.ScaleRawAnalogValues(msg.AnalogInData, config, entryChannels);
-                }
-                else
-                {
-                    analogValues = Array.Empty<double>();
-                }
-
-                // Extract digital data
-                var digitalData = 0u;
-                if (msg.DigitalData.Length > 0)
-                {
-                    var bytes = msg.DigitalData.ToByteArray();
-                    for (var b = 0; b < bytes.Length && b < 4; b++)
-                    {
-                        digitalData |= (uint)bytes[b] << (b * 8);
-                    }
-                }
-
-                // Per-channel timestamps
-                IReadOnlyList<uint>? analogTimestamps = channelsKnown && msg.AnalogInDataTs.Count > 0
-                    ? msg.AnalogInDataTs.ToArray()
-                    : null;
 
                 yield return new SdCardLogEntry
                 {
                     Timestamp = timestamp,
                     AnalogValues = analogValues,
-                    DigitalData = digitalData,
-                    AnalogTimestamps = analogTimestamps,
+                    DigitalData = ReadDigitalData(msg),
+                    AnalogTimestamps = channelsKnown && msg.AnalogInDataTs.Count > 0 ? msg.AnalogInDataTs.ToArray() : null,
                     HasDeviceTimestamp = hasDeviceTimestamp,
                     SourceAnalogValueUnit = valueUnit,
                     HasDigitalData = msg.DigitalData.Length > 0,
@@ -706,6 +631,94 @@ internal sealed class SdCardFileParser
         }
 
         progress?.ReportSkipped();
+    }
+
+    /// <summary>
+    /// Adds the payload of <paramref name="next"/> to a copy of <paramref name="message"/>, which
+    /// has none of its kinds.
+    /// </summary>
+    /// <remarks>
+    /// A copy, because the messages of a forward-only stream are kept and read again by the next
+    /// enumeration, which has to find them as they were decoded (issue #1274). With two kinds of
+    /// payload an entry is merged, and copied, once.
+    /// </remarks>
+    private static DaqifiOutMessage Merge(DaqifiOutMessage message, DaqifiOutMessage next, StreamPayloadKinds nextKinds)
+    {
+        var merged = message.Clone();
+
+        if (next.AnalogInDataFloat.Count > 0)
+        {
+            merged.AnalogInDataFloat.AddRange(next.AnalogInDataFloat);
+        }
+        else if (next.AnalogInData.Count > 0)
+        {
+            merged.AnalogInData.AddRange(next.AnalogInData);
+        }
+
+        if (next.DigitalData.Length > 0)
+        {
+            merged.DigitalData = next.DigitalData;
+        }
+
+        // Per-channel timestamps ride along with the analog payload they describe.
+        if (merged.AnalogInDataTs.Count == 0 && next.AnalogInDataTs.Count > 0)
+        {
+            merged.AnalogInDataTs.AddRange(next.AnalogInDataTs);
+        }
+
+        // So does the mask that says which channels that payload holds.
+        if ((nextKinds & StreamPayloadKinds.Analog) != 0)
+        {
+            merged.AnalogInDataMask = next.AnalogInDataMask;
+        }
+
+        return merged;
+    }
+
+    /// <summary>
+    /// The analog values of a message: the floats as they are, or else the raw codes, scaled.
+    /// </summary>
+    private static IReadOnlyList<double> ReadAnalogValues(
+        DaqifiOutMessage message,
+        SdCardDeviceConfiguration? config,
+        IReadOnlyList<int>? channels,
+        out SdCardAnalogValueUnit unit)
+    {
+        if (message.AnalogInDataFloat.Count > 0)
+        {
+            // The device calibrated these itself and they are passed through unchanged, so they
+            // are volts. Reported as RawAdcCodes, a 2.0 V reading was two ADC counts (issue #1089).
+            unit = SdCardAnalogValueUnit.Volts;
+
+            // Hand-rolled rather than LINQ: this runs once per sample in the file.
+            var floats = message.AnalogInDataFloat;
+            var converted = new double[floats.Count];
+            for (var v = 0; v < floats.Count; v++)
+            {
+                converted[v] = floats[v];
+            }
+
+            return converted;
+        }
+
+        // Each code with its own channel's coefficients, not those of the channel at its position:
+        // a log of AI5 alone holds one value per entry (issue #1088).
+        unit = SdCardAnalogValueUnit.RawAdcCodes;
+        return message.AnalogInData.Count > 0
+            ? SdCardAnalogScaling.ScaleRawAnalogValues(message.AnalogInData, config, channels)
+            : Array.Empty<double>();
+    }
+
+    /// <summary>The digital port state of a message, the first byte lowest; 0 when it has none.</summary>
+    private static uint ReadDigitalData(DaqifiOutMessage message)
+    {
+        var digitalData = 0u;
+        for (var b = 0; b < message.DigitalData.Length && b < 4; b++)
+        {
+            digitalData |= (uint)message.DigitalData[b] << (b * 8);
+        }
+
+        return digitalData;
     }
 
     /// <summary>
@@ -759,7 +772,7 @@ internal sealed class SdCardFileParser
     /// <summary>
     /// The number of analog values a message holds, in whichever form it holds them.
     /// </summary>
-    private static int AnalogValueCountOf(DaqifiOutMessage message) =>
+    internal static int AnalogValueCountOf(DaqifiOutMessage message) =>
         message.AnalogInDataFloat.Count > 0 ? message.AnalogInDataFloat.Count : message.AnalogInData.Count;
 
     /// <summary>
@@ -843,282 +856,6 @@ internal sealed class SdCardFileParser
     /// </summary>
     private static bool HasStreamPayload(DaqifiOutMessage message) =>
         PayloadKindsOf(message) != StreamPayloadKinds.None;
-
-    /// <summary>
-    /// Collects the device configuration fields that firmware may embed in streaming data
-    /// messages, keeping the first non-zero value seen for each, and reporting when there is
-    /// nothing left to look for.
-    /// </summary>
-    /// <remarks>
-    /// Accumulating message by message rather than over a materialized list is what lets
-    /// <see cref="BuildSessionAsync"/> stop reading the moment the answer is settled, instead of
-    /// always reading <see cref="SdCardParseOptions.ConfigurationScanMessageLimit"/> messages
-    /// first (issue #697).
-    /// </remarks>
-    private sealed class ConfigurationScanner
-    {
-        private uint _timestampFreq;
-        private uint _analogPortNum;
-        private uint _digitalPortNum;
-        private ulong _deviceSn;
-        private string? _devicePn;
-        private string? _fwRev;
-        private IReadOnlyList<(double Slope, double Offset)>? _calibration;
-        private uint _resolution;
-        private IReadOnlyList<double>? _portRange;
-        private IReadOnlyList<double>? _internalScaleM;
-        private IReadOnlyList<int>? _analogChannelNumbers;
-        private int _maxAnalogValueCount;
-        private bool _hasFullAnalogMessage;
-
-        /// <summary>
-        /// Gets the widest analog payload any scanned message carried, which is how many analog
-        /// columns an export of this log needs when nothing states a port count (issue #902). When
-        /// the file names its channels it is at least their number, because a message can be
-        /// missing one (issue #1255).
-        /// </summary>
-        /// <remarks>
-        /// Only the file's own list counts. A caller compares this with the list it passed in to
-        /// tell whether that list belongs to the log, so that list must not change it.
-        /// </remarks>
-        public int AnalogWidth => _maxAnalogValueCount == 0
-            ? 0
-            : Math.Max(_maxAnalogValueCount, _analogChannelNumbers?.Count ?? 0);
-
-        /// <summary>
-        /// Gets a value indicating whether <see cref="AnalogWidth"/> is known: from a message with
-        /// analog values and no mask, which is a full one, or from any message with analog values
-        /// once the file has named its channels. A stated port count does not
-        /// settle this: it is the board's channel count, not how many values an entry holds.
-        /// </summary>
-        public bool HasSettledAnalogWidth =>
-            _hasFullAnalogMessage || (_maxAnalogValueCount != 0 && _analogChannelNumbers != null);
-
-        /// <summary>
-        /// Gets the channel numbers of the enabled analog channels, in ascending order, from the
-        /// first message whose <c>analog_in_port_enabled</c> mask names at least one, or
-        /// <c>null</c> when none did.
-        /// </summary>
-        public IReadOnlyList<int>? AnalogChannelNumbers => _analogChannelNumbers;
-
-        /// <summary>
-        /// Gets a value indicating whether every field has been found, so no further message
-        /// can change the result.
-        /// </summary>
-        public bool IsComplete =>
-            HasSettledAnalogWidth &&
-            _timestampFreq != 0 && _analogPortNum != 0 && _digitalPortNum != 0 &&
-            _deviceSn != 0 && _devicePn != null && _fwRev != null && _calibration != null &&
-            _resolution != 0 && _portRange != null && _internalScaleM != null;
-
-        /// <summary>
-        /// Takes whichever configuration fields <paramref name="msg"/> states and that have not
-        /// been seen already.
-        /// </summary>
-        public void Add(DaqifiOutMessage msg)
-        {
-            // Read from the payload, not from a configuration field: this is what the data
-            // carries, and it is the only width a log that states no port count has. The widest
-            // payload wins rather than the first, so a short leading message cannot narrow the
-            // export below the log's real width.
-            var analogValues = AnalogValueCountOf(msg);
-            if (analogValues > 0 && msg.AnalogInDataMask == 0)
-            {
-                _hasFullAnalogMessage = true;
-            }
-            else if (analogValues > 0 && AnalogDataMask.Fits(msg.AnalogInDataMask, analogValues, null))
-            {
-                // A message that says it is short is at least as wide as the last channel it has.
-                analogValues = AnalogDataMask.HighestPosition(msg.AnalogInDataMask) + 1;
-            }
-
-            if (analogValues > _maxAnalogValueCount)
-            {
-                _maxAnalogValueCount = analogValues;
-            }
-
-            if (_timestampFreq == 0 && msg.TimestampFreq != 0)
-            {
-                _timestampFreq = msg.TimestampFreq;
-            }
-
-            if (_analogPortNum == 0 && msg.AnalogInPortNum != 0)
-            {
-                _analogPortNum = msg.AnalogInPortNum;
-            }
-
-            if (_digitalPortNum == 0 && msg.DigitalPortNum != 0)
-            {
-                _digitalPortNum = msg.DigitalPortNum;
-            }
-
-            if (_deviceSn == 0 && msg.DeviceSn != 0)
-            {
-                _deviceSn = msg.DeviceSn;
-            }
-
-            if (_devicePn == null && !string.IsNullOrEmpty(msg.DevicePn))
-            {
-                _devicePn = msg.DevicePn;
-            }
-
-            if (_fwRev == null && !string.IsNullOrEmpty(msg.DeviceFwRev))
-            {
-                _fwRev = msg.DeviceFwRev;
-            }
-
-            if (_calibration == null && msg.AnalogInCalM.Count > 0 && msg.AnalogInCalB.Count > 0)
-            {
-                var count = Math.Min(msg.AnalogInCalM.Count, msg.AnalogInCalB.Count);
-                var cal = new (double, double)[count];
-                for (var i = 0; i < count; i++)
-                {
-                    cal[i] = (msg.AnalogInCalM[i], msg.AnalogInCalB[i]);
-                }
-
-                _calibration = cal;
-            }
-
-            if (_resolution == 0 && msg.AnalogInRes != 0)
-            {
-                _resolution = msg.AnalogInRes;
-            }
-
-            if (_portRange == null && msg.AnalogInPortRange.Count > 0)
-            {
-                _portRange = msg.AnalogInPortRange.Select(v => (double)v).ToArray();
-            }
-
-            if (_internalScaleM == null && msg.AnalogInIntScaleM.Count > 0)
-            {
-                _internalScaleM = msg.AnalogInIntScaleM.Select(v => (double)v).ToArray();
-            }
-
-            if (_analogChannelNumbers == null && msg.AnalogInPortEnabled.Length > 0)
-            {
-                // Bit N of the mask is channel N, least significant bit of the first byte first —
-                // the encoding the live status message uses (StatusChannelPopulator). Values are
-                // written in ascending channel order, so the set bits in order are the channel of
-                // each value. A mask with no bit set names nothing and is not taken.
-                var mask = msg.AnalogInPortEnabled;
-                var channels = new List<int>();
-                for (var bit = 0; bit < mask.Length * 8; bit++)
-                {
-                    if ((mask[bit / 8] & (1 << (bit % 8))) != 0)
-                    {
-                        channels.Add(bit);
-                    }
-                }
-
-                if (channels.Count > 0)
-                {
-                    _analogChannelNumbers = channels.ToArray();
-                }
-            }
-        }
-
-        /// <summary>
-        /// Returns what was found, or <c>null</c> when no message stated a single field.
-        /// </summary>
-        public SdCardDeviceConfiguration? ToConfiguration()
-        {
-            // Only return a config if we found at least one meaningful field
-            if (_timestampFreq == 0 && _analogPortNum == 0 && _digitalPortNum == 0 &&
-                _deviceSn == 0 && _devicePn == null && _fwRev == null && _calibration == null &&
-                _resolution == 0 && _portRange == null && _internalScaleM == null)
-            {
-                return null;
-            }
-
-            return new SdCardDeviceConfiguration
-            {
-                AnalogPortCount = (int)_analogPortNum,
-                DigitalPortCount = (int)_digitalPortNum,
-                TimestampFrequencyHz = _timestampFreq,
-                DeviceSerialNumber = _deviceSn != 0 ? _deviceSn.ToString() : null,
-                DevicePartNumber = _devicePn,
-                FirmwareVersion = _fwRev,
-                CalibrationValues = _calibration,
-                FullScaleCount = _resolution,
-                PortRange = _portRange,
-                InternalScaleM = _internalScaleM
-            };
-        }
-    }
-
-    /// <summary>
-    /// Merges two configurations, preferring non-zero/non-null values from the primary config,
-    /// falling back to values from the scanned config.
-    /// </summary>
-    private static SdCardDeviceConfiguration MergeConfigurations(
-        SdCardDeviceConfiguration? primary,
-        SdCardDeviceConfiguration scanned)
-    {
-        if (primary == null)
-        {
-            return scanned;
-        }
-
-        return new SdCardDeviceConfiguration
-        {
-            AnalogPortCount = primary.AnalogPortCount != 0 ? primary.AnalogPortCount : scanned.AnalogPortCount,
-            DigitalPortCount = primary.DigitalPortCount != 0 ? primary.DigitalPortCount : scanned.DigitalPortCount,
-            TimestampFrequencyHz = primary.TimestampFrequencyHz != 0 ? primary.TimestampFrequencyHz : scanned.TimestampFrequencyHz,
-            DeviceSerialNumber = primary.DeviceSerialNumber ?? scanned.DeviceSerialNumber,
-            DevicePartNumber = !string.IsNullOrEmpty(primary.DevicePartNumber)
-                ? primary.DevicePartNumber
-                : scanned.DevicePartNumber,
-            FirmwareVersion = !string.IsNullOrEmpty(primary.FirmwareVersion)
-                ? primary.FirmwareVersion
-                : scanned.FirmwareVersion,
-            CalibrationValues = primary.CalibrationValues ?? scanned.CalibrationValues,
-            FullScaleCount = primary.FullScaleCount != 0 ? primary.FullScaleCount : scanned.FullScaleCount,
-            PortRange = primary.PortRange ?? scanned.PortRange,
-            InternalScaleM = primary.InternalScaleM ?? scanned.InternalScaleM
-        };
-    }
-
-    /// <summary>
-    /// Extracts device configuration from a status message.
-    /// </summary>
-    private static SdCardDeviceConfiguration ExtractDeviceConfiguration(DaqifiOutMessage statusMessage)
-    {
-        // Extract calibration values if present
-        IReadOnlyList<(double Slope, double Offset)>? calibration = null;
-        if (statusMessage.AnalogInCalM.Count > 0 && statusMessage.AnalogInCalB.Count > 0)
-        {
-            var count = Math.Min(statusMessage.AnalogInCalM.Count, statusMessage.AnalogInCalB.Count);
-            var cal = new (double, double)[count];
-            for (var i = 0; i < count; i++)
-            {
-                cal[i] = (statusMessage.AnalogInCalM[i], statusMessage.AnalogInCalB[i]);
-            }
-
-            calibration = cal;
-        }
-
-        var portRange = statusMessage.AnalogInPortRange.Count > 0
-            ? statusMessage.AnalogInPortRange.Select(v => (double)v).ToArray()
-            : null;
-
-        var internalScaleM = statusMessage.AnalogInIntScaleM.Count > 0
-            ? statusMessage.AnalogInIntScaleM.Select(v => (double)v).ToArray()
-            : null;
-
-        return new SdCardDeviceConfiguration
-        {
-            AnalogPortCount = (int)statusMessage.AnalogInPortNum,
-            DigitalPortCount = (int)statusMessage.DigitalPortNum,
-            TimestampFrequencyHz = statusMessage.TimestampFreq,
-            DeviceSerialNumber = statusMessage.DeviceSn != 0 ? statusMessage.DeviceSn.ToString() : null,
-            DevicePartNumber = statusMessage.DevicePn,
-            FirmwareVersion = statusMessage.DeviceFwRev,
-            CalibrationValues = calibration,
-            FullScaleCount = statusMessage.AnalogInRes,
-            PortRange = portRange,
-            InternalScaleM = internalScaleM
-        };
-    }
 
     /// <summary>
     /// Combines carry-over bytes with newly read data into a single array.
