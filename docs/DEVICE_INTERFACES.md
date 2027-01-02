@@ -1434,6 +1434,8 @@ and leaves the connection open.
 I/O: give it the values, call `TakeLevel()` regularly, and send what that returns.
 
 ```csharp
+using Daqifi.Core.Automation;
+
 // High while AI0 is above 3 V, low below 2.8 V, and low when the values stop.
 var rule = new OutputRule(LimitSide.Above, level: 3, hysteresis: 0.2,
     outputLevel: true, switchesBack: true, levelWhenBlind: false);

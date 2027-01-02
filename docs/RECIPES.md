@@ -40,7 +40,9 @@ await using var device = await DaqifiDeviceFactory.ConnectSerialAsync("COM3");
 ```csharp
 using var finder = new WifiDeviceFinder();
 var devices = await finder.DiscoverAsync(TimeSpan.FromSeconds(5));
-await using var device = await DaqifiDeviceFactory.ConnectFromDeviceInfoAsync(devices.First());
+var found = devices.FirstOrDefault()
+    ?? throw new InvalidOperationException("No device found. Is it on, and on this network?");
+await using var device = await DaqifiDeviceFactory.ConnectFromDeviceInfoAsync(found);
 ```
 
 ## Custom retry options
@@ -321,7 +323,7 @@ using Daqifi.Core.Device.Network;
 var config = new NetworkConfiguration
 {
     Ssid            = "MyNetwork",
-    Password        = "secret",
+    Password        = "my-password", // 8 to 63 characters
     Mode            = WifiMode.ExistingNetwork,
     StaticIpAddress = IPAddress.Parse("192.168.1.42"),
     SubnetMask      = IPAddress.Parse("255.255.255.0"),
