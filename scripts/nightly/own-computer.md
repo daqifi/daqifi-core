@@ -46,6 +46,8 @@ code of every pull request next to the boards.
 
    Read `~/daqifi-nightly/launchd.log` and `latest.md`. macOS may ask whether the program may use the local network. Say
    yes, or checks over WiFi can't work. Set `wifi` only after that.
+   Then start it once more and stop it during the tests, as [below](#stop-it). `nightly.py` with `--check` has to call
+   each board free afterwards. This has not been tried with a real board either.
 7. **Choose where the result goes**: `results` names a second folder, and `slack_webhook_file` a file with the address of a
    Slack webhook.
 

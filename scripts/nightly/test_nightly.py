@@ -11,6 +11,7 @@ import os
 import pty
 import re
 import shutil
+import signal
 import socketserver
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -364,6 +366,33 @@ class WholeNight(unittest.TestCase):
         self.assertFalse((Path(config["work"]) / "src").exists())
         with self.assertRaisesRegex(LinkError, "streams or records"):  # and the stream goes on
             Board(config["boards"][0], []).check_free()
+
+    def test_a_stop_during_a_build_starts_nothing_else(self):
+        port = self.start_board()
+        for number in (signal.SIGTERM, signal.SIGINT):
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+        for moment in ("the build of core", "the build of app", "the package of core"):
+            config = self.config(port, ["connect"], app=True)
+            work = Path(config["work"])
+            config["lock_folders"] = [str(work / "lock-folder")]
+            config["lock_commands"] = [{"take": ["mkdir", str(work / "lock-command")], "release": ["rmdir", str(work / "lock-command")]}]
+            file = work / "config.json"
+            file.write_text(json.dumps(config))
+
+            def must(_, command, minutes, what, cwd=None, moment=moment, work=work):
+                self.assertTrue((work / "lock-folder").exists() and (work / "lock-command").exists())
+                if "-o" in command:
+                    Path(command[command.index("-o") + 1]).mkdir(parents=True)
+                if what == moment:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return ""
+            with (mock.patch.object(nightly.Night, "must", must),
+                  mock.patch.object(nightly.Night, "fetch", lambda *_: (Path(work), "a" * 40)),
+                  mock.patch.object(nightly.Night, "test_board") as test_board):
+                self.assertEqual(nightly.main([str(file)]), 1)
+            test_board.assert_not_called()
+            self.assertIn("it was stopped from outside", (work / "latest.md").read_text())
+            self.assertFalse((work / "lock-folder").exists() or (work / "lock-command").exists())
 
     def test_a_recording_that_started_after_a_broken_night_goes_on(self):
         config = self.config(self.start_board(), ["connect"])

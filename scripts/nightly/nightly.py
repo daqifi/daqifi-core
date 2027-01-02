@@ -37,6 +37,10 @@ class Stopped(Exception):
     """The night has to end early. The message is for a person."""
 
 
+class Cancelled(Stopped):
+    """Somebody stopped the run and may want the boards now, so nothing else may start."""
+
+
 class Busy(Stopped):
     """Other programs use the bench. That is no failure, and the next night tries again."""
 
@@ -181,6 +185,8 @@ class Night:
             try:
                 programs[key] = make()
                 self.record["checks"][f"build / {key}"] = result("pass", "")
+            except Cancelled:
+                raise
             except Stopped as e:
                 if self.end - time.monotonic() < 30:
                     raise
@@ -432,9 +438,8 @@ class Night:
         except Busy:
             raise
         except (Stopped, LinkError) as e:
-            self.note(f"The night ended early: {e}")
-            if not self.record["checks"]:
-                self.record["checks"][compare.ABOUT_THE_NIGHT[0]] = result("fail", str(e))
+            # A failure also when all before it passed: what did not run is not known.
+            self.record["checks"][compare.ABOUT_THE_NIGHT[0]] = result("fail", f"it ended early: {e}")
 
 
 def short(commit: str) -> str:
@@ -508,33 +513,46 @@ def post(config: dict, text: str) -> None:
 
 
 @contextlib.contextmanager
+def undisturbed():
+    """A stop from outside waits until the end of this block."""
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+
+
+@contextlib.contextmanager
 def bench_locks(config: dict):
     """Takes the locks of the other programs of this bench, or raises Busy if one of them is taken."""
     undo = []
     try:
         for name in config.get("lock_folders", []):
             folder = Path(name).expanduser()
-            try:
-                folder.mkdir()
-            except FileExistsError:
-                raise Busy(f"another program uses the bench: {folder} is there") from None
-            undo.append(folder.rmdir)
+            with undisturbed():
+                try:
+                    folder.mkdir()
+                except FileExistsError:
+                    raise Busy(f"another program uses the bench: {folder} is there") from None
+                undo.append(folder.rmdir)
         for lock in config.get("lock_commands", []):
             take, release = ([os.path.expanduser(part) for part in lock[key]] for key in ("take", "release"))
-            try:
-                taken = subprocess.run(take, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False).returncode == 0
-            except (OSError, subprocess.TimeoutExpired) as e:
-                raise Stopped(f"a lock of the bench can't be taken: {type(e).__name__}") from None
-            if not taken:
-                raise Busy("another program holds the lock of the bench")
-            undo.append(functools.partial(subprocess.run, release, stdin=subprocess.DEVNULL, timeout=60, check=False))
+            with undisturbed():
+                try:
+                    taken = subprocess.run(take, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False).returncode == 0
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    raise Stopped(f"a lock of the bench can't be taken: {type(e).__name__}") from None
+                if not taken:
+                    raise Busy("another program holds the lock of the bench")
+                undo.append(functools.partial(subprocess.run, release, stdin=subprocess.DEVNULL, timeout=60, check=False))
         yield
     finally:
-        for step in reversed(undo):
-            try:
-                step()
-            except (OSError, subprocess.TimeoutExpired) as e:
-                print(f"a lock of the bench was not released: {type(e).__name__}")
+        with undisturbed():
+            for step in reversed(undo):
+                try:
+                    step()
+                except (OSError, subprocess.TimeoutExpired) as e:
+                    print(f"a lock of the bench was not released: {type(e).__name__}")
 
 
 def look(config: dict) -> int:
@@ -576,7 +594,7 @@ def main(arguments: list[str]) -> int:
         def stop(*_):
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             signal.signal(signal.SIGINT, signal.SIG_IGN)
-            raise Stopped("it was stopped from outside")
+            raise Cancelled("it was stopped from outside")
         signal.signal(signal.SIGTERM, stop)
         signal.signal(signal.SIGINT, stop)
 
