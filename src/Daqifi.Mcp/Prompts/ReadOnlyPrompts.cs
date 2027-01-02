@@ -40,7 +40,8 @@ public static class ReadOnlyPrompts
 
             Then {which} and tell me the average on {what}.
 
-            Download with the CSV export on so you can read the values back. Also tell me how many samples
+            Download with the CSV export on, then call measure_capture with the captureId you get back: it has
+            the average, and you do not have to read the rows. Say what csvError says, if there is one. Also tell me how many samples
             arrived versus how many the duration and sample rate imply, and say so plainly if the file came
             back empty rather than reporting an average of nothing.
             """;

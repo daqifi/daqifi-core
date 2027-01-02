@@ -82,7 +82,7 @@ internal static class CaptureTestReport
             <dl>
             <dt>Report written</dt><dd>{now:yyyy-MM-dd HH:mm:ss zzz}</dd>
             {(withDeviceId ? $"<dt>Device</dt><dd>{Text(capture.DeviceId)}</dd>" : "")}
-            <dt>Capture</dt><dd>{Text(test.CaptureId)}: {Number(capture.RowSpanMs)} ms, {capture.RowCount} rows, set to {capture.SampleRateHz} Hz</dd>
+            <dt>Capture</dt><dd>{Text(test.CaptureId)}: {Number(capture.RowSpanMs)} ms, {capture.RowCount} rows, {Rate(capture)}</dd>
             <dt>File</dt><dd>{Text(Path.GetFileName(capture.CsvPath))}</dd>
             <dt>SHA-256 of the file</dt><dd>{Text(test.Sha256)}</dd>
             <dt>Written by</dt><dd>{Text($"{ServerVersion.PackageId} {ServerVersion.Current}")}</dd>
@@ -213,6 +213,11 @@ internal static class CaptureTestReport
     private static string Exact(double value) => value.ToString("R", CultureInfo.InvariantCulture);
 
     private static string Unit(CaptureLimitResult limit) => limit.Unit is { } unit ? $" {unit}" : "";
+
+    /// <summary>A recording from the SD card does not tell the rate it was set to, so its rows do.</summary>
+    private static string Rate(CaptureResult capture) => capture.SampleRateHz > 0
+        ? $"set to {capture.SampleRateHz} Hz"
+        : $"{Number(capture.DeviceClockRateHz)} rows per second";
 
     private static string Text(string? text) => WebUtility.HtmlEncode(text ?? "");
 }

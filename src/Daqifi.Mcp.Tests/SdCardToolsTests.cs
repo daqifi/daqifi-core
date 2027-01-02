@@ -541,6 +541,80 @@ public class SdCardDownloadChannelTests : IDisposable
         Assert.Null(report.CsvError);
     }
 
+    /// <summary>An assistant that cannot open files has to get the average of a recording all the same.</summary>
+    [Theory]
+    [InlineData(LogName)]
+    [InlineData("my-test.bin")] // no date in the name, so the CSV has seconds from the first row
+    public async Task DownloadedRecording_AnswersTheQuestionsThatACaptureAnswers(string file)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, file, 1, 3);
+        var report = await DownloadAsync(agent, device, file, WriteBinLog([10, 100], [11, 101], [18, 102]));
+
+        var figures = await agent.Captures.MeasureCaptureAsync(report.CaptureId!, null, 0, null, 1);
+
+        Assert.Equal(["AI1", "AI3"], figures.Slices[0].Statistics.Select(s => s.Column));
+        Assert.All(figures.Slices[0].Statistics, s => Assert.Equal("V", s.Unit));
+        Assert.Equal(0.026, figures.Slices[0].Statistics[0].Mean!.Value, 9);
+        Assert.Equal(0.404, figures.Slices[0].Statistics[1].Mean!.Value, 9);
+
+        var events = await agent.Captures.FindCaptureEventsAsync(
+            report.CaptureId!, "AI1", WireThresholdSide.Above, 0.03, 0, 0, 0, null, 0, 20);
+        Assert.Equal(1, events.EventCount);
+
+        var stored = await agent.Captures.GetCaptureAsync(report.CaptureId!);
+        Assert.Equal(WireCaptureFile.Unchanged, stored.File);
+        Assert.Equal(3, stored.Capture!.RowCount);
+        Assert.Equal(figures.EndMs, stored.Capture.RowSpanMs);
+        Assert.True(stored.Capture.RowSpanMs > 0);
+
+        var test = await agent.Captures.TestCaptureAsync(
+            report.CaptureId!, "Level", [new CaptureLimit("AI1", High: 0.04)], conditions: null);
+        Assert.Equal(WireTestVerdict.Pass, test.Verdict);
+    }
+
+    /// <summary>
+    /// A query stops at the end of its window, so it would miss the row at 40 ms that comes after the
+    /// one at 90 ms. No answer is better than a wrong one, and both files stay.
+    /// </summary>
+    [Fact]
+    public async Task DownloadedRecordingWhoseTimesGoBack_HasNoCaptureId()
+    {
+        var path = Path.Combine(_directory, "back.csv");
+        File.WriteAllText(
+            path,
+            "# Device: Nyquist 1\n# Serial Number: SN500\n# Timestamp Tick Rate: 1000 Hz\nain0_ts,ain0_val,dio_ts,dio_val\n"
+            + string.Concat(new[] { 1000, 1010, 1020, 1090, 1040, 1050 }.Select(t => $"{t},1.0,{t},0\n")));
+        var (agent, device) = WithCalibratedDevice();
+
+        var report = await DownloadAsync(agent, device, "log_20260812_120000.csv", path);
+
+        Assert.Null(report.CaptureId);
+        Assert.Contains("do not count up", report.CsvError);
+        Assert.True(File.Exists(report.CsvPath));
+        Assert.True(File.Exists(report.FilePath));
+    }
+
+    /// <summary>The values may be those of other inputs, so nothing about an input is proven.</summary>
+    [Theory]
+    [InlineData(1.0, null)]  // within the limit
+    [InlineData(0.01, null)] // past it
+    [InlineData(0.01, 0.0)]
+    public async Task DownloadedRecordingWithUnknownChannels_NeitherPassesNorFailsATest(double high, double? endMs)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        var report = await DownloadAsync(agent, device, LogName, WriteBinLog([800, 100], [810, 101]));
+        Assert.Contains("does not say which analog channels", report.CsvError);
+
+        var test = await agent.Captures.TestCaptureAsync(
+            report.CaptureId!, "Level", [new CaptureLimit("AI0", High: high, EndMs: endMs)], conditions: null);
+
+        Assert.Equal(WireTestVerdict.Incomplete, test.Verdict);
+        Assert.Equal(WireTestVerdict.Incomplete, test.Limits[0].Verdict);
+        Assert.Contains("does not say which analog channels", test.Limits[0].Problem);
+        Assert.Contains(test.Warnings, w => w.Contains("does not say which analog channels", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// The board goes on in a new file when a log gets too large or a write fails, and it can put a file
     /// in a bucket folder. Each of these files belongs to the log that this server started.

@@ -675,6 +675,12 @@
             "string",
             "null"
           ]
+        },
+        "captureId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -686,7 +692,8 @@
         "csvPath",
         "csvRowCount",
         "sampleCount",
-        "csvError"
+        "csvError",
+        "captureId"
       ]
     }
   },

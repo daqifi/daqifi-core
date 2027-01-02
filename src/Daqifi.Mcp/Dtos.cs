@@ -427,6 +427,10 @@ public sealed record SdStorageReport(
 /// with the error. Worth reading even when <paramref name="CsvPath"/> is set: that combination means
 /// the CSV exists but cannot be used without what the text says.
 /// </param>
+/// <param name="CaptureId">
+/// Names the recording for <c>measure_capture</c>, <c>find_capture_events</c> and <c>test_capture</c>,
+/// or null when there is no CSV, or no analog value in it.
+/// </param>
 public sealed record SdDownloadReport(
     string DeviceId,
     string FileName,
@@ -436,7 +440,8 @@ public sealed record SdDownloadReport(
     string? CsvPath,
     long? CsvRowCount,
     long? SampleCount,
-    string? CsvError);
+    string? CsvError,
+    string? CaptureId);
 
 /// <summary>Result of deleting a file from the SD card.</summary>
 public sealed record SdDeleteResult(string DeviceId, string FileName);
@@ -559,7 +564,7 @@ public sealed record ChannelStatistics(
 /// The rows are last because they are what makes a result too long: a client that cuts it short
 /// still shows the figures ahead of them.
 /// </remarks>
-/// <param name="SampleRateHz">The rate the device was asked to stream at.</param>
+/// <param name="SampleRateHz">The rate the device was asked to stream at. 0 for a recording from the SD card, which does not tell it.</param>
 /// <param name="StartedStream">
 /// Whether this call started the device's stream (and stopped it again afterwards). <c>false</c>
 /// means it attached to a stream that was already running and left it running.
@@ -627,6 +632,12 @@ public sealed record CaptureResult(
     /// <summary>Says that the data stopped before the capture ended, or never came. Null otherwise.</summary>
     [JsonPropertyOrder(-1)] // Ahead of the rows, as every figure is.
     public string? Warning { get; init; }
+
+    /// <summary>
+    /// Whether the columns may have the names of other inputs, as in an SD card recording that does not
+    /// name them. Not in the result: <see cref="Warning"/> says it.
+    /// </summary>
+    internal bool ChannelsAreUncertain { get; init; }
 
     /// <summary>
     /// The longest time this host waited for the next sample, also at the start and the end. The start

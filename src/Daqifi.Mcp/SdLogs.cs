@@ -9,7 +9,7 @@ namespace Daqifi.Mcp;
 /// <summary>
 /// The tools for the SD card of a board: starting and stopping a log, and listing, downloading and deleting files.
 /// </summary>
-internal sealed class SdLogs(BoardAccess boards, ILogger logger)
+internal sealed class SdLogs(BoardAccess boards, Captures captures, ILogger logger)
 {
     /// <summary>
     /// The analog channels of each SD log this server started, by <see cref="RecordingKey"/>.
@@ -293,19 +293,19 @@ internal sealed class SdLogs(BoardAccess boards, ILogger logger)
             ?? throw new InvalidOperationException(
                 $"The download of '{name}' reported no local file path, so there is nothing to read.");
 
-        string? csvPath = null;
-        long? rowCount = null;
-        long? sampleCount = null;
+        SdLogCsv? csv = null;
+        string? captureId = null;
         string? csvError = null;
 
         if (exportCsv)
         {
             try
             {
-                (csvPath, rowCount, sampleCount, csvError) =
-                    await SdLogExport.ExportCsvAsync(
-                        localPath, name, liveConfig, device.Name, cancellationToken,
-                        RecordedChannelsOf(device, deviceId, name, sd.SdCardFiles)).ConfigureAwait(false);
+                csv = await SdLogExport.ExportCsvAsync(
+                    localPath, name, liveConfig, device.Name, cancellationToken,
+                    RecordedChannelsOf(device, deviceId, name, sd.SdCardFiles)).ConfigureAwait(false);
+                csvError = csv.Warning;
+                captureId = await captures.KeepRecordingAsync(deviceId, csv, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -316,7 +316,7 @@ internal sealed class SdLogs(BoardAccess boards, ILogger logger)
                 // The raw file is already on disk and took the whole transfer to get there.
                 // Failing the tool call here would hand back an error and no path, and the agent
                 // would re-download to discover the same thing.
-                csvError = ex.Message;
+                csvError = csvError is null ? ex.Message : $"{csvError} {ex.Message}";
                 logger.LogWarning(ex, "CSV export failed for '{FileName}'; the raw download at {Path} is unaffected.", name, localPath);
             }
         }
@@ -327,10 +327,11 @@ internal sealed class SdLogs(BoardAccess boards, ILogger logger)
             download.SizeInBytes,
             LiveCaptureRunner.Milliseconds(download.Duration),
             localPath,
-            csvPath,
-            rowCount,
-            sampleCount,
-            csvError);
+            csv?.CsvPath,
+            csv?.Rows,
+            csv?.Samples,
+            csvError,
+            captureId);
     }
 
     /// <summary>

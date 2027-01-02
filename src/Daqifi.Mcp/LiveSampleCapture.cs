@@ -318,7 +318,7 @@ internal sealed class RunningStatistics
     internal ChannelStatistics ToResult(ChannelStatistics whole) =>
         ToResult(whole.Column, new ChannelLabel(whole.Name, whole.Unit), deviates: whole.Unit is not null);
 
-    private ChannelStatistics ToResult(string column, ChannelLabel label, bool deviates)
+    internal ChannelStatistics ToResult(string column, ChannelLabel label, bool deviates)
     {
         var hasValues = _finiteCount > 0;
 
