@@ -26,17 +26,23 @@ public class DaqifiDeviceStaleTextLineTests
     [Fact]
     public async Task ExecuteTextCommand_DropsLinesThatArrivedBeforeTheExchangeSentAnything()
     {
-        // The stale line is released into the stream at the moment the exchange binds its text
-        // consumer — after the protobuf consumer has been stopped, and before the setup action
-        // has sent anything. That is exactly the window a late reply to an earlier command can
-        // land in. The device then stays silent, as one that has stopped answering would.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        // The stale line comes in while the exchange already collects lines and has sent nothing
+        // yet. That is the window a late reply to an earlier command can land in. The device then
+        // stays silent, as one that has stopped answering would.
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice("Preloaded Device", transport);
 
         device.Connect();
-        transport.ReleaseOnStreamAccess(2); // 2nd access inside the exchange = text-consumer bind
+        var settle = new SettleTimeProvider(() =>
+        {
+            transport.Release();
+            WaitForReleasedLineCollected(transport);
+        });
+        device.SetTimeProviderForTesting(settle);
 
         var lines = await device.CallExecuteTextCommandAsync(() => { });
+
+        Assert.True(settle.WasReached, "The exchange never waited before its boundary, so no line came in ahead of it.");
 
         // The exchange sent nothing, so nothing in it can legitimately have been answered.
         Assert.Empty(lines);
@@ -49,7 +55,7 @@ public class DaqifiDeviceStaleTextLineTests
     {
         // The complement, so the fix cannot be "drop everything": a reply that arrives once the
         // setup action has sent its command must still be returned.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice("Answering Device", transport);
 
         device.Connect();
@@ -83,7 +89,7 @@ public class DaqifiDeviceStaleTextLineTests
         // the reader thread inside the sleep leaves the blank landing at or past the send
         // boundary, where it is genuine evidence and is correctly kept — so the test failed with
         // a collection of [""] while the production code was behaving exactly as specified.
-        using var transport = new ReleaseOnStreamAccessMockTransport("\r\n");
+        using var transport = new WithheldLineMockTransport("\r\n");
         using var device = new StaleBoundaryHookTestableDevice(
             "Slow-Sending Device", transport, onStaleLineBoundaryCaptured: () => transport.Release());
 
@@ -107,7 +113,7 @@ public class DaqifiDeviceStaleTextLineTests
         // above: without it a slow runner moves the line past the boundary, and the test then
         // passes for the wrong reason — a line that was never inside the window cannot show that
         // lines inside the window survive it.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleBoundaryHookTestableDevice(
             "Fast-Replying Device", transport, onStaleLineBoundaryCaptured: () => transport.Release());
 
@@ -133,7 +139,7 @@ public class DaqifiDeviceStaleTextLineTests
         // has provably collected it, so the reply is guaranteed to already be in collectedLines by
         // the time the wait loop takes its first sample -- deterministically reproducing the
         // "reply beat the loop" case a fast device produces on real hardware.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
 
         // Timed from the send boundary rather than from the call, because the wait loop is the
         // only thing this assertion is about. Anchoring the stopwatch here also keeps the reader
@@ -165,6 +171,25 @@ public class DaqifiDeviceStaleTextLineTests
         device.Disconnect();
     }
 
+    /// <summary>Runs an action when an exchange begins the wait before its stale-line boundary.</summary>
+    private sealed class SettleTimeProvider(Action onSettle) : TimeProvider
+    {
+        private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(50);
+
+        public bool WasReached { get; private set; }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (dueTime == Settle && !WasReached)
+            {
+                WasReached = true;
+                onSettle();
+            }
+
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
+    }
+
     /// <summary>
     /// Blocks until the line released at the stale-line boundary has provably been collected by
     /// the exchange, for use as the setup action of a capture-to-send-window test.
@@ -178,7 +203,7 @@ public class DaqifiDeviceStaleTextLineTests
     /// that is not there. The generous timeout is a deadlock guard, not a pacing knob — on an
     /// idle machine this returns in single-digit milliseconds.
     /// </remarks>
-    private static void WaitForReleasedLineCollected(ReleaseOnStreamAccessMockTransport transport)
+    private static void WaitForReleasedLineCollected(WithheldLineMockTransport transport)
     {
         Assert.True(
             transport.WaitForLineCollected(TimeSpan.FromSeconds(10)),
@@ -425,7 +450,7 @@ public class DaqifiDeviceStaleTextLineTests
     [Fact]
     public async Task ExecuteTextCommandWithPrepare_RunsPrepareBeforeTheSetupAction()
     {
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice("Prepared Device", transport);
 
         device.Connect();
@@ -449,7 +474,7 @@ public class DaqifiDeviceStaleTextLineTests
         // exchange's own re-entrancy guard rather than by racing two threads — if prepare runs
         // inside the critical section, a nested exchange must be refused, and if it had been
         // hoisted back outside the lock this would silently succeed instead.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice("Nested Device", transport);
 
         device.Connect();
@@ -472,7 +497,7 @@ public class DaqifiDeviceStaleTextLineTests
         // operations that use it. A parallel seam would route past such an override with no compile
         // error and no runtime signal — an instrumented device or test double would simply stop
         // seeing SD traffic. If this ever regresses to a sibling method, this test fails.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new InterceptingTestableDevice("Intercepting Device", transport);
 
         device.Connect();
@@ -496,7 +521,7 @@ public class DaqifiDeviceStaleTextLineTests
     [Fact]
     public async Task ExecuteTextCommandWithFinalize_RunsFinalizeAfterTheSetupAction()
     {
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice("Finalized Device", transport);
 
         device.Connect();
@@ -520,7 +545,7 @@ public class DaqifiDeviceStaleTextLineTests
         // it restores. Asserted through the exchange's own re-entrancy guard rather than by
         // racing threads — a nested exchange started from the finalize must be refused, and if
         // the restore were back outside the lock this would quietly succeed instead.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice("Nested Finalize Device", transport);
 
         device.Connect();
@@ -540,7 +565,7 @@ public class DaqifiDeviceStaleTextLineTests
     {
         // The reason the finalize is a phase the exchange owns rather than "another prepare at
         // the end": a failed exchange is exactly when the device most needs putting back.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice("Failing Device", transport);
 
         device.Connect();
@@ -563,7 +588,7 @@ public class DaqifiDeviceStaleTextLineTests
     {
         // A cleanup failure must never hide the failure that caused the cleanup: the caller
         // needs the original to diagnose anything at all.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice("Doubly Failing Device", transport);
 
         device.Connect();
@@ -584,7 +609,7 @@ public class DaqifiDeviceStaleTextLineTests
         // The complement, so "never throw from the finalize" isn't the rule: with nothing else
         // unwinding, a failed restore is the only failure there is, and reporting success would
         // hand the caller a device left in the prepared state.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice("Failing Restore Device", transport);
 
         device.Connect();
@@ -607,7 +632,7 @@ public class DaqifiDeviceStaleTextLineTests
         // on the device would hang forever. Both outcomes are checked because they take different
         // routes out: the restore failing alone, and the restore failing on top of a failed
         // exchange.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice("Leaky Restore Device", transport);
 
         device.Connect();
@@ -648,7 +673,7 @@ public class DaqifiDeviceStaleTextLineTests
         // between one exchange's commands and its restore. The second call is launched as soon
         // as the first has sent, and the first's finalize then dawdles — plenty of room for the
         // second to slip in if the restore were outside the lock.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice("Serialized Device", transport);
 
         device.Connect();
@@ -700,7 +725,7 @@ public class DaqifiDeviceStaleTextLineTests
         // The one case the finalize is skipped: the exchange never got past validation, so it
         // never touched the device and there is nothing to put back. Running it here would only
         // add a second failure on a device that is already gone.
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice("Unconnected Device", transport);
 
         var finalized = false;
@@ -730,7 +755,7 @@ public class DaqifiDeviceStaleTextLineTests
         // window can run out then, so recognising the terminator is the only way it can end.
         var clock = new FakeTimeProvider();
         var sendBoundary = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice(
             "Terminating Device", transport, onSendBoundaryCaptured: () => sendBoundary.TrySetResult());
         device.SetTimeProviderForTesting(clock);
@@ -774,7 +799,7 @@ public class DaqifiDeviceStaleTextLineTests
         // waiting it out costs the suite nothing and needs no slack for a loaded runner.
         var clock = new FakeTimeProvider();
         var sendBoundary = new TaskCompletionSource<DateTimeOffset>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice(
             "Non-Opted-In Device",
             transport,
@@ -812,7 +837,7 @@ public class DaqifiDeviceStaleTextLineTests
         // a device with something to complain about would return a truncated log.
         var clock = new FakeTimeProvider();
         var sendBoundary = new TaskCompletionSource<DateTimeOffset>(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var transport = new ReleaseOnStreamAccessMockTransport("0,\"No error\"\r\n");
+        using var transport = new WithheldLineMockTransport("0,\"No error\"\r\n");
         using var device = new StaleLineTestableDevice(
             "Unasking Device",
             transport,
@@ -1192,17 +1217,15 @@ public class DaqifiDeviceStaleTextLineTests
     /// text consumer, and that second access happens after the protobuf consumer has been stopped
     /// (so it cannot swallow the line first) and before the setup action runs.
     /// </remarks>
-    private sealed class ReleaseOnStreamAccessMockTransport : IStreamTransport
+    private sealed class WithheldLineMockTransport : IStreamTransport
     {
         public bool IsUsbConnection => false;
 
         private readonly WithheldLineStream _stream;
-        private int _streamAccessCount;
-        private int _releaseOnAccess = -1;
         private bool _isConnected;
         private bool _disposed;
 
-        public ReleaseOnStreamAccessMockTransport(string line)
+        public WithheldLineMockTransport(string line)
         {
             _stream = new WithheldLineStream(line);
         }
@@ -1211,13 +1234,7 @@ public class DaqifiDeviceStaleTextLineTests
         {
             get
             {
-                if (_disposed) throw new ObjectDisposedException(nameof(ReleaseOnStreamAccessMockTransport));
-
-                var access = Interlocked.Increment(ref _streamAccessCount);
-                if (_releaseOnAccess > 0 && access == _releaseOnAccess)
-                {
-                    _stream.Release();
-                }
+                if (_disposed) throw new ObjectDisposedException(nameof(WithheldLineMockTransport));
 
                 return _stream;
             }
@@ -1228,13 +1245,6 @@ public class DaqifiDeviceStaleTextLineTests
         public string ConnectionInfo => _isConnected ? "Withheld: Connected" : "Withheld: Disconnected";
 
         public event EventHandler<TransportStatusEventArgs>? StatusChanged;
-
-        /// <summary>Arms the release for the Nth subsequent access of <see cref="Stream"/>.</summary>
-        public void ReleaseOnStreamAccess(int accessNumber)
-        {
-            Interlocked.Exchange(ref _streamAccessCount, 0);
-            _releaseOnAccess = accessNumber;
-        }
 
         /// <summary>Releases the withheld line immediately.</summary>
         public void Release() => _stream.Release();
@@ -1251,7 +1261,7 @@ public class DaqifiDeviceStaleTextLineTests
 
         public Task ConnectAsync(ConnectionRetryOptions? retryOptions = null, CancellationToken cancellationToken = default)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(ReleaseOnStreamAccessMockTransport));
+            if (_disposed) throw new ObjectDisposedException(nameof(WithheldLineMockTransport));
             _isConnected = true;
             StatusChanged?.Invoke(this, new TransportStatusEventArgs(true, ConnectionInfo));
             return Task.CompletedTask;

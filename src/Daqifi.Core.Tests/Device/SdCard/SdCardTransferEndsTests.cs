@@ -22,6 +22,7 @@ public class SdCardTransferEndsTests
         QuietBeforeTheFile,
         FullDisk,
         MarkerTextInTheFile,
+        ErrorTextInTheFile,
     }
 
     public static TheoryData<End, string> EndsAndFirmware()
@@ -86,6 +87,11 @@ public class SdCardTransferEndsTests
             if (end == End.MarkerTextInTheFile)
             {
                 board.SendFileText("__END_OF_FILE__");
+            }
+
+            if (end == End.ErrorTextInTheFile)
+            {
+                board.SendFileText("__TRANSFER_ERROR__");
             }
 
             if (end == End.Cancelled)
