@@ -72,6 +72,12 @@ public sealed record SdCardLogEntry
     public bool HasDeviceTimestamp { get; init; } = true;
 
     /// <summary>
+    /// The tick count <see cref="Timestamp"/> was made from, or <c>null</c> when
+    /// <see cref="HasDeviceTimestamp"/> is <c>false</c>. It joins the files of one recording.
+    /// </summary>
+    internal uint? DeviceTicks { get; init; }
+
+    /// <summary>
     /// The unit the log file held <see cref="AnalogValues"/> in, and therefore which conversion
     /// produced them.
     /// </summary>

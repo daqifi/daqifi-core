@@ -107,6 +107,33 @@ public static class SdCardLogFile
     }
 
     /// <summary>
+    /// Joins the logs of one recording that the board split into several files: <c>log_….bin</c>,
+    /// <c>log_…-1.bin</c>, <c>log_…-2.bin</c> and so on.
+    /// </summary>
+    /// <param name="parts">The parsed logs, in the order the board wrote them, with none left out.</param>
+    /// <returns>
+    /// One log with the name, the start and the configuration of the first one. Each later log begins
+    /// where the tick counter of the board puts it, so the samples lost at a split show as a pause.
+    /// </returns>
+    /// <exception cref="ArgumentException">
+    /// There is no log, or the logs can't be of one recording: they state different devices, one is in
+    /// volts and another in ADC codes, or they have no common timestamp frequency.
+    /// </exception>
+    /// <remarks>
+    /// <para>The counter begins again after 2^32 ticks, which is 102 s at 42 MHz. A longer pause between
+    /// two logs comes out too short by that time, and nothing in the files shows it. So don't join
+    /// logs when one between them is missing.</para>
+    /// <para>In a log with analog and digital samples, the last second before that turn is not certain
+    /// either (101.3 to 102.3 s at 42 MHz). Firmware 3.9.1 and older writes some digital samples late, so
+    /// such a pause before a sample of the other kind counts as a step back of less than one second. It
+    /// counts as a pause when the step would end before the first sample of the recording.</para>
+    /// <para>The logs are read when <see cref="SdCardLogSession.Samples"/> is enumerated, one after the
+    /// other, so keep their files or streams until then. Each log reports to the
+    /// <see cref="SdCardParseOptions.Progress"/> it was parsed with.</para>
+    /// </remarks>
+    public static SdCardLogSession Join(IReadOnlyList<SdCardLogSession> parts) => SdCardJoinedLog.Join(parts);
+
+    /// <summary>
     /// Detects the SD card log file format from the file extension.
     /// </summary>
     /// <param name="fileName">The file name or path.</param>
