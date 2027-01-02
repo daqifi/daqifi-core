@@ -850,6 +850,97 @@ public class StreamFrameDecoderTests
     }
 
     [Theory]
+    [InlineData(300.0, 0, true)]
+    [InlineData(300.0, 50, true)]            // buffered frames from before the gap arrive first
+    [InlineData(CounterPeriod42MHz + 0.01, 0, false)]  // the counter moved by one usual step
+    [InlineData(CounterPeriod42MHz + 0.01, 50, false)]
+    public void GapDetected_PauseLongerThanTheCounterPeriod_IsRaisedOnce(double gapSeconds, int buffered, bool isInTheCounter)
+    {
+        const uint step = 420_000;
+        var host = new FakeHost { IsStreaming = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var clock = new FakeTimeProvider();
+        var decoder = new StreamFrameDecoder(host, clock);
+        decoder.BeginSession(42_000_000, streamingFrequencyHz: 100);
+        uint counter = 1_000_000;
+        var gaps = new List<TimestampGapEventArgs>();
+        host.OnGap = () => gaps.Add(host.LastGap!);
+        void Next(double hostSeconds, double deviceSeconds)
+        {
+            clock.Advance(TimeSpan.FromSeconds(hostSeconds));
+            counter = unchecked(counter + (uint)(ulong)Math.Round(deviceSeconds * 42_000_000));
+            decoder.ProcessFrame(AnalogFrame(counter, 1f));
+        }
+
+        for (var i = 0; i < 100; i++) Next(0.01, 0.01);
+        var before = ai0.ActiveSample!.Timestamp;
+        for (var i = 0; i < buffered; i++) Next(i == 0 ? gapSeconds + buffered * 0.01 : 0, 0.01);
+        Next(buffered == 0 ? gapSeconds : 0, gapSeconds);
+        var afterGap = counter;
+        for (var i = 0; i < 400; i++) Next(0.01, 0.01);
+
+        var gap = Assert.Single(gaps);
+        Assert.Equal(isInTheCounter, gap.DeviceTimestamp == afterGap);
+        Assert.Equal(isInTheCounter ? gapSeconds % CounterPeriod42MHz : gapSeconds, gap.SecondsSincePreviousMessage, 3);
+        // In the second case, at the frame at which the time moves.
+        Assert.InRange((counter - gap.DeviceTimestamp) / (double)step, isInTheCounter ? 400 : 1, 400);
+        Assert.Equal(gapSeconds + buffered * 0.01 + 4, (ai0.ActiveSample!.Timestamp - before).TotalSeconds, 3);
+
+        // The next gap is one of its own.
+        Next(1, 1);
+        Assert.Equal(2, gaps.Count);
+    }
+
+    [Theory]
+    [InlineData(300.0, 3, true)]
+    [InlineData(300.0, 50, true)]
+    [InlineData(300.0, null, true)]     // the loss is at the frame at which the time moves
+    [InlineData(CounterPeriod42MHz + 0.01, 3, false)]
+    [InlineData(CounterPeriod42MHz + 0.01, 50, false)]
+    [InlineData(CounterPeriod42MHz + 0.01, null, false)]
+    public void GapDetected_FramesLostSoonAfterALongPause_AreAGapOfTheirOwn(double pauseSeconds, int? lossAt, bool isInTheCounter)
+    {
+        // Without a loss, the time moves at the hundredth frame after the pause.
+        const int correctionAt = 100;
+        var host = new FakeHost { IsStreaming = true };
+        var ai0 = host.AddAnalog(0, enabled: true);
+        var clock = new FakeTimeProvider();
+        var decoder = new StreamFrameDecoder(host, clock);
+        decoder.BeginSession(42_000_000, streamingFrequencyHz: 100);
+        uint counter = 1_000_000;
+        var gaps = new List<double>();
+        host.OnGap = () => gaps.Add(Math.Round(host.LastGap!.SecondsSincePreviousMessage, 3));
+        var jump = 0;
+        void Next(double seconds)
+        {
+            clock.Advance(TimeSpan.FromSeconds(seconds));
+            counter = unchecked(counter + (uint)(ulong)Math.Round(seconds * 42_000_000));
+            decoder.ProcessFrame(AnalogFrame(counter, 1f));
+        }
+
+        for (var i = 0; i < 100; i++) Next(0.01);
+        var before = ai0.ActiveSample!.Timestamp;
+        Next(pauseSeconds);
+        // A loss of 50 ms brings the correction forward by four frames.
+        var loss = lossAt ?? correctionAt - 4;
+        for (var i = 1; i <= 400; i++)
+        {
+            var last = ai0.ActiveSample!.Timestamp;
+            Next(i == loss ? 0.05 : 0.01);
+            if ((ai0.ActiveSample!.Timestamp - last).TotalSeconds > 1) jump = i;
+        }
+
+        var counted = Math.Round(pauseSeconds % CounterPeriod42MHz, 3);
+        var whole = Math.Round(pauseSeconds, 3);
+        Assert.Equal(lossAt is null, jump == loss);
+        Assert.Equal(
+            isInTheCounter ? [counted, 0.05] : lossAt is null ? [Math.Round(pauseSeconds + 0.04, 3)] : [0.05, whole], gaps);
+        Assert.Equal(pauseSeconds + 4.04, (ai0.ActiveSample!.Timestamp - before).TotalSeconds, 3);
+    }
+
+    private const double CounterPeriod42MHz = 4_294_967_296.0 / 42_000_000;
+
+    [Theory]
     [InlineData(4_014_321_321u, "1808D3FA0E1210001600000000100000100000000000001808")] // captured on USB
     [InlineData(3_661_123_120u, "18089DD20D12100018000000001000000E0000000000001808")] // original #1187, reconstructed
     public void WireFrame_MissingTwoCounterBytes_DoesNotInsertAnExtraCounterPeriod(uint before, string hex)

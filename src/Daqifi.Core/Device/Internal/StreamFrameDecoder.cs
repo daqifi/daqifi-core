@@ -101,6 +101,9 @@ internal sealed class StreamFrameDecoder
     /// </summary>
     private readonly TimestampGapDetector _gapDetector = new();
 
+    /// <summary>Whether a gap was reported since the pause that the time is still to be corrected for.</summary>
+    private bool _hasReportedLongPause;
+
     /// <summary>
     /// Keeps frames the device latched from the previous streaming session out of this one
     /// (daqifi-nyquist-firmware #533). Re-armed by <see cref="BeginSession"/>.
@@ -252,6 +255,7 @@ internal sealed class StreamFrameDecoder
         _timestampProcessor.Reset(StreamTimestampKey);
         _timestampProcessor.SetTimestampFrequency(StreamTimestampKey, timestampFrequency);
         _gapDetector.Reset();
+        _hasReportedLongPause = false;
 
         // Arm the warmup-frame guard only when analog channels are enabled at stream start —
         // the reproduced failure mode (issue #351) is the firmware's leading partial-analog
@@ -816,10 +820,18 @@ internal sealed class StreamFrameDecoder
         // Isolate subscriber exceptions (the device does that) so a throwing GapDetected handler
         // cannot skip the per-channel decode below — which the per-frame catch in EmitStreamFrame
         // would then drop.
-        if (_gapDetector.IsGap(timestampResult.SecondsBetweenMessages))
+        var isGap = _gapDetector.IsGap(timestampResult.SecondsBetweenMessages);
+
+        // A pause of about a whole counter period looks like a usual step, so nothing was reported at it. The time moves at
+        // this frame, and this is the first moment that anybody can know of the pause.
+        var unreportedSeconds = _hasReportedLongPause ? 0 : timestampResult.CorrectionSeconds;
+        // Before the event, because a subscriber can begin a new session.
+        _hasReportedLongPause = timestampResult.IsAfterLongPause
+            && (_hasReportedLongPause || (isGap && timestampResult.CanBeTheLongPause));
+        if (isGap || unreportedSeconds > 0)
         {
             _host.RaiseGapDetected(new TimestampGapEventArgs(
-                hostTimestamp, timestampResult.SecondsBetweenMessages, deviceTimestamp));
+                hostTimestamp, timestampResult.SecondsBetweenMessages + unreportedSeconds, deviceTimestamp));
         }
 
         // The warmup frame stops here, after it has anchored the clock and fed gap detection.
