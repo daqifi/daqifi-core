@@ -67,6 +67,14 @@ def failing_since(nights: list[dict], key: str) -> str | None:
     return since
 
 
+def _shorter(keys: list[str]) -> list[str]:
+    """One line for each board and link that has many entries: a board that was left out would hide the rest."""
+    groups: dict[str, list[str]] = {}
+    for key in keys:
+        groups.setdefault(key.rpartition(" / ")[0], []).append(key)
+    return [line for group, found in groups.items() for line in (found if len(found) <= 3 else [f"{group}: {len(found)} checks"])]
+
+
 def _plural(count: int, one: str, more: str) -> str:
     return f"{count} {one if count == 1 else more}"
 
@@ -107,7 +115,7 @@ def summary(night: dict, nights: list[dict]) -> str:
         lines.append(f"- {name} {commit[:8]}" + ("" if before is None else ", no change" if before == commit else f", last night {before[:8]}"))
     for title, entries in (
         ("New failures", new), ("Still failing", still), ("Slower", slower), ("Works again", fixed),
-        ("Passed at the second try", flaky), ("Ran last night, but not tonight", gone), ("Notes", night["notes"]),
+        ("Passed at the second try", flaky), ("Ran last night, but not tonight", _shorter(gone)), ("Notes", night["notes"]),
     ):
         if entries:
             lines += ["", f"{title}:"] + [f"- {e}" for e in entries]

@@ -1,8 +1,11 @@
-# Nightly run on real boards
+# Checks on real boards
 
-Every night, a computer with boards on its USB ports tests the newest `main` of this repository and of
-[daqifi-app](https://github.com/daqifi/daqifi-app), with nobody there. In the morning a short text says what passed,
-what failed, and what got slower than usual.
+One command tests the newest `main` of this repository and of [daqifi-app](https://github.com/daqifi/daqifi-app) on the
+boards at the USB ports of a computer. It takes 5 to 15 minutes and needs nobody. At the end a short text says what
+passed, what failed, and what got slower than usual.
+
+**Start it by hand before a release**, with the commits that you want to release as `core_branch` and `app_branch`. On a
+computer that always has boards it can also run [every night](own-computer.md). The code calls each run a night.
 
 ## What it does
 
@@ -77,7 +80,7 @@ and keep it on that computer: it has serial numbers in it.
 | `sd` | Test the SD card. Firmware 3.10.0 loses samples on the card while its WiFi joins a network, so leave it out there |
 | `analog_wire`, `digital_wire` | `0:0` is a wire from DIO0 to AI0, `4:3` one from DIO4 to DIO3. The first line gets driven: **nothing else may drive it** |
 | `rows` | Only these checks of Core |
-| `core_branch` | Test this branch of Core in place of `main`, for example that of a pull request |
+| `core_branch`, `app_branch` | Test this branch or full commit in place of `main`, for example that of a pull request or a release |
 | `max_minutes` | The night ends after this time, 120 without it |
 | `results` | A second folder for the results |
 | `slack_webhook_file` | A file with the address of a Slack webhook. The result then goes there too |
@@ -90,14 +93,11 @@ python3 scripts/nightly/nightly.py ~/daqifi-nightly/config.json           # one 
 `~/daqifi-nightly/latest.md` has the newest result, `nights/` every night with its numbers, and `logs/` all the output of
 the last 14. Serial numbers, addresses and ports are taken out of the results, and are still in the logs.
 
-To run it every night on a Mac, adapt `com.daqifi.nightly.plist`, copy it to `~/Library/LaunchAgents/`, and load it with
-`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.daqifi.nightly.plist`.
+A run keeps the Mac awake. Stop it with Ctrl+C: it still leaves its board idle, which can take some seconds. To keep the
+boards for yourself, make a file `hold` in the work folder. No run starts while it is there, and one that is active stops
+before its next board.
 
-macOS may ask whether a new program may use the local network, and then waits for a person. Start one night from that
-plist while somebody is there (`launchctl kickstart gui/$(id -u)/com.daqifi.nightly`) before you set `wifi`.
-
-**To keep the boards for yourself**, make a file `hold` in the work folder. No night starts while it is there, and one
-that runs stops before its next board.
+To run it every night, use a computer of its own: [own-computer.md](own-computer.md).
 
 ## Change it
 

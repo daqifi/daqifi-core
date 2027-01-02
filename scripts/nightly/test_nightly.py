@@ -11,6 +11,7 @@ import os
 import pty
 import re
 import shutil
+import signal
 import socketserver
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -71,6 +73,11 @@ class Compare(unittest.TestCase):
         self.assertIn("- slow, time: 300 ms, usually 100.\n", text)
         self.assertIn("not tonight:\n- gone\n", text)
 
+    def test_many_checks_that_did_not_run_are_one_line(self):
+        before = {f"board 3 / USB / c{i}": check() for i in range(9)} | {"board 1 / USB / x": check()}
+        text = compare.summary(night("2", y=check()), [night("1", **before)])
+        self.assertIn("not tonight:\n- board 3 / USB: 9 checks\n- board 1 / USB / x\n", text)
+
     def test_the_first_night_has_nothing_to_compare_with(self):
         self.assertIn("1 passed", compare.summary(night("Jan 1", c=check(value=5)), []))
 
@@ -107,6 +114,18 @@ class Results(unittest.TestCase):
         for row, status, had in (("CONN-USB", "fail", False), ("CONN-USB", "pass", True), ("DEV-NAME", "pass", True)):
             file.write_text(json.dumps({"row": row, "check": "works", "status": status, "evidence": ""}))
             self.assertEqual(nightly.app_had_it(file), had)
+
+    def test_a_branch_or_a_commit_can_be_chosen(self):
+        origin = self.folder / "origin"
+        git = ["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", "init", "--quiet", "--initial-branch=main", origin], check=True)
+        commits = []
+        for text in ("first", "second"):
+            subprocess.run([*git, "commit", "--quiet", "--allow-empty", "-m", text], check=True)
+            commits.append(subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip())
+        made = nightly.Night({"work": str(self.folder / "work"), "boards": [], "app_branch": commits[0]})
+        self.assertEqual(made.fetch("core", str(origin))[1], commits[1])
+        self.assertEqual(made.fetch("app", str(origin))[1], commits[0])
 
     def test_what_is_private_does_not_leave_the_computer(self):
         made = nightly.Night({"work": str(self.folder), "boards": [{"name": "b", "port": "/dev/cu.usbmodem42", "serial": "00AB12CD34EF5678"}]})
@@ -347,6 +366,33 @@ class WholeNight(unittest.TestCase):
         self.assertFalse((Path(config["work"]) / "src").exists())
         with self.assertRaisesRegex(LinkError, "streams or records"):  # and the stream goes on
             Board(config["boards"][0], []).check_free()
+
+    def test_a_stop_during_a_build_starts_nothing_else(self):
+        port = self.start_board()
+        for number in (signal.SIGTERM, signal.SIGINT):
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+        for moment in ("the build of core", "the build of app", "the package of core"):
+            config = self.config(port, ["connect"], app=True)
+            work = Path(config["work"])
+            config["lock_folders"] = [str(work / "lock-folder")]
+            config["lock_commands"] = [{"take": ["mkdir", str(work / "lock-command")], "release": ["rmdir", str(work / "lock-command")]}]
+            file = work / "config.json"
+            file.write_text(json.dumps(config))
+
+            def must(_, command, minutes, what, cwd=None, moment=moment, work=work):
+                self.assertTrue((work / "lock-folder").exists() and (work / "lock-command").exists())
+                if "-o" in command:
+                    Path(command[command.index("-o") + 1]).mkdir(parents=True)
+                if what == moment:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return ""
+            with (mock.patch.object(nightly.Night, "must", must),
+                  mock.patch.object(nightly.Night, "fetch", lambda *_: (Path(work), "a" * 40)),
+                  mock.patch.object(nightly.Night, "test_board") as test_board):
+                self.assertEqual(nightly.main([str(file)]), 1)
+            test_board.assert_not_called()
+            self.assertIn("it was stopped from outside", (work / "latest.md").read_text())
+            self.assertFalse((work / "lock-folder").exists() or (work / "lock-command").exists())
 
     def test_a_recording_that_started_after_a_broken_night_goes_on(self):
         config = self.config(self.start_board(), ["connect"])
