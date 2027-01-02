@@ -114,8 +114,8 @@ public sealed class DaqifiAgent
         _options = options;
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<DaqifiAgent>.Instance;
         _boards = new BoardAccess(options);
-        SdLogs = new SdLogs(_boards, _logger);
         Captures = new Captures(_boards, _logger);
+        SdLogs = new SdLogs(_boards, Captures, _logger);
     }
 
     // ---------------------------------------------------------------- discovery

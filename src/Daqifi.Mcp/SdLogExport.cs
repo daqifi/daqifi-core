@@ -1,10 +1,30 @@
 using System.Text;
+using Daqifi.Core.Channel;
 using Daqifi.Core.Communication.Messages;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Export;
 using Google.Protobuf;
 
 namespace Daqifi.Mcp;
+
+/// <summary>A downloaded log as a CSV file.</summary>
+/// <param name="Rows">The CSV lines after the header.</param>
+/// <param name="Samples">The entries of the log.</param>
+/// <param name="Warning">What the caller has to know about the file, or null.</param>
+internal sealed record SdLogCsv(string CsvPath, long Rows, long Samples, string? Warning)
+{
+    /// <summary>The analog columns, in the order of the file: AI0, AI1...</summary>
+    internal required IReadOnlyList<string> AnalogColumns { get; init; }
+
+    /// <summary>The unit of the analog columns, or null when the log does not tell.</summary>
+    internal string? Unit { get; init; }
+
+    /// <summary>
+    /// The part of <see cref="Warning"/> about the values: some are missing, or may be of another
+    /// channel. Null when there is no such doubt. An unknown start time is none.
+    /// </summary>
+    internal string? DataProblem { get; init; }
+}
 
 /// <summary>Writes a downloaded SD card log as a CSV file.</summary>
 internal static class SdLogExport
@@ -35,7 +55,7 @@ internal static class SdLogExport
     /// <param name="recordedChannels">
     /// The analog channels the log was started with, or <c>null</c> when this server did not start it.
     /// </param>
-    internal static async Task<(string CsvPath, long Rows, long Samples, string? Warning)> ExportCsvAsync(
+    internal static async Task<SdLogCsv> ExportCsvAsync(
         string localPath,
         string deviceFileName,
         SdCardDeviceConfiguration? liveConfig,
@@ -138,19 +158,11 @@ internal static class SdLogExport
             // Reported rather than thrown, and the CSV is kept: the columns that did map are real
             // data. Silence is the one unacceptable option — an agent analysing a CSV that quietly
             // lost channels has no way to notice.
-            var warning = source.DroppedAnalogColumns > 0
+            var problem = source.DroppedAnalogColumns > 0
                 ? $"The CSV is incomplete: samples in '{deviceFileName}' carry {source.AnalogChannelCount + source.DroppedAnalogColumns} " +
                   $"analog values but only {source.AnalogChannelCount} analog channels are known, so {source.DroppedAnalogColumns} " +
                   "column(s) were dropped."
                 : null;
-
-            if (!startIsKnown)
-            {
-                var undated =
-                    $"The start time is not known, because '{deviceFileName}' has no date in its name. "
-                    + "The CSV has a 'Relative Time (s)' column, in seconds from its first row, instead of dates and times.";
-                warning = warning is null ? undated : $"{warning} {undated}";
-            }
 
             // A reading can name a channel the CSV has no column for, with no change in width,
             // so the dropped-column check above cannot see it (#1122).
@@ -159,7 +171,7 @@ internal static class SdLogExport
                 var unmapped =
                     $"The CSV is incomplete: {source.UnmappedAnalogValueCount} analog value(s) in '{deviceFileName}' are of a " +
                     "channel the CSV has no column for, and were left out. The raw file at the returned path holds the complete recording.";
-                warning = warning is null ? unmapped : $"{warning} {unmapped}";
+                problem = problem is null ? unmapped : $"{problem} {unmapped}";
             }
 
             // The parser leaves out a row it cannot read and goes on, so the counts above look
@@ -173,7 +185,7 @@ internal static class SdLogExport
                     + (progress.Last.TruncatedFinalRow
                         ? $" The last row at the end of '{deviceFileName}' was cut off and was left out."
                         : string.Empty);
-                warning = warning is null ? skipped : $"{warning} {skipped}";
+                problem = problem is null ? skipped : $"{problem} {skipped}";
             }
 
             // Nothing names the channels, so Core took the values as AI0, AI1... by position, for
@@ -186,10 +198,22 @@ internal static class SdLogExport
                     + "server did not record them. The CSV takes those values as AI0, AI1, ... in order, for the column names "
                     + "and for the calibration. They are correct only if the channels enabled for the recording started at AI0 "
                     + "with no gaps.";
-                warning = warning is null ? unnamed : $"{warning} {unnamed}";
+                problem = problem is null ? unnamed : $"{problem} {unnamed}";
             }
 
-            return (csvPath, source.RowCount, source.SampleCount, warning);
+            var undated = startIsKnown
+                ? null
+                : $"The start time is not known, because '{deviceFileName}' has no date in its name. "
+                    + "The CSV has a 'Relative Time (s)' column, in seconds from its first row, instead of dates and times.";
+
+            return new SdLogCsv(
+                csvPath, source.RowCount, source.SampleCount,
+                problem is null ? undated : undated is null ? problem : $"{problem} {undated}")
+            {
+                AnalogColumns = source.Channels.Where(c => c.ChannelType == ChannelType.Analog).Select(c => c.ChannelName).ToList(),
+                Unit = source.ValueUnit,
+                DataProblem = problem,
+            };
         }
     }
 

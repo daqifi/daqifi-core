@@ -240,7 +240,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.SdLogs.GetSdStorageAsync(deviceId, cancellationToken));
 
     [McpServerTool(Name = "download_sd_file", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Download an SD-card log file and by default parse it to CSV. Unless the device reports firmware 3.7.3 or later, retrieve before any live stream on the same connection — on older firmware streaming collapses the SD buffer (firmware #703) and later downloads come back empty. In --read-only, refused while the board is streaming or recording.")]
+    [Description("Download an SD-card log file and by default parse it to CSV. Ask measure_capture, find_capture_events or test_capture about its analog channels with the captureId. Unless the device reports firmware 3.7.3 or later, retrieve before any live stream on the same connection — on older firmware streaming collapses the SD buffer (firmware #703) and later downloads come back empty. In --read-only, refused while the board is streaming or recording.")]
     public static Task<SdDownloadReport> DownloadSdFile(
         DaqifiAgent agent,
         [Description("The deviceId to download from.")] string deviceId,
@@ -299,7 +299,7 @@ public static class DaqifiTools
     [Description("Get a capture that goes to a file, by captureId: its state (running, complete, stopped or failed), settings, statistics (so far, while it runs, with the latest value of each channel), csvPath and sha256. file says whether the CSV still has that hash. Knows the captures of this server session only.")]
     public static Task<StoredCapture> GetCapture(
         DaqifiAgent agent,
-        [Description("The captureId from start_capture, or from capture_samples with exportCsv.")] string captureId,
+        [Description("The captureId from start_capture, from capture_samples with exportCsv, or from download_sd_file.")] string captureId,
         CancellationToken cancellationToken = default)
         => GuardAsync(() => agent.Captures.GetCaptureAsync(captureId, cancellationToken));
 
@@ -307,7 +307,7 @@ public static class DaqifiTools
     [Description("Figures of a window of a stored capture: minimum and maximum with their times, mean and standard deviation per channel. slices divides the window into equal parts, which shows a trend or a waveform without the rows. Times are milliseconds from the first row, by the device's clock. A largestGapMs far above one sample period means missing rows.")]
     public static Task<CaptureMeasurement> MeasureCapture(
         DaqifiAgent agent,
-        [Description("The captureId from start_capture, or from capture_samples with exportCsv.")] string captureId,
+        [Description("The captureId from start_capture, from capture_samples with exportCsv, or from download_sd_file.")] string captureId,
         [Description("Columns to measure, e.g. ['AI0','DIO3']. Omit for all of them.")] string[]? columns = null,
         [Description("Start of the window in milliseconds from the first row (default 0).")] double startMs = 0,
         [Description("End of the window in milliseconds. Omit for the end of the capture.")] double? endMs = null,
@@ -319,7 +319,7 @@ public static class DaqifiTools
     [Description("Find where a channel of a stored capture was above or below a threshold: how often, when, how long, and how far. Every sample is checked. The answer repeats the threshold and the window. Times are milliseconds from the first row, by the device's clock. cutOff means the event touches an end of the window; an event inside a gap (largestGapMs) is not seen.")]
     public static Task<CaptureEvents> FindCaptureEvents(
         DaqifiAgent agent,
-        [Description("The captureId from start_capture, or from capture_samples with exportCsv.")] string captureId,
+        [Description("The captureId from start_capture, from capture_samples with exportCsv, or from download_sd_file.")] string captureId,
         [Description("The column to search, e.g. 'AI0' or 'DIO3'.")] string column,
         [Description("Which side of the threshold is an event.")] WireThresholdSide side,
         [Description("The threshold, in the column's unit. For a digital column use 0.5.")] double threshold,
@@ -337,7 +337,7 @@ public static class DaqifiTools
     [Description("Check a stored capture against limits and write a report with plots (HTML, prints to PDF). verdict is pass, fail, or incomplete when not all of it could be checked, which is no pass. One sample past a limit fails, unless the limit is about another figure. Use the limits the user gave, set before you saw the data. Give the user the verdict, the warnings and reportPath.")]
     public static Task<CaptureTestResult> TestCapture(
         DaqifiAgent agent,
-        [Description("The captureId from start_capture, or from capture_samples or drive_and_capture with exportCsv.")] string captureId,
+        [Description("The captureId from start_capture, from capture_samples or drive_and_capture with exportCsv, or from download_sd_file.")] string captureId,
         [Description("The name of the test, which is the title of the report.")] string name,
         [Description("The limits, 1 to 50. A channel can have several, e.g. one for its level and one for its noise.")] CaptureLimit[] limits,
         [Description("What the report says about how the test was done: what was tested, the wiring, what was driven.")] string? conditions = null,

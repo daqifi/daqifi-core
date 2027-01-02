@@ -8,7 +8,8 @@ namespace Daqifi.Mcp;
 
 /// <summary>
 /// The tools for live data: the newest values, a capture during a call or in the background, and the
-/// captures that were written to a file, with what can be asked about them.
+/// captures that were written to a file, with what can be asked about them. A recording that was
+/// downloaded from an SD card is kept as one of them.
 /// </summary>
 internal sealed class Captures(BoardAccess boards, ILogger logger)
 {
@@ -357,7 +358,7 @@ internal sealed class Captures(BoardAccess boards, ILogger logger)
         throw new InvalidOperationException(
             $"No capture '{captureId}'. This server knows the captures it wrote to a file since it started: "
             + (known.Count == 0
-                ? "none yet; use start_capture, or capture_samples with exportCsv."
+                ? "none yet; use start_capture, capture_samples with exportCsv, or download_sd_file."
                 : $"{string.Join(", ", known)}."));
     }
 
@@ -434,6 +435,25 @@ internal sealed class Captures(BoardAccess boards, ILogger logger)
             logger.LogWarning(ex, "Writing the capture to {Path} failed; its statistics are unaffected.", path);
             return capture with { CsvError = ex.Message, Rows = [] };
         }
+    }
+
+    /// <summary>
+    /// Keeps the CSV file of a downloaded SD card recording, so that the same questions can be asked
+    /// about it as about a live capture.
+    /// </summary>
+    /// <returns>Its id, or null when it has no analog values.</returns>
+    internal async Task<string?> KeepRecordingAsync(string deviceId, SdLogCsv csv, CancellationToken cancellationToken)
+    {
+        var id = NewCaptureId();
+        var recording = await Task.Run(
+            () => CaptureQueries.Describe(id, deviceId, csv, cancellationToken), cancellationToken).ConfigureAwait(false);
+        if (recording.SampleCount == 0)
+        {
+            return null;
+        }
+
+        _captures[id] = new StoredCapture(id, WireCaptureState.Complete, Error: null, File: null, recording);
+        return id;
     }
 
     /// <summary>

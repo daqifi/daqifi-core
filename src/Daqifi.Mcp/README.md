@@ -121,7 +121,7 @@ itself doesn't ask. To make sure that no output moves, start it with [`--read-on
 | `stop_sd_logging` | Stop SD logging. |
 | `list_sd_files` | List the log files on the SD card, with size, creation date and path. A file in a bucket folder (`P001/`) has a path that is not its name; pass the path to download or delete it. The firmware's `.mfst` manifests are left out, except one whose recording is gone: it blocks logging under that name until it is deleted. |
 | `get_sd_storage` | Free/used/total space on the SD card. |
-| `download_sd_file` | Fetch a log file to this machine and (by default) parse it into a CSV. Read `csvError` even when there is a `csvPath`: it names rows that were left out, and says when the log does not name its channels. |
+| `download_sd_file` | Fetch a log file to this machine and (by default) parse it into a CSV. Read `csvError` even when there is a `csvPath`: it names rows that were left out, and says when the log does not name its channels. Its `captureId` works with the three tools for capture files. |
 | `delete_sd_file` | Delete a file from the SD card, and its `.mfst` manifest with the last part of a recording. A manifest is not deleted on its own while its recording is there. A name the card does not list is refused, not reported as deleted. Destructive; blocked by `--read-only`. |
 
 ## How the tools work
@@ -170,6 +170,12 @@ every sample of a channel against a threshold and lists each time it was past it
 milliseconds from the first row, by the device's clock. A query reads the whole file and refuses it
 if its hash has changed. `largestGapMs` says whether data is missing: nothing is known about what
 happened inside a gap.
+
+**A recording from the SD card works too.** `download_sd_file` returns a `captureId`, so the same three tools answer
+for a recording that was made without this server, also by the app. They look at the analog channels; the
+digital inputs are in the CSV, all in one column. A recording does not tell the rate it was set to, so
+`sampleRateHz` is 0 and `deviceClockRateHz` has the rate of its rows. When `csvError` says that data is missing, or that the
+channels are not known, `test_capture` gives no `pass`.
 
 **Test against limits.** `test_capture` compares a capture file with the limits you give, on every
 sample or on the mean, the peak-to-peak or the standard deviation, over the whole capture or a part

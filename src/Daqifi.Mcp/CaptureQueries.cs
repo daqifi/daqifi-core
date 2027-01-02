@@ -21,8 +21,78 @@ internal static class CaptureQueries
     /// <summary>Most events one <c>find_capture_events</c> result lists.</summary>
     internal const int MaxEvents = 100;
 
-    /// <summary>The columns before the channels: the time and the device's clock ticks.</summary>
-    private const int LeadingCells = 2;
+    /// <summary>The start of the header of a <see cref="CaptureFile"/>: the columns before the channels.</summary>
+    private const string CaptureFileHeader = "Time,DeviceTimestampTicks,";
+
+    /// <summary>The start of the header of an SD card recording that does not know when it began.</summary>
+    private const string RelativeTimeHeader = "Relative Time (s),";
+
+    /// <summary>
+    /// Reads the CSV file of an SD card recording once, for what a live capture counts while it runs.
+    /// </summary>
+    /// <remarks>
+    /// The rates that a recording does not tell stay 0. Its digital inputs are left out: the file has all
+    /// of them in one column, as the number of the port, and no figure of that number means anything.
+    /// </remarks>
+    internal static CaptureResult Describe(
+        string captureId, string deviceId, SdLogCsv csv, CancellationToken cancellationToken)
+    {
+        string sha256;
+        using (var file = File.OpenRead(csv.CsvPath))
+        {
+            sha256 = Convert.ToHexStringLower(SHA256.HashData(file));
+        }
+
+        var figures = csv.AnalogColumns.Select(_ => new RunningStatistics()).ToArray();
+        ChannelStatistics[] Statistics() => csv.AnalogColumns
+            .Select((column, i) => figures[i].ToResult(column, new ChannelLabel(null, csv.Unit ?? "unknown unit"), deviates: true))
+            .ToArray();
+
+        var recording = new CaptureResult(
+            deviceId, SampleRateHz: 0, StartedStream: false, DurationMs: 0, RowCount: 0, SampleCount: 0,
+            DroppedSampleCount: 0, IgnoredSampleCount: 0, MeasuredRateHz: 0, DeviceClockRateHz: 0, RowSpanMs: 0,
+            RowLimitReached: false, Statistics(), captureId, sha256, csv.CsvPath, CsvError: null, csv.AnalogColumns, Rows: [])
+        {
+            Warning = csv.DataProblem,
+        };
+
+        var rows = 0;
+        var span = 0L;
+        ReadAll(recording, cancellationToken, (at, values) =>
+        {
+            rows++;
+            span = Math.Max(span, at);
+            for (var i = 0; i < values.Length; i++)
+            {
+                if (values[i] is { } value)
+                {
+                    figures[i].Add(value, ToMs(at));
+                }
+            }
+        });
+
+        if (rows != csv.Rows)
+        {
+            throw new InvalidOperationException(
+                "The times of this recording do not count up, so measure_capture, find_capture_events and test_capture cannot read it.");
+        }
+
+        // The export gives a board all its inputs when it does not know how many were recorded. Those
+        // without a single value come last, and would only make each answer longer.
+        var statistics = Statistics();
+        var used = Array.FindLastIndex(statistics, s => s.SampleCount > 0) + 1;
+        statistics = statistics[..used];
+        return recording with
+        {
+            Columns = csv.AnalogColumns.Take(used).ToList(),
+            DurationMs = (long)Math.Round(ToMs(span)),
+            RowCount = rows,
+            SampleCount = statistics.Sum(s => s.SampleCount),
+            DeviceClockRateHz = span > 0 ? Math.Round((rows - 1) * 1000 / ToMs(span), 3) : 0,
+            RowSpanMs = ToMs(span),
+            Statistics = statistics,
+        };
+    }
 
     internal static CaptureMeasurement Measure(
         CaptureResult capture, IReadOnlyList<string>? columns, double startMs, double? endMs, int slices,
@@ -187,7 +257,9 @@ internal static class CaptureQueries
             using var sha256 = SHA256.Create();
             using var file = new CryptoStream(File.OpenRead(capture.CsvPath!), sha256, CryptoStreamMode.Read);
             using var reader = new StreamReader(file);
-            reader.ReadLine();
+            var header = reader.ReadLine() ?? string.Empty;
+            var leadingCells = header.StartsWith(CaptureFileHeader, StringComparison.Ordinal) ? 2 : 1;
+            var isRelative = header.StartsWith(RelativeTimeHeader, StringComparison.Ordinal);
 
             var values = new double?[capture.Columns.Count];
             DateTime? first = null;
@@ -199,7 +271,7 @@ internal static class CaptureQueries
                     cancellationToken.ThrowIfCancellationRequested();
                 }
 
-                var time = ParseTime(line);
+                var time = isRelative ? ParseSeconds(line) : ParseTime(line);
                 first ??= time;
                 var at = (time - first.Value).Ticks;
                 if (at > window.End)
@@ -209,7 +281,7 @@ internal static class CaptureQueries
 
                 if (at >= window.Start)
                 {
-                    ParseValues(line, values);
+                    ParseValues(line, leadingCells, values);
                     onRow(at, values);
                 }
             }
@@ -245,21 +317,29 @@ internal static class CaptureQueries
         return DateTime.ParseExact(line[..format.Length], format, CultureInfo.InvariantCulture, DateTimeStyles.None);
     }
 
-    private static void ParseValues(ReadOnlySpan<char> line, double?[] values)
+    /// <summary>The time of a row that has the seconds since the first one.</summary>
+    private static DateTime ParseSeconds(ReadOnlySpan<char> line)
+    {
+        var seconds = decimal.Parse(line[..line.IndexOf(',')], CultureInfo.InvariantCulture);
+        return new DateTime((long)(seconds * TimeSpan.TicksPerSecond));
+    }
+
+    /// <summary>Reads the channels of a row. The digital port of an SD card recording comes after them, and is not one.</summary>
+    private static void ParseValues(ReadOnlySpan<char> line, int leadingCells, double?[] values)
     {
         var cell = 0;
         foreach (var range in line.Split(','))
         {
-            if (cell >= LeadingCells)
+            if (cell >= leadingCells && cell < leadingCells + values.Length)
             {
                 var text = line[range];
-                values[cell - LeadingCells] = text.IsEmpty ? null : double.Parse(text, CultureInfo.InvariantCulture);
+                values[cell - leadingCells] = text.IsEmpty ? null : double.Parse(text, CultureInfo.InvariantCulture);
             }
 
             cell++;
         }
 
-        if (cell != values.Length + LeadingCells)
+        if (cell < values.Length + leadingCells)
         {
             throw new FormatException();
         }

@@ -541,6 +541,53 @@ public class SdCardDownloadChannelTests : IDisposable
         Assert.Null(report.CsvError);
     }
 
+    /// <summary>An assistant that cannot open files has to get the average of a recording all the same.</summary>
+    [Theory]
+    [InlineData(LogName)]
+    [InlineData("my-test.bin")] // no date in the name, so the CSV has seconds from the first row
+    public async Task DownloadedRecording_AnswersTheQuestionsThatACaptureAnswers(string file)
+    {
+        var (agent, device) = WithCalibratedDevice();
+        await RecordAsync(agent, file, 1, 3);
+        var report = await DownloadAsync(agent, device, file, WriteBinLog([10, 100], [11, 101], [18, 102]));
+
+        var figures = await agent.Captures.MeasureCaptureAsync(report.CaptureId!, null, 0, null, 1);
+
+        Assert.Equal(["AI1", "AI3"], figures.Slices[0].Statistics.Select(s => s.Column));
+        Assert.All(figures.Slices[0].Statistics, s => Assert.Equal("V", s.Unit));
+        Assert.Equal(0.026, figures.Slices[0].Statistics[0].Mean!.Value, 9);
+        Assert.Equal(0.404, figures.Slices[0].Statistics[1].Mean!.Value, 9);
+
+        var events = await agent.Captures.FindCaptureEventsAsync(
+            report.CaptureId!, "AI1", WireThresholdSide.Above, 0.03, 0, 0, 0, null, 0, 20);
+        Assert.Equal(1, events.EventCount);
+
+        var stored = await agent.Captures.GetCaptureAsync(report.CaptureId!);
+        Assert.Equal(WireCaptureFile.Unchanged, stored.File);
+        Assert.Equal(3, stored.Capture!.RowCount);
+        Assert.Equal(figures.EndMs, stored.Capture.RowSpanMs);
+        Assert.True(stored.Capture.RowSpanMs > 0);
+
+        var test = await agent.Captures.TestCaptureAsync(
+            report.CaptureId!, "Level", [new CaptureLimit("AI1", High: 0.04)], conditions: null);
+        Assert.Equal(WireTestVerdict.Pass, test.Verdict);
+    }
+
+    /// <summary>The values may be those of other inputs, so nothing about an input is proven.</summary>
+    [Fact]
+    public async Task DownloadedRecordingWithUnknownChannels_DoesNotPassATest()
+    {
+        var (agent, device) = WithCalibratedDevice();
+        var report = await DownloadAsync(agent, device, LogName, WriteBinLog([10, 100], [11, 101]));
+        Assert.Contains("does not say which analog channels", report.CsvError);
+
+        var test = await agent.Captures.TestCaptureAsync(
+            report.CaptureId!, "Level", [new CaptureLimit("AI0", High: 1)], conditions: null);
+
+        Assert.Equal(WireTestVerdict.Incomplete, test.Verdict);
+        Assert.Contains(test.Warnings, w => w.Contains("does not say which analog channels", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// The board goes on in a new file when a log gets too large or a write fails, and it can put a file
     /// in a bucket folder. Each of these files belongs to the log that this server started.
