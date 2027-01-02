@@ -102,6 +102,28 @@ public class SdLogStopAsksFirstTests : SdLogStopTestBase
     }
 
     /// <summary>
+    /// On a busy computer each reply is in before the exchange knows that its question is out. That is an answer
+    /// as any other: to wait on for more would use up the time that a stop has, and then the stop goes out.
+    /// </summary>
+    [Theory]
+    [InlineData("StopSdCardLoggingAsync")]
+    [InlineData("StopStreaming")]
+    public async Task StopOfAnOwnLog_WhenTheRepliesComeBeforeTheSendReturns_TakesThemAtOnce(string stop)
+    {
+        var board = new SdBoardDouble { Firmware = "3.10.1" };
+        using var device = await LogAsync(board, overUsb: true);
+        StreamForAnotherClient(board);
+        var sent = board.Commands.Count;
+        device.BeforeSendReturns = () => Thread.Sleep(50);
+
+        // With SaysWhoStreams, an exchange that waits on does so for longer than this.
+        await Task.Run(() => StopAsync(device, stop)).WaitAsync(SdBoardDouble.Bound / 2);
+
+        Assert.Equal(Questions, board.Commands.Skip(sent));
+        Assert.True(board.IsStreaming);
+    }
+
+    /// <summary>
     /// Every question asks for all replies that are missing and one more, and past a limit Core asks nothing
     /// for a while. So one round may add one lost reply at most.
     /// </summary>
@@ -157,6 +179,7 @@ public class SdLogStopAsksFirstTests : SdLogStopTestBase
         using var device = await LogAsync(board, overUsb);
         board.Interface = StreamInterface.All;
         board.Format = 2;
+        board.SaysWhoStreams = true;
         var sent = board.Commands.Count;
 
         await StopAsync(device, stop);
@@ -456,6 +479,7 @@ public abstract class SdLogStopTestBase
         board.Interface = board.IsUsbConnection ? StreamInterface.Wifi : StreamInterface.Usb;
         board.Format = 2;
         board.IsStreaming = true;
+        board.SaysWhoStreams = true;
     }
 
     private protected static async Task StopAsync(SdBoardDevice device, string stop)

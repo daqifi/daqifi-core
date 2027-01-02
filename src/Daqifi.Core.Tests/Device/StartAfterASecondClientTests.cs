@@ -163,6 +163,7 @@ public class StartAfterASecondClientTests
         board.SdEnabled = true;
         board.Interface = StreamInterface.SdCard;
         board.IsStreaming = true;
+        board.SaysWhoStreams = true;
     }
 
     private static void AssertTheSecondClientStillLogs(SdBoardDouble board)

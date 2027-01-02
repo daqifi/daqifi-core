@@ -784,6 +784,13 @@ internal sealed class SdBoardDouble : Stream, IStreamTransport
     public override long Length => throw new NotSupportedException();
     public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
+    /// <summary>
+    /// Every question whose stream this is gets its answer, so a device waits for it as long as a test may
+    /// take. Else a computer that stands still for a second turns the answer into none, and then a stop goes
+    /// out. Not for a test that holds such an answer back for good or loses one.
+    /// </summary>
+    public bool SaysWhoStreams { get; set; }
+
     /// <summary>Can change during a test, because a log starts over USB only.</summary>
     public bool IsUsbConnection { get; set; } = true;
     public Stream Stream => this;
@@ -845,6 +852,15 @@ internal sealed class SdBoardDevice(SdBoardDouble board) : DaqifiStreamingDevice
     public TimeSpan? RepliesComeWithin { get; set; }
 
     internal override TimeSpan LatestReply => RepliesComeWithin ?? base.LatestReply;
+
+    internal override TimeSpan StopOwnerQuestionLimit =>
+        board.SaysWhoStreams ? SdBoardDouble.Bound : base.StopOwnerQuestionLimit;
+
+    internal override TimeSpan StreamOwnerQuestionLimit =>
+        board.SaysWhoStreams ? SdBoardDouble.Bound : base.StreamOwnerQuestionLimit;
+
+    internal override TimeSpan StreamOwnerResponseTimeout =>
+        board.SaysWhoStreams ? SdBoardDouble.Bound : base.StreamOwnerResponseTimeout;
 
     internal override Task<IReadOnlyList<string>> TurnDeviceEchoOffAsync(CancellationToken cancellationToken, Action? beforeEachSend = null)
         => Task.FromResult<IReadOnlyList<string>>(["-1"]);
