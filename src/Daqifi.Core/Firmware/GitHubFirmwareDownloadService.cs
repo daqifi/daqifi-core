@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
@@ -29,6 +30,13 @@ public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
                       ?? "unknown";
         return $"DaqifiFirmwareUpdater/{version}";
     }
+
+    /// <summary>
+    /// For how long a download can receive nothing before it counts as broken off. The timeout of the
+    /// <see cref="HttpClient"/> ends with the headers, and a connection that dies silently, as when a
+    /// computer leaves its network, reports nothing.
+    /// </summary>
+    internal TimeSpan StallTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     private readonly HttpClient _httpClient;
     private readonly string _firmwareRepoApiUrl;
@@ -499,9 +507,10 @@ public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
                 var fileStream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 await using (fileStream.ConfigureAwait(false))
                 {
+                    using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     var buffer = new byte[DOWNLOAD_BUFFER_SIZE];
                     int read;
-                    while ((read = await contentStream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+                    while ((read = await ReadOrStallAsync(contentStream, buffer, stall, cancellationToken).ConfigureAwait(false)) > 0)
                     {
                         await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
                         bytesRead += read;
@@ -526,6 +535,29 @@ public sealed class GitHubFirmwareDownloadService : IFirmwareDownloadService
         {
             StagedPath.TryDeleteFile(temporaryPath);
             throw;
+        }
+    }
+
+    /// <summary>Reads the next part of a download, and fails when none comes within <see cref="StallTimeout"/>.</summary>
+    private async Task<int> ReadOrStallAsync(
+        Stream content, Memory<byte> buffer, CancellationTokenSource stall, CancellationToken cancellationToken)
+    {
+        stall.CancelAfter(StallTimeout);
+        try
+        {
+            return await content.ReadAsync(buffer, stall.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new HttpRequestException(
+                string.Create(CultureInfo.InvariantCulture, $"The download stopped: nothing arrived for {StallTimeout.TotalSeconds:0.#} s. ")
+                + "Check the internet connection and try again.",
+                new TimeoutException(ex.Message, ex));
+        }
+        finally
+        {
+            // Writing to the disk does not count.
+            stall.CancelAfter(Timeout.InfiniteTimeSpan);
         }
     }
 

@@ -612,6 +612,7 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
     public enum Interruption
     {
         ConnectionReset,
+        Silence,
         Cancelled,
         ShorterThanTheReleaseSays,
         ShorterThanTheServerSays
@@ -657,7 +658,7 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
         SetInterruptedBody(FirmwareAssetUrl, new byte[20_000], 40_000, interruption, cancellation);
 
         var error = await Record.ExceptionAsync(
-            () => CreateService().DownloadLatestFirmwareAsync(_tempDir, cancellationToken: cancellation.Token));
+            () => CreateService(interruption == Interruption.Silence ? 0.2 : 30).DownloadLatestFirmwareAsync(_tempDir, cancellationToken: cancellation.Token));
 
         AssertIsTheInterruption(error, interruption);
         if (hasEarlierFile)
@@ -706,7 +707,7 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
             cancellation);
 
         var error = await Record.ExceptionAsync(
-            () => CreateService().DownloadWifiFirmwareAsync(_tempDir, cancellationToken: cancellation.Token));
+            () => CreateService(interruption == Interruption.Silence ? 0.2 : 30).DownloadWifiFirmwareAsync(_tempDir, cancellationToken: cancellation.Token));
 
         if (interruption == Interruption.ShorterThanTheReleaseSays)
         {
@@ -738,7 +739,7 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
 
         // The body is complete and its last read does not report the cancellation.
         _handler.SetContent(FirmwareAssetUrl, () => new StreamContent(
-            new InterruptedStream("new"u8.ToArray(), cancellation.Cancel)));
+            new InterruptedStream("new"u8.ToArray(), _ => cancellation.CancelAsync())));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => CreateService().DownloadLatestFirmwareAsync(_tempDir, cancellationToken: cancellation.Token));
@@ -855,11 +856,16 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
     {
         _handler.SetContent(url, () =>
         {
-            var content = new StreamContent(new InterruptedStream(received, () =>
+            var content = new StreamContent(new InterruptedStream(received, readCancelled =>
             {
                 if (interruption == Interruption.ConnectionReset)
                 {
                     throw new IOException("Connection reset by the test.");
+                }
+
+                if (interruption == Interruption.Silence)
+                {
+                    return Task.Delay(Timeout.Infinite, readCancelled);
                 }
 
                 if (interruption == Interruption.Cancelled)
@@ -867,6 +873,8 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
                     cancellation.Cancel();
                     cancellation.Token.ThrowIfCancellationRequested();
                 }
+
+                return Task.CompletedTask;
             }));
             content.Headers.ContentLength = contentLength;
             return content;
@@ -879,6 +887,9 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
         {
             case Interruption.ConnectionReset:
                 Assert.Equal("Connection reset by the test.", Assert.IsType<IOException>(error).Message);
+                break;
+            case Interruption.Silence:
+                Assert.Contains("nothing arrived for 0.2 s", Assert.IsType<HttpRequestException>(error).Message, StringComparison.Ordinal);
                 break;
             case Interruption.Cancelled:
                 Assert.IsAssignableFrom<OperationCanceledException>(error);
@@ -915,22 +926,22 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
 
     /// <summary>
     /// A response body that hands over <paramref name="received"/> and then runs
-    /// <paramref name="atTheEnd"/>, which can throw; if it does not, the body just ends.
+    /// <paramref name="atTheEnd"/>, which can wait or throw; if it does not throw, the body just ends.
     /// </summary>
-    private sealed class InterruptedStream(byte[] received, Action atTheEnd) : MemoryStream(received)
+    private sealed class InterruptedStream(byte[] received, Func<CancellationToken, Task> atTheEnd) : MemoryStream(received)
     {
         // Not seekable, like a network stream, so the content cannot work out its own length.
         public override bool CanSeek => false;
 
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             var read = Read(buffer.Span);
             if (read == 0)
             {
-                atTheEnd();
+                await atTheEnd(cancellationToken);
             }
 
-            return ValueTask.FromResult(read);
+            return read;
         }
     }
 
@@ -1003,7 +1014,8 @@ public class GitHubFirmwareDownloadServiceTests : IDisposable
 
     #region Helpers
 
-    private GitHubFirmwareDownloadService CreateService() => new(_httpClient);
+    private GitHubFirmwareDownloadService CreateService(double stallSeconds = 30) =>
+        new(_httpClient) { StallTimeout = TimeSpan.FromSeconds(stallSeconds) };
 
     private static string MakeRelease(
         string tagName,
