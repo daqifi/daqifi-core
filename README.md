@@ -87,6 +87,9 @@ tools, and a read-only mode.
 A connected device reports its own channels, resolution and ranges. The SDK scales the samples with those, and you can
 read them in `device.Metadata.Capabilities`.
 
+A custom board from DAQiFi works with the same SDK. It reports its own product name, channel names and built-in sensors:
+[how a custom board describes itself](https://github.com/daqifi/daqifi-core/blob/main/docs/adr/0004-custom-boards.md).
+
 ## Requirements
 
 - .NET 10 or later on Windows, macOS or Linux. Other frameworks, such as .NET Framework and Unity, are not supported.

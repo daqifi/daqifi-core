@@ -22,6 +22,9 @@ namespace Daqifi.Core.Device.Capabilities;
 /// </remarks>
 internal static class CapabilityDocumentParser
 {
+    /// <summary>The longest name of a board or a channel that is taken from the document.</summary>
+    private const int MaximumLabelLength = 64;
+
     /// <summary>
     /// Attempts to parse a capability document from a single JSON string.
     /// </summary>
@@ -167,6 +170,7 @@ internal static class CapabilityDocumentParser
         {
             Vendor = ReadString(identity, "vendor"),
             Model = ReadString(identity, "model"),
+            ProductName = ReadLabel(identity, "product_name"),
             Variant = ReadString(identity, "variant"),
             Serial = ReadString(identity, "serial"),
             FirmwareRevision = ReadString(identity, "firmware_rev"),
@@ -262,6 +266,8 @@ internal static class CapabilityDocumentParser
                 Id = id.Value,
                 Kind = ParseKind(rawKind),
                 RawKind = rawKind,
+                Name = ReadLabel(element, "name"),
+                Sensor = ReadSensor(element),
                 SignalType = ReadString(element, "signal_type"),
                 Unit = ReadString(element, "unit"),
                 ResolutionBits = ReadInt(element, "resolution_bits"),
@@ -331,6 +337,40 @@ internal static class CapabilityDocumentParser
         }
 
         return (ReadDouble(calibration, "slope"), ReadDouble(calibration, "intercept"));
+    }
+
+    // A sensor without a unit or a usable slope would turn a correct voltage into a wrong reading, so
+    // such an object reads as not stated.
+    private static CapabilitySensor? ReadSensor(JsonElement channel)
+    {
+        if (!channel.TryGetProperty("sensor", out var sensor)
+            || sensor.ValueKind != JsonValueKind.Object
+            || ReadLabel(sensor, "unit") is not { } unit
+            || ReadDouble(sensor, "slope") is not { } slope
+            || !double.IsFinite(slope)
+            || slope == 0.0)
+        {
+            return null;
+        }
+
+        var intercept = 0.0;
+        if (sensor.TryGetProperty("intercept", out _))
+        {
+            if (ReadDouble(sensor, "intercept") is not { } stated || !double.IsFinite(stated))
+            {
+                return null;
+            }
+
+            intercept = stated;
+        }
+
+        return new CapabilitySensor
+        {
+            Quantity = ReadLabel(sensor, "quantity"),
+            Unit = unit,
+            Slope = slope,
+            Intercept = intercept
+        };
     }
 
     private static CapabilityStreaming? ReadStreaming(JsonElement root)
@@ -433,6 +473,15 @@ internal static class CapabilityDocumentParser
         parent.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
+
+    // A text that people read in a list, a plot or a file. Anything else reads as not stated.
+    private static string? ReadLabel(JsonElement parent, string name)
+    {
+        var label = ReadString(parent, name)?.Trim();
+        return string.IsNullOrEmpty(label) || label.Length > MaximumLabelLength || label.Any(char.IsControl)
+            ? null
+            : label;
+    }
 
     private static int? ReadInt(JsonElement parent, string name) =>
         parent.TryGetProperty(name, out var value)

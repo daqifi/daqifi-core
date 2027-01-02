@@ -142,7 +142,7 @@ public static class DaqifiTools
         => GuardAsync(() => agent.SetDigitalOutputAsync(deviceId, channel, high, cancellationToken));
 
     [McpServerTool(Name = "set_pwm_output", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Start PWM on a PWM-capable digital channel (Nyquist: 0, 3, 4, 5, 6, 7). Frequency is shared by all PWM channels; digital writes on the channel are rejected until disable_pwm_output.")]
+    [Description("Start PWM on a PWM-capable digital channel (Nyquist: 0, 3, 4, 5, 6, 7; a custom board can have others, which a refusal names). Frequency is shared by all PWM channels; digital writes on the channel are rejected until disable_pwm_output.")]
     public static Task<PwmResult> SetPwmOutput(
         DaqifiAgent agent,
         [Description("The deviceId to control.")] string deviceId,
@@ -169,7 +169,7 @@ public static class DaqifiTools
         => Guard(() => agent.ListAnalogOutputs(deviceId));
 
     [McpServerTool(Name = "set_analog_output", ReadOnly = false, Destructive = true, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Drive an analog output (DAC) channel to a voltage. Nyquist 3 only — other boards are refused. Out-of-range voltages are rejected before send; latch=false stages instead. The latch is device-wide: latch=true also applies anything staged earlier on other channels.")]
+    [Description("Drive an analog output (DAC) channel to a voltage. Nyquist 3 and custom boards that have one — other boards are refused. Out-of-range voltages are rejected before send; latch=false stages instead. The latch is device-wide: latch=true also applies anything staged earlier on other channels.")]
     public static Task<AnalogOutputResult> SetAnalogOutput(
         DaqifiAgent agent,
         [Description("The deviceId to control.")] string deviceId,

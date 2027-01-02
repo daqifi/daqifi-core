@@ -57,8 +57,8 @@ internal interface ICapabilityDocumentHost
     /// <inheritdoc cref="DaqifiDevice.SyncAnalogOutputChannelsFromCapabilities"/>
     int SyncAnalogOutputChannelsFromCapabilities();
 
-    /// <inheritdoc cref="DaqifiDevice.GetChannelsSnapshot"/>
-    IReadOnlyList<IChannel> GetChannelsSnapshot();
+    /// <inheritdoc cref="ChannelSet.ApplyDescriptions"/>
+    int ApplyChannelDescriptions();
 
     /// <inheritdoc cref="DaqifiDevice.OnStoredStreamingRateRead"/>
     void OnStoredStreamingRateRead(int rateHz, bool? rateConfigured);

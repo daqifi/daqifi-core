@@ -1,6 +1,7 @@
 using Daqifi.Core.Channel;
 using Daqifi.Core.Channel.Internal;
 using Daqifi.Core.Communication.Messages;
+using Daqifi.Core.Device.Capabilities;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
@@ -30,7 +31,8 @@ internal sealed class StatusChannelPopulator
     /// <summary>
     /// Bitmask of digital channels whose hardware supports PWM output (bit n = channel n).
     /// Channels 0, 3, 4, 5, 6 and 7 route to output-compare modules; the mask comes from the
-    /// firmware's board configuration and is identical across Nyquist variants.
+    /// firmware's board configuration and is identical across Nyquist variants. A custom board
+    /// states its own pins in its capability document (<see cref="IsPwmCapable"/>).
     /// </summary>
     private const int PwmCapableChannelMask = 0x00F9;
 
@@ -68,11 +70,16 @@ internal sealed class StatusChannelPopulator
     /// (field 37, #685).
     /// </param>
     /// <param name="destination">The list to append the resulting channel instances to, in order.</param>
+    /// <param name="customBoard">
+    /// The capability document of a board that is not a Nyquist, or <c>null</c> when the board is one or
+    /// has not been read.
+    /// </param>
     /// <returns>How many analog and digital channels were populated.</returns>
     internal (int AnalogCount, int DigitalCount) Populate(
         DaqifiOutMessage message,
         IReadOnlyList<IChannel> existing,
-        List<IChannel> destination)
+        List<IChannel> destination,
+        CapabilityDocument? customBoard = null)
     {
         var analogCount = 0;
         var digitalCount = 0;
@@ -94,7 +101,7 @@ internal sealed class StatusChannelPopulator
         // Populate digital channels
         if (message.DigitalPortNum > 0)
         {
-            digitalCount = PopulateDigitalChannels(message, existingByKey, destination);
+            digitalCount = PopulateDigitalChannels(message, existingByKey, destination, customBoard);
         }
 
         return (analogCount, digitalCount);
@@ -225,15 +232,16 @@ internal sealed class StatusChannelPopulator
     /// <param name="message">The protobuf message containing digital channel data.</param>
     /// <param name="existingByKey">Existing channels from the prior population, keyed by (type, number).</param>
     /// <param name="destination">The list to append the resulting channel instances to, in order.</param>
+    /// <param name="customBoard">See <see cref="Populate"/>.</param>
     /// <returns>The number of digital channels populated.</returns>
-    private static int PopulateDigitalChannels(DaqifiOutMessage message, Dictionary<(ChannelType, int), IChannel> existingByKey, List<IChannel> destination)
+    private static int PopulateDigitalChannels(DaqifiOutMessage message, Dictionary<(ChannelType, int), IChannel> existingByKey, List<IChannel> destination, CapabilityDocument? customBoard)
     {
         var count = (int)message.DigitalPortNum;
         var digitalPortDir = message.DigitalPortDir;
 
         for (var i = 0; i < count; i++)
         {
-            var isPwmCapable = i < 32 && (PwmCapableChannelMask & (1 << i)) != 0;
+            var isPwmCapable = IsPwmCapable(i, customBoard);
             var reportedDirection = ReadReportedDirection(digitalPortDir, i);
 
             if (existingByKey.TryGetValue((ChannelType.Digital, i), out var existing) && existing is DigitalChannel existingDigital)
@@ -259,6 +267,15 @@ internal sealed class StatusChannelPopulator
 
         return count;
     }
+
+    /// <summary>
+    /// Whether a pin can do PWM: what the document of a custom board says about its pins, else the
+    /// wiring of the Nyquist boards.
+    /// </summary>
+    internal static bool IsPwmCapable(int pin, CapabilityDocument? customBoard) =>
+        customBoard?.CountChannels(CapabilityChannelKind.DigitalIo) > 0
+            ? customBoard.FindChannel(ChannelType.Digital, pin)?.SupportsPwm == true
+            : pin < 32 && (PwmCapableChannelMask & (1 << pin)) != 0;
 
     /// <summary>
     /// Reads channel <paramref name="channelNumber"/>'s direction out of a device-reported

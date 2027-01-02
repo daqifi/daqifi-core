@@ -1,3 +1,4 @@
+using Daqifi.Core.Channel;
 using System;
 using System.Collections.Generic;
 
@@ -102,6 +103,31 @@ public sealed class CapabilityDocument
         }
 
         return count;
+    }
+
+    /// <summary>
+    /// Finds the description of one channel. Matched on the kind as well as the number, because the
+    /// document numbers each kind from 0.
+    /// </summary>
+    internal CapabilityChannel? FindChannel(ChannelType type, int number)
+    {
+        var kind = type switch
+        {
+            ChannelType.Analog => CapabilityChannelKind.AnalogInput,
+            ChannelType.AnalogOutput => CapabilityChannelKind.AnalogOutput,
+            ChannelType.Digital => CapabilityChannelKind.DigitalIo,
+            _ => CapabilityChannelKind.Unknown
+        };
+
+        for (var i = 0; i < Channels.Count; i++)
+        {
+            if (Channels[i].Kind == kind && Channels[i].Id == number)
+            {
+                return Channels[i];
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

@@ -9,3 +9,24 @@ Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.UseBuiltInWifiModuleWriter.get
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.UseBuiltInWifiModuleWriter.set -> void
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiModuleBackupDirectory.get -> string?
 Daqifi.Core.Firmware.FirmwareUpdateServiceOptions.WifiModuleBackupDirectory.set -> void
+Daqifi.Core.Device.Capabilities.CapabilityChannel.Name.get -> string?
+Daqifi.Core.Device.Capabilities.CapabilityChannel.Name.init -> void
+Daqifi.Core.Device.Capabilities.CapabilityChannel.Sensor.get -> Daqifi.Core.Device.Capabilities.CapabilitySensor?
+Daqifi.Core.Device.Capabilities.CapabilityChannel.Sensor.init -> void
+Daqifi.Core.Device.Capabilities.CapabilityIdentity.ProductName.get -> string?
+Daqifi.Core.Device.Capabilities.CapabilityIdentity.ProductName.init -> void
+Daqifi.Core.Device.Capabilities.CapabilitySensor
+Daqifi.Core.Device.Capabilities.CapabilitySensor.CapabilitySensor() -> void
+Daqifi.Core.Device.Capabilities.CapabilitySensor.Intercept.get -> double
+Daqifi.Core.Device.Capabilities.CapabilitySensor.Intercept.init -> void
+Daqifi.Core.Device.Capabilities.CapabilitySensor.Quantity.get -> string?
+Daqifi.Core.Device.Capabilities.CapabilitySensor.Quantity.init -> void
+Daqifi.Core.Device.Capabilities.CapabilitySensor.Slope.get -> double
+Daqifi.Core.Device.Capabilities.CapabilitySensor.Slope.init -> void
+Daqifi.Core.Device.Capabilities.CapabilitySensor.Unit.get -> string!
+Daqifi.Core.Device.Capabilities.CapabilitySensor.Unit.init -> void
+Daqifi.Core.Device.DeviceMetadata.ProductName.get -> string!
+Daqifi.Core.Firmware.FirmwareImage
+Daqifi.Core.Firmware.FirmwareImage.BoardPartNumber.get -> string?
+Daqifi.Core.Firmware.FirmwareImage.IsFor(Daqifi.Core.Device.DeviceMetadata! board) -> bool
+static Daqifi.Core.Firmware.FirmwareImage.Read(string! hexFilePath) -> Daqifi.Core.Firmware.FirmwareImage!

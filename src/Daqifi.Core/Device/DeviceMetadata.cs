@@ -21,6 +21,18 @@ public sealed record DeviceMetadata
     public string PartNumber { get; init; } = string.Empty;
 
     /// <summary>
+    /// Gets the name of the product to show to people: what the board calls itself in its capability
+    /// document, else the name of its <see cref="DeviceType"/>, else its <see cref="PartNumber"/>.
+    /// Empty until the board has reported any of them.
+    /// </summary>
+    /// <remarks>
+    /// A custom board has <see cref="DeviceType.Unknown"/>, so a program that shows this instead of the
+    /// device type needs no change for a new board (ADR 0004).
+    /// </remarks>
+    public string ProductName =>
+        CapabilityDocument?.Identity?.ProductName ?? DeviceType.GetProductName() ?? PartNumber;
+
+    /// <summary>
     /// Gets the device serial number.
     /// </summary>
     public string SerialNumber { get; init; } = string.Empty;
@@ -141,26 +153,34 @@ public sealed record DeviceMetadata
         var reportsBoard = !string.IsNullOrWhiteSpace(message.DevicePn);
         var board = reportsBoard ? DeviceTypeDetector.DetectFromPartNumber(message.DevicePn) : DeviceType;
 
+        // Two custom boards are both Unknown, and only their part numbers tell them apart.
+        var customBoardWasSwapped = reportsBoard
+            && board == DeviceType.Unknown
+            && DeviceType == DeviceType.Unknown
+            && PartNumber.Length > 0
+            && !string.Equals(message.DevicePn, PartNumber, StringComparison.OrdinalIgnoreCase);
+
         // Rebuild the board-derived capabilities only when the board changed. Status messages
         // repeat the part number, and rebuilding on each one discarded everything learned since —
         // the channel counts that a status message with no port fields does not restore, and any
         // capability-document overlay.
-        var capabilities = board == DeviceType ? Capabilities : DeviceCapabilities.FromDeviceType(board);
+        var capabilities = board == DeviceType && !customBoardWasSwapped ? Capabilities : DeviceCapabilities.FromDeviceType(board);
 
-        // Drop the retained document only on a move between two *known* boards — a reconnect to a
+        // Drop the retained document only on a move between two boards that are both known by their
+        // part number — a reconnect to a
         // different unit through the same device object. The document describes the board it was
         // read from, so re-applying it there would overlay the previous device's flags, channel
         // counts and rate ceiling onto the new one. The overlay is durable across status messages
         // by design; it is not durable across a board change.
         //
-        // A transition involving Unknown is not a board change. Per ADR 0001, Unknown means "not
+        // A transition between a known type and Unknown is not a board change. Per ADR 0001, Unknown means "not
         // yet known", not "a different board": before the first status message there is no
         // previous board at all, and an unrecognized part number says nothing about the device
         // having been swapped. In both directions the document was still read from this device,
         // and discarding it would regress capabilities — notably MaximumSampleRateHz back to the stale
         // board-table ceiling — for no gain.
-        var boardWasSwapped =
-            board != DeviceType && board != DeviceType.Unknown && DeviceType != DeviceType.Unknown;
+        var boardWasSwapped = customBoardWasSwapped
+            || (board != DeviceType && board != DeviceType.Unknown && DeviceType != DeviceType.Unknown);
         var document = boardWasSwapped ? null : CapabilityDocument;
 
         capabilities = capabilities with

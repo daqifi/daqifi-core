@@ -6,7 +6,7 @@ using Daqifi.Core.Device.Capabilities;
 namespace Daqifi.Core.Tests.Device.Capabilities;
 
 /// <summary>
-/// Unit tests for <see cref="CapabilityChannelUnits"/> — the consumer that finally reads the
+/// Unit tests for <see cref="CapabilityChannelDescriptions"/> — the consumer that finally reads the
 /// capability document's per-channel <c>unit</c> and puts it on the channel (#501).
 /// </summary>
 /// <remarks>
@@ -14,14 +14,14 @@ namespace Daqifi.Core.Tests.Device.Capabilities;
 /// these add is the matching rules, which are only visible here: the kind+id join, and the refusal
 /// to overwrite a conversion the caller configured.
 /// </remarks>
-public class CapabilityChannelUnitsTests
+public class CapabilityChannelDescriptionsTests
 {
     [Fact]
     public void AppliesTheDocumentsUnitAsAnIdentityScaling()
     {
         var ai0 = new AnalogChannel(0);
 
-        var applied = CapabilityChannelUnits.Apply(
+        var applied = CapabilityChannelDescriptions.Apply(
             new IChannel[] { ai0 },
             Document(AnalogInput(0, "V")));
 
@@ -41,7 +41,7 @@ public class CapabilityChannelUnitsTests
         // happens to share its number.
         var ai0 = new AnalogChannel(0);
 
-        var applied = CapabilityChannelUnits.Apply(
+        var applied = CapabilityChannelDescriptions.Apply(
             new IChannel[] { ai0 },
             Document(new CapabilityChannel { Id = 0, Kind = CapabilityChannelKind.DigitalIo, Unit = "bogus" }));
 
@@ -55,7 +55,7 @@ public class CapabilityChannelUnitsTests
         var ai0 = new AnalogChannel(0);
         var ai1 = new AnalogChannel(1);
 
-        CapabilityChannelUnits.Apply(
+        CapabilityChannelDescriptions.Apply(
             new IChannel[] { ai1, ai0 }, // deliberately out of order
             Document(AnalogInput(0, "V"), AnalogInput(1, "Cel")));
 
@@ -72,7 +72,7 @@ public class CapabilityChannelUnitsTests
         var configured = new ChannelScaling(gain: 20.0, unit: "PSI");
         var ai0 = new AnalogChannel(0) { Scaling = configured };
 
-        var applied = CapabilityChannelUnits.Apply(
+        var applied = CapabilityChannelDescriptions.Apply(
             new IChannel[] { ai0 },
             Document(AnalogInput(0, "V")));
 
@@ -90,7 +90,7 @@ public class CapabilityChannelUnitsTests
         // refresh, which reads a null Scaling as "nothing has claimed this channel yet".
         var ai0 = new AnalogChannel(0);
 
-        var applied = CapabilityChannelUnits.Apply(new IChannel[] { ai0 }, Document(AnalogInput(0, unit)));
+        var applied = CapabilityChannelDescriptions.Apply(new IChannel[] { ai0 }, Document(AnalogInput(0, unit)));
 
         Assert.Equal(0, applied);
         Assert.Null(ai0.Scaling);
@@ -101,7 +101,7 @@ public class CapabilityChannelUnitsTests
     {
         var ai3 = new AnalogChannel(3);
 
-        Assert.Equal(0, CapabilityChannelUnits.Apply(new IChannel[] { ai3 }, Document(AnalogInput(0, "V"))));
+        Assert.Equal(0, CapabilityChannelDescriptions.Apply(new IChannel[] { ai3 }, Document(AnalogInput(0, "V"))));
         Assert.Null(ai3.Scaling);
     }
 
@@ -110,15 +110,15 @@ public class CapabilityChannelUnitsTests
     {
         var dio0 = new DigitalChannel(0);
 
-        Assert.Equal(0, CapabilityChannelUnits.Apply(new IChannel[] { dio0 }, Document(AnalogInput(0, "V"))));
+        Assert.Equal(0, CapabilityChannelDescriptions.Apply(new IChannel[] { dio0 }, Document(AnalogInput(0, "V"))));
     }
 
     [Fact]
     public void NullOrEmptyInputs_AreNoOps()
     {
-        Assert.Equal(0, CapabilityChannelUnits.Apply(null, Document(AnalogInput(0, "V"))));
-        Assert.Equal(0, CapabilityChannelUnits.Apply(new IChannel[] { new AnalogChannel(0) }, null));
-        Assert.Equal(0, CapabilityChannelUnits.Apply(Array.Empty<IChannel>(), Document(AnalogInput(0, "V"))));
+        Assert.Equal(0, CapabilityChannelDescriptions.Apply(null, Document(AnalogInput(0, "V"))));
+        Assert.Equal(0, CapabilityChannelDescriptions.Apply(new IChannel[] { new AnalogChannel(0) }, null));
+        Assert.Equal(0, CapabilityChannelDescriptions.Apply(Array.Empty<IChannel>(), Document(AnalogInput(0, "V"))));
     }
 
     private static CapabilityDocument Document(params CapabilityChannel[] channels)

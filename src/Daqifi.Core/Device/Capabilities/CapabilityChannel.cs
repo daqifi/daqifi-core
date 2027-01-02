@@ -26,6 +26,20 @@ public sealed class CapabilityChannel
     /// </summary>
     public string? RawKind { get; init; }
 
+    /// <summary>
+    /// Gets the board's own name for the channel, e.g. <c>"Pump pressure"</c>, or <c>null</c> when not
+    /// stated. A connected device uses it as the channel's <see cref="Channel.IChannel.Name"/> until
+    /// the caller sets another one.
+    /// </summary>
+    public string? Name { get; init; }
+
+    /// <summary>
+    /// Gets the sensor that is built in behind this analog input, or <c>null</c> when there is none. A
+    /// connected device applies it as the channel's <see cref="Channel.IScaledChannel.Scaling"/> until
+    /// the caller sets another one.
+    /// </summary>
+    public CapabilitySensor? Sensor { get; init; }
+
     /// <summary>Gets the measured quantity, e.g. <c>"voltage"</c> or <c>"temperature"</c>.</summary>
     public string? SignalType { get; init; }
 

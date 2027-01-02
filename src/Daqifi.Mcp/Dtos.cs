@@ -9,7 +9,8 @@ namespace Daqifi.Mcp;
 
 /// <summary>
 /// A device seen during discovery. <see cref="DeviceId"/> is the handle used by other tools; see
-/// <see cref="DaqifiAgent.MintIds"/> for what it is made of.
+/// <see cref="DaqifiAgent.MintIds"/> for what it is made of. <see cref="PartNumber"/> tells custom boards
+/// apart, whose <see cref="DeviceType"/> is unknown.
 /// </summary>
 public sealed record DiscoveredDevice(
     string DeviceId,
@@ -18,7 +19,8 @@ public sealed record DiscoveredDevice(
     string SerialNumber,
     string FirmwareVersion,
     string? Address,
-    WireDeviceType DeviceType)
+    WireDeviceType DeviceType,
+    string? PartNumber)
 {
     public static DiscoveredDevice From(string id, IDeviceInfo info) => new(
         id,
@@ -27,7 +29,8 @@ public sealed record DiscoveredDevice(
         info.SerialNumber,
         info.FirmwareVersion,
         DaqifiAgent.Address(info),
-        info.Type.ToWire());
+        info.Type.ToWire(),
+        info.PartNumber);
 }
 
 /// <summary>
@@ -68,8 +71,9 @@ public sealed record DisconnectResult(string DeviceId, bool WasConnected, string
 /// Summary of a currently-connected device. <see cref="AnalogOutputChannelCount"/> counts DAC
 /// channels, which are reported separately from <see cref="AnalogChannelCount"/> because they are
 /// driven rather than measured — they never appear in an acquisition and are written with
-/// set_analog_output. It is 0 on every board but Nyquist 3, and also on a Nyquist 3 whose
-/// capability document did not describe them (see <see cref="AnalogOutputState"/>).
+/// set_analog_output. It is 0 on a board without them, and also on one whose capability document did
+/// not describe them (see <see cref="AnalogOutputState"/>). <see cref="Product"/> is the name of the
+/// board, a custom one included.
 /// </summary>
 public sealed record ConnectedDeviceInfo(
     string DeviceId,
@@ -77,7 +81,8 @@ public sealed record ConnectedDeviceInfo(
     WireConnectionStatus ConnectionStatus,
     int AnalogChannelCount,
     int DigitalChannelCount,
-    int AnalogOutputChannelCount)
+    int AnalogOutputChannelCount,
+    string Product)
 {
     public static ConnectedDeviceInfo From(string id, IStreamingDevice device)
     {
@@ -90,7 +95,7 @@ public sealed record ConnectedDeviceInfo(
             else if (ch.Type == ChannelType.Digital) digital++;
             else if (ch.Type == ChannelType.AnalogOutput) analogOutput++;
         }
-        return new ConnectedDeviceInfo(id, device.Name, device.State.ToWire(), analog, digital, analogOutput);
+        return new ConnectedDeviceInfo(id, device.Name, device.State.ToWire(), analog, digital, analogOutput, device.Metadata.ProductName);
     }
 }
 

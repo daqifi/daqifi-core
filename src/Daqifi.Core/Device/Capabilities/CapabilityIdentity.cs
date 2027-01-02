@@ -18,6 +18,13 @@ public sealed class CapabilityIdentity
     /// <summary>Gets the product family, e.g. <c>"Nyquist"</c>.</summary>
     public string? Model { get; init; }
 
+    /// <summary>
+    /// Gets the name of the product as people read it, e.g. <c>"Nyquist 1"</c> or the name of a custom
+    /// board, or <c>null</c> when not stated. <see cref="DeviceMetadata.ProductName"/> falls back for
+    /// a board that states none.
+    /// </summary>
+    public string? ProductName { get; init; }
+
     /// <summary>Gets the board variant, e.g. <c>"NQ1"</c>.</summary>
     public string? Variant { get; init; }
 

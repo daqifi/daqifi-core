@@ -759,10 +759,10 @@ internal sealed class ChannelControlOperations
             }
 
             // The SCPI command is addressed to a channel, but the firmware drives all PWM from
-            // one shared timer and applies the frequency to every channel. Channel 0 is used as
-            // the address because it is PWM-capable on all supported hardware.
+            // one shared timer and applies the frequency to every channel. The address is the first
+            // pin that can do PWM: pin 0 on every Nyquist, maybe another one on a custom board.
             _pwmFrequency.Command(frequencyHz).Send(
-                _host, ScpiMessageProducer.SetPwmChannelFrequency(0, frequencyHz));
+                _host, ScpiMessageProducer.SetPwmChannelFrequency(FirstPwmCapablePin, frequencyHz));
 
             // The cache may only name a frequency the device is known to have taken last, and
             // the gate orders calls, not deliveries. A send from a flow that does not own a
@@ -782,6 +782,10 @@ internal sealed class ChannelControlOperations
             });
         }
     }
+
+    private int FirstPwmCapablePin =>
+        _host.SnapshotChannels().FirstOrDefault(channel => channel is IDigitalChannel { IsPwmCapable: true })
+            ?.ChannelNumber ?? 0;
 
     /// <summary>
     /// Comma-separated PWM-capable channel numbers for error messages, derived from this

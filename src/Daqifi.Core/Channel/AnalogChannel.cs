@@ -8,7 +8,7 @@ namespace Daqifi.Core.Channel;
 /// <see cref="Scaling"/> which is published with <see cref="Volatile"/> because a
 /// <see cref="ChannelScaling"/> instance is immutable.
 /// </remarks>
-public class AnalogChannel : IAnalogChannel, IScaledChannel, IChannelEnablementNotifier
+public class AnalogChannel : IAnalogChannel, IScaledChannel, IChannelEnablementNotifier, Internal.IBoardNamedChannel
 {
     /// <summary>
     /// Smallest <see cref="FullScaleCount"/> (maximum raw count) accepted as a physically plausible ADC
@@ -40,6 +40,7 @@ public class AnalogChannel : IAnalogChannel, IScaledChannel, IChannelEnablementN
     private readonly Lock _lock = new();
     private IDataSample? _activeSample;
     private string _name;
+    private string? _boardName;
     private bool _isEnabled;
     private Action? _enablementChanged;
     private double _minValue;
@@ -51,6 +52,7 @@ public class AnalogChannel : IAnalogChannel, IScaledChannel, IChannelEnablementN
     private uint _fullScaleCount;
     private bool _fullScaleCountIsAssumed;
     private ChannelScaling? _scaling;
+    private ChannelScaling? _boardScaling;
 
     /// <summary>
     /// Gets the channel number/index.
@@ -68,6 +70,16 @@ public class AnalogChannel : IAnalogChannel, IScaledChannel, IChannelEnablementN
         {
             ArgumentNullException.ThrowIfNull(value);
             lock (_lock) { _name = value; }
+        }
+    }
+
+    /// <inheritdoc />
+    void Internal.IBoardNamedChannel.ApplyBoardName(string? name)
+    {
+        lock (_lock)
+        {
+            _name = Internal.ChannelNaming.AfterBoardName(_name, PhysicalName, _boardName, name);
+            _boardName = name;
         }
     }
 
@@ -132,6 +144,30 @@ public class AnalogChannel : IAnalogChannel, IScaledChannel, IChannelEnablementN
     {
         get => Volatile.Read(ref _scaling);
         set => Volatile.Write(ref _scaling, value);
+    }
+
+    /// <summary>
+    /// Takes the scaling the board states for this input, unless the current one was set by a caller.
+    /// </summary>
+    /// <param name="scaling">The board's scaling, or <c>null</c> when it states none.</param>
+    /// <returns>Whether the input has a new scaling now.</returns>
+    internal bool ApplyBoardScaling(ChannelScaling? scaling)
+    {
+        lock (_lock)
+        {
+            var current = Volatile.Read(ref _scaling);
+            var isFree = current == null || ReferenceEquals(current, _boardScaling);
+            if (!isFree || Equals(current, scaling))
+            {
+                return false;
+            }
+
+            _boardScaling = scaling;
+
+            // Not a plain write: a caller sets its own scaling without the lock, and that one wins.
+            return ReferenceEquals(Interlocked.CompareExchange(ref _scaling, scaling, current), current)
+                && scaling != null;
+        }
     }
 
     /// <summary>
