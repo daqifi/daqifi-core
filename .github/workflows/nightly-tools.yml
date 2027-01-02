@@ -1,0 +1,36 @@
+name: Nightly tools
+
+# Tests scripts/nightly against a simulated board. The nightly run itself is not on GitHub: it needs the boards, and
+# a runner of our own on a public repository would run the code of every pull request next to them.
+on:
+  pull_request:
+    paths:
+      - 'scripts/nightly/**'
+      - 'src/Daqifi.Core.BoardChecks/**'
+      - '.github/workflows/nightly-tools.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  nightly-tools:
+    name: nightly-tools
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: |
+          10.0.x
+
+    - name: Test the nightly run without a board
+      run: python3 scripts/nightly/test_nightly.py
