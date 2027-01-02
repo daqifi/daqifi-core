@@ -16,7 +16,7 @@ internal static class PnpDeviceIdParser
     // case-insensitively because some drivers report "Vid_" / "Pid_".
     private static readonly Regex VidPidRegex = new(
         @"VID_(?<vid>[0-9A-F]{4}).*PID_(?<pid>[0-9A-F]{4})",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>
     /// Returns the USB descriptor encoded in <paramref name="deviceId"/>, or null if it carries no

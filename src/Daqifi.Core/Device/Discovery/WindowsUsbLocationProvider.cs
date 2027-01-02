@@ -21,7 +21,7 @@ internal sealed class WindowsUsbLocationProvider : IUsbLocationProvider
     // interpolation into the WQL query string below.
     private static readonly Regex PortNameRegex = new(
         @"^COM\d+$",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public string? GetLocationKey(string portNameOrDevicePath)
     {

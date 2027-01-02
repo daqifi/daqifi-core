@@ -1206,8 +1206,8 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
         if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ||
             RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
         {
-            var cuPorts = filteredPorts.Where(p => p.StartsWith("/dev/cu.")).ToList();
-            var ttyPorts = filteredPorts.Where(p => p.StartsWith("/dev/tty.")).ToList();
+            var cuPorts = filteredPorts.Where(p => p.StartsWith("/dev/cu.", StringComparison.Ordinal)).ToList();
+            var ttyPorts = filteredPorts.Where(p => p.StartsWith("/dev/tty.", StringComparison.Ordinal)).ToList();
 
             // For each tty port, check if there's a corresponding cu port
             // If so, skip the tty port
@@ -1223,7 +1223,7 @@ public class SerialDeviceFinder : DeviceFinderBase, IBusyPortReporter
 
             // Add any non-tty/cu ports (like /dev/ttyUSB0, /dev/ttyACM0)
             portsToProbe.AddRange(filteredPorts.Where(p =>
-                !p.StartsWith("/dev/cu.") && !p.StartsWith("/dev/tty.")));
+                !p.StartsWith("/dev/cu.", StringComparison.Ordinal) && !p.StartsWith("/dev/tty.", StringComparison.Ordinal)));
 
             return portsToProbe;
         }

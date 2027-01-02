@@ -69,7 +69,7 @@ internal sealed class WindowsPnpPortMap
     // predicate this replaces relied on.
     private static readonly Regex CaptionPortRegex = new(
         @"\((COM\d+)\)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly ReadOnlyCollection<string> NoDeviceIds = ReadOnlyCollection<string>.Empty;
 
