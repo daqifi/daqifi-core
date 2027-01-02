@@ -190,6 +190,7 @@ internal sealed class SdCardFileParser
             TimestampFrequencySource = timestampSource,
             ObservedAnalogValueCount = scanner.AnalogWidth,
             AnalogChannelNumbers = channelNumbers,
+            NamesEveryAnalogChannel = scanner.AnalogChannelNumbers != null,
             RawAdcCodesScaled = config is { FullScaleCount: not 0 }
         };
     }

@@ -3,6 +3,7 @@ using System.Text;
 using Daqifi.Core.Device.SdCard;
 using Daqifi.Core.Export;
 using Daqifi.Core.Tests.Device.SdCard;
+using Google.Protobuf;
 
 namespace Daqifi.Core.Tests.Export;
 
@@ -68,6 +69,52 @@ public class SdCardLogExportChannelNumberTests
             "Relative Time (s),DAQiFi Device:SN:AI1 (unscaled),DAQiFi Device:SN:AI5 (unscaled),DAQiFi Device:SN:DIO",
             lines[0].TrimEnd('\r'));
         Assert.Equal("0.0000000,1.5,5.5,0", lines[1].TrimEnd('\r'));
+    }
+
+    [Fact]
+    public async Task Bin_TheFileNamesTwoInputsOfSixteen_ExportsOnlyThoseTwo()
+    {
+        // The status message states the ports of the board. The other fourteen were empty columns, and
+        // two of them had the name of a recorded input: AI1, AI3, AI2, "AI3 2", AI4…
+        var status = SdCardTestFileBuilder.CreateStatusMessage(analogPortNum: 16, timestampFreq: 1000, serialNumber: 42);
+        status.AnalogInPortEnabled = ByteString.CopyFrom(0b0000_1010, 0);
+        using var stream = new SdCardTestFileBuilder()
+            .AddMessage(status)
+            .AddMessage(SdCardTestFileBuilder.CreateStreamMessage(1000, analogIntValues: [400, 700]))
+            .Build();
+
+        var session = await new SdCardFileParser().ParseAsync(stream, "log.bin");
+        var source = session.AsSampleSource();
+
+        Assert.Equal(new[] { "AI1", "AI3", "DIO" }, source.Channels.Select(c => c.ChannelName).ToArray());
+
+        var rows = await Collect(source);
+        Assert.Equal(700.0, rows.Single(r => r.ChannelKey == "DAQiFi Device:42:AI3").Value);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Bin_ALaterMessageHoldsMoreThanTheCallersList_ExportsEveryValue(int valuesInFirstMessage)
+    {
+        // The parse stops reading ahead at the first full message, so it can't know that the list is short.
+        using var stream = new SdCardTestFileBuilder()
+            .AddMessage(SdCardTestFileBuilder.CreateStatusMessage(analogPortNum: 16, timestampFreq: 1000, serialNumber: 42))
+            .AddMessage(SdCardTestFileBuilder.CreateStreamMessage(
+                1000, analogIntValues: new[] { 400, 600 }.Take(valuesInFirstMessage).ToArray()))
+            .AddMessage(SdCardTestFileBuilder.CreateStreamMessage(1001, analogIntValues: [450, 700]))
+            .Build();
+
+        var session = await new SdCardFileParser().ParseAsync(
+            stream, "log.bin", new SdCardParseOptions { AnalogChannelNumbers = [5] });
+        var source = session.AsSampleSource();
+        var values = (await Collect(source))
+            .Where(r => !r.ChannelKey.EndsWith(":DIO", StringComparison.Ordinal)).Select(r => r.Value).ToList();
+
+        Assert.Equal(valuesInFirstMessage, session.ObservedAnalogValueCount);
+        Assert.Contains(450.0, values);
+        Assert.Contains(700.0, values);
+        Assert.Equal(0, source.DroppedAnalogColumns);
     }
 
     [Fact]
