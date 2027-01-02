@@ -38,8 +38,12 @@ internal sealed class CustomBoard : IAsyncDisposable
     private readonly Task _serving;
     private uint _enabled;
 
-    public CustomBoard()
+    private readonly string _document;
+
+    /// <param name="pwmPins">The pins that do PWM, or <c>null</c> for 1 and 2.</param>
+    public CustomBoard(int[]? pwmPins = null)
     {
+        _document = pwmPins is null ? Document : DocumentWith(pwmPins);
         _listener.Start();
         _serving = ServeAsync();
     }
@@ -112,7 +116,7 @@ internal sealed class CustomBoard : IAsyncDisposable
                     "SYSTem:ECHO?" => "-1",
                     "SYSTem:ERRor?" => "0,\"No error\"",
                     "CONFigure:CAPabilities:APIVersion?" => "2",
-                    "CONFigure:CAPabilities:JSON?" => Document,
+                    "CONFigure:CAPabilities:JSON?" => _document,
                     "SYSTem:STReam:START?" => "100",
                     _ when command.StartsWith("PWM:CHannel:ENable? ", StringComparison.Ordinal) => "0",
                     _ => null,
@@ -169,13 +173,15 @@ internal sealed class CustomBoard : IAsyncDisposable
         return frame;
     }
 
-    public static string Document { get; } =
+    public static string Document { get; } = DocumentWith([1, 2]);
+
+    private static string DocumentWith(int[] pwmPins) =>
         """{"schema_version":2,"identity":{"vendor":"DAQiFi","model":"Custom","product_name":"Pump rig","variant":"PumpRig1","firmware_rev":"3.10.1"},"channels":["""
         + string.Join(',', Enumerable.Range(0, InputCount).Select(Input)
             .Concat(Enumerable.Range(0, 2).Select(output =>
                 $$"""{"id":{{output}},"kind":"analog-output","name":"Valve {{output + 1}}","unit":"V","resolution_bits":12,"ranges":[{"min":0,"max":5}]}"""))
             .Concat(Enumerable.Range(0, 8).Select(pin =>
-                $$$"""{"id":{{{pin}}},"kind":"digital-io","features":{{{{(pin is 1 or 2 ? "\"pwm\":{\"min_freq_hz\":6,\"max_freq_hz\":50000}" : "")}}}}}""")))
+                $$$"""{"id":{{{pin}}},"kind":"digital-io","features":{{{{(pwmPins.Contains(pin) ? "\"pwm\":{\"min_freq_hz\":6,\"max_freq_hz\":50000}" : "")}}}}}""")))
         + """],"streaming":{"sample_rate_range_hz":{"min":1,"max":5000}},"storage":{"sd_supported":false},"transports":{"usb":{"supported":true},"wifi":{"supported":true}}}""";
 
     private static string Input(int input) =>

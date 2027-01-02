@@ -108,6 +108,42 @@ public class CustomBoardTests
     }
 
     [Fact]
+    public void ANyquistAfterACustomBoard_HasNothingOfIt()
+    {
+        var device = DescribedBoard();
+
+        device.Status("Nq1");
+
+        Assert.Equal("Nyquist 1", device.Metadata.ProductName);
+        var channels = device.GetChannelsSnapshot();
+        var pressure = channels.OfType<AnalogChannel>().Single(c => c.ChannelNumber == 19);
+        Assert.Equal("AI19", pressure.Name);
+        Assert.Null(pressure.Scaling);
+        Assert.Equal(
+            [0, 3, 4, 5, 6, 7],
+            channels.OfType<IDigitalChannel>().Where(c => c.IsPwmCapable).Select(c => c.ChannelNumber));
+    }
+
+    [Fact]
+    public async Task ABoardWithoutPwm_RefusesAFrequency_AndNothingIsSent()
+    {
+        await using var board = new CustomBoard(pwmPins: []);
+        await using var device = await DaqifiDeviceFactory.ConnectTcpAsync(IPAddress.Loopback, board.Port);
+        var before = device.PwmFrequencyHz;
+
+        Assert.Throws<InvalidOperationException>(() => device.SetPwmFrequency(2000));
+
+        Assert.Equal(before, device.PwmFrequencyHz);
+
+        // A later command that arrives proves that the refused one was not on its way.
+        device.EnableChannel(device.GetChannelsSnapshot().OfType<AnalogChannel>().First());
+        await WaitUntil.ThatAsync(
+            () => board.Commands.Any(c => c.StartsWith("ENAble:VOLTage:DC ", StringComparison.Ordinal)),
+            "the input is switched on");
+        Assert.DoesNotContain(board.Commands, c => c.StartsWith("PWM:CHannel:FREQuency", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void AChannelThatAppearsAfterTheDocument_IsDescribedToo()
     {
         var device = new ScriptedDevice();

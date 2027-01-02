@@ -742,6 +742,7 @@ internal sealed class ChannelControlOperations
         }
 
         _host.EnsureConnected();
+        var addressedPin = FirstPwmCapablePin();
 
         // The skip check, the send and the record as one step: a concurrent call recording its
         // frequency between this send and this record would leave the cache naming a frequency
@@ -762,7 +763,7 @@ internal sealed class ChannelControlOperations
             // one shared timer and applies the frequency to every channel. The address is the first
             // pin that can do PWM: pin 0 on every Nyquist, maybe another one on a custom board.
             _pwmFrequency.Command(frequencyHz).Send(
-                _host, ScpiMessageProducer.SetPwmChannelFrequency(FirstPwmCapablePin, frequencyHz));
+                _host, ScpiMessageProducer.SetPwmChannelFrequency(addressedPin, frequencyHz));
 
             // The cache may only name a frequency the device is known to have taken last, and
             // the gate orders calls, not deliveries. A send from a flow that does not own a
@@ -783,9 +784,20 @@ internal sealed class ChannelControlOperations
         }
     }
 
-    private int FirstPwmCapablePin =>
-        _host.SnapshotChannels().FirstOrDefault(channel => channel is IDigitalChannel { IsPwmCapable: true })
-            ?.ChannelNumber ?? 0;
+    /// <summary>The pin that a frequency is sent to. Pin 0 while the device has reported no pins.</summary>
+    /// <exception cref="InvalidOperationException">The board says that none of its pins can do PWM.</exception>
+    private int FirstPwmCapablePin()
+    {
+        var pins = _host.SnapshotChannels().OfType<IDigitalChannel>().ToList();
+        if (pins.Count == 0)
+        {
+            return 0;
+        }
+
+        // A pin that no document describes has the wiring of the Nyquist boards, where pin 0 does PWM.
+        return pins.Find(pin => pin.IsPwmCapable)?.ChannelNumber
+            ?? throw new InvalidOperationException("No pin of this device supports PWM.");
+    }
 
     /// <summary>
     /// Comma-separated PWM-capable channel numbers for error messages, derived from this
