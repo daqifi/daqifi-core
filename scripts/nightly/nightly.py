@@ -150,7 +150,7 @@ class Night:
         folder = self.work / "src" / name
         if not (folder / ".git").exists():
             self.must(["git", "clone", "--quiet", url, folder], 15, f"the clone of {name}")
-        branch = self.config.get("core_branch", "main") if name == "core" else "main"
+        branch = self.config.get("core_branch" if name == "core" else "app_branch", "main")
         self.must(["git", "fetch", "--quiet", "origin", branch], 10, f"the fetch of {name}", folder)
         self.must(["git", "checkout", "--quiet", "--force", "--detach", "FETCH_HEAD"], 5, f"the checkout of {name}", folder)
         return folder, subprocess.run(["git", "rev-parse", "HEAD"], cwd=folder, capture_output=True, text=True, check=True).stdout.strip()
@@ -581,6 +581,8 @@ def main(arguments: list[str]) -> int:
         signal.signal(signal.SIGINT, stop)
 
         night = Night(config)
+        if sys.platform == "darwin":  # no sleep while this program runs
+            subprocess.Popen(["/usr/bin/caffeinate", "-is", "-w", str(os.getpid())], start_new_session=True)
         try:
             with bench_locks(config):
                 night.go()

@@ -71,6 +71,11 @@ class Compare(unittest.TestCase):
         self.assertIn("- slow, time: 300 ms, usually 100.\n", text)
         self.assertIn("not tonight:\n- gone\n", text)
 
+    def test_many_checks_that_did_not_run_are_one_line(self):
+        before = {f"board 3 / USB / c{i}": check() for i in range(9)} | {"board 1 / USB / x": check()}
+        text = compare.summary(night("2", y=check()), [night("1", **before)])
+        self.assertIn("not tonight:\n- board 3 / USB: 9 checks\n- board 1 / USB / x\n", text)
+
     def test_the_first_night_has_nothing_to_compare_with(self):
         self.assertIn("1 passed", compare.summary(night("Jan 1", c=check(value=5)), []))
 
@@ -107,6 +112,18 @@ class Results(unittest.TestCase):
         for row, status, had in (("CONN-USB", "fail", False), ("CONN-USB", "pass", True), ("DEV-NAME", "pass", True)):
             file.write_text(json.dumps({"row": row, "check": "works", "status": status, "evidence": ""}))
             self.assertEqual(nightly.app_had_it(file), had)
+
+    def test_a_branch_or_a_commit_can_be_chosen(self):
+        origin = self.folder / "origin"
+        git = ["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        subprocess.run(["git", "init", "--quiet", "--initial-branch=main", origin], check=True)
+        commits = []
+        for text in ("first", "second"):
+            subprocess.run([*git, "commit", "--quiet", "--allow-empty", "-m", text], check=True)
+            commits.append(subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip())
+        made = nightly.Night({"work": str(self.folder / "work"), "boards": [], "app_branch": commits[0]})
+        self.assertEqual(made.fetch("core", str(origin))[1], commits[1])
+        self.assertEqual(made.fetch("app", str(origin))[1], commits[0])
 
     def test_what_is_private_does_not_leave_the_computer(self):
         made = nightly.Night({"work": str(self.folder), "boards": [{"name": "b", "port": "/dev/cu.usbmodem42", "serial": "00AB12CD34EF5678"}]})
