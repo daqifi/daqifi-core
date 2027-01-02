@@ -89,6 +89,23 @@ public class ReconnectSupervisorReplayTests
         Assert.Equal(1, host.ConnectAttempts);
     }
 
+    /// <summary>The system can refuse to close a port whose board is gone. That is no reason to keep the end of the attempts quiet.</summary>
+    [Fact]
+    public async Task WhenTheLastCloseFails_TheFailedReconnectIsStillReported()
+    {
+        var host = new LostHost { CloseFailure = new UnauthorizedAccessException("The port is gone.") };
+        var supervisor = NewSupervisor(host);
+
+        supervisor.BeginIfEnabled(supervisor.PrepareForDrop());
+        Assert.True(await host.FirstConnectAttempted.Task.WaitAsync(TimeSpan.FromSeconds(15)));
+        await WaitUntilIdleAsync(supervisor);
+
+        var failed = Assert.Single(host.Failures);
+        Assert.False(failed.WasCanceled);
+        Assert.IsType<IOException>(failed.LastError);
+        Assert.IsType<DeviceReconnectFailedException>(Assert.Single(host.Errors));
+    }
+
     private static ReconnectSupervisor NewSupervisor(LostHost host) => new(host)
     {
         Options = new ReconnectOptions
@@ -164,8 +181,19 @@ public class ReconnectSupervisorReplayTests
             throw new IOException("The device is not answering.");
         }
 
+        /// <summary>What the close after the last attempt fails with.</summary>
+        public Exception? CloseFailure { get; init; }
+
+        public List<ReconnectFailedEventArgs> Failures { get; } = [];
+
+        public List<Exception> Errors { get; } = [];
+
         public void DisconnectCore(DeviceState finalState, Func<bool> isStillWanted)
         {
+            if (finalState == DeviceState.Failed && CloseFailure is not null)
+            {
+                throw CloseFailure;
+            }
         }
 
         public Task InitializeAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -185,12 +213,8 @@ public class ReconnectSupervisorReplayTests
         {
         }
 
-        public void RaiseReconnectFailed(ReconnectFailedEventArgs args)
-        {
-        }
+        public void RaiseReconnectFailed(ReconnectFailedEventArgs args) => Failures.Add(args);
 
-        public void RaiseDeviceError(DeviceErrorSource source, Exception error)
-        {
-        }
+        public void RaiseDeviceError(DeviceErrorSource source, Exception error) => Errors.Add(error);
     }
 }
