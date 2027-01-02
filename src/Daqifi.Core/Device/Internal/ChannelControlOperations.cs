@@ -784,12 +784,17 @@ internal sealed class ChannelControlOperations
         }
     }
 
-    /// <summary>The pin that a frequency is sent to. Pin 0 while the device has reported no pins.</summary>
-    /// <exception cref="InvalidOperationException">The board says that none of its pins can do PWM.</exception>
+    /// <summary>The pin that a frequency is sent to. Pin 0 while nothing says which pins the device has.</summary>
+    /// <exception cref="InvalidOperationException">The board says that it has no pin that can do PWM.</exception>
     private int FirstPwmCapablePin()
     {
         var pins = _host.SnapshotChannels().OfType<IDigitalChannel>().ToList();
-        if (pins.Count == 0)
+
+        // A document that lists channels lists all of them (ADR 0004), so one without a digital pin
+        // says that the board has none.
+        var documentListsNoPin = _host.Metadata.CapabilityDocument is { Channels.Count: > 0 } document
+            && document.CountChannels(CapabilityChannelKind.DigitalIo) == 0;
+        if (pins.Count == 0 && !documentListsNoPin)
         {
             return 0;
         }

@@ -31,6 +31,7 @@ internal sealed class CustomBoard : IAsyncDisposable
     private const int InputCount = 20;
     private const int CoarseInput = 0;
     private const int PressureInput = 19;
+    private const int PinCount = 8;
 
     private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
     private readonly CancellationTokenSource _disposing = new();
@@ -39,11 +40,14 @@ internal sealed class CustomBoard : IAsyncDisposable
     private uint _enabled;
 
     private readonly string _document;
+    private readonly int _pinCount;
 
     /// <param name="pwmPins">The pins that do PWM, or <c>null</c> for 1 and 2.</param>
-    public CustomBoard(int[]? pwmPins = null)
+    /// <param name="pinCount">The number of digital pins.</param>
+    public CustomBoard(int[]? pwmPins = null, int pinCount = PinCount)
     {
-        _document = pwmPins is null ? Document : DocumentWith(pwmPins);
+        _pinCount = pinCount;
+        _document = DocumentWith(pwmPins ?? [1, 2], pinCount);
         _listener.Start();
         _serving = ServeAsync();
     }
@@ -132,7 +136,7 @@ internal sealed class CustomBoard : IAsyncDisposable
         return bytes.ToArray();
     }
 
-    private static DaqifiOutMessage Status()
+    private DaqifiOutMessage Status()
     {
         var status = new DaqifiOutMessage
         {
@@ -143,7 +147,7 @@ internal sealed class CustomBoard : IAsyncDisposable
             TimestampFreq = 50_000_000,
             AnalogInPortNum = InputCount,
             AnalogInRes = FineCounts,
-            DigitalPortNum = 8,
+            DigitalPortNum = (uint)_pinCount,
         };
         for (var input = 0; input < InputCount; input++)
         {
@@ -173,14 +177,14 @@ internal sealed class CustomBoard : IAsyncDisposable
         return frame;
     }
 
-    public static string Document { get; } = DocumentWith([1, 2]);
+    public static string Document { get; } = DocumentWith([1, 2], PinCount);
 
-    private static string DocumentWith(int[] pwmPins) =>
+    private static string DocumentWith(int[] pwmPins, int pinCount) =>
         """{"schema_version":2,"identity":{"vendor":"DAQiFi","model":"Custom","product_name":"Pump rig","variant":"PumpRig1","firmware_rev":"3.10.1"},"channels":["""
         + string.Join(',', Enumerable.Range(0, InputCount).Select(Input)
             .Concat(Enumerable.Range(0, 2).Select(output =>
                 $$"""{"id":{{output}},"kind":"analog-output","name":"Valve {{output + 1}}","unit":"V","resolution_bits":12,"ranges":[{"min":0,"max":5}]}"""))
-            .Concat(Enumerable.Range(0, 8).Select(pin =>
+            .Concat(Enumerable.Range(0, pinCount).Select(pin =>
                 $$$"""{"id":{{{pin}}},"kind":"digital-io","features":{{{{(pwmPins.Contains(pin) ? "\"pwm\":{\"min_freq_hz\":6,\"max_freq_hz\":50000}" : "")}}}}}""")))
         + """],"streaming":{"sample_rate_range_hz":{"min":1,"max":5000}},"storage":{"sd_supported":false},"transports":{"usb":{"supported":true},"wifi":{"supported":true}}}""";
 

@@ -124,11 +124,14 @@ public class CustomBoardTests
             channels.OfType<IDigitalChannel>().Where(c => c.IsPwmCapable).Select(c => c.ChannelNumber));
     }
 
-    [Fact]
-    public async Task ABoardWithoutPwm_RefusesAFrequency_AndNothingIsSent()
+    [Theory]
+    [InlineData(8)]
+    [InlineData(0)]
+    public async Task ABoardWithoutPwm_RefusesAFrequency_AndNothingIsSent(int pinCount)
     {
-        await using var board = new CustomBoard(pwmPins: []);
+        await using var board = new CustomBoard(pwmPins: [], pinCount);
         await using var device = await DaqifiDeviceFactory.ConnectTcpAsync(IPAddress.Loopback, board.Port);
+        Assert.Equal(pinCount, device.GetChannelsSnapshot().OfType<IDigitalChannel>().Count());
         var before = device.PwmFrequencyHz;
 
         Assert.Throws<InvalidOperationException>(() => device.SetPwmFrequency(2000));
