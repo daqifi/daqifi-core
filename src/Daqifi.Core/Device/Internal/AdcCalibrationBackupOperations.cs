@@ -172,12 +172,20 @@ internal sealed class AdcCalibrationBackupOperations
         }
 
         var selected = selectUser ? AdcCalibrationBank.User : stored.SelectedBank;
-        var hasSelected = selected == AdcCalibrationBank.User
-            ? user != AdcCalibrationRestoreOutcome.NotInBackup || stored.User != null
-            : factory != AdcCalibrationRestoreOutcome.NotInBackup || stored.Factory != null;
-        if (hasSelected)
+        var selectedValues = selected == AdcCalibrationBank.User
+            ? stored.User ?? backup.User
+            : stored.Factory ?? backup.Factory;
+        if (selectedValues != null)
         {
-            await ConfirmAsync([LoadCommand(selected)], cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await ConfirmAsync([LoadCommand(selected)], cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await TrySetLiveAsync(selected, selectedValues).ConfigureAwait(false);
+                throw;
+            }
         }
         else
         {
@@ -251,17 +259,17 @@ internal sealed class AdcCalibrationBackupOperations
             }
 
             user = await TryLoadAsync(AdcCalibrationBank.User, live, isStored: false, cancellationToken).ConfigureAwait(false);
+
+            if (factory != null || user != null)
+            {
+                var bank = selected == AdcCalibrationBank.User ? user : factory;
+                await SetLiveAsync(bank == null ? null : selected, bank ?? user ?? factory!, live, cancellationToken).ConfigureAwait(false);
+            }
         }
         catch
         {
             await TrySetLiveAsync(selected, live).ConfigureAwait(false);
             throw;
-        }
-
-        if (factory != null || user != null)
-        {
-            var bank = selected == AdcCalibrationBank.User ? user : factory;
-            await SetLiveAsync(bank == null ? null : selected, bank ?? user ?? factory!, live, cancellationToken).ConfigureAwait(false);
         }
 
         // Firmware before v3.9.0 stored 1 and 0 for each channel by itself. That is no calibration.
@@ -329,7 +337,15 @@ internal sealed class AdcCalibrationBackupOperations
         try
         {
             // Not with the caller's token, which can be what ended the operation.
-            await TryLoadAsync(selected, live, isStored: false, CancellationToken.None).ConfigureAwait(false);
+            try
+            {
+                await TryLoadAsync(selected, live, isStored: false, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (DeviceCommandFailedException refusal) when (refusal.ErrorCode != null)
+            {
+                // The load can be what failed before. The values below are the ones that count.
+            }
+
             await WriteLiveAsync(live, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception)

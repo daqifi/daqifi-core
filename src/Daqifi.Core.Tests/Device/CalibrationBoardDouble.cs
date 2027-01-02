@@ -43,8 +43,14 @@ internal sealed class CalibrationBoardDouble
     /// <summary>What a command that starts with the key gets as an error.</summary>
     public Dictionary<string, string> Refusals { get; } = [];
 
-    /// <summary>How many of the next answers to a value query are lost.</summary>
+    /// <summary>How often the board still takes a command before it refuses each further one.</summary>
+    public Dictionary<string, int> TakenBeforeARefusal { get; } = [];
+
+    /// <summary>How many answers to a value query are lost, after <see cref="AnswersBeforeTheLoss"/>.</summary>
     public int LostAnswers { get; set; }
+
+    /// <summary>How many value queries get their answer before one is lost.</summary>
+    public int AnswersBeforeTheLoss { get; set; }
 
     /// <summary>How often a bank or the choice was written to the flash memory.</summary>
     public int Writes { get; private set; }
@@ -104,6 +110,15 @@ internal sealed class CalibrationBoardDouble
             return null;
         }
 
+        if (TakenBeforeARefusal.TryGetValue(command, out var left))
+        {
+            TakenBeforeARefusal[command] = Math.Max(0, left - 1);
+            if (left == 0)
+            {
+                return Refuse(SettingsConflict);
+            }
+        }
+
         var refusal = Refusals.FirstOrDefault(entry => command.StartsWith(entry.Key, StringComparison.Ordinal)).Value
             ?? (command.Contains('?') ? null : RefusesChangesWith);
         return refusal != null ? Refuse(refusal) : Run(command);
@@ -114,7 +129,7 @@ internal sealed class CalibrationBoardDouble
         var parts = command.Split(' ', ',');
         switch (parts[0])
         {
-            case "CONFigure:ADC:chanCALM?" or "CONFigure:ADC:chanCALB?" when LostAnswers > 0:
+            case "CONFigure:ADC:chanCALM?" or "CONFigure:ADC:chanCALB?" when LostAnswers > 0 && AnswersBeforeTheLoss-- <= 0:
                 LostAnswers--;
                 return "";
             case "CONFigure:ADC:chanCALM?" or "CONFigure:ADC:chanCALB?" when !Live.ContainsKey(Number(parts[1])):

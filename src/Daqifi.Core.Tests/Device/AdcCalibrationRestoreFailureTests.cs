@@ -27,6 +27,25 @@ public class AdcCalibrationRestoreFailureTests
         AssertSame(factory, board.Live);
     }
 
+    /// <summary>The missing factory calibration is written by then, and the board must not go on with it in place of the chosen one.</summary>
+    [Fact]
+    public async Task ARestoreWhoseLastLoadIsRefused_LeavesTheChosenCalibrationInUse()
+    {
+        var factory = CalibrationBoardDouble.Calibration(0.01);
+        var board = new CalibrationBoardDouble { Factory = factory, User = CalibrationBoardDouble.Calibration(0.02), Selected = 1 };
+        using var device = await board.ConnectAsync();
+        var backup = await ReadAsync(device);
+        board.Factory = null;
+
+        // The restore reads the user calibration first, and puts it back after that.
+        board.TakenBeforeARefusal["CONFigure:ADC:LOADcal"] = 2;
+        await Assert.ThrowsAsync<DeviceCommandFailedException>(() => RestoreAsync(device, backup));
+
+        AssertSame(factory, board.Factory);
+        AssertSame(board.User, board.Live);
+        Assert.Equal(1, board.Selected);
+    }
+
     [Fact]
     public async Task ASaveThatStoredSomethingElse_IsAFailure()
     {
