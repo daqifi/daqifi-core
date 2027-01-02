@@ -132,6 +132,24 @@ public sealed class SdCardJoinedLogTests
         Assert.Equal([0, 0.1, pause, pause + 0.1], Seconds(await joined.Samples.ToListAsync()));
     }
 
+    /// <summary>After a pause of almost one turn, the counter looks as if it had gone back a little.</summary>
+    [Theory]
+    [InlineData(5, true)] // further back than a late digital sample is
+    [InlineData(0.5, false)] // no analog sample comes late
+    public async Task A_pause_of_almost_one_turn_of_the_counter_is_a_pause(double lessThanATurn, bool isDigital)
+    {
+        const double end = 9.9;
+        var next = Math.Round(end + 4294967296.0 / Hz - lessThanATurn, 3);
+        var second = new SdCardTestFileBuilder().AddMessage(Status())
+            .AddMessage(isDigital
+                ? SdCardTestFileBuilder.CreateStreamMessage(TickAt(next), digitalData: [1])
+                : Sample(TickAt(next), 3));
+
+        var joined = SdCardLogFile.Join([await PartAsync(".bin", FirstTick, 100), await ParseAsync(second.Build(), ".bin")]);
+
+        Assert.Equal([end, next], Seconds(await joined.Samples.ToListAsync()).TakeLast(2));
+    }
+
     [Fact]
     public async Task One_log_stays_as_it_is()
     {

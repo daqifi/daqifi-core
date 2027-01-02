@@ -32,6 +32,7 @@ public partial class SdCardOperationsCollaboratorTests
     [InlineData("RUN.bin", "Daqifi/run.bin 10", "run.bin")]
     [InlineData("DAQiFi/run.bin", "Daqifi/P001/run.bin 10", "P001/run.bin")]
     [InlineData("run.bin", "Daqifi/run-2.bin 10", "run-2.bin")] // a large log goes on in this file
+    [InlineData("run.bin", "Daqifi/run-9999.bin 10", "run-9999.bin")] // the last one it can go on in
     [InlineData("run.bin.", "Daqifi/run.bin 10", "run.bin")] // the card drops the dot
     public async Task StartSdCardLoggingAsync_WouldReplaceAFile_IsRefusedAndSendsNoStart(
         string name, string listed, string existing)
@@ -53,6 +54,8 @@ public partial class SdCardOperationsCollaboratorTests
     [InlineData("Daqifi/other.bin 10")]
     [InlineData("Daqifi/run.csv 10")]
     [InlineData("Daqifi/run-two.bin 10")]
+    [InlineData("Daqifi/run-01.bin 10")]
+    [InlineData("Daqifi/run-10000.bin 10")]
     public async Task StartSdCardLoggingAsync_NameIsFree_StartsTheLog(string listed)
     {
         var host = HostThatReplacesFiles(listed, NoErrorTerminator);
