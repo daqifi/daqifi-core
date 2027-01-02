@@ -54,13 +54,16 @@ internal static class CaptureQueries
             RowLimitReached: false, Statistics(), captureId, sha256, csv.CsvPath, CsvError: null, csv.AnalogColumns, Rows: [])
         {
             Warning = csv.DataProblem,
+            ChannelsAreUncertain = csv.ChannelsAreUncertain,
         };
 
         var rows = 0;
         var span = 0L;
+        var goesBack = false;
         ReadAll(recording, cancellationToken, (at, values) =>
         {
             rows++;
+            goesBack |= at < span;
             span = Math.Max(span, at);
             for (var i = 0; i < values.Length; i++)
             {
@@ -71,7 +74,9 @@ internal static class CaptureQueries
             }
         });
 
-        if (rows != csv.Rows)
+        // A query stops at the first row after its window, so it would miss a later row that belongs
+        // in it. A row from before the first one is not read at all, which the count shows.
+        if (goesBack || rows != csv.Rows)
         {
             throw new InvalidOperationException(
                 "The times of this recording do not count up, so measure_capture, find_capture_events and test_capture cannot read it.");

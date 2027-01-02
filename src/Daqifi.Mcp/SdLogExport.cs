@@ -24,6 +24,9 @@ internal sealed record SdLogCsv(string CsvPath, long Rows, long Samples, string?
     /// channel. Null when there is no such doubt. An unknown start time is none.
     /// </summary>
     internal string? DataProblem { get; init; }
+
+    /// <summary>Whether a value may be of another input than its column says, with the calibration of that one.</summary>
+    internal bool ChannelsAreUncertain { get; init; }
 }
 
 /// <summary>Writes a downloaded SD card log as a CSV file.</summary>
@@ -191,7 +194,9 @@ internal static class SdLogExport
             // Nothing names the channels, so Core took the values as AI0, AI1... by position, for
             // the column names and for the calibration. That can be wrong without looking wrong. Asked
             // of what the export wrote: the values can start after the part the parse looked at.
-            if (source.HasUnnamedAnalogValues || (session.AnalogChannelNumbers is null && source.WidestAnalogEntry > 0))
+            var channelsAreUncertain = source.HasUnnamedAnalogValues
+                || (session.AnalogChannelNumbers is null && source.WidestAnalogEntry > 0);
+            if (channelsAreUncertain)
             {
                 var unnamed =
                     $"'{deviceFileName}' does not say which analog channels some or all of its values are from, and this "
@@ -213,6 +218,7 @@ internal static class SdLogExport
                 AnalogColumns = source.Channels.Where(c => c.ChannelType == ChannelType.Analog).Select(c => c.ChannelName).ToList(),
                 Unit = source.ValueUnit,
                 DataProblem = problem,
+                ChannelsAreUncertain = channelsAreUncertain,
             };
         }
     }

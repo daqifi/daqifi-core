@@ -112,6 +112,7 @@ internal static class CaptureTests
         private readonly double _startMs;
         private readonly double _endMs;
         private readonly string? _problem;
+        private readonly bool _isUncertain;
         private long? _previous;
         private long _gap;
         private int _side;
@@ -162,6 +163,7 @@ internal static class CaptureTests
                     $"The limit for {column} is about a time before the capture. Times count from its first row, so 0 is the earliest.");
             }
 
+            _isUncertain = capture.ChannelsAreUncertain;
             _startMs = limit.StartMs ?? 0;
             _endMs = limit.EndMs ?? capture.RowSpanMs;
             if (_startMs > _endMs && limit.EndMs is not null)
@@ -178,9 +180,9 @@ internal static class CaptureTests
                 _problem = FormattableString.Invariant(
                     $"The limit is for {_startMs:0.###} to {Math.Max(_startMs, _endMs):0.###} ms, and the capture ends at {capture.RowSpanMs:0.###} ms.");
             }
-            else if (limit.EndMs is null)
+            else if (limit.EndMs is null || _isUncertain)
             {
-                // To the end of a capture that did not get to its end.
+                // To the end of a capture that did not get to its end, or about an input that may be another one.
                 _problem = captureProblem;
             }
         }
@@ -249,7 +251,8 @@ internal static class CaptureTests
 
             // Data that is missing cannot undo a sample past the limit, and it can only make the
             // peak-to-peak larger. It can move the mean and the standard deviation either way.
-            var isPast = _limit.Figure switch
+            // It says nothing when the samples may be those of another input.
+            var isPast = !_isUncertain && _limit.Figure switch
             {
                 WireTestFigure.EverySample => _pastCount > 0,
                 WireTestFigure.PeakToPeak => measured > _limit.High || (problem is null && measured < _limit.Low),

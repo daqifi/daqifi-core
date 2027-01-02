@@ -174,8 +174,8 @@ happened inside a gap.
 **A recording from the SD card works too.** `download_sd_file` returns a `captureId`, so the same three tools answer
 for a recording that was made without this server, also by the app. They look at the analog channels; the
 digital inputs are in the CSV, all in one column. A recording does not tell the rate it was set to, so
-`sampleRateHz` is 0 and `deviceClockRateHz` has the rate of its rows. When `csvError` says that data is missing, or that the
-channels are not known, `test_capture` gives no `pass`.
+`sampleRateHz` is 0 and `deviceClockRateHz` has the rate of its rows. When `csvError` says that data is missing,
+`test_capture` gives no `pass`. When it says that the channels are not known, the verdict is always `incomplete`.
 
 **Test against limits.** `test_capture` compares a capture file with the limits you give, on every
 sample or on the mean, the peak-to-peak or the standard deviation, over the whole capture or a part

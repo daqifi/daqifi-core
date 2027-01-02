@@ -634,6 +634,12 @@ public sealed record CaptureResult(
     public string? Warning { get; init; }
 
     /// <summary>
+    /// Whether the columns may have the names of other inputs, as in an SD card recording that does not
+    /// name them. Not in the result: <see cref="Warning"/> says it.
+    /// </summary>
+    internal bool ChannelsAreUncertain { get; init; }
+
+    /// <summary>
     /// The longest time this host waited for the next sample, also at the start and the end. The start
     /// includes the wait for the stream to begin, about 100 ms when this call started it. A silence can
     /// hide lost data that the rows do not show: a device clock that wrapped meanwhile makes the gap

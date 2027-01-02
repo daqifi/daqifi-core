@@ -573,18 +573,45 @@ public class SdCardDownloadChannelTests : IDisposable
         Assert.Equal(WireTestVerdict.Pass, test.Verdict);
     }
 
-    /// <summary>The values may be those of other inputs, so nothing about an input is proven.</summary>
+    /// <summary>
+    /// A query stops at the end of its window, so it would miss the row at 40 ms that comes after the
+    /// one at 90 ms. No answer is better than a wrong one, and both files stay.
+    /// </summary>
     [Fact]
-    public async Task DownloadedRecordingWithUnknownChannels_DoesNotPassATest()
+    public async Task DownloadedRecordingWhoseTimesGoBack_HasNoCaptureId()
+    {
+        var path = Path.Combine(_directory, "back.csv");
+        File.WriteAllText(
+            path,
+            "# Device: Nyquist 1\n# Serial Number: SN500\n# Timestamp Tick Rate: 1000 Hz\nain0_ts,ain0_val,dio_ts,dio_val\n"
+            + string.Concat(new[] { 1000, 1010, 1020, 1090, 1040, 1050 }.Select(t => $"{t},1.0,{t},0\n")));
+        var (agent, device) = WithCalibratedDevice();
+
+        var report = await DownloadAsync(agent, device, "log_20260812_120000.csv", path);
+
+        Assert.Null(report.CaptureId);
+        Assert.Contains("do not count up", report.CsvError);
+        Assert.True(File.Exists(report.CsvPath));
+        Assert.True(File.Exists(report.FilePath));
+    }
+
+    /// <summary>The values may be those of other inputs, so nothing about an input is proven.</summary>
+    [Theory]
+    [InlineData(1.0, null)]  // within the limit
+    [InlineData(0.01, null)] // past it
+    [InlineData(0.01, 0.0)]
+    public async Task DownloadedRecordingWithUnknownChannels_NeitherPassesNorFailsATest(double high, double? endMs)
     {
         var (agent, device) = WithCalibratedDevice();
-        var report = await DownloadAsync(agent, device, LogName, WriteBinLog([10, 100], [11, 101]));
+        var report = await DownloadAsync(agent, device, LogName, WriteBinLog([800, 100], [810, 101]));
         Assert.Contains("does not say which analog channels", report.CsvError);
 
         var test = await agent.Captures.TestCaptureAsync(
-            report.CaptureId!, "Level", [new CaptureLimit("AI0", High: 1)], conditions: null);
+            report.CaptureId!, "Level", [new CaptureLimit("AI0", High: high, EndMs: endMs)], conditions: null);
 
         Assert.Equal(WireTestVerdict.Incomplete, test.Verdict);
+        Assert.Equal(WireTestVerdict.Incomplete, test.Limits[0].Verdict);
+        Assert.Contains("does not say which analog channels", test.Limits[0].Problem);
         Assert.Contains(test.Warnings, w => w.Contains("does not say which analog channels", StringComparison.Ordinal));
     }
 
