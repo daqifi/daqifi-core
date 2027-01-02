@@ -163,11 +163,25 @@ public sealed class FirmwareUpdateService : IFirmwareUpdateService, IPic32Bootlo
 
         var hexLines = File.ReadAllLines(hexFilePath);
         var (hexRecords, crcRegions, totalBytes) = _bootloaderSession.PrepareHexImage(hexLines);
+        EnsureImageIsForBoard(FirmwareImage.Parse(hexLines), device.Metadata);
 
         await RunExclusiveAsync(
             ct => _pic32Updater.RunUpdateAsync(
                 device, hexRecords, crcRegions, totalBytes, progress, target?.DevicePath, target?.LocationKey, ct),
             cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void EnsureImageIsForBoard(FirmwareImage image, DeviceMetadata board)
+    {
+        if (image.IsFor(board))
+        {
+            return;
+        }
+
+        throw new InvalidDataException(image.BoardPartNumber is { } imageBoard
+            ? $"The firmware file is for the board '{imageBoard}', but this board is '{board.PartNumber}'."
+            : $"The firmware file does not say which board it is for, and this board, '{board.PartNumber}', is "
+              + "not a Nyquist. Use a firmware file that was built for this board.");
     }
 
     /// <inheritdoc />

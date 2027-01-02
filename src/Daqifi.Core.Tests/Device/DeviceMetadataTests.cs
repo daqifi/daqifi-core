@@ -134,16 +134,19 @@ public class DeviceMetadataTests
     }
 
     [Theory]
-    // Unknown board first (an unrecognized part number), then the real one — a discovery.
-    [InlineData("Xx9", "Nq1")]
-    // The real board first, then an unrecognized part number — says nothing about a swap.
-    [InlineData("Nq1", "Xx9")]
-    public void WithStatus_TransitionInvolvingUnknownBoard_KeepsTheCapabilityDocument(
-        string firstPartNumber, string secondPartNumber)
+    // No part number yet, then the real one: a discovery.
+    [InlineData("", "Nq1", true)]
+    [InlineData("", "PumpRig1", true)]
+    // A message without a part number says nothing about the board.
+    [InlineData("Nq1", "", true)]
+    [InlineData("PumpRig1", "", true)]
+    [InlineData("PumpRig1", "PUMPRIG1", true)]
+    // Two part numbers are two boards, also when Core knows only one of them (ADR 0004).
+    [InlineData("PumpRig1", "Nq1", false)]
+    [InlineData("Nq1", "PumpRig1", false)]
+    public void WithStatus_KeepsTheCapabilityDocument_UntilAnotherBoardAnswers(
+        string firstPartNumber, string secondPartNumber, bool isKept)
     {
-        // Per ADR 0001, Unknown means "not yet known", not "a different board". The device that
-        // answered the capability query is the same one either way, so discarding the overlay
-        // would regress MaximumSampleRateHz to the stale board-table ceiling for no gain.
         var metadata = new DeviceMetadata();
         metadata = metadata.WithStatus(new DaqifiOutMessage { DevicePn = firstPartNumber });
         Assert.True(CapabilityDocumentParser.TryParse(
@@ -153,8 +156,10 @@ public class DeviceMetadataTests
 
         metadata = metadata.WithStatus(new DaqifiOutMessage { DevicePn = secondPartNumber });
 
-        Assert.Same(document, metadata.CapabilityDocument);
-        Assert.Equal(22000, metadata.Capabilities.MaximumSampleRateHz);
+        Assert.Same(isKept ? document : null, metadata.CapabilityDocument);
+        Assert.Equal(
+            isKept ? 22000 : DeviceCapabilities.FromDeviceType(metadata.DeviceType).MaximumSampleRateHz,
+            metadata.Capabilities.MaximumSampleRateHz);
     }
 
     [Fact]

@@ -192,7 +192,7 @@ public class AnalogOutputToolContractTests
             () => agent.SetAnalogOutputAsync(AgentHarness.DeviceId, 0, 2.5, latch: true));
 
         Assert.Contains("Nyquist 3", ex.Message);
-        Assert.Contains(nameof(DeviceType.Nyquist1), ex.Message);
+        Assert.Contains("Nyquist 1", ex.Message);
         Assert.Empty(device.Sent);
     }
 

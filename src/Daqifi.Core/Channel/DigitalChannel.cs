@@ -7,11 +7,12 @@ namespace Daqifi.Core.Channel;
 /// Instance members are thread-safe. Property accessors and <see cref="SetActiveSample"/>
 /// serialize on a private lock so concurrent readers and writers observe consistent state.
 /// </remarks>
-public class DigitalChannel : IDigitalChannel, IChannelEnablementNotifier
+public class DigitalChannel : IDigitalChannel, IChannelEnablementNotifier, Internal.IBoardNamedChannel
 {
     private readonly Lock _lock = new();
     private IDataSample? _activeSample;
     private string _name;
+    private string? _boardName;
     private bool _isEnabled;
     private Action? _enablementChanged;
     private ChannelDirection _direction;
@@ -52,6 +53,16 @@ public class DigitalChannel : IDigitalChannel, IChannelEnablementNotifier
         {
             ArgumentNullException.ThrowIfNull(value);
             lock (_lock) { _name = value; }
+        }
+    }
+
+    /// <inheritdoc />
+    void Internal.IBoardNamedChannel.ApplyBoardName(string? name)
+    {
+        lock (_lock)
+        {
+            _name = Internal.ChannelNaming.AfterBoardName(_name, PhysicalName, _boardName, name);
+            _boardName = name;
         }
     }
 

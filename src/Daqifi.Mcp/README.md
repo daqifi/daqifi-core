@@ -104,7 +104,7 @@ itself doesn't ask. To make sure that no output moves, start it with [`--read-on
 | `set_pwm_output` | Start PWM on a capable channel: duty 1-100%, shared frequency from the device's minimum up to 50000 Hz. The minimum is 6 Hz, or on firmware 3.9.0+ the one the unit reports, which depends on its clock and can differ. A lower frequency is rejected with an error that names the minimum. |
 | `disable_pwm_output` | Stop PWM on a channel. A pin set to `output` is then driven low: at once on firmware 3.10.0+, and on older firmware at the next write to that pin or the next streaming tick (until then it is high-impedance). To keep the pin high-impedance, set it to `input`. |
 | `list_analog_outputs` | The DAC channels with the voltage range each accepts and the value it is driving. |
-| `set_analog_output` | Drive a DAC channel to a voltage (**Nyquist 3 only**); range-checked before it is sent. |
+| `set_analog_output` | Drive a DAC channel to a voltage (Nyquist 3, and custom boards that have one); range-checked before it is sent. |
 | `latch_analog_outputs` | Apply the voltages staged with `set_analog_output latch=false`, one channel after the other. |
 | `get_analog_output` | Ask the device what a DAC channel is holding. |
 | `set_sample_rate` | Set sample rate in Hz (`configure_analog_channels` reports the ceiling; over-cap requests are rejected). Refused while the device is streaming or logging; call `stop_sd_logging` first. |
@@ -238,7 +238,7 @@ collapses the device's SD buffer (firmware #703), after which downloads come bac
 device is power-cycled or another SD recording re-arms it. Firmware 3.7.3 keeps the buffer large
 enough to read through and reports a failed read instead of going silent.
 
-**Analog output is Nyquist 3 hardware.** On any other board `set_analog_output` is refused
+**Analog output is hardware of the Nyquist 3 and of some custom boards.** On any other board `set_analog_output` is refused
 outright, because the firmware would otherwise discard the command without saying so and the call
 would look like a success. `set_analog_output` applies the voltage immediately unless you pass
 `latch=false`, which stages it in this server instead, so several channels can be changed with one

@@ -3542,7 +3542,7 @@ public class DaqifiDevice : IDevice, IDisposable, IAsyncDisposable, ITextExchang
     int ICapabilityDocumentHost.SyncAnalogOutputChannelsFromCapabilities() => SyncAnalogOutputChannelsFromCapabilities();
 
     /// <inheritdoc />
-    IReadOnlyList<IChannel> ICapabilityDocumentHost.GetChannelsSnapshot() => GetChannelsSnapshot();
+    int ICapabilityDocumentHost.ApplyChannelDescriptions() => _channels.ApplyDescriptions();
 
     /// <inheritdoc />
     void ICapabilityDocumentHost.OnStoredStreamingRateRead(int rateHz, bool? rateConfigured) =>

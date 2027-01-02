@@ -16,7 +16,7 @@ namespace Daqifi.Core.Channel;
 /// Instance members are thread-safe: bookkeeping is serialized on a private lock.
 /// </para>
 /// </remarks>
-public sealed class AnalogOutputChannel : IAnalogOutputChannel
+public sealed class AnalogOutputChannel : IAnalogOutputChannel, Internal.IBoardNamedChannel
 {
     /// <summary>
     /// The DAC resolution assumed when the device states none: 12 bits, the DAC7718 fitted to NQ3.
@@ -47,6 +47,7 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
     private readonly Lock _lock = new();
     private IDataSample? _activeSample;
     private string _name;
+    private string? _boardName;
     private int _resolutionBits;
     private double _minimumVoltage;
     private double _maximumVoltage;
@@ -67,6 +68,18 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
             lock (_lock) { _name = value; }
         }
     }
+
+    /// <inheritdoc />
+    void Internal.IBoardNamedChannel.ApplyBoardName(string? name)
+    {
+        lock (_lock)
+        {
+            _name = Internal.ChannelNaming.AfterBoardName(_name, DefaultName, _boardName, name);
+            _boardName = name;
+        }
+    }
+
+    private string DefaultName => $"Analog Output {ChannelNumber}";
 
     /// <inheritdoc cref="IChannel.PhysicalName" />
     public string PhysicalName => Internal.ChannelNaming.PhysicalName(ChannelType.AnalogOutput, ChannelNumber);
@@ -175,7 +188,7 @@ public sealed class AnalogOutputChannel : IAnalogOutputChannel
         _minimumVoltage = minimumVoltage;
         _maximumVoltage = maximumVoltage;
         _rangeIsAssumed = rangeIsAssumed;
-        _name = $"Analog Output {channelNumber}";
+        _name = DefaultName;
     }
 
     /// <inheritdoc />

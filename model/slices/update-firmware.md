@@ -34,6 +34,7 @@ Who keeps the settings and the calibration of a board through an update is not i
 
 - INV-FW-9 — Core writes the WiFi module itself only when it has the radio calibration of that module, and has saved the old contents to a file that it can find again for the same board. It writes the calibration back unchanged.
 - INV-FW-10 — A WiFi module that Core wrote only in part does not start, and the next update can finish it. After the first erase, Core finishes the write even when the caller cancels.
+- INV-FW-11 — The main firmware is written only to the board that it was built for. A file that names another board is refused, and a file that names none is refused for a board that is not a Nyquist.
 
 ## Scenarios
 
@@ -44,6 +45,8 @@ Who keeps the settings and the calibration of a board through an update is not i
 | Two bootloaders are there, and either can be the board | The program updates without a target | Update Failed Safe. Core erased nothing, and the answer lists both. |
 | Core cannot read which bootloaders are there | The program updates without a target | Update Refused before the restart. The board still runs its firmware. |
 | The file has no end record | The program updates | Update Refused. Core sent nothing to the board. |
+| The file names another board, or names none and the board is not a Nyquist | The program updates | Update Refused. Core sent nothing to the board. |
+| The board is in its bootloader and has reported no part number | The program updates | Core accepts the file, because nothing says that it is wrong. |
 | The bootloader does not answer | The program updates | Core restarts it one time and tries again. After that: Update Failed Safe. The old firmware is unchanged, and the advice is to unplug the board for 10 seconds. |
 | The erase has begun | Writing fails, the contents do not match, or the caller cancels | Core erases again. Update Failed Safe: the board waits in its bootloader. |
 | The erase has begun | The USB link is lost | Update Failed Unsafe. The advice is a power cycle and a new update. |

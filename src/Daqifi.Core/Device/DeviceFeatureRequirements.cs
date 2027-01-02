@@ -20,7 +20,14 @@ internal enum HardwareRequirement
     SdCard = 1 << 0,
 
     /// <summary>Requires WiFi connectivity (<see cref="DeviceCapabilities.HasWifi"/>).</summary>
-    Wifi = 1 << 1
+    Wifi = 1 << 1,
+
+    /// <summary>
+    /// Requires analog outputs. Of the Nyquist boards only the Nyquist 3 has them, which
+    /// <see cref="FeatureRequirement.Boards"/> says; this is for a custom board, which states them in
+    /// its capability document.
+    /// </summary>
+    AnalogOutput = 1 << 2
 }
 
 /// <summary>
@@ -172,7 +179,7 @@ internal static class DeviceFeatureRequirements
             [DeviceFeature.AnalogOutput] = new(
                 MinVersion: null,
                 Boards: Nyquist3Only,
-                Hardware: HardwareRequirement.None),
+                Hardware: HardwareRequirement.AnalogOutput),
 
             // Introduced in v3.4.6b1, below the floor, so this entry is a backstop against
             // below-floor devices only. It reports the floor — not v3.4.6b1 — as the required

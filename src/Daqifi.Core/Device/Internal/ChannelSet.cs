@@ -4,6 +4,7 @@ using Daqifi.Core.Device.Capabilities;
 using Microsoft.Extensions.Logging;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using static Daqifi.Core.Internal.DiagnosticGuard;
 
@@ -45,6 +46,10 @@ internal sealed class ChannelSet
     // Translates a status frame's channel description into channel instances. Stateless, so
     // it is built once per device and reused for every population.
     private readonly StatusChannelPopulator _populator;
+
+    // The document the channels were last described from, so a status message describes only what
+    // is new to it. Guarded by _lock.
+    private CapabilityDocument? _describedBy;
 
     /// <summary>Creates the empty channel set of one device.</summary>
     /// <param name="logger">The device's logger.</param>
@@ -168,7 +173,8 @@ internal sealed class ChannelSet
         {
             var updatedChannels = new List<IChannel>();
 
-            (analogCount, digitalCount) = _populator.Populate(message, _channels, updatedChannels);
+            (analogCount, digitalCount) =
+                _populator.Populate(message, _channels, updatedChannels, CustomBoardDocument(_metadata()));
 
             // Analog-output (DAC) channels are described only by the capability document —
             // the protobuf declares analog_out_port_num/_res/_range but the firmware never
@@ -181,10 +187,18 @@ internal sealed class ChannelSet
             // known board has already dropped the document it read from the previous one, and
             // the channels it described go with it rather than lingering as another board's
             // DACs.
-            if (_metadata().CapabilityDocument is not null)
+            var document = _metadata().CapabilityDocument;
+            if (document is not null)
             {
                 CarryForwardAnalogOutputChannels(_channels, updatedChannels);
             }
+
+            // A channel the document has already described keeps what it has: the caller may have
+            // cleared its unit since.
+            var isSameDocument = ReferenceEquals(document, _describedBy);
+            CapabilityChannelDescriptions.Apply(
+                isSameDocument ? updatedChannels.Except(_channels) : updatedChannels, document);
+            _describedBy = document;
 
             // Only a change of *membership* needs handling here. A status that re-asserts a
             // different enabled mask on channels the device already had has moved the version
@@ -226,6 +240,33 @@ internal sealed class ChannelSet
 
         return (channelsSnapshot, analogCount, digitalCount);
     }
+
+    /// <summary>
+    /// Gives the channels the names, units and sensors that the capability document states, and the
+    /// pins of a custom board their PWM capability.
+    /// </summary>
+    /// <returns>How many analog inputs were given a scaling.</returns>
+    internal int ApplyDescriptions()
+    {
+        lock (_lock)
+        {
+            var metadata = _metadata();
+            if (CustomBoardDocument(metadata) is { } customBoard)
+            {
+                foreach (var pin in _channels.OfType<DigitalChannel>())
+                {
+                    pin.ApplyPwmCapability(StatusChannelPopulator.IsPwmCapable(pin.ChannelNumber, customBoard));
+                }
+            }
+
+            _describedBy = metadata.CapabilityDocument;
+            return CapabilityChannelDescriptions.Apply(_channels, metadata.CapabilityDocument);
+        }
+    }
+
+    /// <summary>The document of a board that is not a Nyquist, or <c>null</c>.</summary>
+    private static CapabilityDocument? CustomBoardDocument(DeviceMetadata metadata) =>
+        metadata.DeviceType == DeviceType.Unknown ? metadata.CapabilityDocument : null;
 
     /// <summary>
     /// Appends the analog-output channels already modelled on this device to a freshly-built

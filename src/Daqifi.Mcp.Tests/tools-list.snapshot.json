@@ -374,6 +374,9 @@
         },
         "analogOutputChannelCount": {
           "type": "integer"
+        },
+        "product": {
+          "type": "string"
         }
       },
       "required": [
@@ -382,7 +385,8 @@
         "connectionStatus",
         "analogChannelCount",
         "digitalChannelCount",
-        "analogOutputChannelCount"
+        "analogOutputChannelCount",
+        "product"
       ]
     }
   },
@@ -568,6 +572,12 @@
                   "nyquist2",
                   "nyquist3"
                 ]
+              },
+              "partNumber": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -577,7 +587,8 @@
               "serialNumber",
               "firmwareVersion",
               "address",
-              "deviceType"
+              "deviceType",
+              "partNumber"
             ]
           }
         },
@@ -2289,6 +2300,9 @@
               },
               "analogOutputChannelCount": {
                 "type": "integer"
+              },
+              "product": {
+                "type": "string"
               }
             },
             "required": [
@@ -2297,7 +2311,8 @@
               "connectionStatus",
               "analogChannelCount",
               "digitalChannelCount",
-              "analogOutputChannelCount"
+              "analogOutputChannelCount",
+              "product"
             ]
           }
         }

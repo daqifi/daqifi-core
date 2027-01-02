@@ -57,7 +57,8 @@ public interface IFirmwareUpdateService
     /// </exception>
     /// <exception cref="System.IO.InvalidDataException">
     /// The HEX file cannot be flashed: for example a record is malformed, or the file is incomplete
-    /// because it does not end with its end-of-file record. Nothing has been sent to the device.
+    /// because it does not end with its end-of-file record. Or the file is for another board (see
+    /// <see cref="FirmwareImage"/>). Nothing has been sent to the device.
     /// </exception>
     Task UpdateFirmwareAsync(
         IStreamingDevice device,

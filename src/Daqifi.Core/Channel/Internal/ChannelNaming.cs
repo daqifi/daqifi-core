@@ -27,4 +27,16 @@ internal static class ChannelNaming
 
         return prefix + number.ToString(CultureInfo.InvariantCulture);
     }
+
+    /// <summary>
+    /// The name of a channel after the board stated <paramref name="boardName"/> for it. A name that is
+    /// neither the default nor what the board stated before is somebody's choice, and stays.
+    /// </summary>
+    /// <param name="current">The name the channel has now.</param>
+    /// <param name="defaultName">The name it has when nobody gave it one.</param>
+    /// <param name="previousBoardName">What the board stated before, or <c>null</c>.</param>
+    /// <param name="boardName">What the board states now, or <c>null</c>.</param>
+    public static string AfterBoardName(
+        string current, string defaultName, string? previousBoardName, string? boardName) =>
+        current == (previousBoardName ?? defaultName) ? boardName ?? defaultName : current;
 }

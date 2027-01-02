@@ -1478,26 +1478,26 @@ link it is on, and not every gated call enforces its own gate in every case:
   costs about two thirds of the SD write speed, makes WiFi commands stall during an SD log, and
   is forgotten every time the device boots: Core does not re-apply it, so set it after each
   connect.
-- **`SetAnalogOutput`** enforces its gate only once the board is identified: on a known board
-  other than Nyquist 3 it throws `FeatureNotSupportedException` for `AnalogOutput` before
+- **`SetAnalogOutput`** enforces its gate only once the board is identified: on a Nyquist 1 or 2,
+  or a custom board whose capability document lists no analog output, it throws `FeatureNotSupportedException` for `AnalogOutput` before
   sending anything, but while the board is still unidentified it sends the command anyway,
   and a board without a DAC rejects it on the device without an exception reaching you.
 
 One more subtlety: board and hardware requirements are only evaluated once the board is
 identified. While `device.Metadata.DeviceType` is still `Unknown` (no part number reported
-yet), `Supports` does not hold that against the device — the firmware-version requirement
+yet) and the board has not described itself, `Supports` does not hold that against the device — the firmware-version requirement
 still applies, but a board-only gate such as `AnalogOutput` answers `true`. Where nothing
 downstream will refuse the call, require an identified board too.
 
 ```csharp
 await using var device = await DaqifiDeviceFactory.ConnectTcpAsync("192.168.1.100", 9760);
 
-// Ask before you offer it: analog output is Nyquist 3 hardware only, and SetAnalogOutput
-// refuses only a board it has identified, so don't accept an unidentified one.
-if (device.Metadata.DeviceType != DeviceType.Unknown
-    && device.Supports(DeviceFeature.AnalogOutput))
+// Ask before you offer it: of the Nyquist boards only the Nyquist 3 has analog outputs, and a custom
+// board can have them too. The channel is there only when the board has described it.
+if (device.Supports(DeviceFeature.AnalogOutput)
+    && device.GetChannelsSnapshot().OfType<IAnalogOutputChannel>().FirstOrDefault() is { } output)
 {
-    device.SetAnalogOutput(device.GetChannelsSnapshot().OfType<IAnalogOutputChannel>().First(), 2.5);
+    device.SetAnalogOutput(output, 2.5);
 }
 
 // SdFileTransferOverWifi (firmware newer than 3.10.0 plus SD and WiFi hardware) is the gate only

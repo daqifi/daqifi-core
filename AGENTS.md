@@ -22,6 +22,7 @@ This page is the entrance. Each rule has one home: here, or in the file a line l
 | Serial, TCP and HID links | `src/Daqifi.Core/Communication/Transport/` |
 | Channels, scaling | `src/Daqifi.Core/Channel/` |
 | Rules that switch a digital output | `src/Daqifi.Core/Automation/`, which decides and sends nothing |
+| What a custom board reports, and what Core does with it | `docs/adr/0004-custom-boards.md`, `src/Daqifi.Core/Device/Capabilities/`; the simulated one is `src/Daqifi.Core.Tests/Device/CustomBoard.cs` |
 | CSV export | `src/Daqifi.Core/Export/` |
 | Firmware update | `src/Daqifi.Core/Firmware/` |
 | Checks on real boards, before a release | `scripts/nightly/README.md`, `src/Daqifi.Core.BoardChecks/Checks.cs` |

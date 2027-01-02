@@ -1,3 +1,4 @@
+using Daqifi.Core.Device.Capabilities;
 using Daqifi.Core.Firmware;
 using System;
 using System.Collections.Generic;
@@ -56,7 +57,9 @@ internal static class FeatureSupport
         var board = metadata.DeviceType;
         if (board == DeviceType.Unknown)
         {
-            return SupportFailure.None;
+            return StatesItLacks(requirement.Hardware, metadata.CapabilityDocument)
+                ? SupportFailure.Hardware
+                : SupportFailure.None;
         }
 
         if (requirement.Boards.HasValue && !requirement.Boards.Value.Contains(board))
@@ -77,6 +80,18 @@ internal static class FeatureSupport
 
         return SupportFailure.None;
     }
+
+    /// <summary>
+    /// Whether a board of no known type says itself that it does not have the hardware. What it does not
+    /// state is not known, which is no reason to refuse (ADR 0001).
+    /// </summary>
+    private static bool StatesItLacks(HardwareRequirement hardware, CapabilityDocument? document) =>
+        document != null
+        && ((hardware.HasFlag(HardwareRequirement.SdCard) && document.SdSupported == false)
+            || (hardware.HasFlag(HardwareRequirement.Wifi) && document.WifiSupported == false)
+            || (hardware.HasFlag(HardwareRequirement.AnalogOutput)
+                && document.Channels.Count > 0
+                && document.CountChannels(CapabilityChannelKind.AnalogOutput) == 0));
 
     /// <inheritdoc cref="DaqifiDevice.EnsureSupported"/>
     internal static void Ensure(DeviceMetadata metadata, DeviceFeature feature)

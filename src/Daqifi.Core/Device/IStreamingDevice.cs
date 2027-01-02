@@ -340,6 +340,7 @@ public interface IStreamingDevice : IDevice, IConfirmingDeviceAdministration
     /// no per-channel frequency. Changing it while channels are enabled takes effect live and rescales
     /// each enabled channel's duty cycle.
     /// </remarks>
+    /// <exception cref="InvalidOperationException">The board states that none of its pins can do PWM.</exception>
     void SetPwmFrequency(int frequencyHz);
 
     /// <summary>

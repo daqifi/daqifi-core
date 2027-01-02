@@ -742,6 +742,7 @@ internal sealed class ChannelControlOperations
         }
 
         _host.EnsureConnected();
+        var addressedPin = FirstPwmCapablePin();
 
         // The skip check, the send and the record as one step: a concurrent call recording its
         // frequency between this send and this record would leave the cache naming a frequency
@@ -759,10 +760,10 @@ internal sealed class ChannelControlOperations
             }
 
             // The SCPI command is addressed to a channel, but the firmware drives all PWM from
-            // one shared timer and applies the frequency to every channel. Channel 0 is used as
-            // the address because it is PWM-capable on all supported hardware.
+            // one shared timer and applies the frequency to every channel. The address is the first
+            // pin that can do PWM: pin 0 on every Nyquist, maybe another one on a custom board.
             _pwmFrequency.Command(frequencyHz).Send(
-                _host, ScpiMessageProducer.SetPwmChannelFrequency(0, frequencyHz));
+                _host, ScpiMessageProducer.SetPwmChannelFrequency(addressedPin, frequencyHz));
 
             // The cache may only name a frequency the device is known to have taken last, and
             // the gate orders calls, not deliveries. A send from a flow that does not own a
@@ -781,6 +782,26 @@ internal sealed class ChannelControlOperations
                 _lastSentPwmFrequencyHz = deliveredInOrder && _host.IsConnected ? frequencyHz : null;
             });
         }
+    }
+
+    /// <summary>The pin that a frequency is sent to. Pin 0 while nothing says which pins the device has.</summary>
+    /// <exception cref="InvalidOperationException">The board says that it has no pin that can do PWM.</exception>
+    private int FirstPwmCapablePin()
+    {
+        var pins = _host.SnapshotChannels().OfType<IDigitalChannel>().ToList();
+
+        // A document that lists channels lists all of them (ADR 0004), so one without a digital pin
+        // says that the board has none.
+        var documentListsNoPin = _host.Metadata.CapabilityDocument is { Channels.Count: > 0 } document
+            && document.CountChannels(CapabilityChannelKind.DigitalIo) == 0;
+        if (pins.Count == 0 && !documentListsNoPin)
+        {
+            return 0;
+        }
+
+        // A pin that no document describes has the wiring of the Nyquist boards, where pin 0 does PWM.
+        return pins.Find(pin => pin.IsPwmCapable)?.ChannelNumber
+            ?? throw new InvalidOperationException("No pin of this device supports PWM.");
     }
 
     /// <summary>

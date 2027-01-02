@@ -1068,7 +1068,8 @@ public sealed class DaqifiAgent
     /// The board gate names the real reason, where a missing channel would only say there is none.
     /// <see cref="IDevice.Supports"/> answers <c>true</c>
     /// for a device that has not reported its part number yet, so this refuses only boards that
-    /// have actually identified themselves as something other than a Nyquist 3.
+    /// have identified themselves as something without analog outputs: a Nyquist 1 or 2, or a custom
+    /// board whose description has none.
     /// </remarks>
     private DaqifiStreamingDevice RequireAnalogOutput(string deviceId)
     {
@@ -1077,8 +1078,8 @@ public sealed class DaqifiAgent
         if (!device.Supports(DeviceFeature.AnalogOutput))
         {
             throw new InvalidOperationException(
-                $"Device '{deviceId}' has no analog outputs. Analog output (DAC) is fitted to Nyquist 3 "
-                + $"hardware only, and this device reports itself as {device.Metadata.DeviceType}. Use "
+                $"Device '{deviceId}' has no analog outputs. Of the Nyquist boards only the Nyquist 3 has them "
+                + $"(DAC), and this device reports itself as {device.Metadata.ProductName}. Use "
                 + "set_digital_output or set_pwm_output to drive a pin on this board.");
         }
 
